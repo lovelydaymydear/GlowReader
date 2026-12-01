@@ -1828,8 +1828,7 @@ class LuminaViewModel(
 
     fun setAiProvider(provider: AiProviderOption) {
         viewModelScope.launch {
-            val current = preferences.value.aiSettings
-            prefsStore.setAiSettings(current.copy(provider = provider))
+            prefsStore.setAiProvider(provider)
         }
     }
 
