@@ -1,0 +1,1012 @@
+package com.example.data.remote
+
+import android.graphics.Bitmap
+import android.util.Base64
+import android.util.Log
+import com.example.data.local.AiProviderOption
+import com.example.data.local.PdfWordBox
+import com.example.data.local.UserAiSettings
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeUnit
+
+data class SmartBookmarkSuggestion(
+    val title: String,
+    val quoteSnippet: String,
+    val reason: String
+)
+
+data class SmartChapterInsight(
+    val summary: String,
+    val keyPoints: List<String>,
+    val themes: List<String>,
+    val estimatedMinutes: Int,
+    val smartBookmarks: List<SmartBookmarkSuggestion>
+)
+
+data class DictionaryLookupResult(
+    val term: String,
+    val partOfSpeech: String,
+    val translation: String,
+    val definitionPt: String,
+    val contextMeaning: String,
+    val exampleSentence: String
+)
+
+data class SmartIndexEntry(
+    val title: String,
+    val chapterIndex: Int,
+    val charOffset: Int,
+    val topicSummary: String
+)
+
+data class PdfAiStructuredPage(
+    val cleanText: String,
+    val wordBoxes: List<PdfWordBox>
+)
+
+class GeminiReaderService {
+
+    @Volatile
+    var userAiSettings: UserAiSettings = UserAiSettings()
+
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val generalModel by lazy {
+        Firebase.ai.generativeModel("gemini-3.8-flash")
+    }
+
+    private val smartChapterModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "summary" to Schema.string(description = "Resumo conciso do capítulo em português (3-5 frases)."),
+                "keyPoints" to Schema.array(
+                    items = Schema.string(),
+                    description = "3 a 5 pontos-chave ou ideias principais do capítulo."
+                ),
+                "themes" to Schema.array(
+                    items = Schema.string(),
+                    description = "Até 4 palavras-chave ou temas centrais."
+                ),
+                "estimatedMinutes" to Schema.integer(description = "Tempo estimado de leitura em minutos."),
+                "smartBookmarks" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "title" to Schema.string(description = "Título curto da marcação inteligente"),
+                            "quoteSnippet" to Schema.string(description = "Trecho literal curto do texto para localizar o ponto"),
+                            "reason" to Schema.string(description = "Por que este momento é relevante")
+                        )
+                    ),
+                    description = "2 a 3 marcações de página inteligentes em pontos decisivos do capítulo."
+                )
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+            }
+        )
+    }
+
+    private val dictionaryModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "term" to Schema.string(description = "Termo ou expressão analisada"),
+                "partOfSpeech" to Schema.string(description = "Classe gramatical em português"),
+                "translation" to Schema.string(description = "Tradução direta para o idioma alvo"),
+                "definitionPt" to Schema.string(description = "Definição clara em português"),
+                "contextMeaning" to Schema.string(description = "Explicação do sentido no contexto da frase"),
+                "exampleSentence" to Schema.string(description = "Exemplo curto de uso")
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+            }
+        )
+    }
+
+    private val smartIndexModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "entries" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "title" to Schema.string(description = "Título claro e curto do tópico/seção em português"),
+                            "chapterIndex" to Schema.integer(description = "Índice 0-based do capítulo correspondente"),
+                            "topicSummary" to Schema.string(description = "Resumo de 1 frase do que é tratado nesta parte")
+                        )
+                    ),
+                    description = "Lista organizada de 4 a 16 entradas do índice inteligente."
+                )
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+            }
+        )
+    }
+
+    suspend fun testConnection(settings: UserAiSettings): Result<String> {
+        return try {
+            val reply = if (settings.provider == AiProviderOption.FIREBASE_GEMINI) {
+                withTimeout(30_000L) {
+                    generalModel.generateContent("Responda apenas: Conexão OK.")
+                        .text.orEmpty()
+                }
+            } else {
+                requestCustomProviderText(
+                    settings = settings,
+                    prompt = "Responda apenas: Conexão OK.",
+                    expectJson = false
+                )
+            }
+            Result.success("Conectado (${settings.provider.shortLabel} • ${settings.modelFor()}): ${reply.take(60)}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun analyzeSmartChapter(
+        chapterTitle: String,
+        chapterText: String
+    ): Result<SmartChapterInsight> {
+        return try {
+            val truncated = chapterText.take(14_000)
+            val prompt = """
+                Você é um assistente literário em português. Analise o capítulo abaixo e produza JSON válido com as chaves:
+                - "summary": resumo claro e envolvente em português (3-5 frases).
+                - "keyPoints": array de 3 a 5 strings com pontos-chave.
+                - "themes": array de até 4 strings com temas centrais.
+                - "estimatedMinutes": inteiro com minutos estimados.
+                - "smartBookmarks": array de 2 a 3 objetos {"title", "quoteSnippet", "reason"} com trechos literais curtos que apareçam no texto.
+
+                Título do capítulo: $chapterTitle
+
+                Texto:
+                $truncated
+            """.trimIndent()
+
+            val settings = userAiSettings
+            val rawJson = if (shouldUseFirebaseDefault(settings)) {
+                val response = withTimeout(60_000L) {
+                    smartChapterModel.generateContent(prompt)
+                }
+                response.text ?: error("Resposta vazia do modelo Gemini.")
+            } else {
+                requestCustomProviderText(settings, prompt, expectJson = true)
+            }
+
+            val json = JSONObject(extractJsonObject(rawJson))
+            val keyPointsArray = json.optJSONArray("keyPoints")
+            val keyPoints = buildList {
+                if (keyPointsArray != null) {
+                    for (i in 0 until keyPointsArray.length()) {
+                        add(keyPointsArray.optString(i))
+                    }
+                }
+            }.filter { it.isNotBlank() }
+
+            val themesArray = json.optJSONArray("themes")
+            val themes = buildList {
+                if (themesArray != null) {
+                    for (i in 0 until themesArray.length()) {
+                        add(themesArray.optString(i))
+                    }
+                }
+            }.filter { it.isNotBlank() }
+
+            val bookmarksArray = json.optJSONArray("smartBookmarks")
+            val smartBookmarks = buildList {
+                if (bookmarksArray != null) {
+                    for (i in 0 until bookmarksArray.length()) {
+                        val obj = bookmarksArray.optJSONObject(i) ?: continue
+                        val title = obj.optString("title").trim()
+                        val quote = obj.optString("quoteSnippet").trim()
+                        val reason = obj.optString("reason").trim()
+                        if (title.isNotBlank()) {
+                            add(SmartBookmarkSuggestion(title, quote, reason))
+                        }
+                    }
+                }
+            }
+
+            Result.success(
+                SmartChapterInsight(
+                    summary = json.optString("summary", "Resumo indisponível."),
+                    keyPoints = keyPoints,
+                    themes = themes,
+                    estimatedMinutes = json.optInt("estimatedMinutes", 5).coerceAtLeast(1),
+                    smartBookmarks = smartBookmarks
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Smart chapter analysis timed out", e)
+            Result.failure(Exception("A análise inteligente demorou mais de 60 segundos. Tente novamente.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Smart chapter analysis failed", e)
+            Result.failure(e)
+        }
+    }
+
+    fun translateChapterStream(
+        chapterTitle: String,
+        chapterText: String,
+        targetLanguage: String
+    ): Flow<String> {
+        val truncated = chapterText.take(16_000)
+        val prompt = """
+            Traduza fielmente o capítulo abaixo para $targetLanguage, preservando o tom literário, parágrafos e formatação natural de leitura.
+            Retorne apenas o texto traduzido (começando pelo título traduzido), sem comentários extras.
+
+            Título: $chapterTitle
+
+            $truncated
+        """.trimIndent()
+
+        val settings = userAiSettings
+        return if (shouldUseFirebaseDefault(settings)) {
+            generalModel.generateContentStream(prompt)
+                .mapNotNull { chunk -> chunk.text }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.e(TAG, "Chapter translation stream failed", error)
+                    throw error
+                }
+        } else {
+            streamCustomProviderText(settings, prompt)
+        }
+    }
+
+    suspend fun lookupWordOrPhrase(
+        term: String,
+        contextSentence: String,
+        targetLanguage: String
+    ): Result<DictionaryLookupResult> {
+        return try {
+            val prompt = """
+                Atue como dicionário e tradutor contextual. Responda em JSON válido com as chaves:
+                "term", "partOfSpeech", "translation", "definitionPt", "contextMeaning", "exampleSentence".
+                Termo selecionado: "$term"
+                Frase de contexto: "$contextSentence"
+                Idioma de tradução desejado: $targetLanguage
+                Responda em português para definição e explicação contextual.
+            """.trimIndent()
+
+            val settings = userAiSettings
+            val jsonText = if (shouldUseFirebaseDefault(settings)) {
+                val response = withTimeout(45_000L) {
+                    dictionaryModel.generateContent(prompt)
+                }
+                response.text ?: error("Resposta vazia do dicionário Gemini.")
+            } else {
+                requestCustomProviderText(settings, prompt, expectJson = true)
+            }
+
+            val json = JSONObject(extractJsonObject(jsonText))
+            Result.success(
+                DictionaryLookupResult(
+                    term = json.optString("term", term),
+                    partOfSpeech = json.optString("partOfSpeech", ""),
+                    translation = json.optString("translation", ""),
+                    definitionPt = json.optString("definitionPt", ""),
+                    contextMeaning = json.optString("contextMeaning", ""),
+                    exampleSentence = json.optString("exampleSentence", "")
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Dictionary lookup timed out", e)
+            Result.failure(Exception("Consulta ao dicionário expirou. Tente novamente.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Dictionary lookup failed", e)
+            Result.failure(e)
+        }
+    }
+
+    fun askChapterQuestionStream(
+        bookTitle: String,
+        chapterTitle: String,
+        chapterText: String,
+        history: List<Pair<String, String>>,
+        question: String
+    ): Flow<String> {
+        val truncated = chapterText.take(14_000)
+        val historyContext = if (history.isEmpty()) "" else {
+            history.takeLast(6).joinToString("\n") { (role, msg) ->
+                val label = if (role == "user") "Leitor" else "Assistente"
+                "$label: $msg"
+            }
+        }
+        val prompt = """
+            Você é o assistente de leitura inteligente do GlowReader. Responda sempre em português claro, objetivo e útil, com base no livro/capítulo atual e no seu conhecimento geral quando o leitor pedir contexto ou pesquisa adicional.
+            
+            Livro: $bookTitle
+            Capítulo atual: $chapterTitle
+            
+            Trecho de referência do capítulo:
+            $truncated
+            
+            $historyContext
+            
+            Pergunta do leitor: $question
+        """.trimIndent()
+
+        val settings = userAiSettings
+        return if (shouldUseFirebaseDefault(settings)) {
+            generalModel.generateContentStream(prompt)
+                .mapNotNull { chunk -> chunk.text }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.e(TAG, "Reader Gemini Q&A failed", error)
+                    throw error
+                }
+        } else {
+            streamCustomProviderText(settings, prompt)
+        }
+    }
+
+    suspend fun extractTextFromPdfPageBitmap(bitmap: Bitmap): Result<String> {
+        return try {
+            val prompt = "Extraia todo o texto desta página de PDF de forma limpa e corrida em parágrafos legíveis para leitura em tela móvel (modo reflow), preservando tabelas em linhas legíveis e acentuação original. Não adicione comentários."
+            val settings = userAiSettings
+            val extracted = if (shouldUseFirebaseDefault(settings)) {
+                val response = withTimeout(60_000L) {
+                    generalModel.generateContent(
+                        content {
+                            image(bitmap)
+                            text(prompt)
+                        }
+                    )
+                }
+                response.text?.trim().orEmpty()
+            } else {
+                requestCustomProviderVision(settings, bitmap, prompt).trim()
+            }
+            if (extracted.isBlank()) {
+                Result.failure(Exception("Não foi possível identificar texto nesta página."))
+            } else {
+                Result.success(extracted)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "PDF OCR extraction timed out", e)
+            Result.failure(Exception("Extração de texto da página expirou.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "PDF OCR extraction failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Extracts text + normalized word/line coordinates for scanned PDF pages so highlighting and
+     * synchronized TTS word highlights work even in Normal PDF view.
+     */
+    suspend fun extractPdfPageStructured(bitmap: Bitmap): Result<PdfAiStructuredPage> {
+        return try {
+            val prompt = """
+                Analise esta página de PDF e retorne um JSON válido com:
+                - "cleanText": todo o texto da página em parágrafos legíveis na ordem de leitura (se houver tabelas ou figuras relevantes, descreva-as brevemente em texto claro).
+                - "lines": array de objetos representando cada linha visível da página na forma {"text": "texto exato da linha", "left": 0.08, "top": 0.12, "right": 0.90, "bottom": 0.145} com coordenadas normalizadas entre 0.0 e 1.0 relativas à imagem da página.
+                Retorne apenas o JSON válido.
+            """.trimIndent()
+            val settings = userAiSettings
+            val raw = if (shouldUseFirebaseDefault(settings)) {
+                withTimeout(65_000L) {
+                    generalModel.generateContent(
+                        content {
+                            image(bitmap)
+                            text(prompt)
+                        }
+                    ).text.orEmpty()
+                }
+            } else {
+                requestCustomProviderVision(settings, bitmap, prompt)
+            }
+            val json = JSONObject(extractJsonObject(raw))
+            val cleanText = json.optString("cleanText").trim()
+            val linesArr = json.optJSONArray("lines")
+            val wordBoxes = mutableListOf<PdfWordBox>()
+            val assembledText = StringBuilder()
+
+            if (linesArr != null && linesArr.length() > 0) {
+                for (i in 0 until linesArr.length()) {
+                    val obj = linesArr.optJSONObject(i) ?: continue
+                    val lineText = obj.optString("text").trim()
+                    if (lineText.isEmpty()) continue
+                    if (assembledText.isNotEmpty()) assembledText.append("\n")
+                    val lineStart = assembledText.length
+                    assembledText.append(lineText)
+
+                    val l = obj.optDouble("left", 0.08).toFloat().coerceIn(0f, 0.95f)
+                    val t = obj.optDouble("top", 0.05).toFloat().coerceIn(0f, 0.98f)
+                    val r = obj.optDouble("right", 0.92).toFloat().coerceIn(l + 0.02f, 1f)
+                    val b = obj.optDouble("bottom", (t + 0.025f).toDouble()).toFloat().coerceIn(t + 0.008f, 1f)
+
+                    val words = Regex("\\S+").findAll(lineText).toList()
+                    val totalChars = lineText.length.coerceAtLeast(1)
+                    val width = (r - l).coerceAtLeast(0.02f)
+                    for (m in words) {
+                        val wLeft = l + width * (m.range.first.toFloat() / totalChars)
+                        val wRight = l + width * ((m.range.last + 1).toFloat() / totalChars)
+                        wordBoxes.add(
+                            PdfWordBox(
+                                text = m.value,
+                                leftNorm = wLeft,
+                                topNorm = t,
+                                rightNorm = wRight,
+                                bottomNorm = b,
+                                chapterCharStart = lineStart + m.range.first,
+                                chapterCharEnd = lineStart + m.range.last + 1
+                            )
+                        )
+                    }
+                }
+            }
+
+            val finalClean = if (cleanText.isNotBlank() && assembledText.length < cleanText.length / 2) {
+                cleanText
+            } else {
+                assembledText.toString().ifBlank { cleanText }
+            }
+
+            if (finalClean.isBlank()) {
+                Result.failure(Exception("Nenhum texto identificável nesta página."))
+            } else {
+                Result.success(PdfAiStructuredPage(cleanText = finalClean, wordBoxes = wordBoxes))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Fallback to simple OCR text extraction if structured JSON fails
+            val fallback = extractTextFromPdfPageBitmap(bitmap)
+            fallback.map { txt -> PdfAiStructuredPage(cleanText = txt, wordBoxes = emptyList()) }
+        }
+    }
+
+    suspend fun describeMediaForTts(bitmap: Bitmap, captionHint: String): Result<String> {
+        return try {
+            val prompt = buildString {
+                append("Descreva de forma clara, objetiva e natural em português (2 a 4 frases) esta imagem, gráfico, diagrama ou tabela de um livro para ser lida em voz alta pelo leitor TTS.")
+                if (captionHint.isNotBlank()) {
+                    append(" Legenda/contexto existente: \"$captionHint\".")
+                }
+                append(" Se houver texto ou números na tabela/figura, mencione os principais dados.")
+            }
+            val settings = userAiSettings
+            val reply = if (shouldUseFirebaseDefault(settings)) {
+                withTimeout(45_000L) {
+                    generalModel.generateContent(
+                        content {
+                            image(bitmap)
+                            text(prompt)
+                        }
+                    ).text?.trim().orEmpty()
+                }
+            } else {
+                requestCustomProviderVision(settings, bitmap, prompt).trim()
+            }
+            if (reply.isBlank()) {
+                Result.failure(Exception("Não foi possível gerar descrição da imagem."))
+            } else {
+                Result.success(reply)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun generateSmartIndex(
+        bookTitle: String,
+        chapters: List<com.example.data.local.ChapterEntity>
+    ): Result<List<SmartIndexEntry>> {
+        if (chapters.isEmpty()) return Result.success(emptyList())
+        return try {
+            val digest = chapters.take(24).joinToString("\n\n") { ch ->
+                val headings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                    .take(6)
+                    .joinToString(" | ") { it.title }
+                val excerpt = ch.contentText.take(600).replace("\n", " ")
+                "[Cap ${ch.chapterIndex}] Título: ${ch.title}\nSubtítulos: ${headings.ifBlank { "nenhum" }}\nTrecho: $excerpt"
+            }.take(16_000)
+
+            val prompt = """
+                Crie um Índice Inteligente em português para o texto/livro "$bookTitle".
+                Retorne JSON válido com chave "entries": array de objetos {"title", "chapterIndex", "topicSummary"} usando o chapterIndex exato (0-based) fornecido entre colchetes.
+                
+                Conteúdo:
+                $digest
+            """.trimIndent()
+
+            val settings = userAiSettings
+            val jsonText = if (shouldUseFirebaseDefault(settings)) {
+                val response = withTimeout(50_000L) {
+                    smartIndexModel.generateContent(prompt)
+                }
+                response.text ?: error("Resposta vazia do índice inteligente.")
+            } else {
+                requestCustomProviderText(settings, prompt, expectJson = true)
+            }
+
+            val json = JSONObject(extractJsonObject(jsonText))
+            val arr = json.optJSONArray("entries")
+            val entries = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val title = obj.optString("title").trim()
+                        val chIdx = obj.optInt("chapterIndex", 0).coerceIn(0, chapters.lastIndex)
+                        val summary = obj.optString("topicSummary").trim()
+                        if (title.isNotEmpty()) {
+                            add(
+                                SmartIndexEntry(
+                                    title = title,
+                                    chapterIndex = chIdx,
+                                    charOffset = 0,
+                                    topicSummary = summary
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            Result.success(entries)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Smart index timed out", e)
+            Result.failure(Exception("A geração do índice inteligente expirou.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Smart index failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun shouldUseFirebaseDefault(settings: UserAiSettings): Boolean {
+        return settings.provider == AiProviderOption.FIREBASE_GEMINI
+    }
+
+    private suspend fun requestCustomProviderText(
+        settings: UserAiSettings,
+        prompt: String,
+        expectJson: Boolean
+    ): String = withContext(Dispatchers.IO) {
+        val provider = settings.provider
+        val apiKey = settings.apiKeyFor()
+        if (provider.requiresApiKey && apiKey.isBlank()) {
+            error("Configure sua chave API para ${provider.labelPt} nas Definições.")
+        }
+        val model = settings.modelFor()
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+        when (provider) {
+            AiProviderOption.GEMINI_API -> {
+                val url = "${settings.baseUrlFor()}/models/$model:generateContent"
+                val bodyObj = JSONObject().apply {
+                    put("contents", JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    ))
+                    if (expectJson) {
+                        put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+                    }
+                }
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", apiKey)
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}")
+                    val obj = JSONObject(raw)
+                    obj.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+                }
+            }
+
+            AiProviderOption.ANTHROPIC -> {
+                val url = "${settings.baseUrlFor()}/messages"
+                val bodyObj = JSONObject().apply {
+                    put("model", model)
+                    put("max_tokens", 2048)
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", prompt)
+                    ))
+                }
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-api-key", apiKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Erro Anthropic (${resp.code}): ${extractErrorMessage(raw)}")
+                    val obj = JSONObject(raw)
+                    val contentArr = obj.optJSONArray("content")
+                    buildString {
+                        if (contentArr != null) {
+                            for (i in 0 until contentArr.length()) {
+                                val block = contentArr.optJSONObject(i) ?: continue
+                                if (block.optString("type") == "text") {
+                                    append(block.optString("text"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AiProviderOption.OPENAI,
+            AiProviderOption.OPENROUTER,
+            AiProviderOption.GROQ,
+            AiProviderOption.CUSTOM_OPENAI -> {
+                val url = "${settings.baseUrlFor()}/chat/completions"
+                val bodyObj = JSONObject().apply {
+                    put("model", model)
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", prompt)
+                    ))
+                    if (expectJson && provider != AiProviderOption.CUSTOM_OPENAI) {
+                        put("response_format", JSONObject().put("type", "json_object"))
+                    }
+                }
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                if (apiKey.isNotBlank()) {
+                    reqBuilder.header("Authorization", "Bearer $apiKey")
+                }
+                if (provider == AiProviderOption.OPENROUTER) {
+                    reqBuilder.header("X-Title", "GlowReader")
+                }
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(raw)}")
+                    val obj = JSONObject(raw)
+                    obj.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                }
+            }
+
+            AiProviderOption.FIREBASE_GEMINI -> ""
+        }
+    }
+
+    private suspend fun requestCustomProviderVision(
+        settings: UserAiSettings,
+        bitmap: Bitmap,
+        prompt: String
+    ): String = withContext(Dispatchers.IO) {
+        val provider = settings.provider
+        val apiKey = settings.apiKeyFor()
+        if (provider.requiresApiKey && apiKey.isBlank()) {
+            error("Configure sua chave API para ${provider.labelPt} nas Definições.")
+        }
+        val b64 = bitmapToJpegBase64(bitmap)
+        val model = settings.modelFor()
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+        when (provider) {
+            AiProviderOption.GEMINI_API -> {
+                val url = "${settings.baseUrlFor()}/models/$model:generateContent"
+                val parts = JSONArray()
+                    .put(JSONObject().put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", b64)
+                    }))
+                    .put(JSONObject().put("text", prompt))
+                val bodyObj = JSONObject().put(
+                    "contents",
+                    JSONArray().put(JSONObject().put("parts", parts))
+                )
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", apiKey)
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}")
+                    JSONObject(raw).optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+                }
+            }
+
+            AiProviderOption.ANTHROPIC -> {
+                val url = "${settings.baseUrlFor()}/messages"
+                val contentBlocks = JSONArray()
+                    .put(JSONObject().apply {
+                        put("type", "image")
+                        put("source", JSONObject().apply {
+                            put("type", "base64")
+                            put("media_type", "image/jpeg")
+                            put("data", b64)
+                        })
+                    })
+                    .put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", prompt)
+                    })
+                val bodyObj = JSONObject().apply {
+                    put("model", model)
+                    put("max_tokens", 2048)
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", contentBlocks)
+                    ))
+                }
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-api-key", apiKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Erro Anthropic (${resp.code}): ${extractErrorMessage(raw)}")
+                    JSONObject(raw).optJSONArray("content")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+                }
+            }
+
+            AiProviderOption.OPENAI,
+            AiProviderOption.OPENROUTER,
+            AiProviderOption.CUSTOM_OPENAI -> {
+                val url = "${settings.baseUrlFor()}/chat/completions"
+                val contentBlocks = JSONArray()
+                    .put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", prompt)
+                    })
+                    .put(JSONObject().apply {
+                        put("type", "image_url")
+                        put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))
+                    })
+                val bodyObj = JSONObject().apply {
+                    put("model", model)
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", contentBlocks)
+                    ))
+                }
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                if (apiKey.isNotBlank()) {
+                    reqBuilder.header("Authorization", "Bearer $apiKey")
+                }
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(raw)}")
+                    JSONObject(raw).optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                }
+            }
+
+            AiProviderOption.GROQ -> {
+                // Fallback to Firebase Vision if Groq text-only model is active, unless a Groq vision model is chosen
+                if (model.contains("vision", ignoreCase = true) || model.contains("llama-4", ignoreCase = true)) {
+                    val url = "${settings.baseUrlFor()}/chat/completions"
+                    val contentBlocks = JSONArray()
+                        .put(JSONObject().put("type", "text").put("text", prompt))
+                        .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
+                    val bodyObj = JSONObject().apply {
+                        put("model", model)
+                        put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", contentBlocks)))
+                    }
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Authorization", "Bearer $apiKey")
+                        .post(bodyObj.toString().toRequestBody(jsonMedia))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) error("Erro Groq (${resp.code}): ${extractErrorMessage(raw)}")
+                        JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
+                    }
+                } else {
+                    generalModel.generateContent(content { image(bitmap); text(prompt) }).text.orEmpty()
+                }
+            }
+
+            AiProviderOption.FIREBASE_GEMINI -> ""
+        }
+    }
+
+    private fun streamCustomProviderText(
+        settings: UserAiSettings,
+        prompt: String
+    ): Flow<String> = flow {
+        val provider = settings.provider
+        val apiKey = settings.apiKeyFor()
+        if (provider.requiresApiKey && apiKey.isBlank()) {
+            error("Configure sua chave API para ${provider.labelPt} nas Definições.")
+        }
+        val model = settings.modelFor()
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+        val request = when (provider) {
+            AiProviderOption.GEMINI_API -> {
+                val url = "${settings.baseUrlFor()}/models/$model:streamGenerateContent?alt=sse"
+                val bodyObj = JSONObject().apply {
+                    put("contents", JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    ))
+                }
+                Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", apiKey)
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+            }
+            AiProviderOption.ANTHROPIC -> {
+                val url = "${settings.baseUrlFor()}/messages"
+                val bodyObj = JSONObject().apply {
+                    put("model", model)
+                    put("max_tokens", 4096)
+                    put("stream", true)
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", prompt)
+                    ))
+                }
+                Request.Builder()
+                    .url(url)
+                    .header("x-api-key", apiKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+            }
+            else -> {
+                val url = "${settings.baseUrlFor()}/chat/completions"
+                val bodyObj = JSONObject().apply {
+                    put("model", model)
+                    put("stream", true)
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", prompt)
+                    ))
+                }
+                val builder = Request.Builder()
+                    .url(url)
+                    .post(bodyObj.toString().toRequestBody(jsonMedia))
+                if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
+                if (provider == AiProviderOption.OPENROUTER) builder.header("X-Title", "GlowReader")
+                builder.build()
+            }
+        }
+
+        httpClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                error("Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(errBody)}")
+            }
+            val source = resp.body?.source() ?: error("Stream vazio do provedor.")
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (!line.startsWith("data:")) continue
+                val payload = line.removePrefix("data:").trim()
+                if (payload.isEmpty() || payload == "[DONE]") continue
+                val chunkText = runCatching {
+                    val obj = JSONObject(payload)
+                    when (provider) {
+                        AiProviderOption.GEMINI_API -> {
+                            obj.optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                                ?.optJSONObject(0)
+                                ?.optString("text")
+                                .orEmpty()
+                        }
+                        AiProviderOption.ANTHROPIC -> {
+                            if (obj.optString("type") == "content_block_delta") {
+                                obj.optJSONObject("delta")?.optString("text").orEmpty()
+                            } else ""
+                        }
+                        else -> {
+                            obj.optJSONArray("choices")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("delta")
+                                ?.optString("content")
+                                .orEmpty()
+                        }
+                    }
+                }.getOrDefault("")
+                if (chunkText.isNotEmpty()) {
+                    emit(chunkText)
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun bitmapToJpegBase64(bitmap: Bitmap): String {
+        val baos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun extractJsonObject(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed
+        val fenced = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(trimmed)
+        if (fenced != null) {
+            val inner = fenced.groupValues[1].trim()
+            if (inner.startsWith("{")) return inner
+        }
+        val first = trimmed.indexOf('{')
+        val last = trimmed.lastIndexOf('}')
+        return if (first in 0 until last) trimmed.substring(first, last + 1) else trimmed
+    }
+
+    private fun extractErrorMessage(raw: String): String {
+        if (raw.isBlank()) return "resposta vazia."
+        return runCatching {
+            val obj = JSONObject(raw)
+            obj.optJSONObject("error")?.optString("message")
+                ?.takeIf { it.isNotBlank() }
+                ?: obj.optString("message").takeIf { it.isNotBlank() }
+                ?: raw.take(180)
+        }.getOrDefault(raw.take(180))
+    }
+
+    private companion object {
+        const val TAG = "GeminiReaderService"
+    }
+}

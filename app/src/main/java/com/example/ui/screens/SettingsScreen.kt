@@ -1,0 +1,1088 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.FormatAlignCenter
+import androidx.compose.material.icons.rounded.FormatAlignJustify
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.ViewDay
+import androidx.compose.material.icons.rounded.ViewStream
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.data.local.AudioNarrationMode
+import com.example.data.local.LibraryLayoutMode
+import com.example.data.local.ReaderLayoutStyle
+import com.example.data.local.ReaderPreferences
+import com.example.data.local.ReaderReadingMode
+import com.example.data.local.ReaderTextAlign
+import com.example.engine.AudioPlaybackUiState
+import com.example.engine.SleepTimerMode
+import com.example.engine.SleepTimerUiState
+import com.example.ui.components.HighlightColorAndMixerCard
+import com.example.ui.components.LayoutThemePickerSection
+import com.example.ui.sheets.PronunciationRulesEditorDialog
+import com.example.ui.sheets.SleepTimerSheet
+import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AmbientGlowBackdrop
+import com.example.ui.theme.AppIconPack
+import com.example.ui.theme.AppTabPosition
+import com.example.ui.theme.HighlightMarkStyle
+import com.example.ui.theme.LocalLayoutProfile
+import com.example.ui.theme.LocalOuterChromeInsets
+import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.ReaderFontOption
+import com.example.ui.theme.ReaderThemeMode
+import com.example.ui.theme.deriveBookCoverAccents
+import com.example.ui.theme.deriveBookCoverPalette
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    isSignedIn: Boolean,
+    userEmail: String?,
+    preferences: ReaderPreferences,
+    audioState: AudioPlaybackUiState,
+    activeBookCoverHex: String? = null,
+    sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
+    onSelectTheme: (ReaderThemeMode) -> Unit,
+    onSelectAccentColor: (AccentColorOption) -> Unit,
+    onDefaultHighlightStyleChange: (HighlightMarkStyle) -> Unit = {},
+    onHighlightOpacityChange: (Float) -> Unit = {},
+    onAddCustomHighlightColor: (String, String) -> Unit = { _, _ -> },
+    onRemoveCustomHighlightColor: (String) -> Unit = {},
+    onReadingModeChange: (ReaderReadingMode) -> Unit,
+    onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
+    onAppTabPositionChange: (AppTabPosition) -> Unit = {},
+    onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onAutoHideTabsOnReadChange: (Boolean) -> Unit,
+    onTapWordQuickMenuChange: (Boolean) -> Unit,
+    onShowPageFrameChange: (Boolean) -> Unit,
+    onSelectFont: (ReaderFontOption) -> Unit,
+    onTextAlignChange: (ReaderTextAlign) -> Unit,
+    onFontSizeChange: (Float) -> Unit,
+    onLineHeightChange: (Float) -> Unit,
+    onLetterSpacingChange: (Float) -> Unit,
+    onHorizontalPaddingChange: (Float) -> Unit,
+    onBoldTextChange: (Boolean) -> Unit,
+    onAutoScrollSpeedChange: (Float) -> Unit,
+    onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
+    onTranslationLangChange: (String) -> Unit,
+    onLibraryLayoutChange: (LibraryLayoutMode) -> Unit,
+    onToggleShowHeroOnHome: (Boolean) -> Unit,
+    onToggleShowProgressOnCovers: (Boolean) -> Unit,
+    onAutoCheckFicsChange: (Boolean) -> Unit = {},
+    onSwitchTtsEngine: (String) -> Unit,
+    onSelectTtsVoice: (String) -> Unit,
+    onSpeechRateChange: (Float) -> Unit,
+    onPitchChange: (Float) -> Unit,
+    onTtsNotificationChange: (Boolean) -> Unit = {},
+    onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
+    onRemovePronunciationRule: (String) -> Unit = {},
+    onPreviewPronunciation: (String) -> Unit = {},
+    onStartSleepMinutes: (Int) -> Unit = {},
+    onStartSleepChapters: (Int) -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
+    onSignInClick: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val layoutProfile = LocalLayoutProfile.current
+    val outerInsets = LocalOuterChromeInsets.current
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
+    var showPronunciationDialog by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        onTtsNotificationChange(granted)
+    }
+
+    AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
+                .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier),
+            contentPadding = PaddingValues(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Item 0: Header + Quick section jump chips
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Definições",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = theme.onBackground
+                        )
+                        Text(
+                            text = "Central completa de edição de texto, leitura, temas glow, biblioteca, voz TTS e nuvem",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = theme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val sections = listOf(
+                            "Fluxo & Abas" to 1,
+                            "Edição de Texto" to 2,
+                            "Autoscroll" to 3,
+                            "Temas & Fontes" to 4,
+                            "Cores & Misturador" to 5,
+                            "Voz & Tradução" to 6,
+                            "Biblioteca" to 7,
+                            "Nuvem" to 8
+                        )
+                        sections.forEach { (label, targetIndex) ->
+                            AssistChip(
+                                onClick = {
+                                    scope.launch { listState.animateScrollToItem(targetIndex) }
+                                },
+                                label = { Text(label, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Item 1: Fluxo de Leitura, Layout & Interface
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.ViewStream, contentDescription = null, tint = theme.primary)
+                            Text("Fluxo de Leitura & Interface", style = MaterialTheme.typography.titleLarge)
+                        }
+
+                        Text("Modo de leitura do livro", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            ReaderReadingMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = preferences.readingMode == mode,
+                                    onClick = { onReadingModeChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, ReaderReadingMode.entries.size),
+                                    icon = {
+                                        Icon(
+                                            if (mode == ReaderReadingMode.BY_CHAPTER) Icons.Rounded.ViewDay
+                                            else Icons.Rounded.ViewStream,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("settings_reading_mode_${mode.name}")
+                                ) {
+                                    Text(mode.labelPt, maxLines = 1)
+                                }
+                            }
+                        }
+                        Text(
+                            text = preferences.readingMode.descriptionPt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurfaceVariant
+                        )
+
+                        LayoutThemePickerSection(
+                            selectedLayoutStyle = preferences.readerLayoutStyle,
+                            selectedTabPosition = preferences.appTabPosition,
+                            selectedIconPack = preferences.appIconPack,
+                            onSelectLayoutStyle = onReaderLayoutStyleChange,
+                            onSelectTabPosition = onAppTabPositionChange,
+                            onSelectIconPack = onAppIconPackChange
+                        )
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.2f))
+
+                        SettingsSwitchRow(
+                            title = "Ocultar abas ao ler o livro",
+                            subtitle = "Esconde as abas do app e do leitor durante a leitura; toque no texto para exibir",
+                            checked = preferences.autoHideTabsOnRead,
+                            onCheckedChange = onAutoHideTabsOnReadChange,
+                            tag = "settings_switch_auto_hide_tabs"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Menu rápido ao tocar na palavra",
+                            subtitle = "Se desligado, evita abrir cores por erro; pressionar e segurar continua selecionando",
+                            checked = preferences.tapWordQuickMenuEnabled,
+                            onCheckedChange = onTapWordQuickMenuChange,
+                            tag = "settings_switch_tap_word_menu"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Moldura ao redor da página",
+                            subtitle = "Mostra ou remove o quadrado/cartão ao redor de cada capítulo",
+                            checked = preferences.showPageFrame,
+                            onCheckedChange = onShowPageFrameChange,
+                            tag = "settings_switch_show_page_frame"
+                        )
+                    }
+                }
+            }
+
+            // Item 2: Edição & Formatação Completa do Texto (tudo que estava só no leitor!)
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.TextFields, contentDescription = null, tint = theme.primary)
+                            Column {
+                                Text("Edição & Formatação do Texto", style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    text = "Justificação, tamanho, espaçamento entre linhas e letras, margens e peso",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Live Specimen Preview honoring ALL formatting + optional page frame
+                        Surface(
+                            color = if (preferences.showPageFrame) theme.background.copy(alpha = 0.92f) else theme.background.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(if (preferences.showPageFrame) 18.dp else 12.dp),
+                            border = BorderStroke(
+                                width = if (preferences.showPageFrame) 1.2.dp else 0.6.dp,
+                                color = if (preferences.showPageFrame) theme.glowPrimary.copy(alpha = 0.45f) else theme.outline.copy(alpha = 0.2f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Prévia (${preferences.fontOption.displayName}): \"A leitura ilumina a mente e transforma cada página em uma nova jornada silenciosa e luminosa.\"",
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontFamily = preferences.fontOption.fontFamily,
+                                    fontSize = preferences.fontSizeSp.sp,
+                                    lineHeight = (preferences.fontSizeSp * preferences.lineHeightMultiplier).sp,
+                                    letterSpacing = preferences.letterSpacingSp.sp,
+                                    fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
+                                    textAlign = preferences.textAlign.composeAlign
+                                ),
+                                color = theme.onBackground,
+                                modifier = Modifier.padding(
+                                    horizontal = preferences.horizontalPaddingDp.dp,
+                                    vertical = 14.dp
+                                )
+                            )
+                        }
+
+                        Text("Alinhamento", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            ReaderTextAlign.entries.forEachIndexed { idx, alignOpt ->
+                                val icon = when (alignOpt) {
+                                    ReaderTextAlign.START -> Icons.AutoMirrored.Rounded.FormatAlignLeft
+                                    ReaderTextAlign.JUSTIFY -> Icons.Rounded.FormatAlignJustify
+                                    ReaderTextAlign.CENTER -> Icons.Rounded.FormatAlignCenter
+                                }
+                                SegmentedButton(
+                                    selected = preferences.textAlign == alignOpt,
+                                    onClick = { onTextAlignChange(alignOpt) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, ReaderTextAlign.entries.size),
+                                    icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.testTag("settings_align_${alignOpt.name}")
+                                ) {
+                                    Text(alignOpt.labelPt, maxLines = 1)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Tamanho do texto: ${preferences.fontSizeSp.roundToInt()} sp",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = { onFontSizeChange((preferences.fontSizeSp - 1f).coerceAtLeast(13f)) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Diminuir fonte", modifier = Modifier.size(16.dp))
+                                }
+                                OutlinedButton(
+                                    onClick = { onFontSizeChange((preferences.fontSizeSp + 1f).coerceAtMost(30f)) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Aumentar fonte", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                        Slider(
+                            value = preferences.fontSizeSp,
+                            onValueChange = onFontSizeChange,
+                            valueRange = 13f..30f
+                        )
+
+                        Text(
+                            text = "Espaçamento entre linhas: ${String.format("%.2fx", preferences.lineHeightMultiplier)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.lineHeightMultiplier,
+                            onValueChange = onLineHeightChange,
+                            valueRange = 1.2f..2.2f
+                        )
+
+                        Text(
+                            text = "Espaçamento entre letras: ${String.format("%.1f sp", preferences.letterSpacingSp)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.letterSpacingSp,
+                            onValueChange = onLetterSpacingChange,
+                            valueRange = -0.5f..2.5f
+                        )
+
+                        Text(
+                            text = "Margens laterais: ${preferences.horizontalPaddingDp.roundToInt()} dp",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.horizontalPaddingDp,
+                            onValueChange = onHorizontalPaddingChange,
+                            valueRange = 12f..44f
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Peso mais firme (Seminegrito)",
+                            subtitle = "Melhora o contraste das letras em leituras prolongadas",
+                            checked = preferences.isBoldText,
+                            onCheckedChange = onBoldTextChange,
+                            tag = "settings_switch_bold_text"
+                        )
+                    }
+                }
+            }
+
+            // Item 3: Rolagem Automática (Autoscroll)
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.KeyboardDoubleArrowDown, contentDescription = null, tint = theme.primary)
+                            Column {
+                                Text("Rolagem Automática (Autoscroll)", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Defina o ritmo padrão do autoscroll no leitor",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Velocidade do Autoscroll: ${String.format("%.1fx", preferences.autoScrollSpeed)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.autoScrollSpeed,
+                            onValueChange = onAutoScrollSpeedChange,
+                            valueRange = 0.4f..3.0f
+                        )
+                    }
+                }
+            }
+
+            // Item 4: Temas, Cores Glow & Fontes
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = theme.primary)
+                            Text("Temas, Cores Glow & Fontes", style = MaterialTheme.typography.titleLarge)
+                        }
+
+                        Text("Temas (${ReaderThemeMode.entries.size} estilos)", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ReaderThemeMode.entries.forEach { mode ->
+                                val isSelected = preferences.themeMode == mode
+                                val dyn = if (mode.isBookCoverDynamic) {
+                                    deriveBookCoverPalette(activeBookCoverHex, mode.isDark)
+                                } else null
+                                val cardBg = dyn?.background ?: mode.background
+                                val cardGlow = dyn?.glowPrimary ?: mode.glowPrimary
+                                val cardOutline = dyn?.outline ?: mode.outline
+                                val cardOnBg = dyn?.onBackground ?: mode.onBackground
+                                val cardOnVar = dyn?.onSurfaceVariant ?: mode.onSurfaceVariant
+                                Surface(
+                                    color = cardBg,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .width(148.dp)
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) cardGlow else cardOutline,
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onSelectTheme(mode) }
+                                        .testTag("theme_card_${mode.name}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cardGlow)
+                                            )
+                                            if (isSelected) {
+                                                Icon(
+                                                    Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Selecionado",
+                                                    tint = cardGlow,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = mode.displayName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = cardOnBg
+                                        )
+                                        Text(
+                                            text = mode.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cardOnVar,
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Cor de destaque e brilho (Glow)", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AccentColorOption.entries.forEach { accent ->
+                                val sel = preferences.accentColor == accent
+                                val swatch = when (accent) {
+                                    AccentColorOption.BOOK_COVER -> deriveBookCoverAccents(activeBookCoverHex, theme.isDark).first
+                                    AccentColorOption.THEME_DEFAULT -> if (preferences.themeMode.isBookCoverDynamic) {
+                                        deriveBookCoverAccents(activeBookCoverHex, preferences.themeMode.isDark).first
+                                    } else {
+                                        preferences.themeMode.primary
+                                    }
+                                    else -> accent.primaryOverride ?: preferences.themeMode.primary
+                                }
+                                FilterChip(
+                                    selected = sel,
+                                    onClick = { onSelectAccentColor(accent) },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(swatch)
+                                        )
+                                    },
+                                    label = { Text(accent.displayName) }
+                                )
+                            }
+                        }
+
+                        Text("Família tipográfica (${ReaderFontOption.entries.size} fontes)", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ReaderFontOption.entries.forEach { fontOpt ->
+                                val isSelected = preferences.fontOption == fontOpt
+                                Surface(
+                                    color = if (isSelected) theme.primaryContainer else theme.background,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) theme.primary else theme.outline.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier
+                                        .width(148.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onSelectFont(fontOpt) }
+                                        .testTag("font_card_${fontOpt.name}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "Aa Bb Cc",
+                                            style = MaterialTheme.typography.titleLarge.copy(
+                                                fontFamily = fontOpt.fontFamily
+                                            ),
+                                            color = if (isSelected) theme.onPrimaryContainer else theme.onSurface
+                                        )
+                                        Text(
+                                            text = fontOpt.displayName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isSelected) theme.onPrimaryContainer else theme.onSurface
+                                        )
+                                        Text(
+                                            text = fontOpt.styleTag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Item 5: Cores Vivas, Estilos de Sublinhado & Misturador de Cores
+            item {
+                HighlightColorAndMixerCard(
+                    defaultStyle = preferences.defaultHighlightStyle,
+                    highlightOpacity = preferences.highlightOpacity,
+                    customColors = preferences.customHighlightColors,
+                    onDefaultStyleChange = onDefaultHighlightStyleChange,
+                    onHighlightOpacityChange = onHighlightOpacityChange,
+                    onAddCustomColor = onAddCustomHighlightColor,
+                    onRemoveCustomColor = onRemoveCustomHighlightColor
+                )
+            }
+
+            // Item 6: Narração, Tradução & Gerenciador TTS
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    modifier = Modifier.testTag("tts_manager_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = theme.primary)
+                            Column {
+                                Text("Narração, Tradução & TTS", style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    "Escolha o que narrar, idioma de tradução e motor de voz nativo ou externo",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text("O que o leitor deve narrar em voz alta:", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            AudioNarrationMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = preferences.audioNarrationMode == mode,
+                                    onClick = { onAudioNarrationModeChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, AudioNarrationMode.entries.size)
+                                ) {
+                                    Text(mode.shortLabel, maxLines = 1)
+                                }
+                            }
+                        }
+
+                        Text("Idioma de tradução (${preferences.translationTargetLang}):", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            languages.forEach { lang ->
+                                FilterChip(
+                                    selected = preferences.translationTargetLang == lang,
+                                    onClick = { onTranslationLangChange(lang) },
+                                    label = { Text(lang) }
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        if (audioState.availableEngines.isEmpty()) {
+                            Text(
+                                text = "Motor ativo: ${audioState.activeEngineLabel}",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        } else {
+                            audioState.availableEngines.forEach { engine ->
+                                val selected = engine.packageName == audioState.activeEnginePackage
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onSwitchTtsEngine(engine.packageName) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("tts_engine_${engine.packageName}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = { onSwitchTtsEngine(engine.packageName) }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = engine.label,
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Text(
+                                            text = if (engine.isSystemDefault) "Motor Nativo do Sistema (${engine.packageName})"
+                                            else "Motor Externo (${engine.packageName})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Speed, contentDescription = null, tint = theme.primary)
+                            Text(
+                                text = "Velocidade da narração: ${String.format("%.2fx", preferences.ttsSpeechRate)}",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        Slider(
+                            value = preferences.ttsSpeechRate,
+                            onValueChange = onSpeechRateChange,
+                            valueRange = 0.6f..2.2f
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = theme.primary)
+                            Text(
+                                text = "Tom da voz (Pitch): ${String.format("%.2fx", preferences.ttsPitch)}",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        Slider(
+                            value = preferences.ttsPitch,
+                            onValueChange = onPitchChange,
+                            valueRange = 0.7f..1.5f
+                        )
+
+                        if (audioState.availableVoices.isNotEmpty()) {
+                            Text("Vozes disponíveis neste motor", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                audioState.availableVoices.take(12).forEach { voice ->
+                                    FilterChip(
+                                        selected = audioState.activeVoiceName == voice.name,
+                                        onClick = { onSelectTtsVoice(voice.name) },
+                                        label = {
+                                            Text(
+                                                text = "${voice.localeLabel} • ${voice.name.takeLast(8)}",
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        SettingsSwitchRow(
+                            title = "Notificação de leitura em voz alta no telefone",
+                            subtitle = "Exibe controles de reproduzir/pausar e capítulo atual na barra de notificações",
+                            checked = preferences.ttsNotificationEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onTtsNotificationChange(enabled)
+                                }
+                            },
+                            tag = "settings_switch_tts_notification"
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showPronunciationDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_pronunciation_editor_btn")
+                            ) {
+                                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Pronúncia (${preferences.pronunciationRules.size})", maxLines = 1)
+                            }
+                            val timerLabel = when {
+                                !sleepTimerState.isActive -> "Temporizador"
+                                sleepTimerState.mode == SleepTimerMode.MINUTES ->
+                                    "${sleepTimerState.remainingSeconds / 60}m"
+                                else -> "${sleepTimerState.remainingChapters} cap."
+                            }
+                            OutlinedButton(
+                                onClick = { showSleepTimerSheet = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_sleep_timer_btn")
+                            ) {
+                                Icon(
+                                    if (sleepTimerState.isActive) Icons.Rounded.Timer else Icons.Rounded.Bedtime,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(timerLabel, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Item 6: Biblioteca & Página Inicial
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, tint = theme.primary)
+                            Text("Biblioteca & Página Inicial", style = MaterialTheme.typography.titleLarge)
+                        }
+
+                        Text("Visualização padrão da estante", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            LibraryLayoutMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = preferences.libraryLayoutMode == mode,
+                                    onClick = { onLibraryLayoutChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, LibraryLayoutMode.entries.size)
+                                ) {
+                                    Text(mode.labelPt, maxLines = 1)
+                                }
+                            }
+                        }
+
+                        SettingsSwitchRow(
+                            title = "Painel destaque na página inicial",
+                            subtitle = "Exibe o cartão de boas-vindas e resumo no topo da biblioteca",
+                            checked = preferences.showHeroOnHome,
+                            onCheckedChange = onToggleShowHeroOnHome,
+                            tag = "settings_switch_hero_home"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Barra de progresso nas capas",
+                            subtitle = "Mostra a porcentagem de leitura diretamente nas capas dos livros",
+                            checked = preferences.showProgressOnCovers,
+                            onCheckedChange = onToggleShowProgressOnCovers,
+                            tag = "settings_switch_cover_progress"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Atualizar fanfics e links ao abrir o app",
+                            subtitle = "Verifica novos capítulos automaticamente em fics com atualização ativa",
+                            checked = preferences.autoCheckFicsOnStartup,
+                            onCheckedChange = onAutoCheckFicsChange,
+                            tag = "settings_switch_auto_check_fics"
+                        )
+                    }
+                }
+            }
+
+            // Item 7: Optional Google Account & Cloud Sync
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = theme.primaryContainer,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    tint = theme.onPrimaryContainer,
+                                    modifier = Modifier
+                                        .padding(10.dp)
+                                        .size(26.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isSignedIn) "Nuvem Conectada" else "Modo Offline (Login Opcional)",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = if (isSignedIn) (userEmail ?: "Conta Google sincronizada")
+                                    else "Seus livros, destaques e Gemini funcionam sem login. Conecte uma conta Google apenas se desejar sincronizar entre dispositivos.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (isSignedIn) {
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sair da conta Google")
+                            }
+                        } else {
+                            Button(
+                                onClick = onSignInClick,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_google_sign_in_button")
+                            ) {
+                                Icon(Icons.Rounded.CloudQueue, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Conectar com o Google (Opcional)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPronunciationDialog) {
+        PronunciationRulesEditorDialog(
+            rules = preferences.pronunciationRules,
+            onUpsertRule = onUpsertPronunciationRule,
+            onRemoveRule = onRemovePronunciationRule,
+            onPreview = onPreviewPronunciation,
+            onDismiss = { showPronunciationDialog = false }
+        )
+    }
+
+    if (showSleepTimerSheet) {
+        SleepTimerSheet(
+            sleepTimerState = sleepTimerState,
+            onStartMinutes = onStartSleepMinutes,
+            onStartChapters = onStartSleepChapters,
+            onCancelTimer = onCancelSleepTimer,
+            onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    val theme = LocalReaderTheme.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = theme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(tag)
+        )
+    }
+}

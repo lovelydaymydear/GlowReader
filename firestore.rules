@@ -1,0 +1,177 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBook(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.author is string && data.author.size() <= 160 &&
+             data.format in ['EPUB', 'PDF', 'MOBI', 'TXT', 'WEB'] &&
+             data.totalChapters is int && data.totalChapters >= 1 && data.totalChapters <= 2000 &&
+             data.currentChapterIndex is int && data.currentChapterIndex >= 0 &&
+             data.currentCharOffset is int && data.currentCharOffset >= 0 &&
+             (data.progressPercent is number) && data.progressPercent >= 0.0 && data.progressPercent <= 1.0 &&
+             data.coverColorHex is string && data.coverColorHex.size() >= 1 && data.coverColorHex.size() <= 16 &&
+             data.collectionTag is string && data.collectionTag.size() <= 60 &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1000)) &&
+             data.lastReadAt is timestamp && data.lastReadAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHighlight(data, userId) {
+      return data.userId == userId &&
+             data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
+             data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 240 &&
+             data.chapterIndex is int && data.chapterIndex >= 0 &&
+             data.chapterTitle is string && data.chapterTitle.size() <= 240 &&
+             data.startOffset is int && data.startOffset >= 0 &&
+             data.endOffset is int && data.endOffset >= data.startOffset &&
+             data.selectedText is string && data.selectedText.size() >= 1 && data.selectedText.size() <= 2000 &&
+             data.noteText is string && data.noteText.size() <= 4000 &&
+             data.colorKey is string && data.colorKey.size() >= 1 && data.colorKey.size() <= 32 &&
+             data.colorKey.matches('^[A-Za-z0-9_]+$') &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.userId == userId &&
+             data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
+             data.chapterIndex is int && data.chapterIndex >= 0 &&
+             data.charOffset is int && data.charOffset >= 0 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.snippet is string && data.snippet.size() <= 600 &&
+             data.smart is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/books/{bookId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(bookId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(bookId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'author', 'format', 'totalChapters',
+                         'currentChapterIndex', 'currentCharOffset', 'progressPercent',
+                         'coverColorHex', 'collectionTag', 'lastReadAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'author', 'format', 'totalChapters',
+                         'currentChapterIndex', 'currentCharOffset', 'progressPercent',
+                         'coverColorHex', 'sourceUrl', 'collectionTag', 'lastReadAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidBook(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(bookId) &&
+                       isValidBook(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'currentChapterIndex', 'currentCharOffset', 'progressPercent',
+                           'lastReadAt', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'author', 'collectionTag', 'coverColorHex',
+                           'totalChapters', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'currentChapterIndex', 'currentCharOffset', 'progressPercent',
+                           'collectionTag', 'lastReadAt', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(bookId);
+    }
+
+    match /users/{userId}/highlights/{highlightId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(highlightId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(highlightId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'bookId', 'bookTitle', 'chapterIndex', 'chapterTitle',
+                         'startOffset', 'endOffset', 'selectedText', 'noteText',
+                         'colorKey', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'bookId', 'bookTitle', 'chapterIndex', 'chapterTitle',
+                         'startOffset', 'endOffset', 'selectedText', 'noteText',
+                         'colorKey', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidHighlight(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(highlightId) &&
+                       isValidHighlight(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().bookId == existing().bookId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'noteText', 'colorKey', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(highlightId);
+    }
+
+    match /users/{userId}/bookmarks/{bookmarkId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(bookmarkId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(bookmarkId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'bookId', 'chapterIndex', 'charOffset',
+                         'title', 'snippet', 'smart', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'bookId', 'chapterIndex', 'charOffset',
+                         'title', 'snippet', 'smart', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidBookmark(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(bookmarkId) &&
+                       isValidBookmark(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().bookId == existing().bookId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'snippet', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(bookmarkId);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "GlowReader",
+  "description": "Leitor moderno de e-books e audiolivros em português com TTS, destaque por palavra, várias fontes, pesquisa integrada, Gemini IA e sincronização opcional na nuvem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

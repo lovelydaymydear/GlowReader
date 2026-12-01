@@ -1,0 +1,1928 @@
+package com.example.ui
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AiProviderOption
+import com.example.data.local.AudioNarrationMode
+import com.example.data.local.BookEntity
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.ChapterEntity
+import com.example.data.local.HighlightEntity
+import com.example.data.local.LibraryLayoutMode
+import com.example.data.local.PronunciationRule
+import com.example.data.local.ReaderDao
+import com.example.data.local.ReaderLayoutStyle
+import com.example.data.local.ReaderPreferences
+import com.example.data.local.ReaderPreferencesStore
+import com.example.data.local.ReaderReadingMode
+import com.example.data.local.ReaderTextAlign
+import com.example.data.local.encodeChapterMediaBlocksJson
+import com.example.data.local.encodePdfWordBoxesJson
+import com.example.data.local.parseChapterMediaBlocksJson
+import com.example.data.remote.CloudBook
+import com.example.data.remote.CloudBookmark
+import com.example.data.remote.CloudHighlight
+import com.example.data.remote.CloudSyncRepository
+import com.example.data.remote.DictionaryLookupResult
+import com.example.data.remote.GeminiReaderService
+import com.example.data.remote.SmartBookmarkSuggestion
+import com.example.data.remote.SmartChapterInsight
+import com.example.data.remote.SmartIndexEntry
+import com.example.engine.AudioExportEngine
+import com.example.engine.AudioExportFormat
+import com.example.engine.AudioPlaybackUiState
+import com.example.engine.BookExportEngine
+import com.example.engine.DocumentConversionEngine
+import com.example.engine.NoteAudioItem
+import com.example.engine.NotesAudioUiState
+import com.example.engine.SleepTimerUiState
+import com.example.engine.TtsAudiobookManager
+import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppIconPack
+import com.example.ui.theme.AppTabPosition
+import com.example.ui.theme.CustomHighlightColor
+import com.example.ui.theme.HighlightMarkStyle
+import com.example.ui.theme.ReaderFontOption
+import com.example.ui.theme.ReaderThemeMode
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import java.util.UUID
+
+sealed interface AiTaskState<out T> {
+    data object Idle : AiTaskState<Nothing>
+    data object Loading : AiTaskState<Nothing>
+    data class Streaming(val partialText: String) : AiTaskState<Nothing>
+    data class Success<T>(val data: T) : AiTaskState<T>
+    data class Error(val message: String) : AiTaskState<Nothing>
+}
+
+sealed interface AppEvent {
+    data class ShowMessage(val text: String) : AppEvent
+    data class LaunchIntent(val intent: Intent) : AppEvent
+    data class OpenBookInReader(val bookId: String) : AppEvent
+}
+
+data class ChapterSearchMatch(
+    val id: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val matchOffset: Int,
+    val snippet: String,
+    val matchStartInSnippet: Int,
+    val matchLength: Int
+)
+
+data class GeminiChatMessage(
+    val id: String,
+    val role: String, // "user" or "assistant"
+    val text: String,
+    val isStreaming: Boolean = false
+)
+
+data class BatchDownloadState(
+    val isDownloading: Boolean = false,
+    val completedCount: Int = 0,
+    val totalCount: Int = 0,
+    val currentChapterTitle: String = ""
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LuminaViewModel(
+    private val currentUserId: String?,
+    private val dao: ReaderDao,
+    private val cloudSync: CloudSyncRepository,
+    private val prefsStore: ReaderPreferencesStore,
+    private val conversionEngine: DocumentConversionEngine,
+    private val exportEngine: BookExportEngine,
+    private val audioExportEngine: AudioExportEngine,
+    private val ttsManager: TtsAudiobookManager,
+    private val geminiService: GeminiReaderService
+) : ViewModel() {
+
+    private val isCloudSyncEnabled: Boolean
+        get() = !currentUserId.isNullOrBlank()
+
+    private val _events = MutableSharedFlow<AppEvent>()
+    val events: SharedFlow<AppEvent> = _events.asSharedFlow()
+
+    val preferences: StateFlow<ReaderPreferences> = prefsStore.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ReaderPreferences())
+
+    val books: StateFlow<List<BookEntity>> = dao.observeBooks()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val allHighlights: StateFlow<List<HighlightEntity>> = dao.observeAllHighlights()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val allBookmarks: StateFlow<List<BookmarkEntity>> = dao.observeAllBookmarks()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val audioState: StateFlow<AudioPlaybackUiState> = ttsManager.state
+    val sleepTimerState: StateFlow<SleepTimerUiState> = ttsManager.sleepTimerState
+    val notesAudioState: StateFlow<NotesAudioUiState> = ttsManager.notesAudioState
+
+    private val _sleepTimerExpiredEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val sleepTimerExpiredEvent: SharedFlow<Unit> = _sleepTimerExpiredEvent.asSharedFlow()
+
+    private val _activeBookId = MutableStateFlow<String?>(null)
+    val activeBookId: StateFlow<String?> = _activeBookId.asStateFlow()
+
+    val activeBook: StateFlow<BookEntity?> = _activeBookId
+        .flatMapLatest { id -> if (id == null) flowOf(null) else dao.observeBook(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val activeChapters: StateFlow<List<ChapterEntity>> = _activeBookId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeChapters(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeBookBookmarks: StateFlow<List<BookmarkEntity>> = _activeBookId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeBookBookmarks(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeChapterHighlights: StateFlow<List<HighlightEntity>> = combine(
+        activeBook,
+        _activeBookId
+    ) { book, id ->
+        if (book == null || id == null) null else id to book.currentChapterIndex
+    }.flatMapLatest { pair ->
+        if (pair == null) flowOf(emptyList())
+        else dao.observeChapterHighlights(pair.first, pair.second)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeBookHighlights: StateFlow<List<HighlightEntity>> = _activeBookId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeBookHighlights(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _isImporting = MutableStateFlow(false)
+    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
+
+    private val _smartInsightState = MutableStateFlow<AiTaskState<SmartChapterInsight>>(AiTaskState.Idle)
+    val smartInsightState: StateFlow<AiTaskState<SmartChapterInsight>> = _smartInsightState.asStateFlow()
+
+    private val _translationState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
+    val translationState: StateFlow<AiTaskState<String>> = _translationState.asStateFlow()
+
+    private val _dictionaryState = MutableStateFlow<AiTaskState<DictionaryLookupResult>>(AiTaskState.Idle)
+    val dictionaryState: StateFlow<AiTaskState<DictionaryLookupResult>> = _dictionaryState.asStateFlow()
+
+    private val _smartIndexState = MutableStateFlow<AiTaskState<List<SmartIndexEntry>>>(AiTaskState.Idle)
+    val smartIndexState: StateFlow<AiTaskState<List<SmartIndexEntry>>> = _smartIndexState.asStateFlow()
+
+    private val _isCheckingUpdates = MutableStateFlow(false)
+    val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
+
+    private val _showTranslatedChapter = MutableStateFlow(false)
+    val showTranslatedChapter: StateFlow<Boolean> = _showTranslatedChapter.asStateFlow()
+
+    // In-Reader Search across all chapters of the active book
+    private val _bookSearchQuery = MutableStateFlow("")
+    val bookSearchQuery: StateFlow<String> = _bookSearchQuery.asStateFlow()
+
+    val bookSearchResults: StateFlow<List<ChapterSearchMatch>> = combine(
+        _bookSearchQuery,
+        activeChapters
+    ) { query, chapters ->
+        val trimmed = query.trim()
+        if (trimmed.length < 2 || chapters.isEmpty()) {
+            emptyList()
+        } else {
+            buildList {
+                for (ch in chapters) {
+                    val content = ch.contentText
+                    var index = content.indexOf(trimmed, ignoreCase = true)
+                    var countInChapter = 0
+                    while (index >= 0 && size < 60 && countInChapter < 15) {
+                        val snippetStart = (index - 45).coerceAtLeast(0)
+                        val snippetEnd = (index + trimmed.length + 75).coerceAtMost(content.length)
+                        val prefix = if (snippetStart > 0) "…" else ""
+                        val suffix = if (snippetEnd < content.length) "…" else ""
+                        val rawSlice = content.substring(snippetStart, snippetEnd).replace('\n', ' ')
+                        val snippet = "$prefix$rawSlice$suffix"
+                        val matchStart = prefix.length + (index - snippetStart)
+                        add(
+                            ChapterSearchMatch(
+                                id = "${ch.id}_$index",
+                                chapterIndex = ch.chapterIndex,
+                                chapterTitle = ch.title,
+                                matchOffset = index,
+                                snippet = snippet,
+                                matchStartInSnippet = matchStart.coerceIn(0, snippet.length),
+                                matchLength = trimmed.length.coerceAtMost((snippet.length - matchStart).coerceAtLeast(0))
+                            )
+                        )
+                        countInChapter++
+                        index = content.indexOf(trimmed, startIndex = index + trimmed.length, ignoreCase = true)
+                    }
+                    if (size >= 60) break
+                }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _pendingScrollRatio = MutableStateFlow<Float?>(null)
+    val pendingScrollRatio: StateFlow<Float?> = _pendingScrollRatio.asStateFlow()
+
+    // In-Reader Gemini Chat
+    private val _geminiChatMessages = MutableStateFlow<List<GeminiChatMessage>>(emptyList())
+    val geminiChatMessages: StateFlow<List<GeminiChatMessage>> = _geminiChatMessages.asStateFlow()
+
+    // Batch Audiobook Download & Audio Export (1 chapter, multiple chapters, or entire book)
+    private val _batchDownloadState = MutableStateFlow(BatchDownloadState())
+    val batchDownloadState: StateFlow<BatchDownloadState> = _batchDownloadState.asStateFlow()
+    private var batchDownloadJob: Job? = null
+
+    private val _aiTestState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
+    val aiTestState: StateFlow<AiTaskState<String>> = _aiTestState.asStateFlow()
+
+    private val _describingMediaId = MutableStateFlow<String?>(null)
+    val describingMediaId: StateFlow<String?> = _describingMediaId.asStateFlow()
+
+    private val _isConvertingPdfToEpub = MutableStateFlow(false)
+    val isConvertingPdfToEpub: StateFlow<Boolean> = _isConvertingPdfToEpub.asStateFlow()
+
+    init {
+        seedStarterIfEmpty()
+        if (isCloudSyncEnabled) {
+            pushLocalGuestItemsToCloud()
+            startCloudSyncListeners()
+        }
+        syncPreferencesToTts()
+        setupTtsCallbacksAndMetadata()
+        maybeAutoCheckFicsOnStartup()
+    }
+
+    private fun setupTtsCallbacksAndMetadata() {
+        ttsManager.setNotificationControls(
+            onPlayPause = { togglePlayCurrentChapter() },
+            onPrevious = { skipAudioSegment(-1) },
+            onNext = { skipAudioSegment(1) },
+            onStop = { ttsManager.stopAllPlayback() }
+        )
+        ttsManager.onSleepTimerExpired = {
+            viewModelScope.launch {
+                _sleepTimerExpiredEvent.emit(Unit)
+                _events.emit(AppEvent.ShowMessage("Temporizador concluído. Reprodução pausada."))
+            }
+        }
+        viewModelScope.launch {
+            preferences.collect { prefs ->
+                ttsManager.updatePronunciationRules(prefs.pronunciationRules)
+                ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
+                ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                geminiService.userAiSettings = prefs.aiSettings
+            }
+        }
+        viewModelScope.launch {
+            combine(activeBook, activeChapters) { book, chapters ->
+                val chTitle = chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }?.title.orEmpty()
+                (book?.title ?: "GlowReader") to chTitle
+            }.collect { (bookTitle, chTitle) ->
+                ttsManager.updateNotificationMetadata(bookTitle, chTitle)
+            }
+        }
+    }
+
+    private fun maybeAutoCheckFicsOnStartup() {
+        viewModelScope.launch {
+            val prefs = prefsStore.preferences.first()
+            if (prefs.autoCheckFicsOnStartup) {
+                checkAllAutoUpdateFics(silentIfNone = true)
+            }
+        }
+    }
+
+    private fun syncPreferencesToTts() {
+        viewModelScope.launch {
+            val prefs = prefsStore.preferences.first()
+            ttsManager.setSpeechRate(prefs.ttsSpeechRate)
+            ttsManager.setPitch(prefs.ttsPitch)
+            ttsManager.updatePronunciationRules(prefs.pronunciationRules)
+            ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
+            ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+            geminiService.userAiSettings = prefs.aiSettings
+            if (!prefs.ttsEnginePackage.isNullOrBlank()) {
+                ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
+            }
+        }
+    }
+
+    private fun seedStarterIfEmpty() {
+        viewModelScope.launch {
+            val list = dao.observeBooks().first()
+            if (list.isEmpty()) {
+                val starter = conversionEngine.createStarterPortugueseBook()
+                dao.upsertBook(starter.book)
+                dao.upsertChapters(starter.chapters)
+                _activeBookId.value = starter.book.id
+                if (isCloudSyncEnabled) {
+                    cloudSync.syncNewBook(starter.book)
+                }
+            } else if (_activeBookId.value == null) {
+                _activeBookId.value = list.first().id
+            }
+        }
+    }
+
+    private fun pushLocalGuestItemsToCloud() {
+        if (!isCloudSyncEnabled) return
+        viewModelScope.launch {
+            runCatching {
+                val localBooks = dao.observeBooks().first()
+                for (b in localBooks) {
+                    cloudSync.syncNewBook(b)
+                }
+                val localHighlights = dao.observeAllHighlights().first()
+                for (hl in localHighlights) {
+                    cloudSync.saveHighlight(hl)
+                }
+                val localBookmarks = dao.observeAllBookmarks().first()
+                for (bm in localBookmarks) {
+                    cloudSync.saveBookmark(bm)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Initial local-to-cloud sync skipped/partial", err)
+            }
+        }
+    }
+
+    private fun startCloudSyncListeners() {
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
+
+        viewModelScope.launch {
+            cloudSync.observeCloudBooks(uid)
+                .map<List<CloudBook>, Result<List<CloudBook>>> { Result.success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Cloud books sync warning", root)
+                    _cloudSyncError.value = root.localizedMessage
+                    emit(Result.failure(root))
+                }
+                .collect { result ->
+                    result.getOrNull()?.let { cloudBooks ->
+                        _cloudSyncError.value = null
+                        reconcileCloudBooks(cloudBooks)
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            cloudSync.observeCloudHighlights(uid)
+                .map<List<CloudHighlight>, Result<List<CloudHighlight>>> { Result.success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Cloud highlights sync warning", firestoreError ?: error)
+                    emit(Result.failure(firestoreError ?: error))
+                }
+                .collect { result ->
+                    result.getOrNull()?.forEach { ch ->
+                        dao.upsertHighlight(
+                            HighlightEntity(
+                                id = ch.id,
+                                bookId = ch.bookId,
+                                bookTitle = ch.bookTitle,
+                                chapterIndex = ch.chapterIndex.toInt(),
+                                chapterTitle = ch.chapterTitle,
+                                startOffset = ch.startOffset.toInt(),
+                                endOffset = ch.endOffset.toInt(),
+                                selectedText = ch.selectedText,
+                                noteText = ch.noteText,
+                                colorKey = ch.colorKey,
+                                createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            cloudSync.observeCloudBookmarks(uid)
+                .map<List<CloudBookmark>, Result<List<CloudBookmark>>> { Result.success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Cloud bookmarks sync warning", firestoreError ?: error)
+                    emit(Result.failure(firestoreError ?: error))
+                }
+                .collect { result ->
+                    result.getOrNull()?.forEach { cb ->
+                        dao.upsertBookmark(
+                            BookmarkEntity(
+                                id = cb.id,
+                                bookId = cb.bookId,
+                                chapterIndex = cb.chapterIndex.toInt(),
+                                charOffset = cb.charOffset.toInt(),
+                                title = cb.title,
+                                snippet = cb.snippet,
+                                smart = cb.smart,
+                                createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    private suspend fun reconcileCloudBooks(cloudBooks: List<CloudBook>) {
+        for (cb in cloudBooks) {
+            val local = dao.getBookById(cb.id)
+            val cloudLastRead = cb.lastReadAt?.toDate()?.time ?: 0L
+            if (local == null) {
+                dao.upsertBook(
+                    BookEntity(
+                        id = cb.id,
+                        title = cb.title,
+                        author = cb.author,
+                        format = cb.format,
+                        coverColorHex = cb.coverColorHex,
+                        sourceUrl = cb.sourceUrl,
+                        collectionTag = cb.collectionTag,
+                        totalChapters = cb.totalChapters.toInt().coerceAtLeast(1),
+                        currentChapterIndex = cb.currentChapterIndex.toInt(),
+                        currentCharOffset = cb.currentCharOffset.toInt(),
+                        progressPercent = cb.progressPercent,
+                        isOfflineAvailable = false,
+                        lastReadAtMillis = cloudLastRead
+                    )
+                )
+            } else if (cloudLastRead > local.lastReadAtMillis + 2000L) {
+                dao.updateProgress(
+                    bookId = local.id,
+                    chapterIndex = cb.currentChapterIndex.toInt().coerceIn(0, (local.totalChapters - 1).coerceAtLeast(0)),
+                    charOffset = cb.currentCharOffset.toInt(),
+                    progress = cb.progressPercent,
+                    timestamp = cloudLastRead
+                )
+            }
+        }
+    }
+
+    fun openBook(bookId: String, targetChapter: Int? = null, targetCharOffset: Int? = null) {
+        viewModelScope.launch {
+            val book = dao.getBookById(bookId) ?: return@launch
+            var chapters = dao.getChaptersForBook(bookId)
+            if (chapters.isEmpty() && !book.sourceUrl.isNullOrBlank()) {
+                _isImporting.value = true
+                val res = conversionEngine.importFromWebUrl(book.sourceUrl, autoUpdateOverride = book.autoUpdateChapters)
+                _isImporting.value = false
+                res.onSuccess { bundle ->
+                    val updatedChapters = bundle.chapters.mapIndexed { idx, ch ->
+                        ch.copy(id = "${book.id}_$idx", bookId = book.id)
+                    }
+                    dao.upsertChapters(updatedChapters)
+                    dao.upsertBook(
+                        book.copy(
+                            totalChapters = updatedChapters.size,
+                            isOfflineAvailable = true,
+                            coverImagePath = bundle.book.coverImagePath ?: book.coverImagePath,
+                            coverColorHex = bundle.book.coverColorHex
+                        )
+                    )
+                    chapters = updatedChapters
+                }.onFailure { err ->
+                    _events.emit(AppEvent.ShowMessage("Modo nuvem: conecte-se para baixar '${book.title}' (${err.localizedMessage})."))
+                }
+            }
+
+            if (book.newChaptersCount > 0) {
+                dao.clearNewChaptersBadge(bookId)
+            }
+
+            val resolvedChapterIdx: Int
+            val resolvedOffset: Int
+            if (targetChapter != null) {
+                resolvedChapterIdx = targetChapter.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                resolvedOffset = (targetCharOffset ?: 0).coerceAtLeast(0)
+                val progress = if (chapters.isEmpty()) 0.0 else (resolvedChapterIdx + 1).toDouble() / chapters.size
+                dao.updateProgress(bookId, resolvedChapterIdx, resolvedOffset, progress, System.currentTimeMillis())
+                if (isCloudSyncEnabled) {
+                    cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress)
+                }
+            } else {
+                resolvedChapterIdx = book.currentChapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                resolvedOffset = book.currentCharOffset.coerceAtLeast(0)
+            }
+
+            val targetCh = chapters.getOrNull(resolvedChapterIdx)
+            if (targetCh != null && resolvedOffset > 0 && targetCh.contentText.isNotEmpty()) {
+                _pendingScrollRatio.value = (resolvedOffset.toFloat() / targetCh.contentText.length.toFloat()).coerceIn(0f, 1f)
+            } else {
+                _pendingScrollRatio.value = null
+            }
+
+            if (_activeBookId.value != bookId) {
+                _geminiChatMessages.value = emptyList()
+                _bookSearchQuery.value = ""
+                _smartIndexState.value = AiTaskState.Idle
+            }
+            _activeBookId.value = bookId
+            _showTranslatedChapter.value = false
+            _smartInsightState.value = AiTaskState.Idle
+            _translationState.value = AiTaskState.Idle
+            _events.emit(AppEvent.OpenBookInReader(bookId))
+        }
+    }
+
+    fun updateBookSearchQuery(query: String) {
+        _bookSearchQuery.value = query
+    }
+
+    fun jumpToSearchMatch(match: ChapterSearchMatch) {
+        jumpToLocation(match.chapterIndex, match.matchOffset)
+    }
+
+    fun jumpToLocation(chapterIndex: Int, charOffset: Int) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val targetChapter = chapters.getOrNull(chapterIndex)
+        val ratio = if (targetChapter != null && targetChapter.contentText.isNotEmpty()) {
+            (charOffset.toFloat() / targetChapter.contentText.length.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        _pendingScrollRatio.value = ratio
+        if (chapterIndex != book.currentChapterIndex) {
+            selectChapter(chapterIndex, charOffset = charOffset)
+        } else {
+            saveReadingPosition(chapterIndex, charOffset)
+        }
+    }
+
+    fun saveReadingPosition(chapterIndex: Int, charOffset: Int) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        if (chapters.isEmpty()) return
+        val safeIdx = chapterIndex.coerceIn(0, chapters.lastIndex)
+        val chLen = chapters[safeIdx].contentText.length.coerceAtLeast(1)
+        val safeOffset = charOffset.coerceIn(0, chLen)
+        val withinChFraction = (safeOffset.toDouble() / chLen.toDouble()).coerceIn(0.0, 1.0)
+        val progress = ((safeIdx.toDouble() + withinChFraction.coerceAtLeast(0.05)) / chapters.size.toDouble())
+            .coerceIn(0.0, 1.0)
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            dao.updateProgress(book.id, safeIdx, safeOffset, progress, now)
+            if (isCloudSyncEnabled) {
+                cloudSync.updateReadingProgress(book.id, safeIdx, safeOffset, progress)
+            }
+        }
+    }
+
+    fun consumePendingScrollRatio() {
+        _pendingScrollRatio.value = null
+    }
+
+    fun sendGeminiReaderMessage(question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isBlank()) return
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
+
+        val userMsg = GeminiChatMessage(
+            id = "u_${UUID.randomUUID().toString().take(8)}",
+            role = "user",
+            text = trimmed
+        )
+        val assistantMsgId = "a_${UUID.randomUUID().toString().take(8)}"
+        val historyPairs = _geminiChatMessages.value.map { it.role to it.text }
+
+        _geminiChatMessages.update {
+            it + userMsg + GeminiChatMessage(
+                id = assistantMsgId,
+                role = "assistant",
+                text = "",
+                isStreaming = true
+            )
+        }
+
+        viewModelScope.launch {
+            val accumulated = StringBuilder()
+            try {
+                geminiService.askChapterQuestionStream(
+                    bookTitle = book.title,
+                    chapterTitle = chapter.title,
+                    chapterText = chapter.contentText,
+                    history = historyPairs,
+                    question = trimmed
+                ).collect { chunk ->
+                    accumulated.append(chunk)
+                    val currentText = accumulated.toString()
+                    _geminiChatMessages.update { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(text = currentText, isStreaming = true) else msg
+                        }
+                    }
+                }
+                val finalText = accumulated.toString().trim().ifBlank {
+                    "Não consegui gerar uma resposta para esta pergunta."
+                }
+                _geminiChatMessages.update { list ->
+                    list.map { msg ->
+                        if (msg.id == assistantMsgId) msg.copy(text = finalText, isStreaming = false) else msg
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val errMsg = "Não foi possível consultar o Gemini agora: ${e.localizedMessage ?: "tente novamente."}"
+                _geminiChatMessages.update { list ->
+                    list.map { msg ->
+                        if (msg.id == assistantMsgId) msg.copy(text = errMsg, isStreaming = false) else msg
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearGeminiChat() {
+        _geminiChatMessages.value = emptyList()
+    }
+
+    fun importFile(uri: Uri) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            val result = conversionEngine.importFromUri(uri)
+            _isImporting.value = false
+            result.onSuccess { bundle ->
+                dao.upsertBook(bundle.book)
+                dao.upsertChapters(bundle.chapters)
+                if (isCloudSyncEnabled) {
+                    cloudSync.syncNewBook(bundle.book)
+                }
+                _activeBookId.value = bundle.book.id
+                _geminiChatMessages.value = emptyList()
+                _events.emit(AppEvent.ShowMessage("Livro '${bundle.book.title}' convertido e salvo offline!"))
+                _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao importar documento."))
+            }
+        }
+    }
+
+    fun importWebUrl(url: String, autoUpdate: Boolean? = null) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _isImporting.value = true
+            val result = conversionEngine.importFromWebUrl(url, autoUpdateOverride = autoUpdate)
+            _isImporting.value = false
+            result.onSuccess { bundle ->
+                dao.upsertBook(bundle.book)
+                dao.upsertChapters(bundle.chapters)
+                if (isCloudSyncEnabled) {
+                    cloudSync.syncNewBook(bundle.book)
+                }
+                _activeBookId.value = bundle.book.id
+                _geminiChatMessages.value = emptyList()
+                _smartIndexState.value = AiTaskState.Idle
+                val msg = if (bundle.chapters.size > 1 && bundle.book.collectionTag == "Fanfics") {
+                    "Fanfic '${bundle.book.title}' importada com ${bundle.chapters.size} capítulos!"
+                } else {
+                    "Link extraído com índice e salvo offline!"
+                }
+                _events.emit(AppEvent.ShowMessage(msg))
+                _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível importar o link."))
+            }
+        }
+    }
+
+    fun toggleAutoUpdateChapters(bookId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            dao.updateAutoUpdateChapters(bookId, enabled)
+            _events.emit(
+                AppEvent.ShowMessage(
+                    if (enabled) "Atualização automática de capítulos ativada."
+                    else "Atualização automática desativada."
+                )
+            )
+        }
+    }
+
+    fun checkUpdatesForBook(bookId: String, silentIfNone: Boolean = false) {
+        viewModelScope.launch {
+            val book = dao.getBookById(bookId) ?: return@launch
+            if (book.sourceUrl.isNullOrBlank()) {
+                if (!silentIfNone) _events.emit(AppEvent.ShowMessage("Este livro não tem link web vinculado."))
+                return@launch
+            }
+            _isCheckingUpdates.value = true
+            val existing = dao.getChaptersForBook(bookId)
+            val res = conversionEngine.fetchNewChaptersForBook(book, existing)
+            _isCheckingUpdates.value = false
+            res.onSuccess { update ->
+                if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
+                    dao.updateBookCover(
+                        bookId = book.id,
+                        coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
+                        coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
+                    )
+                }
+                if (update.newChapters.isNotEmpty()) {
+                    dao.upsertChapters(update.newChapters)
+                    val newTotal = existing.size + update.newChapters.size
+                    dao.updateNewChaptersInfo(
+                        bookId = book.id,
+                        totalChapters = newTotal,
+                        newChaptersCount = book.newChaptersCount + update.newChapters.size,
+                        lastCheckedAtMillis = update.checkedAtMillis
+                    )
+                    _events.emit(
+                        AppEvent.ShowMessage(
+                            "+${update.newChapters.size} novo(s) capítulo(s) adicionado(s) em '${book.title}'!"
+                        )
+                    )
+                } else {
+                    dao.updateNewChaptersInfo(
+                        bookId = book.id,
+                        totalChapters = existing.size.coerceAtLeast(1),
+                        newChaptersCount = book.newChaptersCount,
+                        lastCheckedAtMillis = update.checkedAtMillis
+                    )
+                    if (!silentIfNone) {
+                        _events.emit(AppEvent.ShowMessage("Nenhum capítulo novo encontrado em '${book.title}'."))
+                    }
+                }
+            }.onFailure { err ->
+                if (!silentIfNone) {
+                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao verificar atualizações."))
+                }
+            }
+        }
+    }
+
+    fun checkAllAutoUpdateFics(silentIfNone: Boolean = false) {
+        viewModelScope.launch {
+            val candidates = dao.observeBooks().first().filter { !it.sourceUrl.isNullOrBlank() && it.autoUpdateChapters }
+            if (candidates.isEmpty()) {
+                if (!silentIfNone) _events.emit(AppEvent.ShowMessage("Nenhum livro com atualização automática ativa."))
+                return@launch
+            }
+            _isCheckingUpdates.value = true
+            var totalAdded = 0
+            var updatedBooks = 0
+            for (book in candidates) {
+                val existing = dao.getChaptersForBook(book.id)
+                val res = conversionEngine.fetchNewChaptersForBook(book, existing)
+                res.onSuccess { update ->
+                    if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
+                        dao.updateBookCover(
+                            bookId = book.id,
+                            coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
+                            coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
+                        )
+                    }
+                    if (update.newChapters.isNotEmpty()) {
+                        dao.upsertChapters(update.newChapters)
+                        dao.updateNewChaptersInfo(
+                            bookId = book.id,
+                            totalChapters = existing.size + update.newChapters.size,
+                            newChaptersCount = book.newChaptersCount + update.newChapters.size,
+                            lastCheckedAtMillis = update.checkedAtMillis
+                        )
+                        totalAdded += update.newChapters.size
+                        updatedBooks++
+                    } else {
+                        dao.updateNewChaptersInfo(
+                            bookId = book.id,
+                            totalChapters = existing.size.coerceAtLeast(1),
+                            newChaptersCount = book.newChaptersCount,
+                            lastCheckedAtMillis = update.checkedAtMillis
+                        )
+                    }
+                }
+            }
+            _isCheckingUpdates.value = false
+            if (totalAdded > 0) {
+                _events.emit(AppEvent.ShowMessage("$totalAdded novo(s) capítulo(s) em $updatedBooks história(s)!"))
+            } else if (!silentIfNone) {
+                _events.emit(AppEvent.ShowMessage("Todas as fanfics e links estão atualizados."))
+            }
+        }
+    }
+
+    fun generateSmartIndexForActiveBook() {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        if (chapters.isEmpty()) return
+        viewModelScope.launch {
+            _smartIndexState.value = AiTaskState.Loading
+            val res = geminiService.generateSmartIndex(book.title, chapters)
+            res.onSuccess { list ->
+                _smartIndexState.value = AiTaskState.Success(list)
+            }.onFailure { err ->
+                _smartIndexState.value = AiTaskState.Error(err.localizedMessage ?: "Erro ao gerar índice inteligente.")
+            }
+        }
+    }
+
+    fun updateBookCollection(bookId: String, tag: String) {
+        viewModelScope.launch {
+            dao.updateCollectionTag(bookId, tag)
+            if (isCloudSyncEnabled) {
+                cloudSync.updateBookCollection(bookId, tag)
+            }
+        }
+    }
+
+    fun deleteBook(bookId: String) {
+        viewModelScope.launch {
+            if (_activeBookId.value == bookId) {
+                ttsManager.stopAllPlayback()
+                _activeBookId.value = null
+            }
+            dao.deleteHighlightsForBook(bookId)
+            dao.deleteBookmarksForBook(bookId)
+            dao.deleteChaptersForBook(bookId)
+            dao.deleteBookById(bookId)
+            if (isCloudSyncEnabled) {
+                cloudSync.deleteBook(bookId)
+            }
+            _events.emit(AppEvent.ShowMessage("Livro removido da biblioteca."))
+        }
+    }
+
+    fun updateBookDetails(
+        bookId: String,
+        title: String,
+        author: String,
+        collectionTag: String,
+        coverColorHex: String
+    ) {
+        val cleanTitle = title.trim().ifBlank { "Livro sem título" }
+        val cleanAuthor = author.trim().ifBlank { "Autor desconhecido" }
+        val cleanTag = collectionTag.trim().ifBlank { "Todos" }
+        val cleanHex = coverColorHex.trim().ifBlank { "#1B2238" }
+        viewModelScope.launch {
+            dao.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
+            if (isCloudSyncEnabled) {
+                cloudSync.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
+            }
+            _events.emit(AppEvent.ShowMessage("Detalhes do livro atualizados!"))
+        }
+    }
+
+    fun selectChapter(chapterIndex: Int, charOffset: Int = 0) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val safeIdx = chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        val safeOffset = charOffset.coerceAtLeast(0)
+        val progress = ((safeIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+        val now = System.currentTimeMillis()
+        ttsManager.stopAllPlayback()
+        _showTranslatedChapter.value = false
+        _smartInsightState.value = AiTaskState.Idle
+        _translationState.value = AiTaskState.Idle
+
+        viewModelScope.launch {
+            dao.updateProgress(book.id, safeIdx, safeOffset, progress, now)
+            if (isCloudSyncEnabled) {
+                cloudSync.updateReadingProgress(book.id, safeIdx, safeOffset, progress)
+            }
+        }
+    }
+
+    fun updateContinuousVisibleChapter(chapterIndex: Int) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        if (chapters.isEmpty()) return
+        val safeIdx = chapterIndex.coerceIn(0, chapters.lastIndex)
+        if (safeIdx == book.currentChapterIndex) return
+        val progress = ((safeIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            dao.updateProgress(book.id, safeIdx, 0, progress, now)
+            if (isCloudSyncEnabled) {
+                cloudSync.updateReadingProgress(book.id, safeIdx, 0, progress)
+            }
+        }
+    }
+
+    fun togglePdfReflow(enabled: Boolean) {
+        val book = activeBook.value ?: return
+        viewModelScope.launch {
+            dao.updatePdfReflowMode(book.id, enabled)
+        }
+    }
+
+    fun extractPdfPageWithGemini(bitmap: Bitmap, pageNumber: Int, switchToReflowAfter: Boolean = false) {
+        val book = activeBook.value ?: return
+        viewModelScope.launch {
+            _isImporting.value = true
+            val res = geminiService.extractPdfPageStructured(bitmap)
+            _isImporting.value = false
+            res.onSuccess { structured ->
+                val existingChapter = activeChapters.value.firstOrNull { it.pdfPageIndex == pageNumber }
+                    ?: activeChapters.value.getOrNull(pageNumber)
+                    ?: activeChapters.value.getOrNull(book.currentChapterIndex)
+                val targetChIdx = existingChapter?.chapterIndex ?: pageNumber.coerceAtLeast(0)
+                val updated = ChapterEntity(
+                    id = existingChapter?.id ?: "${book.id}_$targetChIdx",
+                    bookId = book.id,
+                    chapterIndex = targetChIdx,
+                    title = "Página ${pageNumber + 1} (IA)",
+                    contentText = structured.cleanText,
+                    pdfWordBoxesJson = encodePdfWordBoxesJson(structured.wordBoxes),
+                    pdfPageIndex = pageNumber
+                )
+                dao.upsertChapter(updated)
+                if (switchToReflowAfter) {
+                    dao.updatePdfReflowMode(book.id, true)
+                }
+                _events.emit(AppEvent.ShowMessage("Texto e palavras desta página prontos para destaque e TTS!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro na extração OCR."))
+            }
+        }
+    }
+
+    fun convertActivePdfToEpub(useAiForScannedPages: Boolean = true) {
+        val book = activeBook.value ?: return
+        if (book.format != "PDF") return
+        val chapters = activeChapters.value
+        viewModelScope.launch {
+            _isConvertingPdfToEpub.value = true
+            _batchDownloadState.value = BatchDownloadState(
+                isDownloading = true,
+                completedCount = 0,
+                totalCount = chapters.size.coerceAtLeast(1),
+                currentChapterTitle = "Convertendo PDF para EPUB..."
+            )
+            val res = conversionEngine.convertPdfToEpubBundle(
+                book = book,
+                existingChapters = chapters,
+                geminiService = geminiService,
+                useAiForScannedPages = useAiForScannedPages,
+                onProgress = { done, total ->
+                    _batchDownloadState.value = BatchDownloadState(
+                        isDownloading = true,
+                        completedCount = done,
+                        totalCount = total,
+                        currentChapterTitle = "Convertendo pág. $done de $total para EPUB..."
+                    )
+                }
+            )
+            _batchDownloadState.value = BatchDownloadState()
+            _isConvertingPdfToEpub.value = false
+
+            res.onSuccess { converted ->
+                dao.upsertBook(converted.book)
+                dao.deleteChaptersForBook(book.id)
+                dao.upsertChapters(converted.chapters)
+                if (isCloudSyncEnabled) {
+                    cloudSync.saveBook(converted.book)
+                }
+                _events.emit(AppEvent.ShowMessage("PDF convertido para EPUB reflow com ${converted.chapters.size} páginas!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao converter PDF para EPUB."))
+            }
+        }
+    }
+
+    fun describeChapterMediaWithAi(chapterId: String, mediaBlockId: String) {
+        val chapter = activeChapters.value.firstOrNull { it.id == chapterId } ?: return
+        val blocks = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+        val targetIdx = blocks.indexOfFirst { it.id == mediaBlockId }
+        if (targetIdx < 0) return
+        val block = blocks[targetIdx]
+        val imgPath = block.localImagePath ?: return
+
+        viewModelScope.launch {
+            _describingMediaId.value = mediaBlockId
+            val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                BitmapFactory.decodeFile(imgPath)
+            }
+            if (bmp == null) {
+                _describingMediaId.value = null
+                _events.emit(AppEvent.ShowMessage("Imagem local não encontrada."))
+                return@launch
+            }
+            val res = geminiService.describeMediaForTts(bmp, block.caption.ifBlank { block.altText })
+            bmp.recycle()
+            _describingMediaId.value = null
+
+            res.onSuccess { desc ->
+                val start = block.anchorCharStart.coerceIn(0, chapter.contentText.length)
+                val end = block.anchorCharEnd.coerceIn(start, chapter.contentText.length)
+                val replacementText = "[Figura: $desc]"
+                val delta = replacementText.length - (end - start)
+                val updatedContent = buildString {
+                    append(chapter.contentText.substring(0, start))
+                    append(replacementText)
+                    append(chapter.contentText.substring(end))
+                }
+                val updatedBlocks = blocks.mapIndexed { idx, b ->
+                    when {
+                        idx == targetIdx -> b.copy(
+                            aiDescription = desc,
+                            anchorCharEnd = start + replacementText.length
+                        )
+                        idx > targetIdx -> b.copy(
+                            anchorCharStart = (b.anchorCharStart + delta).coerceAtLeast(0),
+                            anchorCharEnd = (b.anchorCharEnd + delta).coerceAtLeast(0)
+                        )
+                        else -> b
+                    }
+                }
+                dao.upsertChapter(
+                    chapter.copy(
+                        contentText = updatedContent,
+                        mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks)
+                    )
+                )
+                _events.emit(AppEvent.ShowMessage("Descrição adicionada para leitura em voz alta!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível descrever a figura."))
+            }
+        }
+    }
+
+    fun addHighlight(
+        startOffset: Int,
+        endOffset: Int,
+        selectedText: String,
+        noteText: String,
+        colorKey: String,
+        markStyle: HighlightMarkStyle = preferences.value.defaultHighlightStyle,
+        chapterIndex: Int? = null
+    ) {
+        val book = activeBook.value ?: return
+        val targetChIdx = chapterIndex ?: book.currentChapterIndex
+        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetChIdx }
+            ?: activeChapters.value.getOrNull(book.currentChapterIndex)
+            ?: return
+        val safeStart = startOffset.coerceAtLeast(0)
+        val safeEnd = endOffset.coerceAtLeast(safeStart)
+        val id = "hl_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val hl = HighlightEntity(
+            id = id,
+            bookId = book.id,
+            bookTitle = book.title,
+            chapterIndex = chapter.chapterIndex,
+            chapterTitle = chapter.title,
+            startOffset = safeStart,
+            endOffset = safeEnd,
+            selectedText = selectedText.trim().take(2000),
+            noteText = noteText.trim().take(4000),
+            colorKey = colorKey
+        )
+        viewModelScope.launch {
+            dao.upsertHighlight(hl)
+            prefsStore.setHighlightMarkStyle(id, markStyle)
+            prefsStore.setDefaultHighlightStyle(markStyle)
+            if (isCloudSyncEnabled) {
+                cloudSync.saveHighlight(hl)
+                _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo e sincronizado!"))
+            } else {
+                _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo offline!"))
+            }
+        }
+    }
+
+    fun updateHighlight(
+        highlightId: String,
+        noteText: String,
+        colorKey: String,
+        markStyle: HighlightMarkStyle? = null
+    ) {
+        viewModelScope.launch {
+            val current = allHighlights.value.firstOrNull { it.id == highlightId } ?: return@launch
+            dao.upsertHighlight(current.copy(noteText = noteText, colorKey = colorKey))
+            if (markStyle != null) {
+                prefsStore.setHighlightMarkStyle(highlightId, markStyle)
+            }
+            if (isCloudSyncEnabled) {
+                cloudSync.updateHighlight(highlightId, noteText, colorKey)
+            }
+            _events.emit(AppEvent.ShowMessage("Marcação atualizada."))
+        }
+    }
+
+    fun deleteHighlight(highlightId: String) {
+        viewModelScope.launch {
+            dao.deleteHighlightById(highlightId)
+            prefsStore.removeHighlightMarkStyle(highlightId)
+            if (isCloudSyncEnabled) {
+                cloudSync.deleteHighlight(highlightId)
+            }
+            _events.emit(AppEvent.ShowMessage("Marcação removida."))
+        }
+    }
+
+    fun deleteHighlightsInRange(chapterIndex: Int, startOffset: Int, endOffset: Int) {
+        val book = activeBook.value ?: return
+        val targets = allHighlights.value.filter { hl ->
+            hl.bookId == book.id &&
+                hl.chapterIndex == chapterIndex &&
+                hl.startOffset < endOffset &&
+                hl.endOffset > startOffset
+        }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            targets.forEach { hl ->
+                dao.deleteHighlightById(hl.id)
+                prefsStore.removeHighlightMarkStyle(hl.id)
+                if (isCloudSyncEnabled) {
+                    cloudSync.deleteHighlight(hl.id)
+                }
+            }
+            _events.emit(
+                AppEvent.ShowMessage(
+                    if (targets.size == 1) "Marcação removida." else "${targets.size} marcações removidas."
+                )
+            )
+        }
+    }
+
+    fun addManualBookmark(title: String, snippet: String, charOffset: Int, chapterIndex: Int? = null) {
+        val book = activeBook.value ?: return
+        val targetChIdx = chapterIndex ?: book.currentChapterIndex
+        val id = "bm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val bm = BookmarkEntity(
+            id = id,
+            bookId = book.id,
+            chapterIndex = targetChIdx,
+            charOffset = charOffset.coerceAtLeast(0),
+            title = title.ifBlank { "Página marcada • Cap. ${targetChIdx + 1}" },
+            snippet = snippet.take(500),
+            smart = false
+        )
+        viewModelScope.launch {
+            dao.upsertBookmark(bm)
+            if (isCloudSyncEnabled) {
+                cloudSync.saveBookmark(bm)
+            }
+            _events.emit(AppEvent.ShowMessage("Marcação salva!"))
+        }
+    }
+
+    fun saveSmartBookmarkSuggestion(suggestion: SmartBookmarkSuggestion) {
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
+        val offset = chapter.contentText.indexOf(suggestion.quoteSnippet, ignoreCase = true)
+            .coerceAtLeast(0)
+        val id = "bms_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val bm = BookmarkEntity(
+            id = id,
+            bookId = book.id,
+            chapterIndex = chapter.chapterIndex,
+            charOffset = offset,
+            title = suggestion.title.take(180),
+            snippet = "${suggestion.quoteSnippet} — ${suggestion.reason}".take(580),
+            smart = true
+        )
+        viewModelScope.launch {
+            dao.upsertBookmark(bm)
+            if (isCloudSyncEnabled) {
+                cloudSync.saveBookmark(bm)
+            }
+            _events.emit(AppEvent.ShowMessage("Marcação inteligente adicionada!"))
+        }
+    }
+
+    fun deleteBookmark(bookmarkId: String) {
+        viewModelScope.launch {
+            dao.deleteBookmarkById(bookmarkId)
+            if (isCloudSyncEnabled) {
+                cloudSync.deleteBookmark(bookmarkId)
+            }
+        }
+    }
+
+    fun analyzeCurrentChapterSmart() {
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
+        viewModelScope.launch {
+            _smartInsightState.value = AiTaskState.Loading
+            val res = geminiService.analyzeSmartChapter(chapter.title, chapter.contentText)
+            res.onSuccess { insight ->
+                _smartInsightState.value = AiTaskState.Success(insight)
+                val keyPointsJson = JSONArray(insight.keyPoints).toString()
+                dao.upsertChapter(
+                    chapter.copy(
+                        aiSummary = insight.summary,
+                        aiKeyPointsJson = keyPointsJson
+                    )
+                )
+            }.onFailure { err ->
+                _smartInsightState.value = AiTaskState.Error(
+                    err.localizedMessage ?: "Falha na análise inteligente."
+                )
+            }
+        }
+    }
+
+    fun translateCurrentChapter(targetLang: String) {
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
+        viewModelScope.launch {
+            prefsStore.setTranslationLanguage(targetLang)
+            _showTranslatedChapter.value = true
+            _translationState.value = AiTaskState.Loading
+            val accumulated = StringBuilder()
+            try {
+                geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
+                    .collect { chunk ->
+                        accumulated.append(chunk)
+                        _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                    }
+                val finalText = accumulated.toString().trim()
+                if (finalText.isBlank()) {
+                    _translationState.value = AiTaskState.Error("O modelo retornou tradução vazia.")
+                } else {
+                    _translationState.value = AiTaskState.Success(finalText)
+                    dao.upsertChapter(
+                        chapter.copy(
+                            translatedText = finalText,
+                            translatedLanguage = targetLang
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _translationState.value = AiTaskState.Error(
+                    e.localizedMessage ?: "Não foi possível traduzir este capítulo."
+                )
+            }
+        }
+    }
+
+    fun toggleTranslationView(showTranslated: Boolean) {
+        _showTranslatedChapter.value = showTranslated
+    }
+
+    fun lookupWordOrPhrase(term: String, contextSentence: String) {
+        val targetLang = preferences.value.translationTargetLang
+        viewModelScope.launch {
+            _dictionaryState.value = AiTaskState.Loading
+            val res = geminiService.lookupWordOrPhrase(term, contextSentence, targetLang)
+            res.onSuccess { data ->
+                _dictionaryState.value = AiTaskState.Success(data)
+            }.onFailure { err ->
+                _dictionaryState.value = AiTaskState.Error(
+                    err.localizedMessage ?: "Erro ao consultar o dicionário."
+                )
+            }
+        }
+    }
+
+    fun togglePlayCurrentChapter(startCharOffset: Int = 0, chapterIndexOverride: Int? = null) {
+        val book = activeBook.value ?: return
+        val targetIdx = chapterIndexOverride ?: book.currentChapterIndex
+        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetIdx }
+            ?: activeChapters.value.getOrNull(book.currentChapterIndex)
+            ?: return
+        val mode = preferences.value.audioNarrationMode
+        val targetLang = preferences.value.translationTargetLang
+
+        val onChapterDone: () -> Unit = {
+            val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
+            if (!stopForTimer) {
+                val nextIdx = chapter.chapterIndex + 1
+                if (nextIdx < activeChapters.value.size) {
+                    advanceToNextChapterAndContinueAudio(nextIdx)
+                }
+            }
+        }
+
+        val mediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+            .map { it.anchorCharStart..it.anchorCharEnd }
+
+        if (mode == AudioNarrationMode.ORIGINAL) {
+            val textToRead = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
+                chapter.translatedText
+            } else {
+                chapter.contentText
+            }
+            ttsManager.togglePlayPause(
+                chapterId = chapter.id,
+                chapterText = textToRead,
+                offlineAudioPath = if (_showTranslatedChapter.value) null else chapter.audioFilePath,
+                wordTimingsJson = if (_showTranslatedChapter.value) null else chapter.wordTimingsJson,
+                startCharOffset = startCharOffset,
+                mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
+                onChapterCompleted = onChapterDone
+            )
+            return
+        }
+
+        // For TRANSLATION or BOTH mode: ensure chapter translation exists first
+        viewModelScope.launch {
+            var translated = chapter.translatedText
+            if (translated.isNullOrBlank()) {
+                _translationState.value = AiTaskState.Loading
+                val accumulated = StringBuilder()
+                try {
+                    geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
+                        .collect { chunk ->
+                            accumulated.append(chunk)
+                            _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                        }
+                    val finalText = accumulated.toString().trim()
+                    if (finalText.isNotBlank()) {
+                        translated = finalText
+                        _translationState.value = AiTaskState.Success(finalText)
+                        dao.upsertChapter(
+                            chapter.copy(
+                                translatedText = finalText,
+                                translatedLanguage = targetLang
+                            )
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _translationState.value = AiTaskState.Error(
+                        e.localizedMessage ?: "Erro ao traduzir para narração."
+                    )
+                    _events.emit(AppEvent.ShowMessage("Não foi possível traduzir este capítulo para áudio."))
+                    return@launch
+                }
+            }
+
+            val safeTranslated = translated ?: return@launch
+            if (mode == AudioNarrationMode.TRANSLATION) {
+                _showTranslatedChapter.value = true
+                ttsManager.togglePlayPause(
+                    chapterId = chapter.id,
+                    chapterText = safeTranslated,
+                    offlineAudioPath = null,
+                    wordTimingsJson = null,
+                    startCharOffset = startCharOffset,
+                    mediaRanges = emptyList(),
+                    onChapterCompleted = onChapterDone
+                )
+            } else {
+                _showTranslatedChapter.value = false
+                ttsManager.togglePlayBilingual(
+                    chapterId = chapter.id,
+                    originalText = chapter.contentText,
+                    translatedText = safeTranslated,
+                    startCharOffset = startCharOffset,
+                    mediaRanges = mediaRanges,
+                    onChapterCompleted = onChapterDone
+                )
+            }
+        }
+    }
+
+    private fun advanceToNextChapterAndContinueAudio(nextIdx: Int) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val nextChapter = chapters.firstOrNull { it.chapterIndex == nextIdx } ?: return
+        val progress = ((nextIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+        val now = System.currentTimeMillis()
+        _showTranslatedChapter.value = false
+        _smartInsightState.value = AiTaskState.Idle
+        _translationState.value = AiTaskState.Idle
+        viewModelScope.launch {
+            dao.updateProgress(book.id, nextIdx, 0, progress, now)
+            if (isCloudSyncEnabled) {
+                cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress)
+            }
+            togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = nextIdx)
+        }
+    }
+
+    fun seekAudioToFraction(fraction: Float) {
+        ttsManager.seekToFraction(fraction)
+    }
+
+    fun skipAudioSegment(delta: Int) {
+        ttsManager.skipSegment(delta)
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        ttsManager.startSleepTimerMinutes(minutes)
+        viewModelScope.launch {
+            _events.emit(AppEvent.ShowMessage("Temporizador definido para $minutes min."))
+        }
+    }
+
+    fun startSleepTimerChapters(chapters: Int) {
+        ttsManager.startSleepTimerChapters(chapters)
+        viewModelScope.launch {
+            val label = if (chapters == 1) "1 capítulo" else "$chapters capítulos"
+            _events.emit(AppEvent.ShowMessage("Temporizador definido para parar após $label."))
+        }
+    }
+
+    fun cancelSleepTimer() {
+        ttsManager.cancelSleepTimer()
+        viewModelScope.launch {
+            _events.emit(AppEvent.ShowMessage("Temporizador desativado."))
+        }
+    }
+
+    fun listenNoteText(title: String, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        ttsManager.playNotesQueue(
+            listOf(NoteAudioItem(id = "single_${System.nanoTime()}", title = title.ifBlank { "Nota" }, text = clean)),
+            startIndex = 0
+        )
+    }
+
+    fun listenHighlightNotes(startHighlightId: String? = null, chapterOnly: Boolean = false) {
+        val source = if (chapterOnly) activeChapterHighlights.value else activeBookHighlights.value
+        val items = source.mapNotNull { hl ->
+            val spokenBody = hl.noteText.trim().ifBlank { hl.selectedText.trim() }
+            if (spokenBody.isBlank()) null
+            else NoteAudioItem(
+                id = hl.id,
+                title = "${hl.chapterTitle} • ${if (hl.noteText.isNotBlank()) "Nota" else "Destaque"}",
+                text = spokenBody
+            )
+        }
+        if (items.isEmpty()) {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Nenhuma nota ou destaque neste trecho."))
+            }
+            return
+        }
+        val startIdx = if (startHighlightId != null) {
+            items.indexOfFirst { it.id == startHighlightId }.coerceAtLeast(0)
+        } else {
+            0
+        }
+        ttsManager.playNotesQueue(items, startIdx)
+    }
+
+    fun toggleNotesAudioPlayPause() {
+        if (ttsManager.notesAudioState.value.isPlaying) {
+            ttsManager.pauseNotesAudio()
+        } else {
+            ttsManager.resumeNotesAudio()
+        }
+    }
+
+    fun skipNoteAudio(delta: Int) {
+        ttsManager.skipNoteDelta(delta)
+    }
+
+    fun stopNotesAudio() {
+        ttsManager.stopNotesAudio()
+    }
+
+    fun upsertPronunciationRule(
+        original: String,
+        replacement: String,
+        matchCase: Boolean = false,
+        editId: String? = null
+    ) {
+        val cleanOrig = original.trim()
+        val cleanRepl = replacement.trim()
+        if (cleanOrig.isEmpty() || cleanRepl.isEmpty()) return
+        val rule = PronunciationRule(
+            id = editId ?: "pr_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            original = cleanOrig,
+            replacement = cleanRepl,
+            matchCase = matchCase
+        )
+        viewModelScope.launch {
+            prefsStore.upsertPronunciationRule(rule)
+            _events.emit(AppEvent.ShowMessage("Pronúncia de '$cleanOrig' salva!"))
+        }
+    }
+
+    fun removePronunciationRule(id: String) {
+        viewModelScope.launch {
+            prefsStore.removePronunciationRule(id)
+            _events.emit(AppEvent.ShowMessage("Regra de pronúncia removida."))
+        }
+    }
+
+    fun previewPronunciation(sampleText: String) {
+        ttsManager.speakPreviewText(sampleText)
+    }
+
+    fun downloadCurrentChapterAudio() {
+        val book = activeBook.value ?: return
+        downloadChaptersAudio(listOf(book.currentChapterIndex))
+    }
+
+    fun downloadEntireBookAudio() {
+        val chapters = activeChapters.value
+        if (chapters.isEmpty()) return
+        downloadChaptersAudio(chapters.map { it.chapterIndex })
+    }
+
+    fun downloadChaptersAudio(chapterIndices: List<Int>) {
+        val chapters = activeChapters.value
+        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
+            chapters.firstOrNull { it.chapterIndex == idx }
+        }
+        if (targets.isEmpty()) return
+
+        batchDownloadJob?.cancel()
+        batchDownloadJob = viewModelScope.launch {
+            var successCount = 0
+            try {
+                targets.forEachIndexed { idx, ch ->
+                    _batchDownloadState.value = BatchDownloadState(
+                        isDownloading = true,
+                        completedCount = idx,
+                        totalCount = targets.size,
+                        currentChapterTitle = ch.title
+                    )
+                    val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+                        .map { it.anchorCharStart..it.anchorCharEnd }
+                    val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
+                    res.onSuccess { (audioPath, timingsJson) ->
+                        dao.upsertChapter(
+                            ch.copy(
+                                audioFilePath = audioPath,
+                                wordTimingsJson = timingsJson
+                            )
+                        )
+                        successCount++
+                    }
+                }
+                _batchDownloadState.value = BatchDownloadState()
+                if (successCount > 0) {
+                    val msg = if (targets.size == 1) {
+                        "Áudio offline do capítulo baixado com destaque sincronizado!"
+                    } else {
+                        "$successCount de ${targets.size} capítulos baixados para ouvir offline!"
+                    }
+                    _events.emit(AppEvent.ShowMessage(msg))
+                } else {
+                    _events.emit(AppEvent.ShowMessage("Não foi possível baixar o áudio."))
+                }
+            } catch (e: CancellationException) {
+                _batchDownloadState.value = BatchDownloadState()
+                throw e
+            }
+        }
+    }
+
+    fun exportAudioChaptersToUri(
+        chapterIndices: List<Int>,
+        format: AudioExportFormat,
+        destinationUri: Uri
+    ) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
+            chapters.firstOrNull { it.chapterIndex == idx }
+        }
+        if (targets.isEmpty()) return
+
+        batchDownloadJob?.cancel()
+        batchDownloadJob = viewModelScope.launch {
+            try {
+                val wavFiles = mutableListOf<java.io.File>()
+                targets.forEachIndexed { idx, ch ->
+                    val existingFile = ch.audioFilePath?.let { java.io.File(it) }?.takeIf { it.exists() }
+                    if (existingFile != null) {
+                        wavFiles.add(existingFile)
+                    } else {
+                        _batchDownloadState.value = BatchDownloadState(
+                            isDownloading = true,
+                            completedCount = idx,
+                            totalCount = targets.size,
+                            currentChapterTitle = "Sintetizando: ${ch.title}"
+                        )
+                        val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+                            .map { it.anchorCharStart..it.anchorCharEnd }
+                        val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
+                        res.onSuccess { (audioPath, timingsJson) ->
+                            dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
+                            wavFiles.add(java.io.File(audioPath))
+                        }
+                    }
+                }
+
+                if (wavFiles.isEmpty()) {
+                    _batchDownloadState.value = BatchDownloadState()
+                    _events.emit(AppEvent.ShowMessage("Não foi possível gerar o áudio para exportação."))
+                    return@launch
+                }
+
+                _batchDownloadState.value = BatchDownloadState(
+                    isDownloading = true,
+                    completedCount = targets.size,
+                    totalCount = targets.size,
+                    currentChapterTitle = "Convertendo para ${format.extension.uppercase()}..."
+                )
+
+                val exportRes = audioExportEngine.exportWavFilesToUri(
+                    wavFiles = wavFiles,
+                    format = format,
+                    targetUri = destinationUri,
+                    bookTitle = book.title,
+                    author = book.author
+                )
+                _batchDownloadState.value = BatchDownloadState()
+                exportRes.onSuccess {
+                    _events.emit(AppEvent.ShowMessage("Áudio exportado em ${format.extension.uppercase()} com sucesso!"))
+                }.onFailure { err ->
+                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar áudio."))
+                }
+            } catch (e: CancellationException) {
+                _batchDownloadState.value = BatchDownloadState()
+                throw e
+            }
+        }
+    }
+
+    fun cancelBatchAudioDownload() {
+        batchDownloadJob?.cancel()
+        batchDownloadJob = null
+        _batchDownloadState.value = BatchDownloadState()
+    }
+
+    fun switchTtsEngine(packageName: String) {
+        viewModelScope.launch {
+            prefsStore.setTtsEngine(packageName)
+            ttsManager.initEngine(packageName)
+        }
+    }
+
+    fun selectTtsVoice(voiceName: String) {
+        viewModelScope.launch {
+            prefsStore.setTtsVoice(voiceName)
+            ttsManager.selectVoice(voiceName)
+        }
+    }
+
+    fun setTtsRate(rate: Float) {
+        viewModelScope.launch {
+            prefsStore.setTtsRate(rate)
+            ttsManager.setSpeechRate(rate)
+        }
+    }
+
+    fun setTtsPitch(pitch: Float) {
+        viewModelScope.launch {
+            prefsStore.setTtsPitch(pitch)
+            ttsManager.setPitch(pitch)
+        }
+    }
+
+    fun setThemeMode(mode: ReaderThemeMode) {
+        viewModelScope.launch { prefsStore.setThemeMode(mode) }
+    }
+
+    fun setAccentColor(option: AccentColorOption) {
+        viewModelScope.launch { prefsStore.setAccentColor(option) }
+    }
+
+    fun setReadingMode(mode: ReaderReadingMode) {
+        viewModelScope.launch { prefsStore.setReadingMode(mode) }
+    }
+
+    fun setReaderLayoutStyle(style: ReaderLayoutStyle) {
+        viewModelScope.launch { prefsStore.setReaderLayoutStyle(style) }
+    }
+
+    fun setAppTabPosition(position: AppTabPosition) {
+        viewModelScope.launch { prefsStore.setAppTabPosition(position) }
+    }
+
+    fun setAppIconPack(pack: AppIconPack) {
+        viewModelScope.launch { prefsStore.setAppIconPack(pack) }
+    }
+
+    fun setLibraryLayoutMode(mode: LibraryLayoutMode) {
+        viewModelScope.launch { prefsStore.setLibraryLayoutMode(mode) }
+    }
+
+    fun setShowHeroOnHome(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowHeroOnHome(show) }
+    }
+
+    fun setShowProgressOnCovers(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowProgressOnCovers(show) }
+    }
+
+    fun setTapWordQuickMenuEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setTapWordQuickMenuEnabled(enabled) }
+    }
+
+    fun setAutoHideTabsOnRead(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setAutoHideTabsOnRead(enabled) }
+    }
+
+    fun setShowPageFrame(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowPageFrame(show) }
+    }
+
+    fun setDefaultHighlightStyle(style: HighlightMarkStyle) {
+        viewModelScope.launch { prefsStore.setDefaultHighlightStyle(style) }
+    }
+
+    fun setHighlightOpacity(opacity: Float) {
+        viewModelScope.launch { prefsStore.setHighlightOpacity(opacity) }
+    }
+
+    fun addCustomHighlightColor(name: String, hex: String) {
+        val cleanHex = "#" + hex.trim().removePrefix("#").uppercase().take(6).padStart(6, '0')
+        val cleanName = name.trim().ifBlank { "Cor Mista" }.take(28)
+        val item = CustomHighlightColor(
+            id = "mix_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            name = cleanName,
+            hex = cleanHex
+        )
+        viewModelScope.launch {
+            prefsStore.addCustomHighlightColor(item)
+            _events.emit(AppEvent.ShowMessage("Cor '${item.name}' salva na paleta!"))
+        }
+    }
+
+    fun removeCustomHighlightColor(id: String) {
+        viewModelScope.launch {
+            prefsStore.removeCustomHighlightColor(id)
+            _events.emit(AppEvent.ShowMessage("Cor personalizada removida."))
+        }
+    }
+
+    fun setFontOption(option: ReaderFontOption) {
+        viewModelScope.launch { prefsStore.setFontOption(option) }
+    }
+
+    fun setFontSize(sizeSp: Float) {
+        viewModelScope.launch { prefsStore.setFontSize(sizeSp) }
+    }
+
+    fun setLineHeight(multiplier: Float) {
+        viewModelScope.launch { prefsStore.setLineHeight(multiplier) }
+    }
+
+    fun setLetterSpacing(spacingSp: Float) {
+        viewModelScope.launch { prefsStore.setLetterSpacing(spacingSp) }
+    }
+
+    fun setHorizontalPadding(paddingDp: Float) {
+        viewModelScope.launch { prefsStore.setHorizontalPadding(paddingDp) }
+    }
+
+    fun setTextAlign(align: ReaderTextAlign) {
+        viewModelScope.launch { prefsStore.setTextAlign(align) }
+    }
+
+    fun setBoldText(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setBoldText(enabled) }
+    }
+
+    fun setAutoScrollSpeed(speed: Float) {
+        viewModelScope.launch { prefsStore.setAutoScrollSpeed(speed) }
+    }
+
+    fun setAudioNarrationMode(mode: AudioNarrationMode) {
+        viewModelScope.launch {
+            prefsStore.setAudioNarrationMode(mode)
+            if (mode == AudioNarrationMode.ORIGINAL) {
+                _showTranslatedChapter.value = false
+            }
+        }
+    }
+
+    fun setTranslationLanguage(language: String) {
+        viewModelScope.launch { prefsStore.setTranslationLanguage(language) }
+    }
+
+    fun setTtsNotificationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsNotificationEnabled(enabled)
+            ttsManager.setNotificationConfig(enabled)
+        }
+    }
+
+    fun setAutoCheckFicsOnStartup(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setAutoCheckFicsOnStartup(enabled) }
+    }
+
+    fun setTtsReadFiguresAndTables(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsReadFiguresAndTables(enabled)
+            ttsManager.setReadFiguresAndTables(enabled)
+        }
+    }
+
+    fun setAiProvider(provider: AiProviderOption) {
+        viewModelScope.launch {
+            _aiTestState.value = AiTaskState.Idle
+            prefsStore.setAiProvider(provider)
+        }
+    }
+
+    fun setAiApiKey(provider: AiProviderOption, key: String) {
+        viewModelScope.launch {
+            _aiTestState.value = AiTaskState.Idle
+            prefsStore.setAiApiKey(provider, key)
+        }
+    }
+
+    fun setAiModelOverride(provider: AiProviderOption, model: String) {
+        viewModelScope.launch {
+            _aiTestState.value = AiTaskState.Idle
+            prefsStore.setAiModelOverride(provider, model)
+        }
+    }
+
+    fun setAiCustomBaseUrl(url: String) {
+        viewModelScope.launch {
+            _aiTestState.value = AiTaskState.Idle
+            prefsStore.setAiCustomBaseUrl(url)
+        }
+    }
+
+    fun testAiProviderConnection() {
+        viewModelScope.launch {
+            _aiTestState.value = AiTaskState.Loading
+            val settings = preferences.value.aiSettings
+            val res = geminiService.testConnection(settings)
+            res.onSuccess { msg ->
+                _aiTestState.value = AiTaskState.Success(msg)
+            }.onFailure { err ->
+                _aiTestState.value = AiTaskState.Error(err.localizedMessage ?: "Falha na conexão com a IA.")
+            }
+        }
+    }
+
+    fun exportCurrentBookToEpub(uri: Uri) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        viewModelScope.launch {
+            val res = exportEngine.exportEpubToUri(book, chapters, uri)
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("EPUB exportado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar EPUB."))
+            }
+        }
+    }
+
+    fun exportCurrentBookToPdf(uri: Uri) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val bookHighlights = allHighlights.value.filter { it.bookId == book.id }
+        viewModelScope.launch {
+            val res = exportEngine.exportPdfToUri(book, chapters, bookHighlights, uri)
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("PDF exportado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar PDF."))
+            }
+        }
+    }
+
+    fun openInExternalReader(preferPdf: Boolean) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        viewModelScope.launch {
+            val res = exportEngine.exportForExternalReader(book, chapters, preferPdf)
+            res.onSuccess { intent ->
+                _events.emit(AppEvent.LaunchIntent(intent))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Nenhum leitor externo encontrado."))
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        // Keep singleton TtsAudiobookManager alive across ViewModel/Activity lifecycle transitions for background playback
+    }
+
+    private companion object {
+        const val TAG = "GlowReaderViewModel"
+    }
+}

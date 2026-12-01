@@ -1,0 +1,280 @@
+package com.example.engine
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.floor
+
+enum class AudioExportFormat(
+    val extension: String,
+    val mimeType: String,
+    val labelPt: String
+) {
+    M4A("m4a", "audio/mp4", "M4A (AAC Alta Qualidade)"),
+    MP3("mp3", "audio/mpeg", "MP3 (Compatível Universal)")
+}
+
+data class DecodedWavPcm(
+    val samples: ShortArray,
+    val sampleRate: Int,
+    val channels: Int
+)
+
+/**
+ * Converts one or more synthesized chapter WAV files into standard .m4a (AAC inside MP4 container
+ * via Android MediaCodec + MediaMuxer) or .mp3 (MPEG-1 Layer III via pure-Kotlin Mp3Encoder),
+ * writing directly to user-selected SAF destination URIs.
+ */
+class AudioExportEngine(private val context: Context) {
+
+    suspend fun exportWavFilesToUri(
+        wavFiles: List<File>,
+        format: AudioExportFormat,
+        targetUri: Uri,
+        bookTitle: String,
+        author: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (wavFiles.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Nenhum áudio disponível para exportar."))
+            }
+
+            onProgress(0.05f)
+            val targetRate = 44100
+            val combinedPcm = mergeAndResampleWavsToMono44100(wavFiles, targetRate)
+            if (combinedPcm.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Os arquivos de áudio estão vazios."))
+            }
+            onProgress(0.25f)
+
+            when (format) {
+                AudioExportFormat.MP3 -> {
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        Mp3Encoder().encodePcmStream(
+                            pcmMono44100 = combinedPcm,
+                            output = out,
+                            id3Title = bookTitle,
+                            id3Artist = author,
+                            onProgress = { encProg -> onProgress(0.25f + encProg * 0.75f) }
+                        )
+                    } ?: return@withContext Result.failure(
+                        IllegalStateException("Não foi possível abrir o arquivo MP3 para gravação.")
+                    )
+                }
+                AudioExportFormat.M4A -> {
+                    val tempM4a = File(context.cacheDir, "export_${System.nanoTime()}.m4a")
+                    try {
+                        encodeMono44100ToM4a(combinedPcm, targetRate, tempM4a) { encProg ->
+                            onProgress(0.25f + encProg * 0.65f)
+                        }
+                        context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                            tempM4a.inputStream().use { inp -> inp.copyTo(out) }
+                        } ?: return@withContext Result.failure(
+                            IllegalStateException("Não foi possível abrir o arquivo M4A para gravação.")
+                        )
+                        onProgress(1f)
+                    } finally {
+                        tempM4a.delete()
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun mergeAndResampleWavsToMono44100(wavFiles: List<File>, targetRate: Int): ShortArray {
+        val allOut = mutableListOf<Short>()
+        val silenceGapSamples = (targetRate * 0.35f).toInt()
+
+        wavFiles.forEachIndexed { idx, file ->
+            if (!file.exists()) return@forEachIndexed
+            val decoded = parseWavPcm(file.readBytes()) ?: return@forEachIndexed
+            val mono = downmixToMono(decoded.samples, decoded.channels)
+            val resampled = resampleLinear(mono, decoded.sampleRate, targetRate)
+            for (s in resampled) allOut.add(s)
+            if (idx < wavFiles.lastIndex) {
+                repeat(silenceGapSamples) { allOut.add(0) }
+            }
+        }
+        return allOut.toShortArray()
+    }
+
+    private fun encodeMono44100ToM4a(
+        pcmMono: ShortArray,
+        sampleRate: Int,
+        outFile: File,
+        onProgress: (Float) -> Unit
+    ) {
+        val mime = MediaFormat.MIMETYPE_AUDIO_AAC
+        val format = MediaFormat.createAudioFormat(mime, sampleRate, 1).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
+
+        val encoder = MediaCodec.createEncoderByType(mime)
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var trackIndex = -1
+
+        try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var sampleOffset = 0
+            var inputDone = false
+            var outputDone = false
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIdx = encoder.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = encoder.getInputBuffer(inIdx) ?: continue
+                        inBuf.clear()
+                        if (sampleOffset >= pcmMono.size) {
+                            encoder.queueInputBuffer(
+                                inIdx,
+                                0,
+                                0,
+                                (sampleOffset.toLong() * 1_000_000L) / sampleRate,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputDone = true
+                        } else {
+                            val maxShorts = inBuf.remaining() / 2
+                            val count = minOf(maxShorts, pcmMono.size - sampleOffset)
+                            val ptsUs = (sampleOffset.toLong() * 1_000_000L) / sampleRate
+                            inBuf.order(ByteOrder.LITTLE_ENDIAN)
+                            for (i in 0 until count) {
+                                inBuf.putShort(pcmMono[sampleOffset + i])
+                            }
+                            sampleOffset += count
+                            encoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
+                            onProgress((sampleOffset.toFloat() / pcmMono.size.coerceAtLeast(1)).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+
+                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10_000L)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val encodedBuf = encoder.getOutputBuffer(outIdx)
+                        if (encodedBuf != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && muxerStarted) {
+                            encodedBuf.position(bufferInfo.offset)
+                            encodedBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(trackIndex, encodedBuf, bufferInfo)
+                        }
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+        } finally {
+            runCatching {
+                if (muxerStarted) muxer?.stop()
+                muxer?.release()
+            }
+            runCatching {
+                encoder.stop()
+                encoder.release()
+            }
+        }
+    }
+
+    companion object {
+        fun parseWavPcm(bytes: ByteArray): DecodedWavPcm? {
+            if (bytes.size < 44) return null
+            if (bytes[0].toInt().toChar() != 'R' || bytes[1].toInt().toChar() != 'I' ||
+                bytes[2].toInt().toChar() != 'F' || bytes[3].toInt().toChar() != 'F'
+            ) return null
+
+            var channels = 1
+            var sampleRate = 22050
+            var bitsPerSample = 16
+            var dataBytes: ByteArray? = null
+
+            var pos = 12
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            while (pos + 8 <= bytes.size) {
+                val id = String(bytes, pos, 4, Charsets.US_ASCII)
+                val size = bb.getInt(pos + 4).coerceAtLeast(0)
+                val bodyStart = pos + 8
+                val bodyEnd = (bodyStart + size).coerceAtMost(bytes.size)
+                when (id) {
+                    "fmt " -> {
+                        if (bodyEnd - bodyStart >= 16) {
+                            channels = (bb.getShort(bodyStart + 2).toInt() and 0xFFFF).coerceAtLeast(1)
+                            sampleRate = bb.getInt(bodyStart + 4).coerceIn(8000, 96000)
+                            bitsPerSample = (bb.getShort(bodyStart + 14).toInt() and 0xFFFF).coerceIn(8, 32)
+                        }
+                    }
+                    "data" -> {
+                        dataBytes = bytes.copyOfRange(bodyStart, bodyEnd)
+                    }
+                }
+                pos = bodyStart + size + (size and 1)
+            }
+
+            val raw = dataBytes ?: return null
+            val shorts = when (bitsPerSample) {
+                8 -> ShortArray(raw.size) { i -> (((raw[i].toInt() and 0xFF) - 128) shl 8).toShort() }
+                16 -> {
+                    val count = raw.size / 2
+                    val pcmBb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                    ShortArray(count) { i -> pcmBb.getShort(i * 2) }
+                }
+                else -> return null
+            }
+            return DecodedWavPcm(shorts, sampleRate, channels)
+        }
+
+        fun downmixToMono(samples: ShortArray, channels: Int): ShortArray {
+            if (channels <= 1) return samples
+            val frames = samples.size / channels
+            return ShortArray(frames) { f ->
+                var sum = 0
+                for (c in 0 until channels) {
+                    sum += samples[f * channels + c].toInt()
+                }
+                (sum / channels).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+
+        fun resampleLinear(input: ShortArray, srcRate: Int, dstRate: Int): ShortArray {
+            if (input.isEmpty() || srcRate == dstRate || srcRate <= 0) return input
+            val outSize = ((input.size.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+            val ratio = srcRate.toDouble() / dstRate.toDouble()
+            return ShortArray(outSize) { i ->
+                val srcPos = i * ratio
+                val idx0 = floor(srcPos).toInt().coerceIn(0, input.lastIndex)
+                val idx1 = (idx0 + 1).coerceIn(0, input.lastIndex)
+                val frac = srcPos - idx0
+                val v = input[idx0] * (1.0 - frac) + input[idx1] * frac
+                v.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+    }
+}

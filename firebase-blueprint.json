@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "CloudBook": {
+      "title": "CloudBook",
+      "description": "Metadados e progresso de leitura sincronizados na nuvem de um livro ou artigo importado.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado"
+        },
+        "title": {
+          "type": "string",
+          "description": "Título do livro ou artigo"
+        },
+        "author": {
+          "type": "string",
+          "description": "Autor ou fonte"
+        },
+        "format": {
+          "type": "string",
+          "enum": ["EPUB", "PDF", "MOBI", "TXT", "WEB"],
+          "description": "Formato original do documento"
+        },
+        "totalChapters": {
+          "type": "integer",
+          "description": "Número total de capítulos"
+        },
+        "currentChapterIndex": {
+          "type": "integer",
+          "description": "Índice do capítulo atual"
+        },
+        "currentCharOffset": {
+          "type": "integer",
+          "description": "Posição de caractere atual no capítulo"
+        },
+        "progressPercent": {
+          "type": "number",
+          "description": "Progresso percentual de 0.0 a 1.0"
+        },
+        "coverColorHex": {
+          "type": "string",
+          "description": "Cor da capa gerada"
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "URL de origem para artigos importados da web"
+        },
+        "collectionTag": {
+          "type": "string",
+          "description": "Categoria ou coleção personalizada na biblioteca"
+        },
+        "lastReadAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data da última leitura (FieldValue.serverTimestamp())"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de criação (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de atualização (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "author",
+        "format",
+        "totalChapters",
+        "currentChapterIndex",
+        "currentCharOffset",
+        "progressPercent",
+        "coverColorHex",
+        "collectionTag",
+        "lastReadAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudHighlight": {
+      "title": "CloudHighlight",
+      "description": "Destaque colorido e nota pessoal associada a um trecho do livro.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado"
+        },
+        "bookId": {
+          "type": "string",
+          "description": "ID do livro relacionado"
+        },
+        "bookTitle": {
+          "type": "string",
+          "description": "Título do livro relacionado"
+        },
+        "chapterIndex": {
+          "type": "integer",
+          "description": "Índice do capítulo"
+        },
+        "chapterTitle": {
+          "type": "string",
+          "description": "Título do capítulo"
+        },
+        "startOffset": {
+          "type": "integer",
+          "description": "Posição inicial no texto do capítulo"
+        },
+        "endOffset": {
+          "type": "integer",
+          "description": "Posição final no texto do capítulo"
+        },
+        "selectedText": {
+          "type": "string",
+          "description": "Texto destacado"
+        },
+        "noteText": {
+          "type": "string",
+          "description": "Anotação do usuário"
+        },
+        "colorKey": {
+          "type": "string",
+          "enum": ["AMBER", "MINT", "SKY", "CORAL", "LAVENDER"],
+          "description": "Cor do marcador"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de criação (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de atualização (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "bookId",
+        "bookTitle",
+        "chapterIndex",
+        "chapterTitle",
+        "startOffset",
+        "endOffset",
+        "selectedText",
+        "noteText",
+        "colorKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudBookmark": {
+      "title": "CloudBookmark",
+      "description": "Marcação de página manual ou inteligente sugerida pelo Gemini.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado"
+        },
+        "bookId": {
+          "type": "string",
+          "description": "ID do livro relacionado"
+        },
+        "chapterIndex": {
+          "type": "integer",
+          "description": "Índice do capítulo"
+        },
+        "charOffset": {
+          "type": "integer",
+          "description": "Posição de caractere no capítulo"
+        },
+        "title": {
+          "type": "string",
+          "description": "Título da marcação"
+        },
+        "snippet": {
+          "type": "string",
+          "description": "Trecho ou contexto da marcação"
+        },
+        "smart": {
+          "type": "boolean",
+          "description": "Indica se foi criada pela IA Gemini"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de criação (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de atualização (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "bookId",
+        "chapterIndex",
+        "charOffset",
+        "title",
+        "snippet",
+        "smart",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/books/{bookId}": {
+      "schema": {
+        "$ref": "#/entities/CloudBook"
+      },
+      "description": "Biblioteca e progresso de leitura sincronizado por usuário."
+    },
+    "/users/{userId}/highlights/{highlightId}": {
+      "schema": {
+        "$ref": "#/entities/CloudHighlight"
+      },
+      "description": "Destaques coloridos e notas pessoais do usuário."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/CloudBookmark"
+      },
+      "description": "Marcações de página manuais e inteligentes por usuário."
+    }
+  }
+}

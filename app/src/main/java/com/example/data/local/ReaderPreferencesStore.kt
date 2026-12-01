@@ -1,0 +1,663 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.compose.ui.text.style.TextAlign
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppIconPack
+import com.example.ui.theme.AppTabPosition
+import com.example.ui.theme.CustomHighlightColor
+import com.example.ui.theme.HighlightMarkStyle
+import com.example.ui.theme.ReaderFontOption
+import com.example.ui.theme.ReaderThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.readerDataStore by preferencesDataStore(name = "lumina_reader_prefs")
+
+enum class ReaderTextAlign(val labelPt: String, val composeAlign: TextAlign) {
+    START("Esquerda", TextAlign.Start),
+    JUSTIFY("Justificado", TextAlign.Justify),
+    CENTER("Centralizado", TextAlign.Center)
+}
+
+enum class AudioNarrationMode(val labelPt: String, val shortLabel: String) {
+    ORIGINAL("Apenas Original", "Original"),
+    TRANSLATION("Apenas Tradução", "Tradução"),
+    BOTH("Ambos (Original + Tradução)", "Ambos")
+}
+
+enum class ReaderReadingMode(val labelPt: String, val descriptionPt: String) {
+    BY_CHAPTER("Por Capítulo", "Lê um capítulo de cada vez com botões de avançar"),
+    CONTINUOUS_VERTICAL("Vertical Contínuo", "Todo o livro em rolagem vertical contínua")
+}
+
+enum class ReaderLayoutStyle(val labelPt: String, val descriptionPt: String) {
+    GLOW_GLASS("Glow Translúcido", "Cartões vítreos com barra inferior brilhante e aura neon"),
+    EDITORIAL("Editorial Clássico", "Página literária limpa com ícones finos de contorno"),
+    COMPACT_FOCUS("Foco Imersivo", "Superfícies enxutas, ícones compactos e espaço máximo"),
+    FLOATING_CAPSULE("Cápsula Flutuante", "Abas e player em ilhas suspensas arredondadas com glow"),
+    TOP_COMMAND("Abas no Topo", "Barra de navegação no topo, ícones sólidos e player cyber"),
+    SIDE_DOCK("Barra Lateral", "Abas verticais na esquerda liberando altura total da tela"),
+    ZEN_TOP_TABS("Zen Minimalista", "Abas leves no topo com pontos de brilho e traço leve"),
+    RETRO_BOOKSHOP("Livraria & Áudio", "Marcadores clássicos, ícones literários e player circular")
+}
+
+enum class LibraryLayoutMode(val labelPt: String) {
+    GRID("Grelha"),
+    LIST("Lista"),
+    COMPACT("Compacto")
+}
+
+data class PronunciationRule(
+    val id: String,
+    val original: String,
+    val replacement: String,
+    val matchCase: Boolean = false
+)
+
+enum class AiProviderOption(
+    val labelPt: String,
+    val shortLabel: String,
+    val defaultModel: String,
+    val defaultBaseUrl: String,
+    val requiresApiKey: Boolean,
+    val keyHint: String
+) {
+    FIREBASE_GEMINI(
+        labelPt = "Gemini Padrão (Integrado)",
+        shortLabel = "Gemini App",
+        defaultModel = "gemini-3.8-flash",
+        defaultBaseUrl = "",
+        requiresApiKey = false,
+        keyHint = "Sem chave necessária"
+    ),
+    GEMINI_API(
+        labelPt = "Google Gemini (Chave Própria)",
+        shortLabel = "Gemini API",
+        defaultModel = "gemini-2.5-flash",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        requiresApiKey = true,
+        keyHint = "AIza..."
+    ),
+    OPENAI(
+        labelPt = "OpenAI (ChatGPT)",
+        shortLabel = "OpenAI",
+        defaultModel = "gpt-4o-mini",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        requiresApiKey = true,
+        keyHint = "sk-..."
+    ),
+    ANTHROPIC(
+        labelPt = "Anthropic (Claude)",
+        shortLabel = "Claude",
+        defaultModel = "claude-3-5-sonnet-latest",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        requiresApiKey = true,
+        keyHint = "sk-ant-..."
+    ),
+    OPENROUTER(
+        labelPt = "OpenRouter (Multi-Modelos)",
+        shortLabel = "OpenRouter",
+        defaultModel = "google/gemini-2.5-flash",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        requiresApiKey = true,
+        keyHint = "sk-or-..."
+    ),
+    GROQ(
+        labelPt = "Groq (Alta Velocidade)",
+        shortLabel = "Groq",
+        defaultModel = "llama-3.3-70b-versatile",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        requiresApiKey = true,
+        keyHint = "gsk_..."
+    ),
+    CUSTOM_OPENAI(
+        labelPt = "Servidor Compatível OpenAI",
+        shortLabel = "Custom",
+        defaultModel = "gpt-4o-mini",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        requiresApiKey = false,
+        keyHint = "Chave API (opcional)"
+    )
+}
+
+data class UserAiSettings(
+    val provider: AiProviderOption = AiProviderOption.FIREBASE_GEMINI,
+    val apiKeys: Map<String, String> = emptyMap(),
+    val modelOverrides: Map<String, String> = emptyMap(),
+    val customBaseUrl: String = ""
+) {
+    fun apiKeyFor(target: AiProviderOption = provider): String =
+        apiKeys[target.name].orEmpty().trim()
+
+    fun modelFor(target: AiProviderOption = provider): String =
+        modelOverrides[target.name]?.trim()?.takeIf { it.isNotEmpty() } ?: target.defaultModel
+
+    fun baseUrlFor(target: AiProviderOption = provider): String =
+        if (target == AiProviderOption.CUSTOM_OPENAI) {
+            customBaseUrl.trim().ifBlank { target.defaultBaseUrl }.trimEnd('/')
+        } else {
+            target.defaultBaseUrl.trimEnd('/')
+        }
+}
+
+data class ReaderPreferences(
+    val themeMode: ReaderThemeMode = ReaderThemeMode.AURORA_GLOW,
+    val accentColor: AccentColorOption = AccentColorOption.THEME_DEFAULT,
+    val fontOption: ReaderFontOption = ReaderFontOption.LITERATA,
+    val fontSizeSp: Float = 18f,
+    val lineHeightMultiplier: Float = 1.55f,
+    val letterSpacingSp: Float = 0f,
+    val horizontalPaddingDp: Float = 22f,
+    val textAlign: ReaderTextAlign = ReaderTextAlign.JUSTIFY,
+    val isBoldText: Boolean = false,
+    val autoScrollSpeed: Float = 1.0f,
+    val audioNarrationMode: AudioNarrationMode = AudioNarrationMode.ORIGINAL,
+    val readingMode: ReaderReadingMode = ReaderReadingMode.BY_CHAPTER,
+    val readerLayoutStyle: ReaderLayoutStyle = ReaderLayoutStyle.GLOW_GLASS,
+    val appTabPosition: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
+    val appIconPack: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
+    val libraryLayoutMode: LibraryLayoutMode = LibraryLayoutMode.GRID,
+    val showHeroOnHome: Boolean = true,
+    val showProgressOnCovers: Boolean = true,
+    val tapWordQuickMenuEnabled: Boolean = false,
+    val autoHideTabsOnRead: Boolean = false,
+    val showPageFrame: Boolean = false,
+    val underlineHighlightIds: Set<String> = emptySet(),
+    val highlightMarkStyles: Map<String, HighlightMarkStyle> = emptyMap(),
+    val defaultHighlightStyle: HighlightMarkStyle = HighlightMarkStyle.FILL,
+    val highlightOpacity: Float = 0.78f,
+    val customHighlightColors: List<CustomHighlightColor> = emptyList(),
+    val ttsEnginePackage: String? = null,
+    val ttsVoiceName: String? = null,
+    val ttsSpeechRate: Float = 1.0f,
+    val ttsPitch: Float = 1.0f,
+    val ttsReadFiguresAndTables: Boolean = true,
+    val translationTargetLang: String = "Português",
+    val pronunciationRules: List<PronunciationRule> = emptyList(),
+    val ttsNotificationEnabled: Boolean = true,
+    val autoCheckFicsOnStartup: Boolean = true,
+    val aiSettings: UserAiSettings = UserAiSettings()
+) {
+    fun markStyleFor(highlightId: String): HighlightMarkStyle {
+        highlightMarkStyles[highlightId]?.let { return it }
+        return if (highlightId in underlineHighlightIds) HighlightMarkStyle.UNDERLINE else HighlightMarkStyle.FILL
+    }
+}
+
+class ReaderPreferencesStore(private val context: Context) {
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_COLOR = stringPreferencesKey("accent_color")
+        val FONT_OPTION = stringPreferencesKey("font_option")
+        val FONT_SIZE = floatPreferencesKey("font_size_sp")
+        val LINE_HEIGHT = floatPreferencesKey("line_height_mult")
+        val LETTER_SPACING = floatPreferencesKey("letter_spacing_sp")
+        val HORIZONTAL_PADDING = floatPreferencesKey("horizontal_padding_dp")
+        val TEXT_ALIGN = stringPreferencesKey("text_align")
+        val BOLD_TEXT = booleanPreferencesKey("is_bold_text")
+        val AUTOSCROLL_SPEED = floatPreferencesKey("autoscroll_speed")
+        val NARRATION_MODE = stringPreferencesKey("audio_narration_mode")
+        val READING_MODE = stringPreferencesKey("reading_mode")
+        val READER_LAYOUT_STYLE = stringPreferencesKey("reader_layout_style")
+        val APP_TAB_POSITION = stringPreferencesKey("app_tab_position")
+        val APP_ICON_PACK = stringPreferencesKey("app_icon_pack")
+        val LIBRARY_LAYOUT_MODE = stringPreferencesKey("library_layout_mode")
+        val SHOW_HERO_ON_HOME = booleanPreferencesKey("show_hero_on_home")
+        val SHOW_PROGRESS_ON_COVERS = booleanPreferencesKey("show_progress_on_covers")
+        val TAP_WORD_QUICK_MENU = booleanPreferencesKey("tap_word_quick_menu_enabled")
+        val AUTO_HIDE_TABS_ON_READ = booleanPreferencesKey("auto_hide_tabs_on_read")
+        val SHOW_PAGE_FRAME = booleanPreferencesKey("show_page_frame")
+        val UNDERLINE_IDS = stringSetPreferencesKey("underline_highlight_ids")
+        val HIGHLIGHT_MARK_STYLES = stringPreferencesKey("highlight_mark_styles_json")
+        val DEFAULT_HIGHLIGHT_STYLE = stringPreferencesKey("default_highlight_style")
+        val HIGHLIGHT_OPACITY = floatPreferencesKey("highlight_opacity")
+        val CUSTOM_HIGHLIGHT_COLORS = stringPreferencesKey("custom_highlight_colors_json")
+        val TTS_ENGINE = stringPreferencesKey("tts_engine_pkg")
+        val TTS_VOICE = stringPreferencesKey("tts_voice_name")
+        val TTS_RATE = floatPreferencesKey("tts_rate")
+        val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_READ_FIGURES_TABLES = booleanPreferencesKey("tts_read_figures_tables")
+        val TRANSLATION_LANG = stringPreferencesKey("translation_lang")
+        val PRONUNCIATION_RULES = stringPreferencesKey("pronunciation_rules_json")
+        val TTS_NOTIFICATION_ENABLED = booleanPreferencesKey("tts_notification_enabled")
+        val AUTO_CHECK_FICS_ON_STARTUP = booleanPreferencesKey("auto_check_fics_on_startup")
+        val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
+        val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
+        val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
+        val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
+    }
+
+    val preferences: Flow<ReaderPreferences> = context.readerDataStore.data.map { prefs ->
+        val theme = ReaderThemeMode.entries.firstOrNull {
+            it.name == prefs[Keys.THEME_MODE]
+        } ?: ReaderThemeMode.AURORA_GLOW
+        val accent = AccentColorOption.entries.firstOrNull {
+            it.name == prefs[Keys.ACCENT_COLOR]
+        } ?: AccentColorOption.THEME_DEFAULT
+        val font = ReaderFontOption.entries.firstOrNull {
+            it.name == prefs[Keys.FONT_OPTION]
+        } ?: ReaderFontOption.LITERATA
+        val align = ReaderTextAlign.entries.firstOrNull {
+            it.name == prefs[Keys.TEXT_ALIGN]
+        } ?: ReaderTextAlign.JUSTIFY
+        val narrationMode = AudioNarrationMode.entries.firstOrNull {
+            it.name == prefs[Keys.NARRATION_MODE]
+        } ?: AudioNarrationMode.ORIGINAL
+        val readingMode = ReaderReadingMode.entries.firstOrNull {
+            it.name == prefs[Keys.READING_MODE]
+        } ?: ReaderReadingMode.BY_CHAPTER
+        val readerLayoutStyle = ReaderLayoutStyle.entries.firstOrNull {
+            it.name == prefs[Keys.READER_LAYOUT_STYLE]
+        } ?: ReaderLayoutStyle.GLOW_GLASS
+        val appTabPosition = AppTabPosition.entries.firstOrNull {
+            it.name == prefs[Keys.APP_TAB_POSITION]
+        } ?: AppTabPosition.AUTO_BY_LAYOUT
+        val appIconPack = AppIconPack.entries.firstOrNull {
+            it.name == prefs[Keys.APP_ICON_PACK]
+        } ?: AppIconPack.AUTO_BY_LAYOUT
+        val libraryLayoutMode = LibraryLayoutMode.entries.firstOrNull {
+            it.name == prefs[Keys.LIBRARY_LAYOUT_MODE]
+        } ?: LibraryLayoutMode.GRID
+
+        val legacyUnderlineIds = prefs[Keys.UNDERLINE_IDS] ?: emptySet()
+        val parsedStyles = parseMarkStylesJson(prefs[Keys.HIGHLIGHT_MARK_STYLES]).toMutableMap()
+        legacyUnderlineIds.forEach { legacyId ->
+            parsedStyles.putIfAbsent(legacyId, HighlightMarkStyle.UNDERLINE)
+        }
+        val defaultStyle = HighlightMarkStyle.entries.firstOrNull {
+            it.key == prefs[Keys.DEFAULT_HIGHLIGHT_STYLE]
+        } ?: HighlightMarkStyle.FILL
+        val customColors = parseCustomColorsJson(prefs[Keys.CUSTOM_HIGHLIGHT_COLORS])
+
+        val aiProvider = AiProviderOption.entries.firstOrNull {
+            it.name == prefs[Keys.AI_PROVIDER]
+        } ?: AiProviderOption.FIREBASE_GEMINI
+        val aiSettings = UserAiSettings(
+            provider = aiProvider,
+            apiKeys = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]),
+            modelOverrides = parseStringMapJson(prefs[Keys.AI_MODEL_OVERRIDES_JSON]),
+            customBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL].orEmpty()
+        )
+
+        ReaderPreferences(
+            themeMode = theme,
+            accentColor = accent,
+            fontOption = font,
+            fontSizeSp = prefs[Keys.FONT_SIZE] ?: 18f,
+            lineHeightMultiplier = prefs[Keys.LINE_HEIGHT] ?: 1.55f,
+            letterSpacingSp = prefs[Keys.LETTER_SPACING] ?: 0f,
+            horizontalPaddingDp = prefs[Keys.HORIZONTAL_PADDING] ?: 22f,
+            textAlign = align,
+            isBoldText = prefs[Keys.BOLD_TEXT] ?: false,
+            autoScrollSpeed = prefs[Keys.AUTOSCROLL_SPEED] ?: 1.0f,
+            audioNarrationMode = narrationMode,
+            readingMode = readingMode,
+            readerLayoutStyle = readerLayoutStyle,
+            appTabPosition = appTabPosition,
+            appIconPack = appIconPack,
+            libraryLayoutMode = libraryLayoutMode,
+            showHeroOnHome = prefs[Keys.SHOW_HERO_ON_HOME] ?: true,
+            showProgressOnCovers = prefs[Keys.SHOW_PROGRESS_ON_COVERS] ?: true,
+            tapWordQuickMenuEnabled = prefs[Keys.TAP_WORD_QUICK_MENU] ?: false,
+            autoHideTabsOnRead = prefs[Keys.AUTO_HIDE_TABS_ON_READ] ?: false,
+            showPageFrame = prefs[Keys.SHOW_PAGE_FRAME] ?: false,
+            underlineHighlightIds = legacyUnderlineIds,
+            highlightMarkStyles = parsedStyles,
+            defaultHighlightStyle = defaultStyle,
+            highlightOpacity = prefs[Keys.HIGHLIGHT_OPACITY] ?: 0.78f,
+            customHighlightColors = customColors,
+            ttsEnginePackage = prefs[Keys.TTS_ENGINE]?.takeIf { it.isNotBlank() },
+            ttsVoiceName = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() },
+            ttsSpeechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
+            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+            ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
+            translationTargetLang = prefs[Keys.TRANSLATION_LANG] ?: "Português",
+            pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
+            ttsNotificationEnabled = prefs[Keys.TTS_NOTIFICATION_ENABLED] ?: true,
+            autoCheckFicsOnStartup = prefs[Keys.AUTO_CHECK_FICS_ON_STARTUP] ?: true,
+            aiSettings = aiSettings
+        )
+    }
+
+    suspend fun setThemeMode(mode: ReaderThemeMode) {
+        context.readerDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAccentColor(option: AccentColorOption) {
+        context.readerDataStore.edit { it[Keys.ACCENT_COLOR] = option.name }
+    }
+
+    suspend fun setFontOption(option: ReaderFontOption) {
+        context.readerDataStore.edit { it[Keys.FONT_OPTION] = option.name }
+    }
+
+    suspend fun setFontSize(sizeSp: Float) {
+        context.readerDataStore.edit { it[Keys.FONT_SIZE] = sizeSp.coerceIn(13f, 30f) }
+    }
+
+    suspend fun setLineHeight(multiplier: Float) {
+        context.readerDataStore.edit { it[Keys.LINE_HEIGHT] = multiplier.coerceIn(1.2f, 2.2f) }
+    }
+
+    suspend fun setLetterSpacing(spacingSp: Float) {
+        context.readerDataStore.edit { it[Keys.LETTER_SPACING] = spacingSp.coerceIn(-0.5f, 2.5f) }
+    }
+
+    suspend fun setHorizontalPadding(paddingDp: Float) {
+        context.readerDataStore.edit { it[Keys.HORIZONTAL_PADDING] = paddingDp.coerceIn(12f, 44f) }
+    }
+
+    suspend fun setTextAlign(align: ReaderTextAlign) {
+        context.readerDataStore.edit { it[Keys.TEXT_ALIGN] = align.name }
+    }
+
+    suspend fun setBoldText(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.BOLD_TEXT] = enabled }
+    }
+
+    suspend fun setAutoScrollSpeed(speed: Float) {
+        context.readerDataStore.edit { it[Keys.AUTOSCROLL_SPEED] = speed.coerceIn(0.4f, 3.0f) }
+    }
+
+    suspend fun setAudioNarrationMode(mode: AudioNarrationMode) {
+        context.readerDataStore.edit { it[Keys.NARRATION_MODE] = mode.name }
+    }
+
+    suspend fun setReadingMode(mode: ReaderReadingMode) {
+        context.readerDataStore.edit { it[Keys.READING_MODE] = mode.name }
+    }
+
+    suspend fun setReaderLayoutStyle(style: ReaderLayoutStyle) {
+        context.readerDataStore.edit {
+            it[Keys.READER_LAYOUT_STYLE] = style.name
+            it[Keys.APP_TAB_POSITION] = AppTabPosition.AUTO_BY_LAYOUT.name
+            it[Keys.APP_ICON_PACK] = AppIconPack.AUTO_BY_LAYOUT.name
+        }
+    }
+
+    suspend fun setAppTabPosition(position: AppTabPosition) {
+        context.readerDataStore.edit { it[Keys.APP_TAB_POSITION] = position.name }
+    }
+
+    suspend fun setAppIconPack(pack: AppIconPack) {
+        context.readerDataStore.edit { it[Keys.APP_ICON_PACK] = pack.name }
+    }
+
+    suspend fun setLibraryLayoutMode(mode: LibraryLayoutMode) {
+        context.readerDataStore.edit { it[Keys.LIBRARY_LAYOUT_MODE] = mode.name }
+    }
+
+    suspend fun setShowHeroOnHome(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_HERO_ON_HOME] = show }
+    }
+
+    suspend fun setShowProgressOnCovers(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_PROGRESS_ON_COVERS] = show }
+    }
+
+    suspend fun setTapWordQuickMenuEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TAP_WORD_QUICK_MENU] = enabled }
+    }
+
+    suspend fun setAutoHideTabsOnRead(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.AUTO_HIDE_TABS_ON_READ] = enabled }
+    }
+
+    suspend fun setShowPageFrame(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_PAGE_FRAME] = show }
+    }
+
+    suspend fun setHighlightMarkStyle(highlightId: String, style: HighlightMarkStyle) {
+        context.readerDataStore.edit { prefs ->
+            val currentMap = parseMarkStylesJson(prefs[Keys.HIGHLIGHT_MARK_STYLES]).toMutableMap()
+            currentMap[highlightId] = style
+            prefs[Keys.HIGHLIGHT_MARK_STYLES] = encodeMarkStylesJson(currentMap)
+
+            val legacy = prefs[Keys.UNDERLINE_IDS] ?: emptySet()
+            prefs[Keys.UNDERLINE_IDS] = if (style == HighlightMarkStyle.UNDERLINE) legacy + highlightId else legacy - highlightId
+        }
+    }
+
+    suspend fun removeHighlightMarkStyle(highlightId: String) {
+        context.readerDataStore.edit { prefs ->
+            val currentMap = parseMarkStylesJson(prefs[Keys.HIGHLIGHT_MARK_STYLES]).toMutableMap()
+            if (currentMap.remove(highlightId) != null) {
+                prefs[Keys.HIGHLIGHT_MARK_STYLES] = encodeMarkStylesJson(currentMap)
+            }
+            val legacy = prefs[Keys.UNDERLINE_IDS] ?: emptySet()
+            if (highlightId in legacy) {
+                prefs[Keys.UNDERLINE_IDS] = legacy - highlightId
+            }
+        }
+    }
+
+    suspend fun setDefaultHighlightStyle(style: HighlightMarkStyle) {
+        context.readerDataStore.edit { it[Keys.DEFAULT_HIGHLIGHT_STYLE] = style.key }
+    }
+
+    suspend fun setHighlightOpacity(opacity: Float) {
+        context.readerDataStore.edit { it[Keys.HIGHLIGHT_OPACITY] = opacity.coerceIn(0.25f, 1.0f) }
+    }
+
+    suspend fun addCustomHighlightColor(customColor: CustomHighlightColor) {
+        context.readerDataStore.edit { prefs ->
+            val list = parseCustomColorsJson(prefs[Keys.CUSTOM_HIGHLIGHT_COLORS]).toMutableList()
+            list.removeAll { it.colorKey.equals(customColor.colorKey, ignoreCase = true) || it.id == customColor.id }
+            list.add(0, customColor)
+            prefs[Keys.CUSTOM_HIGHLIGHT_COLORS] = encodeCustomColorsJson(list.take(24))
+        }
+    }
+
+    suspend fun removeCustomHighlightColor(id: String) {
+        context.readerDataStore.edit { prefs ->
+            val list = parseCustomColorsJson(prefs[Keys.CUSTOM_HIGHLIGHT_COLORS]).filterNot { it.id == id }
+            prefs[Keys.CUSTOM_HIGHLIGHT_COLORS] = encodeCustomColorsJson(list)
+        }
+    }
+
+    suspend fun setTtsEngine(packageName: String?) {
+        context.readerDataStore.edit {
+            if (packageName.isNullOrBlank()) it.remove(Keys.TTS_ENGINE)
+            else it[Keys.TTS_ENGINE] = packageName
+        }
+    }
+
+    suspend fun setTtsVoice(voiceName: String?) {
+        context.readerDataStore.edit {
+            if (voiceName.isNullOrBlank()) it.remove(Keys.TTS_VOICE)
+            else it[Keys.TTS_VOICE] = voiceName
+        }
+    }
+
+    suspend fun setTtsRate(rate: Float) {
+        context.readerDataStore.edit { it[Keys.TTS_RATE] = rate.coerceIn(0.5f, 2.5f) }
+    }
+
+    suspend fun setTtsPitch(pitch: Float) {
+        context.readerDataStore.edit { it[Keys.TTS_PITCH] = pitch.coerceIn(0.6f, 1.6f) }
+    }
+
+    suspend fun setTranslationLanguage(language: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATION_LANG] = language }
+    }
+
+    suspend fun setTtsNotificationEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_NOTIFICATION_ENABLED] = enabled }
+    }
+
+    suspend fun setTtsReadFiguresAndTables(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_READ_FIGURES_TABLES] = enabled }
+    }
+
+    suspend fun setAutoCheckFicsOnStartup(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.AUTO_CHECK_FICS_ON_STARTUP] = enabled }
+    }
+
+    suspend fun setAiProvider(provider: AiProviderOption) {
+        context.readerDataStore.edit { it[Keys.AI_PROVIDER] = provider.name }
+    }
+
+    suspend fun setAiApiKey(provider: AiProviderOption, key: String) {
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]).toMutableMap()
+            val clean = key.trim()
+            if (clean.isEmpty()) current.remove(provider.name) else current[provider.name] = clean
+            prefs[Keys.AI_API_KEYS_JSON] = encodeStringMapJson(current)
+        }
+    }
+
+    suspend fun setAiModelOverride(provider: AiProviderOption, model: String) {
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringMapJson(prefs[Keys.AI_MODEL_OVERRIDES_JSON]).toMutableMap()
+            val clean = model.trim()
+            if (clean.isEmpty()) current.remove(provider.name) else current[provider.name] = clean
+            prefs[Keys.AI_MODEL_OVERRIDES_JSON] = encodeStringMapJson(current)
+        }
+    }
+
+    suspend fun setAiCustomBaseUrl(baseUrl: String) {
+        context.readerDataStore.edit { it[Keys.AI_CUSTOM_BASE_URL] = baseUrl.trim() }
+    }
+
+    suspend fun upsertPronunciationRule(rule: PronunciationRule) {
+        val cleanOrig = rule.original.trim()
+        val cleanRepl = rule.replacement.trim()
+        if (cleanOrig.isEmpty() || cleanRepl.isEmpty()) return
+        context.readerDataStore.edit { prefs ->
+            val current = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]).toMutableList()
+            val idx = current.indexOfFirst { it.id == rule.id || it.original.equals(cleanOrig, ignoreCase = !rule.matchCase) }
+            val normalized = rule.copy(original = cleanOrig, replacement = cleanRepl)
+            if (idx >= 0) current[idx] = normalized else current.add(0, normalized)
+            prefs[Keys.PRONUNCIATION_RULES] = encodePronunciationRulesJson(current)
+        }
+    }
+
+    suspend fun removePronunciationRule(ruleId: String) {
+        context.readerDataStore.edit { prefs ->
+            val filtered = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]).filterNot { it.id == ruleId }
+            prefs[Keys.PRONUNCIATION_RULES] = encodePronunciationRulesJson(filtered)
+        }
+    }
+
+    private fun parsePronunciationRulesJson(raw: String?): List<PronunciationRule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    val orig = obj.optString("original")
+                    val repl = obj.optString("replacement")
+                    if (id.isNotBlank() && orig.isNotBlank() && repl.isNotBlank()) {
+                        add(
+                            PronunciationRule(
+                                id = id,
+                                original = orig,
+                                replacement = repl,
+                                matchCase = obj.optBoolean("matchCase", false)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodePronunciationRulesJson(list: List<PronunciationRule>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("original", item.original)
+                    put("replacement", item.replacement)
+                    put("matchCase", item.matchCase)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseMarkStylesJson(raw: String?): Map<String, HighlightMarkStyle> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, HighlightMarkStyle.fromKey(obj.optString(k)))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeMarkStylesJson(map: Map<String, HighlightMarkStyle>): String {
+        val obj = JSONObject()
+        map.forEach { (id, style) -> obj.put(id, style.key) }
+        return obj.toString()
+    }
+
+    private fun parseCustomColorsJson(raw: String?): List<CustomHighlightColor> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id")
+                    val name = item.optString("name")
+                    val hex = item.optString("hex")
+                    if (id.isNotBlank() && hex.isNotBlank()) {
+                        add(CustomHighlightColor(id = id, name = name.ifBlank { "Cor Mista" }, hex = hex))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeCustomColorsJson(list: List<CustomHighlightColor>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("hex", item.hex)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseStringMapJson(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeStringMapJson(map: Map<String, String>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
+    }
+}

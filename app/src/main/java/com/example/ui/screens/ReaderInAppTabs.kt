@@ -1,0 +1,949 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.ChapterEntity
+import com.example.data.local.ReaderLayoutStyle
+import com.example.data.local.ReaderPreferences
+import com.example.data.local.ReaderReadingMode
+import com.example.data.remote.DictionaryLookupResult
+import com.example.data.remote.SmartBookmarkSuggestion
+import com.example.data.remote.SmartChapterInsight
+import com.example.ui.AiTaskState
+import com.example.ui.ChapterSearchMatch
+import com.example.ui.GeminiChatMessage
+import com.example.ui.components.LayoutThemePickerSection
+import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppIconPack
+import com.example.ui.theme.AppTabPosition
+import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.ReaderFontOption
+import com.example.ui.theme.ReaderThemeMode
+import com.example.ui.theme.deriveBookCoverAccents
+import com.example.ui.theme.deriveBookCoverPalette
+import kotlin.math.roundToInt
+
+@Composable
+fun ReaderSearchTab(
+    bookTitle: String,
+    searchQuery: String,
+    searchResults: List<ChapterSearchMatch>,
+    dictionaryState: AiTaskState<DictionaryLookupResult>,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectMatch: (ChapterSearchMatch) -> Unit,
+    onLookupTermWithGemini: (String) -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val context = LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            placeholder = { Text("Pesquisar no texto de \"$bookTitle\"...") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = theme.primary) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = theme.glassSurfaceStrong,
+                unfocusedContainerColor = theme.glassSurface,
+                unfocusedBorderColor = theme.glassBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("in_reader_search_input")
+        )
+
+        if (searchQuery.trim().isNotEmpty()) {
+            val trimmed = searchQuery.trim()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(
+                    onClick = { onLookupTermWithGemini(trimmed) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Definir \"$trimmed\" com Gemini") }
+                )
+                AssistChip(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://www.dicio.com.br/pesquisa.php?q=${Uri.encode(trimmed)}")
+                                )
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Dicio") }
+                )
+                AssistChip(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://translate.google.com/?sl=auto&tl=pt&text=${Uri.encode(trimmed)}")
+                                )
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Tradutor") }
+                )
+            }
+        }
+
+        // Inline Gemini dictionary card if user asked for a definition inside search tab
+        when (dictionaryState) {
+            is AiTaskState.Loading -> {
+                Surface(
+                    color = theme.surface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Consultando definição no Gemini...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            is AiTaskState.Success -> {
+                val d = dictionaryState.data
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = theme.primaryContainer.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${d.term} (${d.partOfSpeech})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = theme.onPrimaryContainer
+                        )
+                        if (d.translation.isNotBlank()) {
+                            Text(
+                                text = "Tradução: ${d.translation}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = theme.primary
+                            )
+                        }
+                        Text(
+                            text = d.definitionPt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = theme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+            is AiTaskState.Error -> {
+                Text(
+                    text = dictionaryState.message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            else -> {}
+        }
+
+        if (searchQuery.trim().length < 2) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = "Pesquise em todo o livro",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = theme.onBackground
+                    )
+                    Text(
+                        text = "Digite ao menos 2 caracteres para localizar trechos em qualquer capítulo ou consultar definições instantaneamente.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = theme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = if (searchResults.isEmpty()) "Nenhuma ocorrência encontrada para \"${searchQuery.trim()}\""
+                else "${searchResults.size} ${if (searchResults.size == 1) "ocorrência encontrada" else "ocorrências encontradas"}",
+                style = MaterialTheme.typography.labelLarge,
+                color = theme.onSurfaceVariant
+            )
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                items(searchResults, key = { it.id }) { match ->
+                    val highlightedSnippet = remember(match) {
+                        buildAnnotatedString {
+                            append(match.snippet)
+                            val start = match.matchStartInSnippet
+                            val end = (start + match.matchLength).coerceAtMost(match.snippet.length)
+                            if (end > start) {
+                                addStyle(
+                                    style = SpanStyle(
+                                        background = theme.wordHighlightBg,
+                                        color = theme.wordHighlightText,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    start = start,
+                                    end = end
+                                )
+                            }
+                        }
+                    }
+
+                    Card(
+                        onClick = { onSelectMatch(match) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = theme.surface),
+                        border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_result_${match.chapterIndex}_${match.matchOffset}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                color = theme.primaryContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "Cap. ${match.chapterIndex + 1} • ${match.chapterTitle}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Text(
+                                text = highlightedSnippet,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = theme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ReaderGeminiTab(
+    bookTitle: String,
+    chapter: ChapterEntity,
+    chatMessages: List<GeminiChatMessage>,
+    smartInsightState: AiTaskState<SmartChapterInsight>,
+    translationState: AiTaskState<String>,
+    selectedTargetLang: String,
+    showTranslated: Boolean,
+    onSendMessage: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onAnalyzeChapter: () -> Unit,
+    onSaveSmartBookmark: (SmartBookmarkSuggestion) -> Unit,
+    onTranslateChapter: (String) -> Unit,
+    onToggleTranslatedView: (Boolean) -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var promptDraft by remember { mutableStateOf("") }
+    var showSmartTools by remember { mutableStateOf(false) }
+    var chosenLang by remember(selectedTargetLang) { mutableStateOf(selectedTargetLang) }
+    val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text?.length) {
+        if (chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(chatMessages.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+    ) {
+        // Quick Action Header
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(theme.glassSurface)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Gemini no Leitor • ${chapter.title}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = theme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showSmartTools = !showSmartTools }) {
+                        Text(if (showSmartTools) "Ocultar Ferramentas" else "Resumo & Tradução")
+                    }
+                    if (chatMessages.isNotEmpty()) {
+                        IconButton(onClick = onClearChat) {
+                            Icon(
+                                Icons.Rounded.DeleteSweep,
+                                contentDescription = "Limpar conversa",
+                                tint = theme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showSmartTools) {
+                Surface(
+                    color = theme.background,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onAnalyzeChapter,
+                                enabled = smartInsightState !is AiTaskState.Loading,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    if (smartInsightState is AiTaskState.Loading) "Analisando..."
+                                    else "Capítulo Inteligente",
+                                    maxLines = 1
+                                )
+                            }
+                            Button(
+                                onClick = { onTranslateChapter(chosenLang) },
+                                enabled = translationState !is AiTaskState.Loading,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Traduzir ($chosenLang)", maxLines = 1)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            languages.forEach { lang ->
+                                FilterChip(
+                                    selected = chosenLang == lang,
+                                    onClick = { chosenLang = lang },
+                                    label = { Text(lang) }
+                                )
+                            }
+                        }
+
+                        if (!chapter.translatedText.isNullOrBlank() || translationState is AiTaskState.Success) {
+                            OutlinedButton(
+                                onClick = { onToggleTranslatedView(!showTranslated) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (showTranslated) "Alternar para Texto Original na aba Leitura" else "Ver Tradução na aba Leitura")
+                            }
+                        }
+
+                        if (smartInsightState is AiTaskState.Success) {
+                            val insight = smartInsightState.data
+                            Text(insight.summary, style = MaterialTheme.typography.bodyMedium)
+                            if (insight.themes.isNotEmpty()) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    insight.themes.forEach { tag ->
+                                        AssistChip(onClick = {}, label = { Text(tag) })
+                                    }
+                                }
+                            }
+                            insight.smartBookmarks.forEach { sug ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "★ ${sug.title}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { onSaveSmartBookmark(sug) }) {
+                                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Marcar")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Prompt Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val quickPrompts = listOf(
+                    "Resuma este capítulo em 4 tópicos",
+                    "Explique as ideias ou termos mais difíceis",
+                    "Crie 3 perguntas de revisão sobre o texto",
+                    "Quais são os temas centrais aqui?"
+                )
+                quickPrompts.forEach { suggestion ->
+                    AssistChip(
+                        onClick = { onSendMessage(suggestion) },
+                        label = { Text(suggestion) }
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+        // Chat Feed
+        if (chatMessages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(38.dp)
+                    )
+                    Text(
+                        text = "Converse com o Gemini sobre \"$bookTitle\"",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = theme.onBackground
+                    )
+                    Text(
+                        text = "Tire dúvidas, peça análises literárias, explicações de termos ou conexões históricas sem sair da sua leitura.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = theme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(chatMessages, key = { it.id }) { msg ->
+                    val isUser = msg.role == "user"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+                    ) {
+                        Surface(
+                            color = if (isUser) theme.primary else theme.surface,
+                            contentColor = if (isUser) theme.onPrimary else theme.onSurface,
+                            shape = RoundedCornerShape(
+                                topStart = 18.dp,
+                                topEnd = 18.dp,
+                                bottomStart = if (isUser) 18.dp else 4.dp,
+                                bottomEnd = if (isUser) 4.dp else 18.dp
+                            ),
+                            border = if (isUser) null else BorderStroke(1.dp, theme.outline.copy(alpha = 0.25f)),
+                            modifier = Modifier.widthIn(max = 320.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!isUser) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = theme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Gemini",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.primary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = msg.text.ifBlank { if (msg.isStreaming) "Pensando..." else "" },
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Message Composer
+        Surface(
+            color = theme.surface,
+            tonalElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = promptDraft,
+                    onValueChange = { promptDraft = it },
+                    placeholder = { Text("Perguntar ao Gemini sobre este capítulo...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("in_reader_gemini_input")
+                )
+                FilledIconButton(
+                    onClick = {
+                        if (promptDraft.isNotBlank()) {
+                            val q = promptDraft
+                            promptDraft = ""
+                            onSendMessage(q)
+                        }
+                    },
+                    enabled = promptDraft.isNotBlank(),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("in_reader_gemini_send")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Enviar pergunta")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickAppearanceSheet(
+    preferences: ReaderPreferences,
+    activeBookCoverHex: String? = null,
+    onReadingModeChange: (ReaderReadingMode) -> Unit,
+    onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
+    onAppTabPositionChange: (AppTabPosition) -> Unit = {},
+    onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onAutoHideTabsOnReadChange: (Boolean) -> Unit,
+    onTapWordQuickMenuChange: (Boolean) -> Unit,
+    onShowPageFrameChange: (Boolean) -> Unit,
+    onSelectTheme: (ReaderThemeMode) -> Unit,
+    onSelectAccentColor: (AccentColorOption) -> Unit,
+    onSelectFont: (ReaderFontOption) -> Unit,
+    onFontSizeChange: (Float) -> Unit,
+    onLineHeightChange: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Aparência, Layout & Fluxo", style = MaterialTheme.typography.headlineSmall)
+
+            Text("Fluxo de Leitura", style = MaterialTheme.typography.titleMedium)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                ReaderReadingMode.entries.forEachIndexed { idx, mode ->
+                    SegmentedButton(
+                        selected = preferences.readingMode == mode,
+                        onClick = { onReadingModeChange(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(idx, ReaderReadingMode.entries.size)
+                    ) {
+                        Text(mode.labelPt, maxLines = 1)
+                    }
+                }
+            }
+
+            LayoutThemePickerSection(
+                selectedLayoutStyle = preferences.readerLayoutStyle,
+                selectedTabPosition = preferences.appTabPosition,
+                selectedIconPack = preferences.appIconPack,
+                onSelectLayoutStyle = onReaderLayoutStyleChange,
+                onSelectTabPosition = onAppTabPositionChange,
+                onSelectIconPack = onAppIconPackChange
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Ocultar abas ao ler", style = MaterialTheme.typography.labelLarge)
+                    Text("Toque no texto para exibir ou esconder", style = MaterialTheme.typography.bodySmall, color = theme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = preferences.autoHideTabsOnRead,
+                    onCheckedChange = onAutoHideTabsOnReadChange
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Menu ao tocar na palavra", style = MaterialTheme.typography.labelLarge)
+                    Text("Desligado evita cliques acidentais na leitura", style = MaterialTheme.typography.bodySmall, color = theme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = preferences.tapWordQuickMenuEnabled,
+                    onCheckedChange = onTapWordQuickMenuChange
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Moldura ao redor da página", style = MaterialTheme.typography.labelLarge)
+                    Text("Mostra ou remove o quadrado ao redor do texto", style = MaterialTheme.typography.bodySmall, color = theme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = preferences.showPageFrame,
+                    onCheckedChange = onShowPageFrameChange
+                )
+            }
+
+            Text("Temas de Leitura (Natureza, Gótica, Neon...)", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ReaderThemeMode.entries.forEach { mode ->
+                    val isSelected = preferences.themeMode == mode
+                    val dyn = if (mode.isBookCoverDynamic) {
+                        deriveBookCoverPalette(activeBookCoverHex, mode.isDark)
+                    } else null
+                    val cardBg = dyn?.background ?: mode.background
+                    val cardGlow = dyn?.glowPrimary ?: mode.glowPrimary
+                    val cardOutline = dyn?.outline ?: mode.outline
+                    val cardOnBg = dyn?.onBackground ?: mode.onBackground
+                    Surface(
+                        color = cardBg,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .width(126.dp)
+                            .border(
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) cardGlow else cardOutline,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectTheme(mode) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(cardGlow)
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selecionado",
+                                        tint = cardGlow,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = mode.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cardOnBg,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text("Cor de Brilho (Glow)", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AccentColorOption.entries.forEach { accent ->
+                    val sel = preferences.accentColor == accent
+                    val swatch = when (accent) {
+                        AccentColorOption.BOOK_COVER -> deriveBookCoverAccents(activeBookCoverHex, theme.isDark).first
+                        AccentColorOption.THEME_DEFAULT -> if (preferences.themeMode.isBookCoverDynamic) {
+                            deriveBookCoverAccents(activeBookCoverHex, preferences.themeMode.isDark).first
+                        } else {
+                            preferences.themeMode.primary
+                        }
+                        else -> accent.primaryOverride ?: preferences.themeMode.primary
+                    }
+                    FilterChip(
+                        selected = sel,
+                        onClick = { onSelectAccentColor(accent) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                            )
+                        },
+                        label = { Text(accent.displayName) }
+                    )
+                }
+            }
+
+            Text("Fonte da Letra (${ReaderFontOption.entries.size} estilos)", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ReaderFontOption.entries.forEach { fontOpt ->
+                    val isSelected = preferences.fontOption == fontOpt
+                    Surface(
+                        color = if (isSelected) theme.primaryContainer
+                        else theme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                        ),
+                        modifier = Modifier
+                            .width(140.dp)
+                            .clickable { onSelectFont(fontOpt) }
+                            .testTag("quick_font_${fontOpt.name}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Aa Bb",
+                                style = MaterialTheme.typography.titleLarge.copy(fontFamily = fontOpt.fontFamily),
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = fontOpt.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = fontOpt.styleTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Tamanho da letra: ${preferences.fontSizeSp.roundToInt()} sp",
+                style = MaterialTheme.typography.labelLarge
+            )
+            Slider(
+                value = preferences.fontSizeSp,
+                onValueChange = onFontSizeChange,
+                valueRange = 14f..28f
+            )
+
+            Text(
+                text = "Espaçamento entre linhas: ${String.format("%.2fx", preferences.lineHeightMultiplier)}",
+                style = MaterialTheme.typography.labelLarge
+            )
+            Slider(
+                value = preferences.lineHeightMultiplier,
+                onValueChange = onLineHeightChange,
+                valueRange = 1.25f..2.1f
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
