@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,6 +86,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.local.BookEntity
 import com.example.data.local.LuminaDatabase
 import com.example.data.local.ReaderLayoutStyle
+import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderPreferencesStore
 import com.example.data.remote.CloudSyncRepository
 import com.example.data.remote.GeminiReaderService
@@ -109,6 +110,7 @@ import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.LuminaLeitorTheme
 import com.example.ui.theme.OuterChromeInsetsState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -151,7 +153,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefsStore = remember { ReaderPreferencesStore(applicationContext) }
             val prefs by prefsStore.preferences.collectAsStateWithLifecycle(
-                initialValue = com.example.data.local.ReaderPreferences()
+                initialValue = ReaderPreferences()
             )
             var activeBookCoverHex by remember { mutableStateOf<String?>(null) }
 
