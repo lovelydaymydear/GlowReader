@@ -1829,7 +1829,7 @@ class LuminaViewModel(
     fun setAiProvider(provider: AiProviderOption) {
         viewModelScope.launch {
             val current = preferences.value.aiSettings
-            prefsStore.updateAiSettings(current.copy(provider = provider))
+            prefsStore.setAiSettings(current.copy(provider = provider))
         }
     }
 
@@ -1837,7 +1837,7 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         viewModelScope.launch {
-            val res = exportEngine.exportBookToEpubUri(book, chapters, destinationUri)
+            val res = exportEngine.exportEpubToUri(book, chapters, destinationUri)
             res.onSuccess {
                 _events.emit(AppEvent.ShowMessage("EPUB exportado com sucesso!"))
             }.onFailure { err ->
@@ -1849,8 +1849,9 @@ class LuminaViewModel(
     fun exportCurrentBookToPdf(destinationUri: Uri) {
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
+        val highlights = activeBookHighlights.value
         viewModelScope.launch {
-            val res = exportEngine.exportBookToPdfUri(book, chapters, destinationUri)
+            val res = exportEngine.exportPdfToUri(book, chapters, highlights, destinationUri)
             res.onSuccess {
                 _events.emit(AppEvent.ShowMessage("PDF exportado com sucesso!"))
             }.onFailure { err ->
@@ -1863,11 +1864,7 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         viewModelScope.launch {
-            val res = if (preferPdf) {
-                exportEngine.createShareablePdfIntent(book, chapters)
-            } else {
-                exportEngine.createShareableEpubIntent(book, chapters)
-            }
+            val res = exportEngine.exportForExternalReader(book, chapters, preferPdf)
             res.onSuccess { intent ->
                 _events.emit(AppEvent.LaunchIntent(intent))
             }.onFailure { err ->
