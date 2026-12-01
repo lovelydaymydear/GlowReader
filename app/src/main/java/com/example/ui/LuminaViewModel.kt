@@ -21,6 +21,7 @@ import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderPreferencesStore
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.UserAiSettings
 import com.example.data.local.encodeChapterMediaBlocksJson
 import com.example.data.local.encodePdfWordBoxesJson
 import com.example.data.local.parseChapterMediaBlocksJson
@@ -1829,6 +1830,38 @@ class LuminaViewModel(
     fun setAiProvider(provider: AiProviderOption) {
         viewModelScope.launch {
             prefsStore.setAiProvider(provider)
+        }
+    }
+
+    fun setAiApiKey(provider: AiProviderOption, key: String) {
+        viewModelScope.launch {
+            prefsStore.setAiApiKey(provider, key)
+        }
+    }
+
+    fun setAiModelOverride(provider: AiProviderOption, model: String) {
+        viewModelScope.launch {
+            prefsStore.setAiModelOverride(provider, model)
+        }
+    }
+
+    fun setAiCustomBaseUrl(baseUrl: String) {
+        viewModelScope.launch {
+            prefsStore.setAiCustomBaseUrl(baseUrl)
+        }
+    }
+
+    fun testAiConnection(settings: UserAiSettings = preferences.value.aiSettings) {
+        viewModelScope.launch {
+            _aiTestState.value = AiTaskState.Loading
+            val res = geminiService.testConnection(settings)
+            res.onSuccess { msg ->
+                _aiTestState.value = AiTaskState.Success(msg)
+            }.onFailure { err ->
+                _aiTestState.value = AiTaskState.Error(
+                    err.localizedMessage ?: "Falha ao testar conexão com a IA."
+                )
+            }
         }
     }
 
