@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -50,6 +52,8 @@ import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,8 +61,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -79,9 +85,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.ReaderLayoutStyle
@@ -141,6 +150,10 @@ fun SettingsScreen(
     onAutoScrollSpeedChange: (Float) -> Unit,
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
     onTranslationLangChange: (String) -> Unit,
+    onAiProviderChange: (AiProviderOption) -> Unit = {},
+    onAiApiKeyChange: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onAiModelChange: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onAiCustomBaseUrlChange: (String) -> Unit = {},
     onLibraryLayoutChange: (LibraryLayoutMode) -> Unit,
     onToggleShowHeroOnHome: (Boolean) -> Unit,
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
@@ -168,6 +181,11 @@ fun SettingsScreen(
     val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
     var showPronunciationDialog by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showApiKey by remember { mutableStateOf(false) }
+
+    val selectedProvider = preferences.aiSettings.provider
+    val currentApiKey = preferences.aiSettings.apiKeyFor(selectedProvider)
+    val currentModel = preferences.aiSettings.modelFor(selectedProvider)
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -214,8 +232,9 @@ fun SettingsScreen(
                             "Temas & Fontes" to 4,
                             "Cores & Misturador" to 5,
                             "Voz & Tradução" to 6,
-                            "Biblioteca" to 7,
-                            "Nuvem" to 8
+                            "IA & Chaves" to 7,
+                            "Biblioteca" to 8,
+                            "Nuvem" to 9
                         )
                         sections.forEach { (label, targetIndex) ->
                             AssistChip(
@@ -313,7 +332,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 2: Edição & Formatação Completa do Texto (tudo que estava só no leitor!)
+            // Item 2: Edição & Formatação Completa do Texto
             item {
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -339,7 +358,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Live Specimen Preview honoring ALL formatting + optional page frame
                         Surface(
                             color = if (preferences.showPageFrame) theme.background.copy(alpha = 0.92f) else theme.background.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(if (preferences.showPageFrame) 18.dp else 12.dp),
@@ -897,7 +915,112 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 6: Biblioteca & Página Inicial
+            // Item 7: Inteligência Artificial (OpenRouter, Gemini, OpenAI, Groq, Claude)
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    modifier = Modifier.testTag("ai_settings_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary)
+                            Column {
+                                Text("Inteligência Artificial & Chaves API", style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    "Escolha OpenRouter, Gemini API, OpenAI, Groq, Claude ou servidor compatível",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text("Provedor de IA", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AiProviderOption.entries.forEach { provider ->
+                                FilterChip(
+                                    selected = selectedProvider == provider,
+                                    onClick = { onAiProviderChange(provider) },
+                                    label = { Text(provider.shortLabel, maxLines = 1) },
+                                    modifier = Modifier.testTag("ai_provider_${provider.name}")
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = selectedProvider.labelPt,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = theme.primary
+                        )
+
+                        if (selectedProvider.requiresApiKey || selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
+                            OutlinedTextField(
+                                value = currentApiKey,
+                                onValueChange = { onAiApiKeyChange(selectedProvider, it) },
+                                label = {
+                                    Text(
+                                        if (selectedProvider.requiresApiKey) "Chave API (${selectedProvider.keyHint})"
+                                        else "Chave API (opcional)"
+                                    )
+                                },
+                                placeholder = { Text(selectedProvider.keyHint) },
+                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                                trailingIcon = {
+                                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                                        Icon(
+                                            imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showApiKey) "Ocultar chave" else "Mostrar chave"
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_api_key_input")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = currentModel,
+                            onValueChange = { onAiModelChange(selectedProvider, it) },
+                            label = { Text("Modelo (padrão: ${selectedProvider.defaultModel})") },
+                            placeholder = { Text(selectedProvider.defaultModel) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_model_input")
+                        )
+
+                        if (selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
+                            OutlinedTextField(
+                                value = preferences.aiSettings.customBaseUrl,
+                                onValueChange = onAiCustomBaseUrlChange,
+                                label = { Text("URL Base do Servidor (ex.: https://api.openai.com/v1)") },
+                                placeholder = { Text(selectedProvider.defaultBaseUrl) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_custom_url_input")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Item 8: Biblioteca & Página Inicial
             item {
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -956,7 +1079,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 7: Optional Google Account & Cloud Sync
+            // Item 9: Optional Google Account & Cloud Sync
             item {
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -991,7 +1114,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = if (isSignedIn) (userEmail ?: "Conta Google sincronizada")
-                                    else "Seus livros, destaques e Gemini funcionam sem login. Conecte uma conta Google apenas se desejar sincronizar entre dispositivos.",
+                                    else "Seus livros, destaques e IA funcionam sem login. Conecte uma conta Google apenas se desejar sincronizar entre dispositivos.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = theme.onSurfaceVariant
                                 )
