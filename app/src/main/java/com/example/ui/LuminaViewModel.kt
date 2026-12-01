@@ -123,6 +123,10 @@ class LuminaViewModel(
     private val geminiService: GeminiReaderService
 ) : ViewModel() {
 
+    companion object {
+        private const val TAG = "LuminaViewModel"
+    }
+
     private val isCloudSyncEnabled: Boolean
         get() = !currentUserId.isNullOrBlank()
 
@@ -1758,4 +1762,122 @@ class LuminaViewModel(
         )
         viewModelScope.launch {
             prefsStore.addCustomHighlightColor(item)
-            _events.emit(AppEvent.ShowMessage("Cor '${item.name}'
+            _events.emit(AppEvent.ShowMessage("Cor '${item.name}' salva!"))
+        }
+    }
+
+    fun removeCustomHighlightColor(id: String) {
+        viewModelScope.launch {
+            prefsStore.removeCustomHighlightColor(id)
+            _events.emit(AppEvent.ShowMessage("Cor personalizada removida."))
+        }
+    }
+
+    fun setTtsNotificationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsNotificationEnabled(enabled)
+            ttsManager.setNotificationConfig(enabled)
+        }
+    }
+
+    fun setAutoCheckFicsOnStartup(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoCheckFicsOnStartup(enabled)
+        }
+    }
+
+    fun setFontOption(font: ReaderFontOption) {
+        viewModelScope.launch { prefsStore.setFontOption(font) }
+    }
+
+    fun setFontSize(sizeSp: Float) {
+        viewModelScope.launch { prefsStore.setFontSize(sizeSp) }
+    }
+
+    fun setLineHeight(lineHeightSp: Float) {
+        viewModelScope.launch { prefsStore.setLineHeight(lineHeightSp) }
+    }
+
+    fun setLetterSpacing(letterSpacingSp: Float) {
+        viewModelScope.launch { prefsStore.setLetterSpacing(letterSpacingSp) }
+    }
+
+    fun setHorizontalPadding(paddingDp: Int) {
+        viewModelScope.launch { prefsStore.setHorizontalPadding(paddingDp) }
+    }
+
+    fun setTextAlign(align: ReaderTextAlign) {
+        viewModelScope.launch { prefsStore.setTextAlign(align) }
+    }
+
+    fun setBoldText(bold: Boolean) {
+        viewModelScope.launch { prefsStore.setBoldText(bold) }
+    }
+
+    fun setAutoScrollSpeed(speed: Float) {
+        viewModelScope.launch { prefsStore.setAutoScrollSpeed(speed) }
+    }
+
+    fun setAudioNarrationMode(mode: AudioNarrationMode) {
+        viewModelScope.launch { prefsStore.setAudioNarrationMode(mode) }
+    }
+
+    fun setTranslationLanguage(lang: String) {
+        viewModelScope.launch { prefsStore.setTranslationLanguage(lang) }
+    }
+
+    fun setAiProvider(provider: AiProviderOption) {
+        viewModelScope.launch {
+            val current = preferences.value.aiSettings
+            prefsStore.updateAiSettings(current.copy(provider = provider))
+        }
+    }
+
+    fun exportCurrentBookToEpub(destinationUri: Uri) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        viewModelScope.launch {
+            val res = exportEngine.exportBookToEpubUri(book, chapters, destinationUri)
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("EPUB exportado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar EPUB."))
+            }
+        }
+    }
+
+    fun exportCurrentBookToPdf(destinationUri: Uri) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        viewModelScope.launch {
+            val res = exportEngine.exportBookToPdfUri(book, chapters, destinationUri)
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("PDF exportado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar PDF."))
+            }
+        }
+    }
+
+    fun openInExternalReader(preferPdf: Boolean = false) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        viewModelScope.launch {
+            val res = if (preferPdf) {
+                exportEngine.createShareablePdfIntent(book, chapters)
+            } else {
+                exportEngine.createShareableEpubIntent(book, chapters)
+            }
+            res.onSuccess { intent ->
+                _events.emit(AppEvent.LaunchIntent(intent))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível abrir em outro leitor."))
+            }
+        }
+    }
+
+    override fun onCleared() {
+        batchDownloadJob?.cancel()
+        super.onCleared()
+    }
+}
