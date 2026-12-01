@@ -98,7 +98,7 @@ data class ChapterSearchMatch(
 
 data class GeminiChatMessage(
     val id: String,
-    val role: String, // "user" or "assistant"
+    val role: String,
     val text: String,
     val isStreaming: Boolean = false
 )
@@ -201,7 +201,6 @@ class LuminaViewModel(
     private val _showTranslatedChapter = MutableStateFlow(false)
     val showTranslatedChapter: StateFlow<Boolean> = _showTranslatedChapter.asStateFlow()
 
-    // In-Reader Search across all chapters of the active book
     private val _bookSearchQuery = MutableStateFlow("")
     val bookSearchQuery: StateFlow<String> = _bookSearchQuery.asStateFlow()
 
@@ -249,11 +248,9 @@ class LuminaViewModel(
     private val _pendingScrollRatio = MutableStateFlow<Float?>(null)
     val pendingScrollRatio: StateFlow<Float?> = _pendingScrollRatio.asStateFlow()
 
-    // In-Reader Gemini Chat
     private val _geminiChatMessages = MutableStateFlow<List<GeminiChatMessage>>(emptyList())
     val geminiChatMessages: StateFlow<List<GeminiChatMessage>> = _geminiChatMessages.asStateFlow()
 
-    // Batch Audiobook Download & Audio Export (1 chapter, multiple chapters, or entire book)
     private val _batchDownloadState = MutableStateFlow(BatchDownloadState())
     val batchDownloadState: StateFlow<BatchDownloadState> = _batchDownloadState.asStateFlow()
     private var batchDownloadJob: Job? = null
@@ -1005,7 +1002,7 @@ class LuminaViewModel(
                 dao.deleteChaptersForBook(book.id)
                 dao.upsertChapters(converted.chapters)
                 if (isCloudSyncEnabled) {
-                    cloudSync.saveBook(converted.book)
+                    cloudSync.syncNewBook(converted.book)
                 }
                 _events.emit(AppEvent.ShowMessage("PDF convertido para EPUB reflow com ${converted.chapters.size} páginas!"))
             }.onFailure { err ->
@@ -1342,7 +1339,6 @@ class LuminaViewModel(
             return
         }
 
-        // For TRANSLATION or BOTH mode: ensure chapter translation exists first
         viewModelScope.launch {
             var translated = chapter.translatedText
             if (translated.isNullOrBlank()) {
@@ -1762,167 +1758,4 @@ class LuminaViewModel(
         )
         viewModelScope.launch {
             prefsStore.addCustomHighlightColor(item)
-            _events.emit(AppEvent.ShowMessage("Cor '${item.name}' salva na paleta!"))
-        }
-    }
-
-    fun removeCustomHighlightColor(id: String) {
-        viewModelScope.launch {
-            prefsStore.removeCustomHighlightColor(id)
-            _events.emit(AppEvent.ShowMessage("Cor personalizada removida."))
-        }
-    }
-
-    fun setFontOption(option: ReaderFontOption) {
-        viewModelScope.launch { prefsStore.setFontOption(option) }
-    }
-
-    fun setFontSize(sizeSp: Float) {
-        viewModelScope.launch { prefsStore.setFontSize(sizeSp) }
-    }
-
-    fun setLineHeight(multiplier: Float) {
-        viewModelScope.launch { prefsStore.setLineHeight(multiplier) }
-    }
-
-    fun setLetterSpacing(spacingSp: Float) {
-        viewModelScope.launch { prefsStore.setLetterSpacing(spacingSp) }
-    }
-
-    fun setHorizontalPadding(paddingDp: Float) {
-        viewModelScope.launch { prefsStore.setHorizontalPadding(paddingDp) }
-    }
-
-    fun setTextAlign(align: ReaderTextAlign) {
-        viewModelScope.launch { prefsStore.setTextAlign(align) }
-    }
-
-    fun setBoldText(enabled: Boolean) {
-        viewModelScope.launch { prefsStore.setBoldText(enabled) }
-    }
-
-    fun setAutoScrollSpeed(speed: Float) {
-        viewModelScope.launch { prefsStore.setAutoScrollSpeed(speed) }
-    }
-
-    fun setAudioNarrationMode(mode: AudioNarrationMode) {
-        viewModelScope.launch {
-            prefsStore.setAudioNarrationMode(mode)
-            if (mode == AudioNarrationMode.ORIGINAL) {
-                _showTranslatedChapter.value = false
-            }
-        }
-    }
-
-    fun setTranslationLanguage(language: String) {
-        viewModelScope.launch { prefsStore.setTranslationLanguage(language) }
-    }
-
-    fun setTtsNotificationEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsStore.setTtsNotificationEnabled(enabled)
-            ttsManager.setNotificationConfig(enabled)
-        }
-    }
-
-    fun setAutoCheckFicsOnStartup(enabled: Boolean) {
-        viewModelScope.launch { prefsStore.setAutoCheckFicsOnStartup(enabled) }
-    }
-
-    fun setTtsReadFiguresAndTables(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsStore.setTtsReadFiguresAndTables(enabled)
-            ttsManager.setReadFiguresAndTables(enabled)
-        }
-    }
-
-    fun setAiProvider(provider: AiProviderOption) {
-        viewModelScope.launch {
-            _aiTestState.value = AiTaskState.Idle
-            prefsStore.setAiProvider(provider)
-        }
-    }
-
-    fun setAiApiKey(provider: AiProviderOption, key: String) {
-        viewModelScope.launch {
-            _aiTestState.value = AiTaskState.Idle
-            prefsStore.setAiApiKey(provider, key)
-        }
-    }
-
-    fun setAiModelOverride(provider: AiProviderOption, model: String) {
-        viewModelScope.launch {
-            _aiTestState.value = AiTaskState.Idle
-            prefsStore.setAiModelOverride(provider, model)
-        }
-    }
-
-    fun setAiCustomBaseUrl(url: String) {
-        viewModelScope.launch {
-            _aiTestState.value = AiTaskState.Idle
-            prefsStore.setAiCustomBaseUrl(url)
-        }
-    }
-
-    fun testAiProviderConnection() {
-        viewModelScope.launch {
-            _aiTestState.value = AiTaskState.Loading
-            val settings = preferences.value.aiSettings
-            val res = geminiService.testConnection(settings)
-            res.onSuccess { msg ->
-                _aiTestState.value = AiTaskState.Success(msg)
-            }.onFailure { err ->
-                _aiTestState.value = AiTaskState.Error(err.localizedMessage ?: "Falha na conexão com a IA.")
-            }
-        }
-    }
-
-    fun exportCurrentBookToEpub(uri: Uri) {
-        val book = activeBook.value ?: return
-        val chapters = activeChapters.value
-        viewModelScope.launch {
-            val res = exportEngine.exportEpubToUri(book, chapters, uri)
-            res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("EPUB exportado com sucesso!"))
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar EPUB."))
-            }
-        }
-    }
-
-    fun exportCurrentBookToPdf(uri: Uri) {
-        val book = activeBook.value ?: return
-        val chapters = activeChapters.value
-        val bookHighlights = allHighlights.value.filter { it.bookId == book.id }
-        viewModelScope.launch {
-            val res = exportEngine.exportPdfToUri(book, chapters, bookHighlights, uri)
-            res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("PDF exportado com sucesso!"))
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar PDF."))
-            }
-        }
-    }
-
-    fun openInExternalReader(preferPdf: Boolean) {
-        val book = activeBook.value ?: return
-        val chapters = activeChapters.value
-        viewModelScope.launch {
-            val res = exportEngine.exportForExternalReader(book, chapters, preferPdf)
-            res.onSuccess { intent ->
-                _events.emit(AppEvent.LaunchIntent(intent))
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Nenhum leitor externo encontrado."))
-            }
-        }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        // Keep singleton TtsAudiobookManager alive across ViewModel/Activity lifecycle transitions for background playback
-    }
-
-    private companion object {
-        const val TAG = "GlowReaderViewModel"
-    }
-}
+            _events.emit(AppEvent.ShowMessage("Cor '${item.name}'
