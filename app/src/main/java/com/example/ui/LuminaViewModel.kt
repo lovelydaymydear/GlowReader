@@ -1802,7 +1802,7 @@ class LuminaViewModel(
         viewModelScope.launch { prefsStore.setLetterSpacing(letterSpacingSp) }
     }
 
-    fun setHorizontalPadding(paddingDp: Int) {
+    fun setHorizontalPadding(paddingDp: Float) {
         viewModelScope.launch { prefsStore.setHorizontalPadding(paddingDp) }
     }
 
@@ -1829,7 +1829,7 @@ class LuminaViewModel(
     fun setAiProvider(provider: AiProviderOption) {
         viewModelScope.launch {
             val current = preferences.value.aiSettings
-            prefsStore.updateAiSettings(current.copy(provider = provider))
+            prefsStore.setAiSettings(current.copy(provider = provider))
         }
     }
 
