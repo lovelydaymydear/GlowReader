@@ -26,7 +26,6 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.StringReader
 import java.net.URI
 import java.nio.ByteBuffer
@@ -120,7 +119,6 @@ class DocumentConversionEngine(private val context: Context) {
 
             val isFic = isFanficOrSerial(normalizedUrl, html)
 
-            // Download cover artwork & extract dominant color if present
             val coverUrl = extractCoverUrl(html, effectiveUrl)
             val (coverImagePath, sampledHex) = if (!coverUrl.isNullOrBlank()) {
                 downloadCoverAndSampleColor(bookId, coverUrl)
@@ -129,7 +127,6 @@ class DocumentConversionEngine(private val context: Context) {
             }
             val coverColorHex = sampledHex ?: pickCoverColor(title)
 
-            // Try multi-chapter fanfic/serial extraction first
             val extractedChapters = extractMultiChaptersIfPresent(
                 bookId = bookId,
                 baseUrl = effectiveUrl,
@@ -230,7 +227,6 @@ class DocumentConversionEngine(private val context: Context) {
             val existingTitles = existingChapters.map { it.title.trim().lowercase() }.toSet()
             val discovered = mutableListOf<ChapterEntity>()
 
-            // 1. Check inline full-work chapters (e.g. AO3 view_full_work)
             val inlineFicChapters = extractInlineFicChapters(book.id, html, effectiveUrl)
             if (inlineFicChapters.size > existingChapters.size) {
                 inlineFicChapters.drop(existingChapters.size).forEachIndexed { offset, ch ->
@@ -243,7 +239,6 @@ class DocumentConversionEngine(private val context: Context) {
                     )
                 }
             } else {
-                // 2. Check TOC chapter links
                 val tocLinks = extractTocChapterUrls(html, effectiveUrl)
                 if (tocLinks.isNotEmpty()) {
                     val unseenLinks = tocLinks.filterNot { it in existingUrls }
@@ -282,7 +277,6 @@ class DocumentConversionEngine(private val context: Context) {
                         }
                     }
                 } else {
-                    // 3. Follow rel="next" starting from the last saved chapter URL
                     var cursorUrl = existingChapters.lastOrNull()?.sourceUrl ?: effectiveUrl
                     val visited = existingUrls.toMutableSet().apply { add(cursorUrl) }
                     var safety = 0
@@ -430,7 +424,6 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
-        // Resolve cover image from OPF metadata or fallback to first large embedded EPUB image
         var coverImagePath: String? = null
         var sampledHex: String? = null
         val candidateCoverBytes = opfCoverHref?.let { href ->
@@ -522,7 +515,7 @@ class DocumentConversionEngine(private val context: Context) {
             coverImagePath = coverPath,
             collectionTag = "PDFs",
             totalChapters = chapters.size,
-            pdfReflowEnabled = false, // Start in Normal PDF mode by default, user can toggle Ajustar na Tela or convert to EPUB
+            pdfReflowEnabled = false,
             isOfflineAvailable = true
         )
         return ConvertedBookBundle(book, chapters)
@@ -568,7 +561,7 @@ class DocumentConversionEngine(private val context: Context) {
                                 Bitmap.Config.ARGB_8888
                             )
                             bmp.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.PAGE_RENDER_MODE_FOR_DISPLAY)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             page.close()
 
                             val aiRes = geminiService.extractPdfPageStructured(bmp).getOrNull()
@@ -654,7 +647,7 @@ class DocumentConversionEngine(private val context: Context) {
                         Bitmap.Config.ARGB_8888
                     )
                     bmp.eraseColor(android.graphics.Color.WHITE)
-                    page.render(bmp, null, null, PdfRenderer.PAGE_RENDER_MODE_FOR_DISPLAY)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     page.close()
 
                     val dest = File(coversDir, "${bookId}_cover.jpg")
@@ -742,9 +735,6 @@ class DocumentConversionEngine(private val context: Context) {
         return ConvertedBookBundle(book, chapters)
     }
 
-    /**
-     * Genuine PalmDOC LZ77 decompression for standard .mobi / .prc e-books.
-     */
     private fun decodePalmDocMobi(data: ByteArray): String {
         if (data.size < 84) return ""
         val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
@@ -773,7 +763,7 @@ class DocumentConversionEngine(private val context: Context) {
             when (compression) {
                 1 -> out.write(chunk)
                 2 -> out.write(decompressPalmDocLz77(chunk))
-                else -> return "" // Unsupported HUFF/CDIC
+                else -> return ""
             }
         }
         val rawBytes = out.toByteArray()
@@ -827,9 +817,6 @@ class DocumentConversionEngine(private val context: Context) {
         return out.toByteArray()
     }
 
-    /**
-     * Lightweight pure-Kotlin PDF text stream extractor (handles FlateDecode streams & BT/ET Tj/TJ).
-     */
     private fun extractPdfStreamText(pdfBytes: ByteArray): List<String> {
         val text = pdfBytes.toString(Charsets.ISO_8859_1)
         val streamRegex = Regex("stream\\r?\\n([\\s\\S]*?)\\r?\\nendstream")
@@ -1200,13 +1187,11 @@ class DocumentConversionEngine(private val context: Context) {
         initialHtml: String,
         isFicHint: Boolean
     ): List<ChapterEntity> {
-        // 1. Try AO3 or multi-div inline full-work HTML
         val inline = extractInlineFicChapters(bookId, initialHtml, baseUrl)
         if (inline.size >= 2 || (isFicHint && inline.isNotEmpty())) {
             return inline
         }
 
-        // 2. Try chapter select / TOC URLs
         val tocUrls = extractTocChapterUrls(initialHtml, baseUrl)
         if (tocUrls.size >= 2) {
             val collected = mutableListOf<ChapterEntity>()
@@ -1242,7 +1227,6 @@ class DocumentConversionEngine(private val context: Context) {
             if (collected.isNotEmpty()) return collected
         }
 
-        // 3. Follow rel="next" / "Próximo capítulo" for serial stories
         if (isFicHint) {
             val firstNext = extractNextChapterUrl(initialHtml, baseUrl)
             if (firstNext != null) {
@@ -1345,7 +1329,6 @@ class DocumentConversionEngine(private val context: Context) {
         val urls = linkedSetOf<String>()
         val baseUri = runCatching { URI(baseUrl) }.getOrNull()
 
-        // AO3 <select id="selected_id"> or FanFiction.net <select id="chap_select">
         val selectMatch = Regex(
             "<select[^>]*id=[\"'](?:selected_id|chap_select)[\"'][^>]*>([\\s\\S]*?)</select>",
             RegexOption.IGNORE_CASE
@@ -1375,7 +1358,6 @@ class DocumentConversionEngine(private val context: Context) {
             if (urls.size >= 2) return urls.toList()
         }
 
-        // Generic chapter list / TOC anchors
         val tocBlockRegex = Regex(
             "<(?:ul|ol|div|table)[^>]*(?:id|class)=[\"'][^\"']*(?:chapter-list|chapters|toc|capitulos|indice)[^\"']*[\"'][^>]*>([\\s\\S]*?)</(?:ul|ol|div|table)>",
             RegexOption.IGNORE_CASE
@@ -1533,7 +1515,6 @@ class DocumentConversionEngine(private val context: Context) {
         var figureCounter = 1
         var tableCounter = 1
 
-        // 1. Preserve HTML tables
         val tableRegex = Regex("<table[^>]*>([\\s\\S]*?)</table>", RegexOption.IGNORE_CASE)
         working = tableRegex.replace(working) { match ->
             val tableHtml = match.groupValues[1]
@@ -1579,7 +1560,6 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
-        // 2. Preserve <figure> blocks with <img> + <figcaption>
         if (bookId.isNotBlank()) {
             val figureRegex = Regex("<figure[^>]*>([\\s\\S]*?)</figure>", RegexOption.IGNORE_CASE)
             working = figureRegex.replace(working) { match ->
@@ -1623,7 +1603,6 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             }
 
-            // 3. Preserve standalone <img> / SVG <image> tags
             val imgRegex = Regex("<(?:img|image)\\b[^>]*>", RegexOption.IGNORE_CASE)
             working = imgRegex.replace(working) { match ->
                 val tag = match.value
