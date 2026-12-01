@@ -109,7 +109,6 @@ import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
-import com.example.ui.theme.LuminaLeitorTheme
 import com.example.ui.theme.OuterChromeInsetsState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
