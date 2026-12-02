@@ -92,6 +92,7 @@ import com.example.data.remote.CloudSyncRepository
 import com.example.data.remote.GeminiReaderService
 import com.example.data.remote.configureAppCheck
 import com.example.engine.AudioExportEngine
+import com.example.engine.AudioExportFormat
 import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.TtsAudiobookManager
@@ -330,6 +331,10 @@ private fun LuminaMainShell(
     val bookSearchResults by viewModel.bookSearchResults.collectAsStateWithLifecycle()
     val pendingScrollRatio by viewModel.pendingScrollRatio.collectAsStateWithLifecycle()
     val geminiChatMessages by viewModel.geminiChatMessages.collectAsStateWithLifecycle()
+    val isConvertingPdfToEpub by viewModel.isConvertingPdfToEpub.collectAsStateWithLifecycle()
+    val isRepairingReflow by viewModel.isRepairingReflow.collectAsStateWithLifecycle()
+    val describingMediaId by viewModel.describingMediaId.collectAsStateWithLifecycle()
+    val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
 
     val resolvedCoverHex = activeBook?.coverColorHex ?: books.firstOrNull()?.coverColorHex
     LaunchedEffect(resolvedCoverHex) {
@@ -383,6 +388,50 @@ private fun LuminaMainShell(
     ) { uri ->
         if (uri != null) {
             viewModel.exportCurrentBookToPdf(uri)
+        }
+    }
+
+    var pendingAudioExportIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
+
+    val exportM4aLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/mp4")
+    ) { uri ->
+        if (uri != null && pendingAudioExportIndices.isNotEmpty()) {
+            viewModel.exportAudioChaptersToUri(
+                chapterIndices = pendingAudioExportIndices,
+                format = AudioExportFormat.M4A,
+                destinationUri = uri
+            )
+        }
+        pendingAudioExportIndices = emptyList()
+    }
+
+    val exportMp3Launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/mpeg")
+    ) { uri ->
+        if (uri != null && pendingAudioExportIndices.isNotEmpty()) {
+            viewModel.exportAudioChaptersToUri(
+                chapterIndices = pendingAudioExportIndices,
+                format = AudioExportFormat.MP3,
+                destinationUri = uri
+            )
+        }
+        pendingAudioExportIndices = emptyList()
+    }
+
+    val triggerAudioExport: (List<Int>, AudioExportFormat, String?) -> Unit = { indices, format, bookTitle ->
+        val safeIndices = indices.ifEmpty { activeChapters.map { it.chapterIndex } }
+        if (safeIndices.isNotEmpty()) {
+            pendingAudioExportIndices = safeIndices
+            val safeTitle = (bookTitle ?: "livro")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trim('_')
+                .ifBlank { "livro" }
+            val filename = "${safeTitle}_audio.${format.extension}"
+            when (format) {
+                AudioExportFormat.M4A -> exportM4aLauncher.launch(filename)
+                AudioExportFormat.MP3 -> exportMp3Launcher.launch(filename)
+            }
         }
     }
 
@@ -622,6 +671,9 @@ private fun LuminaMainShell(
                                 showTranslatedChapter = showTranslatedChapter,
                                 isImporting = isImporting,
                                 isCheckingUpdates = isCheckingUpdates,
+                                isConvertingPdfToEpub = isConvertingPdfToEpub,
+                                isRepairingReflow = isRepairingReflow,
+                                describingMediaId = describingMediaId,
                                 bookSearchQuery = bookSearchQuery,
                                 bookSearchResults = bookSearchResults,
                                 pendingScrollRatio = pendingScrollRatio,
@@ -634,12 +686,20 @@ private fun LuminaMainShell(
                                 onExtractPdfPageWithGemini = { bmp, pageIdx ->
                                     viewModel.extractPdfPageWithGemini(bmp, pageIdx)
                                 },
+                                onConvertPdfToEpub = { viewModel.convertActivePdfToEpub() },
+                                onRepairReflowWithAi = { viewModel.repairCurrentChapterWithAi() },
+                                onDescribeChapterMedia = { chId, mediaId ->
+                                    viewModel.describeChapterMediaWithAi(chId, mediaId)
+                                },
                                 onTogglePlayPause = { offset, chIdx -> viewModel.togglePlayCurrentChapter(offset, chIdx) },
                                 onSeekAudioFraction = { frac -> viewModel.seekAudioToFraction(frac) },
                                 onSkipSegment = { delta -> viewModel.skipAudioSegment(delta) },
                                 onDownloadCurrentChapterAudio = { viewModel.downloadCurrentChapterAudio() },
                                 onDownloadChaptersAudio = { indices -> viewModel.downloadChaptersAudio(indices) },
                                 onDownloadEntireBookAudio = { viewModel.downloadEntireBookAudio() },
+                                onExportChaptersAudio = { indices, format ->
+                                    triggerAudioExport(indices, format, activeBook?.title)
+                                },
                                 onCancelBatchDownload = { viewModel.cancelBatchAudioDownload() },
                                 onCycleSpeechRate = {
                                     val nextRate = when {
@@ -655,6 +715,7 @@ private fun LuminaMainShell(
                                 onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
                                 onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
                                 onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
+                                onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
                                 onUpsertPronunciationRule = { orig, repl, mc, editId ->
                                     viewModel.upsertPronunciationRule(orig, repl, mc, editId)
                                 },
@@ -686,6 +747,7 @@ private fun LuminaMainShell(
                                 onFontSizeChange = { size -> viewModel.setFontSize(size) },
                                 onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
                                 onLetterSpacingChange = { sp -> viewModel.setLetterSpacing(sp) },
+                                onParagraphSpacingChange = { dp -> viewModel.setParagraphSpacing(dp) },
                                 onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
                                 onTextAlignChange = { align -> viewModel.setTextAlign(align) },
                                 onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
@@ -758,6 +820,7 @@ private fun LuminaMainShell(
                                 audioState = audioState,
                                 activeBookCoverHex = resolvedCoverHex,
                                 sleepTimerState = sleepTimerState,
+                                aiTestState = aiTestState,
                                 onSelectTheme = { mode -> viewModel.setThemeMode(mode) },
                                 onSelectAccentColor = { accent -> viewModel.setAccentColor(accent) },
                                 onDefaultHighlightStyleChange = { style -> viewModel.setDefaultHighlightStyle(style) },
@@ -776,6 +839,7 @@ private fun LuminaMainShell(
                                 onFontSizeChange = { size -> viewModel.setFontSize(size) },
                                 onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
                                 onLetterSpacingChange = { sp -> viewModel.setLetterSpacing(sp) },
+                                onParagraphSpacingChange = { dp -> viewModel.setParagraphSpacing(dp) },
                                 onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
                                 onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
                                 onAutoScrollSpeedChange = { speed -> viewModel.setAutoScrollSpeed(speed) },
@@ -785,6 +849,7 @@ private fun LuminaMainShell(
                                 onAiApiKeyChange = { provider, key -> viewModel.setAiApiKey(provider, key) },
                                 onAiModelChange = { provider, model -> viewModel.setAiModelOverride(provider, model) },
                                 onAiCustomBaseUrlChange = { url -> viewModel.setAiCustomBaseUrl(url) },
+                                onTestAiConnection = { viewModel.testAiConnection() },
                                 onLibraryLayoutChange = { mode -> viewModel.setLibraryLayoutMode(mode) },
                                 onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
                                 onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
@@ -794,6 +859,7 @@ private fun LuminaMainShell(
                                 onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
                                 onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
                                 onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
+                                onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
                                 onUpsertPronunciationRule = { orig, repl, mc, editId ->
                                     viewModel.upsertPronunciationRule(orig, repl, mc, editId)
                                 },
@@ -817,6 +883,8 @@ private fun LuminaMainShell(
     exportSheetBook?.let { book ->
         ExportBookSheet(
             book = book,
+            isConvertingPdfToEpub = isConvertingPdfToEpub,
+            isAudioExporting = batchDownloadState.isDownloading,
             onExportEpub = {
                 val safeTitle = book.title.replace(" ", "_")
                 exportEpubLauncher.launch("$safeTitle.epub")
@@ -824,6 +892,15 @@ private fun LuminaMainShell(
             onExportPdf = {
                 val safeTitle = book.title.replace(" ", "_")
                 exportPdfLauncher.launch("$safeTitle.pdf")
+            },
+            onExportM4a = {
+                triggerAudioExport(activeChapters.map { it.chapterIndex }, AudioExportFormat.M4A, book.title)
+            },
+            onExportMp3 = {
+                triggerAudioExport(activeChapters.map { it.chapterIndex }, AudioExportFormat.MP3, book.title)
+            },
+            onConvertPdfToEpub = {
+                viewModel.convertActivePdfToEpub()
             },
             onOpenExternalEpub = { viewModel.openInExternalReader(preferPdf = false) },
             onOpenExternalPdf = { viewModel.openInExternalReader(preferPdf = true) },

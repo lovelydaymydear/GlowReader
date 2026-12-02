@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
@@ -10,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -64,6 +68,7 @@ import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.MenuBook
@@ -71,17 +76,20 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -120,10 +128,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -136,27 +147,39 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
+import com.example.data.local.ChapterHeading
+import com.example.data.local.ChapterMediaBlock
+import com.example.data.local.ChapterMediaType
 import com.example.data.local.HighlightEntity
+import com.example.data.local.PdfWordBox
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.parseChapterHeadingsJson
+import com.example.data.local.parseChapterMediaBlocksJson
+import com.example.data.local.parsePdfWordBoxesJson
 import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.SmartIndexEntry
+import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.NotesAudioUiState
 import com.example.engine.SleepTimerMode
@@ -170,6 +193,7 @@ import com.example.ui.components.drawHighlightBackgroundOrUnderline
 import com.example.ui.components.drawHighlightForegroundOverlay
 import com.example.ui.components.icon
 import com.example.ui.sheets.ExportBookSheet
+import com.example.ui.sheets.InAppGoogleSearchSheet
 import com.example.ui.sheets.PronunciationRuleEditDialog
 import com.example.ui.sheets.SleepTimerSheet
 import com.example.ui.sheets.SmartChaptersSheet
@@ -251,6 +275,9 @@ fun ReaderScreen(
     showTranslatedChapter: Boolean,
     isImporting: Boolean,
     isCheckingUpdates: Boolean = false,
+    isConvertingPdfToEpub: Boolean = false,
+    isRepairingReflow: Boolean = false,
+    describingMediaId: String? = null,
     bookSearchQuery: String,
     bookSearchResults: List<ChapterSearchMatch>,
     pendingScrollRatio: Float?,
@@ -261,18 +288,23 @@ fun ReaderScreen(
     onJumpToLocation: (chapterIndex: Int, charOffset: Int) -> Unit = { _, _ -> },
     onTogglePdfReflow: (Boolean) -> Unit,
     onExtractPdfPageWithGemini: (Bitmap, Int) -> Unit,
+    onConvertPdfToEpub: () -> Unit = {},
+    onRepairReflowWithAi: () -> Unit = {},
+    onDescribeChapterMedia: (chapterId: String, mediaBlockId: String) -> Unit = { _, _ -> },
     onTogglePlayPause: (Int, Int?) -> Unit,
     onSeekAudioFraction: (Float) -> Unit,
     onSkipSegment: (Int) -> Unit,
     onDownloadCurrentChapterAudio: () -> Unit,
     onDownloadChaptersAudio: (List<Int>) -> Unit,
     onDownloadEntireBookAudio: () -> Unit,
+    onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
     onCancelBatchDownload: () -> Unit,
     onCycleSpeechRate: () -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
+    onTtsReadFiguresAndTablesChange: (Boolean) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -302,6 +334,7 @@ fun ReaderScreen(
     onFontSizeChange: (Float) -> Unit,
     onLineHeightChange: (Float) -> Unit,
     onLetterSpacingChange: (Float) -> Unit,
+    onParagraphSpacingChange: (Float) -> Unit = {},
     onHorizontalPaddingChange: (Float) -> Unit,
     onTextAlignChange: (ReaderTextAlign) -> Unit,
     onBoldTextChange: (Boolean) -> Unit,
@@ -363,6 +396,7 @@ fun ReaderScreen(
     var showBatchDownloadSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var pronunciationTargetWord by remember { mutableStateOf<String?>(null) }
+    var googleSearchQuery by remember { mutableStateOf<String?>(null) }
     var activeSelection by remember(book.id) { mutableStateOf<ActiveTextSelection?>(null) }
     var floatingMenuState by remember(book.id) { mutableStateOf<FloatingSelectionMenuState?>(null) }
     var isAutoScrolling by remember(book.id) { mutableStateOf(false) }
@@ -421,12 +455,14 @@ fun ReaderScreen(
     var activeTtsTextLayout by remember(book.id) { mutableStateOf<TextLayoutResult?>(null) }
     var activeTtsLayoutCoords by remember(book.id) { mutableStateOf<LayoutCoordinates?>(null) }
     var activeTtsLayoutChapterId by remember(book.id) { mutableStateOf<String?>(null) }
+    var activeTtsGlobalOffset by remember(book.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(audioState.activeChapterId) {
         if (audioState.activeChapterId != activeTtsLayoutChapterId) {
             activeTtsTextLayout = null
             activeTtsLayoutCoords = null
             activeTtsLayoutChapterId = null
+            activeTtsGlobalOffset = 0
         }
     }
 
@@ -503,8 +539,8 @@ fun ReaderScreen(
         val textLen = layout.layoutInput.text.length
         if (textLen <= 0) return@LaunchedEffect
 
-        val charOffset = range.first.coerceIn(0, textLen - 1)
-        val line = layout.getLineForOffset(charOffset)
+        val localOffset = (range.first - activeTtsGlobalOffset).coerceIn(0, textLen - 1)
+        val line = layout.getLineForOffset(localOffset)
         val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
         val lineMidRootY = coords.localToRoot(Offset(0f, lineMidLocalY)).y
 
@@ -622,10 +658,20 @@ fun ReaderScreen(
         }
     }
 
-    val totalBookWords = remember(chapters) {
-        chapters.sumOf { ch ->
-            ch.contentText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-        }.coerceAtLeast(1)
+    val displayChapter = if (isContinuousMode) {
+        chapters.getOrNull(visibleContinuousChapterIdx) ?: currentChapter
+    } else {
+        currentChapter
+    }
+
+    val safeSpeechRate = preferences.ttsSpeechRate.coerceIn(0.5f, 3.0f)
+    val chapterWordsMap = remember(chapters) {
+        chapters.associate { ch ->
+            ch.chapterIndex to ch.contentText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
+        }
+    }
+    val totalBookWords = remember(chapterWordsMap) {
+        chapterWordsMap.values.sum().coerceAtLeast(1)
     }
     val chapterWords = remember(displayedText) {
         displayedText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
@@ -634,19 +680,44 @@ fun ReaderScreen(
         if (isContinuousMode) chapterScrollFraction
         else ((book.currentChapterIndex + chapterScrollFraction) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
-    val remainingMin = remember(isContinuousMode, chapterWords, totalBookWords, chapterScrollFraction, bookProgressFraction) {
-        val wordsLeft = if (isContinuousMode) {
-            ((1f - bookProgressFraction) * totalBookWords).roundToInt()
-        } else {
-            ((1f - chapterScrollFraction) * chapterWords).roundToInt()
-        }
-        (wordsLeft / 190f).roundToInt().coerceAtLeast(1)
-    }
-
-    val displayChapter = if (isContinuousMode) {
-        chapters.getOrNull(visibleContinuousChapterIdx) ?: currentChapter
+    val currentChapterWordCount = chapterWordsMap[displayChapter.chapterIndex] ?: chapterWords
+    val currentChapterLocalFraction = if (audioState.activeChapterId == displayChapter.id &&
+        (audioState.isPlaying || audioState.totalSegments > 0)
+    ) {
+        audioState.currentProgressFraction.coerceIn(0f, 1f)
+    } else if (!isContinuousMode) {
+        chapterScrollFraction.coerceIn(0f, 1f)
     } else {
-        currentChapter
+        val visibleIdx = lazyListState.firstVisibleItemIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        val info = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == visibleIdx }
+        if (info != null && info.size > 0) (-info.offset.toFloat() / info.size.toFloat()).coerceIn(0f, 0.99f) else 0f
+    }
+    val remainingChapterSec = remember(
+        audioState.activeChapterId,
+        audioState.remainingDurationSec,
+        displayChapter.id,
+        currentChapterWordCount,
+        currentChapterLocalFraction,
+        safeSpeechRate
+    ) {
+        if (audioState.activeChapterId == displayChapter.id && audioState.remainingDurationSec > 0) {
+            audioState.remainingDurationSec
+        } else {
+            val wordsLeft = ((1f - currentChapterLocalFraction) * currentChapterWordCount).roundToInt().coerceAtLeast(0)
+            (wordsLeft / (2.583f * safeSpeechRate)).roundToInt().coerceAtLeast(15)
+        }
+    }
+    val remainingBookTtsSec = remember(
+        remainingChapterSec,
+        displayChapter.chapterIndex,
+        chapters,
+        chapterWordsMap,
+        safeSpeechRate
+    ) {
+        val futureWords = chapters
+            .filter { it.chapterIndex > displayChapter.chapterIndex }
+            .sumOf { chapterWordsMap[it.chapterIndex] ?: 0 }
+        remainingChapterSec + (futureWords / (2.583f * safeSpeechRate)).roundToInt()
     }
 
     var rootPositionInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
@@ -778,6 +849,24 @@ fun ReaderScreen(
                                             },
                                             modifier = Modifier.testTag("pdf_mode_toggle")
                                         )
+                                    }
+
+                                    if (!(book.format == "PDF" && !book.pdfReflowEnabled)) {
+                                        IconButton(
+                                            onClick = onRepairReflowWithAi,
+                                            enabled = !isRepairingReflow,
+                                            modifier = Modifier.testTag("repair_reflow_ai_btn")
+                                        ) {
+                                            if (isRepairingReflow) {
+                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(
+                                                    Icons.Rounded.AutoFixHigh,
+                                                    contentDescription = "Organizar texto, imagens e tabelas com IA",
+                                                    tint = theme.primary
+                                                )
+                                            }
+                                        }
                                     }
 
                                     IconButton(
@@ -933,8 +1022,46 @@ fun ReaderScreen(
                                 if (book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()) {
                                     PdfNormalViewer(
                                         pdfPath = book.localFilePath,
+                                        chapters = chapters,
+                                        allBookHighlights = allBookHighlights,
+                                        preferences = preferences,
+                                        audioState = audioState,
                                         isExtracting = isImporting,
+                                        isConvertingPdfToEpub = isConvertingPdfToEpub,
+                                        onPageChanged = { pageIdx ->
+                                            val matchCh = chapters.firstOrNull { it.pdfPageIndex == pageIdx } ?: chapters.getOrNull(pageIdx)
+                                            if (matchCh != null) {
+                                                onSaveReadingPosition(matchCh.chapterIndex, 0)
+                                            }
+                                        },
                                         onExtractPageWithGemini = onExtractPdfPageWithGemini,
+                                        onConvertPdfToEpub = onConvertPdfToEpub,
+                                        onApplyPdfHighlight = { chIdx, s, e, txt, note, colorKey, markStyle ->
+                                            onSaveHighlight(s, e, txt, note, colorKey, markStyle, chIdx)
+                                        },
+                                        onRemovePdfHighlights = { chIdx, s, e ->
+                                            onRemoveHighlightsInRange(chIdx, s, e)
+                                        },
+                                        onGoogleSearch = { q -> googleSearchQuery = q },
+                                        onLookupDictionary = { term, sentence ->
+                                            onLookupDictionary(term, sentence)
+                                            val ch = chapters.firstOrNull { it.chapterIndex == displayChapter.chapterIndex } ?: currentChapter
+                                            activeSelection = ActiveTextSelection(
+                                                chapterIndex = ch.chapterIndex,
+                                                chapterText = ch.contentText,
+                                                selectedText = term,
+                                                contextSentence = sentence,
+                                                startOffset = 0,
+                                                endOffset = term.length.coerceAtMost(ch.contentText.length),
+                                                anchorOffset = 0,
+                                                scopeMode = SelectionScopeMode.WORD,
+                                                openDictionaryImmediately = true
+                                            )
+                                        },
+                                        onEditPronunciation = { term -> pronunciationTargetWord = term },
+                                        onListenFromPdfChar = { chIdx, charOff ->
+                                            onTogglePlayPause(charOff, chIdx)
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else if (isContinuousMode) {
@@ -964,8 +1091,9 @@ fun ReaderScreen(
                                                 .testTag("continuous_vertical_reader_list")
                                         ) {
                                             itemsIndexed(chapters, key = { _, ch -> ch.id }) { idx, chapterItem ->
-                                                val chText = if (showTranslatedChapter && !chapterItem.translatedText.isNullOrBlank()) {
-                                                    chapterItem.translatedText
+                                                val isTranslatedItem = showTranslatedChapter && !chapterItem.translatedText.isNullOrBlank()
+                                                val chText = if (isTranslatedItem) {
+                                                    chapterItem.translatedText!!
                                                 } else {
                                                     chapterItem.contentText
                                                 }
@@ -973,6 +1101,12 @@ fun ReaderScreen(
                                                     emptyList()
                                                 } else {
                                                     highlightsByChapter[chapterItem.chapterIndex].orEmpty()
+                                                }
+                                                val chHeadings = remember(chapterItem.id, chapterItem.headingsJson, isTranslatedItem) {
+                                                    if (isTranslatedItem) emptyList() else parseChapterHeadingsJson(chapterItem.headingsJson)
+                                                }
+                                                val chMedia = remember(chapterItem.id, chapterItem.mediaBlocksJson, isTranslatedItem) {
+                                                    if (isTranslatedItem) emptyList() else parseChapterMediaBlocksJson(chapterItem.mediaBlocksJson)
                                                 }
 
                                                 ReaderLayoutChapterFrame(
@@ -987,55 +1121,34 @@ fun ReaderScreen(
                                                                 vertical = 18.dp
                                                             )
                                                     ) {
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Column(modifier = Modifier.weight(1f)) {
-                                                                Text(
-                                                                    text = "CAPÍTULO ${idx + 1} DE ${chapters.size}",
-                                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        letterSpacing = 1.1.sp
-                                                                    ),
-                                                                    color = theme.primary
-                                                                )
-                                                                Text(
-                                                                    text = chapterItem.title,
-                                                                    style = MaterialTheme.typography.headlineSmall.copy(
-                                                                        fontFamily = preferences.fontOption.fontFamily,
-                                                                        textAlign = preferences.textAlign.composeAlign
-                                                                    ),
-                                                                    color = theme.onBackground
+                                                        ReaderChapterDistinctHeader(
+                                                            chapterNumber = idx + 1,
+                                                            totalChapters = chapters.size,
+                                                            title = chapterItem.title,
+                                                            fontFamily = preferences.fontOption.fontFamily,
+                                                            isRepairingReflow = false,
+                                                            showRepairChip = false,
+                                                            onRepairWithAi = {},
+                                                            onBookmark = {
+                                                                onAddBookmark(
+                                                                    chapterItem.title,
+                                                                    chText.take(120),
+                                                                    0,
+                                                                    chapterItem.chapterIndex
                                                                 )
                                                             }
-                                                            IconButton(
-                                                                onClick = {
-                                                                    onAddBookmark(
-                                                                        chapterItem.title,
-                                                                        chText.take(120),
-                                                                        0,
-                                                                        chapterItem.chapterIndex
-                                                                    )
-                                                                }
-                                                            ) {
-                                                                Icon(
-                                                                    Icons.Rounded.BookmarkAdd,
-                                                                    contentDescription = "Marcar capítulo",
-                                                                    tint = theme.primary
-                                                                )
-                                                            }
-                                                        }
+                                                        )
 
-                                                        Spacer(modifier = Modifier.height(6.dp))
-                                                        HorizontalDivider(color = theme.outline.copy(alpha = 0.22f))
                                                         Spacer(modifier = Modifier.height(14.dp))
 
-                                                        ChapterSelectableTextBlock(
+                                                        ChapterBodyWithMedia(
+                                                            chapterId = chapterItem.id,
                                                             chapterIndex = chapterItem.chapterIndex,
                                                             text = chText,
                                                             highlights = chHighlights,
+                                                            headings = chHeadings,
+                                                            mediaBlocks = chMedia,
+                                                            describingMediaId = describingMediaId,
                                                             activeSelectionRange = floatingMenuState
                                                                 ?.takeIf { it.chapterIndex == chapterItem.chapterIndex }
                                                                 ?.let { it.startOffset until it.endOffset }
@@ -1105,11 +1218,18 @@ fun ReaderScreen(
                                                                     isReaderChromeHidden = !isReaderChromeHidden
                                                                 }
                                                             },
+                                                            onDescribeMedia = { mediaId ->
+                                                                onDescribeChapterMedia(chapterItem.id, mediaId)
+                                                            },
+                                                            onListenMedia = { anchorStart ->
+                                                                onTogglePlayPause(anchorStart, chapterItem.chapterIndex)
+                                                            },
                                                             onTtsTextLayoutUpdate = if (audioState.activeChapterId == chapterItem.id) {
-                                                                { layout, coords ->
+                                                                { layout, coords, globalOffset ->
                                                                     activeTtsTextLayout = layout
                                                                     activeTtsLayoutCoords = coords
                                                                     activeTtsLayoutChapterId = chapterItem.id
+                                                                    activeTtsGlobalOffset = globalOffset
                                                                 }
                                                             } else null
                                                         )
@@ -1160,58 +1280,43 @@ fun ReaderScreen(
                                                             vertical = 20.dp
                                                         )
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            if (layoutStyle == ReaderLayoutStyle.EDITORIAL) {
-                                                                Text(
-                                                                    text = "CAPÍTULO ${book.currentChapterIndex + 1}",
-                                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                                        letterSpacing = 1.4.sp,
-                                                                        fontWeight = FontWeight.Bold
-                                                                    ),
-                                                                    color = theme.primary
-                                                                )
-                                                            }
-                                                            Text(
-                                                                text = currentChapter.title,
-                                                                style = MaterialTheme.typography.headlineMedium.copy(
-                                                                    fontFamily = preferences.fontOption.fontFamily,
-                                                                    textAlign = preferences.textAlign.composeAlign
-                                                                ),
-                                                                color = theme.onBackground
+                                                    val isTranslatedCurrent = showTranslatedChapter && !currentChapter.translatedText.isNullOrBlank()
+                                                    ReaderChapterDistinctHeader(
+                                                        chapterNumber = book.currentChapterIndex + 1,
+                                                        totalChapters = chapters.size,
+                                                        title = currentChapter.title,
+                                                        fontFamily = preferences.fontOption.fontFamily,
+                                                        isRepairingReflow = isRepairingReflow,
+                                                        showRepairChip = true,
+                                                        onRepairWithAi = onRepairReflowWithAi,
+                                                        onBookmark = {
+                                                            onAddBookmark(
+                                                                currentChapter.title,
+                                                                displayedText.take(120),
+                                                                0,
+                                                                currentChapter.chapterIndex
                                                             )
                                                         }
-                                                        IconButton(
-                                                            onClick = {
-                                                                onAddBookmark(
-                                                                    currentChapter.title,
-                                                                    displayedText.take(120),
-                                                                    0,
-                                                                    currentChapter.chapterIndex
-                                                                )
-                                                            }
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Rounded.BookmarkAdd,
-                                                                contentDescription = "Marcar página",
-                                                                tint = theme.primary
-                                                            )
-                                                        }
-                                                    }
+                                                    )
 
-                                                    Spacer(modifier = Modifier.height(6.dp))
-                                                    HorizontalDivider(color = theme.outline.copy(alpha = 0.24f))
                                                     Spacer(modifier = Modifier.height(16.dp))
 
                                                     val chapterHighlights = if (showTranslatedChapter) emptyList() else highlights
-                                                    ChapterSelectableTextBlock(
+                                                    val chHeadings = remember(currentChapter.id, currentChapter.headingsJson, isTranslatedCurrent) {
+                                                        if (isTranslatedCurrent) emptyList() else parseChapterHeadingsJson(currentChapter.headingsJson)
+                                                    }
+                                                    val chMedia = remember(currentChapter.id, currentChapter.mediaBlocksJson, isTranslatedCurrent) {
+                                                        if (isTranslatedCurrent) emptyList() else parseChapterMediaBlocksJson(currentChapter.mediaBlocksJson)
+                                                    }
+
+                                                    ChapterBodyWithMedia(
+                                                        chapterId = currentChapter.id,
                                                         chapterIndex = currentChapter.chapterIndex,
                                                         text = displayedText,
                                                         highlights = chapterHighlights,
+                                                        headings = chHeadings,
+                                                        mediaBlocks = chMedia,
+                                                        describingMediaId = describingMediaId,
                                                         activeSelectionRange = floatingMenuState
                                                             ?.takeIf { it.chapterIndex == currentChapter.chapterIndex }
                                                             ?.let { it.startOffset until it.endOffset }
@@ -1246,49 +1351,56 @@ fun ReaderScreen(
                                                             floatingMenuState = null
                                                             activeSelection = null
                                                         },
-                                                            onWordTapped = { offset ->
-                                                                if (preferences.tapWordQuickMenuEnabled) {
-                                                                    val hitHighlight = chapterHighlights.firstOrNull { hl ->
-                                                                        offset in hl.startOffset until hl.endOffset
-                                                                    }
-                                                                    if (hitHighlight != null) {
-                                                                        val s = hitHighlight.startOffset.coerceIn(0, displayedText.length)
-                                                                        val e = hitHighlight.endOffset.coerceIn(s, displayedText.length)
-                                                                        if (e > s) {
-                                                                            activeSelection = ActiveTextSelection(
-                                                                                chapterIndex = currentChapter.chapterIndex,
-                                                                                chapterText = displayedText,
-                                                                                selectedText = displayedText.substring(s, e),
-                                                                                contextSentence = extractSentenceAround(displayedText, s),
-                                                                                startOffset = s,
-                                                                                endOffset = e,
-                                                                                anchorOffset = s,
-                                                                                scopeMode = SelectionScopeMode.SENTENCE
-                                                                            )
-                                                                        }
-                                                                    } else {
-                                                                        val sel = buildSelectionForScope(
+                                                        onWordTapped = { offset ->
+                                                            if (preferences.tapWordQuickMenuEnabled) {
+                                                                val hitHighlight = chapterHighlights.firstOrNull { hl ->
+                                                                    offset in hl.startOffset until hl.endOffset
+                                                                }
+                                                                if (hitHighlight != null) {
+                                                                    val s = hitHighlight.startOffset.coerceIn(0, displayedText.length)
+                                                                    val e = hitHighlight.endOffset.coerceIn(s, displayedText.length)
+                                                                    if (e > s) {
+                                                                        activeSelection = ActiveTextSelection(
                                                                             chapterIndex = currentChapter.chapterIndex,
-                                                                            text = displayedText,
-                                                                            offset = offset,
-                                                                            mode = SelectionScopeMode.WORD
+                                                                            chapterText = displayedText,
+                                                                            selectedText = displayedText.substring(s, e),
+                                                                            contextSentence = extractSentenceAround(displayedText, s),
+                                                                            startOffset = s,
+                                                                            endOffset = e,
+                                                                            anchorOffset = s,
+                                                                            scopeMode = SelectionScopeMode.SENTENCE
                                                                         )
-                                                                        if (sel != null) {
-                                                                            activeSelection = sel
-                                                                        }
                                                                     }
-                                                                } else if (preferences.autoHideTabsOnRead) {
-                                                                    isReaderChromeHidden = !isReaderChromeHidden
+                                                                } else {
+                                                                    val sel = buildSelectionForScope(
+                                                                        chapterIndex = currentChapter.chapterIndex,
+                                                                        text = displayedText,
+                                                                        offset = offset,
+                                                                        mode = SelectionScopeMode.WORD
+                                                                    )
+                                                                    if (sel != null) {
+                                                                        activeSelection = sel
+                                                                    }
                                                                 }
-                                                            },
-                                                            onTtsTextLayoutUpdate = if (audioState.activeChapterId == currentChapter.id) {
-                                                                { layout, coords ->
-                                                                    activeTtsTextLayout = layout
-                                                                    activeTtsLayoutCoords = coords
-                                                                    activeTtsLayoutChapterId = currentChapter.id
-                                                                }
-                                                            } else null
-                                                        )
+                                                            } else if (preferences.autoHideTabsOnRead) {
+                                                                isReaderChromeHidden = !isReaderChromeHidden
+                                                            }
+                                                        },
+                                                        onDescribeMedia = { mediaId ->
+                                                            onDescribeChapterMedia(currentChapter.id, mediaId)
+                                                        },
+                                                        onListenMedia = { anchorStart ->
+                                                            onTogglePlayPause(anchorStart, currentChapter.chapterIndex)
+                                                        },
+                                                        onTtsTextLayoutUpdate = if (audioState.activeChapterId == currentChapter.id) {
+                                                            { layout, coords, globalOffset ->
+                                                                activeTtsTextLayout = layout
+                                                                activeTtsLayoutCoords = coords
+                                                                activeTtsLayoutChapterId = currentChapter.id
+                                                                activeTtsGlobalOffset = globalOffset
+                                                            }
+                                                        } else null
+                                                    )
 
                                                     Spacer(modifier = Modifier.height(28.dp))
 
@@ -1394,6 +1506,7 @@ fun ReaderScreen(
                                 onFontSizeChange = onFontSizeChange,
                                 onLineHeightChange = onLineHeightChange,
                                 onLetterSpacingChange = onLetterSpacingChange,
+                                onParagraphSpacingChange = onParagraphSpacingChange,
                                 onHorizontalPaddingChange = onHorizontalPaddingChange,
                                 onBoldTextChange = onBoldTextChange,
                                 onAudioNarrationModeChange = onAudioNarrationModeChange,
@@ -1402,6 +1515,7 @@ fun ReaderScreen(
                                 onSpeechRateChange = onSpeechRateChange,
                                 onPitchChange = onPitchChange,
                                 onTtsNotificationChange = onTtsNotificationChange,
+                                onTtsReadFiguresAndTablesChange = onTtsReadFiguresAndTablesChange,
                                 onUpsertPronunciationRule = onUpsertPronunciationRule,
                                 onRemovePronunciationRule = onRemovePronunciationRule,
                                 onPreviewPronunciation = onPreviewPronunciation,
@@ -1414,7 +1528,7 @@ fun ReaderScreen(
                     }
                 }
 
-                // Bottom Dock (Selection Panel + Player Progress Dock)
+                // Bottom Dock (Selection Panel + Compact Player Progress Dock)
                 AnimatedVisibility(
                     visible = activeInnerTab == ReaderInnerTab.READ && (!isReaderChromeHidden || activeSelection != null),
                     enter = expandVertically() + fadeIn(),
@@ -1461,6 +1575,9 @@ fun ReaderScreen(
                                 activeSelection = null
                                 activeInnerTab = ReaderInnerTab.SEARCH
                             },
+                            onGoogleSearch = {
+                                googleSearchQuery = sel.selectedText
+                            },
                             onListenFromHere = {
                                 onTogglePlayPause(sel.startOffset, sel.chapterIndex)
                             },
@@ -1505,16 +1622,14 @@ fun ReaderScreen(
                         totalChapters = chapters.size,
                         chapterScrollFraction = chapterScrollFraction,
                         bookProgressFraction = bookProgressFraction,
-                        remainingMin = remainingMin,
-                        isContinuousMode = isContinuousMode,
+                        remainingChapterSec = remainingChapterSec,
+                        remainingBookSec = remainingBookTtsSec,
                         layoutStyle = layoutStyle,
                         audioState = audioState,
                         sleepTimerState = sleepTimerState,
                         batchDownloadState = batchDownloadState,
                         narrationMode = preferences.audioNarrationMode,
                         speechRate = preferences.ttsSpeechRate,
-                        isAutoScrolling = isAutoScrolling,
-                        onToggleAutoScroll = { isAutoScrolling = !isAutoScrolling },
                         onCycleNarrationMode = {
                             val next = when (preferences.audioNarrationMode) {
                                 AudioNarrationMode.ORIGINAL -> AudioNarrationMode.TRANSLATION
@@ -1546,6 +1661,37 @@ fun ReaderScreen(
                         onOpenDownloadSheet = { showBatchDownloadSheet = true },
                         onCycleRate = onCycleSpeechRate
                     )
+                    }
+                }
+            }
+
+            if (isAutoScrolling && activeInnerTab == ReaderInnerTab.READ) {
+                Surface(
+                    onClick = { isAutoScrolling = false },
+                    color = theme.primaryContainer.copy(alpha = 0.9f),
+                    shape = CircleShape,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(top = 10.dp, start = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.KeyboardDoubleArrowDown,
+                            contentDescription = null,
+                            tint = theme.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Parar Autoscroll",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onPrimaryContainer
+                        )
                     }
                 }
             }
@@ -1642,6 +1788,12 @@ fun ReaderScreen(
                                 activeInnerTab = ReaderInnerTab.SEARCH
                             }
                         },
+                        onGoogleSearch = {
+                            val sel = selectionFromFloatingMenu(openDictionary = false)
+                            if (sel != null) {
+                                googleSearchQuery = sel.selectedText
+                            }
+                        },
                         onListen = {
                             val sel = selectionFromFloatingMenu(openDictionary = false)
                             if (sel != null) {
@@ -1711,6 +1863,8 @@ fun ReaderScreen(
             onDownloadCurrentChapter = onDownloadCurrentChapterAudio,
             onDownloadSelectedChapters = onDownloadChaptersAudio,
             onDownloadEntireBook = onDownloadEntireBookAudio,
+            onExportM4a = { indices -> onExportChaptersAudio(indices, AudioExportFormat.M4A) },
+            onExportMp3 = { indices -> onExportChaptersAudio(indices, AudioExportFormat.MP3) },
             onCancelDownload = onCancelBatchDownload,
             onDismiss = { showBatchDownloadSheet = false }
         )
@@ -1723,6 +1877,7 @@ fun ReaderScreen(
             currentChapterIndex = displayChapter.chapterIndex,
             smartIndexState = smartIndexState,
             isCheckingUpdates = isCheckingUpdates,
+            speechRate = preferences.ttsSpeechRate,
             onJumpToLocation = { targetIdx, targetCharOffset ->
                 activeInnerTab = ReaderInnerTab.READ
                 onJumpToLocation(targetIdx, targetCharOffset)
@@ -1756,8 +1911,17 @@ fun ReaderScreen(
     if (showExportSheet) {
         ExportBookSheet(
             book = book,
+            isConvertingPdfToEpub = isConvertingPdfToEpub,
+            isAudioExporting = batchDownloadState.isDownloading,
             onExportEpub = onExportEpub,
             onExportPdf = onExportPdf,
+            onExportM4a = {
+                onExportChaptersAudio(chapters.map { it.chapterIndex }, AudioExportFormat.M4A)
+            },
+            onExportMp3 = {
+                onExportChaptersAudio(chapters.map { it.chapterIndex }, AudioExportFormat.MP3)
+            },
+            onConvertPdfToEpub = onConvertPdfToEpub,
             onOpenExternalEpub = { onOpenExternalReader(false) },
             onOpenExternalPdf = { onOpenExternalReader(true) },
             onDismiss = { showExportSheet = false }
@@ -1771,6 +1935,13 @@ fun ReaderScreen(
             onStartChapters = onStartSleepChapters,
             onCancelTimer = onCancelSleepTimer,
             onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+
+    googleSearchQuery?.let { query ->
+        InAppGoogleSearchSheet(
+            initialQuery = query,
+            onDismiss = { googleSearchQuery = null }
         )
     }
 
@@ -2074,10 +2245,497 @@ private fun ReaderLayoutChapterFrame(
 }
 
 @Composable
-private fun ChapterSelectableTextBlock(
+private fun ReaderChapterDistinctHeader(
+    chapterNumber: Int,
+    totalChapters: Int,
+    title: String,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    isRepairingReflow: Boolean,
+    showRepairChip: Boolean,
+    onRepairWithAi: () -> Unit,
+    onBookmark: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    Surface(
+        color = theme.surfaceVariant.copy(alpha = 0.42f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = theme.primaryContainer,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "CAPÍTULO $chapterNumber DE $totalChapters",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 1.1.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = theme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showRepairChip) {
+                        AssistChip(
+                            onClick = onRepairWithAi,
+                            enabled = !isRepairingReflow,
+                            leadingIcon = {
+                                if (isRepairingReflow) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = if (isRepairingReflow) "Organizando..." else "Organizar IA",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier.testTag("chapter_repair_ai_chip")
+                        )
+                    }
+                    IconButton(
+                        onClick = onBookmark,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.BookmarkAdd,
+                            contentDescription = "Marcar página",
+                            tint = theme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Start
+                ),
+                color = theme.onBackground
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(44.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(theme.primary)
+            )
+        }
+    }
+}
+
+private sealed interface ChapterBodyPart {
+    data class TextSlice(val start: Int, val end: Int) : ChapterBodyPart
+    data class Media(val block: ChapterMediaBlock) : ChapterBodyPart
+}
+
+@Composable
+private fun ChapterBodyWithMedia(
+    chapterId: String,
     chapterIndex: Int,
     text: String,
     highlights: List<HighlightEntity>,
+    headings: List<ChapterHeading>,
+    mediaBlocks: List<ChapterMediaBlock>,
+    describingMediaId: String?,
+    activeSelectionRange: IntRange?,
+    activeSegmentRange: IntRange?,
+    activeWordRange: IntRange?,
+    preferences: ReaderPreferences,
+    hasOpenSelection: Boolean,
+    onShowCustomMenu: (Rect, Int, Int) -> Unit,
+    onClearSelection: () -> Unit,
+    onWordTapped: (Int) -> Unit,
+    onDescribeMedia: (String) -> Unit,
+    onListenMedia: (Int) -> Unit,
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
+) {
+    if (mediaBlocks.isEmpty()) {
+        ChapterSelectableTextBlock(
+            chapterIndex = chapterIndex,
+            text = text,
+            globalCharOffset = 0,
+            highlights = highlights,
+            headings = headings,
+            activeSelectionRange = activeSelectionRange,
+            activeSegmentRange = activeSegmentRange,
+            activeWordRange = activeWordRange,
+            preferences = preferences,
+            hasOpenSelection = hasOpenSelection,
+            onShowCustomMenu = onShowCustomMenu,
+            onClearSelection = onClearSelection,
+            onWordTapped = onWordTapped,
+            onTtsTextLayoutUpdate = if (onTtsTextLayoutUpdate != null) {
+                { layout, coords -> onTtsTextLayoutUpdate(layout, coords, 0) }
+            } else null
+        )
+        return
+    }
+
+    val parts = remember(chapterId, text.length, mediaBlocks) {
+        val sorted = mediaBlocks.sortedBy { it.anchorCharStart }
+        val result = mutableListOf<ChapterBodyPart>()
+        var cursor = 0
+        for (block in sorted) {
+            val bStart = block.anchorCharStart.coerceIn(cursor, text.length)
+            val bEnd = block.anchorCharEnd.coerceIn(bStart, text.length)
+            if (bStart > cursor) {
+                result.add(ChapterBodyPart.TextSlice(cursor, bStart))
+            }
+            result.add(ChapterBodyPart.Media(block))
+            cursor = bEnd.coerceAtLeast(bStart)
+        }
+        if (cursor < text.length) {
+            result.add(ChapterBodyPart.TextSlice(cursor, text.length))
+        }
+        result
+    }
+
+    val activeAudioChar = (activeWordRange ?: activeSegmentRange)?.first
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        parts.forEach { part ->
+            when (part) {
+                is ChapterBodyPart.TextSlice -> {
+                    val sliceText = text.substring(part.start, part.end)
+                    if (sliceText.isNotBlank()) {
+                        val isSliceAudioActive = onTtsTextLayoutUpdate != null &&
+                            activeAudioChar != null &&
+                            activeAudioChar in part.start until part.end
+                        ChapterSelectableTextBlock(
+                            chapterIndex = chapterIndex,
+                            text = sliceText,
+                            globalCharOffset = part.start,
+                            highlights = highlights,
+                            headings = headings,
+                            activeSelectionRange = activeSelectionRange,
+                            activeSegmentRange = activeSegmentRange,
+                            activeWordRange = activeWordRange,
+                            preferences = preferences,
+                            hasOpenSelection = hasOpenSelection,
+                            onShowCustomMenu = { rect, localS, localE ->
+                                onShowCustomMenu(rect, localS + part.start, localE + part.start)
+                            },
+                            onClearSelection = onClearSelection,
+                            onWordTapped = { localOffset ->
+                                onWordTapped(localOffset + part.start)
+                            },
+                            onTtsTextLayoutUpdate = if (isSliceAudioActive) {
+                                { layout, coords -> onTtsTextLayoutUpdate.invoke(layout, coords, part.start) }
+                            } else null
+                        )
+                    }
+                }
+
+                is ChapterBodyPart.Media -> {
+                    val b = part.block
+                    val isSpeakingThisBlock = activeAudioChar != null &&
+                        activeAudioChar in b.anchorCharStart..b.anchorCharEnd.coerceAtLeast(b.anchorCharStart)
+                    if (b.type == ChapterMediaType.TABLE) {
+                        ChapterMediaTableCard(
+                            block = b,
+                            isTtsActive = isSpeakingThisBlock,
+                            onListen = { onListenMedia(b.anchorCharStart) }
+                        )
+                    } else {
+                        ChapterMediaImageCard(
+                            block = b,
+                            isTtsActive = isSpeakingThisBlock,
+                            isDescribing = describingMediaId == b.id,
+                            onDescribeWithAi = { onDescribeMedia(b.id) },
+                            onListen = { onListenMedia(b.anchorCharStart) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterMediaImageCard(
+    block: ChapterMediaBlock,
+    isTtsActive: Boolean,
+    isDescribing: Boolean,
+    onDescribeWithAi: () -> Unit,
+    onListen: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var bitmap by remember(block.localImagePath) { mutableStateOf<Bitmap?>(null) }
+    var showZoomDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(block.localImagePath) {
+        val path = block.localImagePath ?: return@LaunchedEffect
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = theme.surfaceVariant.copy(alpha = 0.55f)),
+        border = BorderStroke(
+            width = if (isTtsActive) 2.dp else 1.dp,
+            color = if (isTtsActive) theme.glowPrimary else theme.glassBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chapter_media_image_${block.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val bmp = bitmap
+            if (bmp != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showZoomDialog = true }
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = block.caption.ifBlank { block.altText.ifBlank { "Imagem do capítulo" } },
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                    )
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.ZoomIn,
+                            contentDescription = "Ampliar imagem",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(18.dp)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, tint = theme.primary)
+                    Text(
+                        text = block.caption.ifBlank { block.altText.ifBlank { "Figura do capítulo" } },
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+            }
+
+            val labelText = block.caption.ifBlank { block.altText }
+            if (labelText.isNotBlank()) {
+                Text(
+                    text = labelText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = theme.onSurfaceVariant
+                )
+            }
+
+            if (!block.aiDescription.isNullOrBlank()) {
+                Surface(
+                    color = theme.primaryContainer.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Descrição IA: ${block.aiDescription}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onPrimaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(
+                    onClick = onListen,
+                    leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Ouvir figura") }
+                )
+                AssistChip(
+                    onClick = onDescribeWithAi,
+                    enabled = !isDescribing,
+                    leadingIcon = {
+                        if (isDescribing) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    label = { Text(if (isDescribing) "Descrevendo..." else "Descrever c/ IA") }
+                )
+            }
+        }
+    }
+
+    if (showZoomDialog && bitmap != null) {
+        Dialog(
+            onDismissRequest = { showZoomDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.94f),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { showZoomDialog = false }
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(16.dp)) {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = block.caption.ifBlank { "Imagem ampliada" },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = { showZoomDialog = false },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar zoom", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterMediaTableCard(
+    block: ChapterMediaBlock,
+    isTtsActive: Boolean,
+    onListen: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = theme.surfaceVariant.copy(alpha = 0.55f)),
+        border = BorderStroke(
+            width = if (isTtsActive) 2.dp else 1.dp,
+            color = if (isTtsActive) theme.glowPrimary else theme.glassBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chapter_media_table_${block.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.TableChart, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = block.caption.ifBlank { "Tabela do livro" },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = theme.onSurface
+                    )
+                }
+                AssistChip(
+                    onClick = onListen,
+                    leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Ouvir tabela") }
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .border(1.dp, theme.outline.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            ) {
+                if (block.tableHeaders.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .background(theme.primaryContainer.copy(alpha = 0.6f))
+                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        block.tableHeaders.forEach { header ->
+                            Text(
+                                text = header,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = theme.onPrimaryContainer,
+                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = theme.outline.copy(alpha = 0.3f))
+                }
+
+                block.tableRows.forEachIndexed { rIdx, rowCells ->
+                    Row(
+                        modifier = Modifier
+                            .background(if (rIdx % 2 == 1) theme.background.copy(alpha = 0.35f) else Color.Transparent)
+                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowCells.forEach { cell ->
+                            Text(
+                                text = cell,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurface,
+                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp)
+                            )
+                        }
+                    }
+                    if (rIdx < block.tableRows.lastIndex) {
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.16f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterSelectableTextBlock(
+    chapterIndex: Int,
+    text: String,
+    globalCharOffset: Int = 0,
+    highlights: List<HighlightEntity>,
+    headings: List<ChapterHeading> = emptyList(),
     activeSelectionRange: IntRange?,
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
@@ -2091,10 +2749,38 @@ private fun ChapterSelectableTextBlock(
     val haptic = LocalHapticFeedback.current
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var layoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var dragAnchorStart by remember(chapterIndex, text) { mutableIntStateOf(0) }
-    var dragAnchorEnd by remember(chapterIndex, text) { mutableIntStateOf(0) }
-    var liveDragRange by remember(chapterIndex, text) { mutableStateOf<IntRange?>(null) }
+    var dragAnchorStart by remember(chapterIndex, globalCharOffset, text) { mutableIntStateOf(0) }
+    var dragAnchorEnd by remember(chapterIndex, globalCharOffset, text) { mutableIntStateOf(0) }
+    var liveDragRange by remember(chapterIndex, globalCharOffset, text) { mutableStateOf<IntRange?>(null) }
     val currentTtsUpdate by rememberUpdatedState(onTtsTextLayoutUpdate)
+
+    val sliceEnd = globalCharOffset + text.length
+    val localHighlights = remember(highlights, globalCharOffset, text.length) {
+        highlights.mapNotNull { hl ->
+            if (hl.endOffset <= globalCharOffset || hl.startOffset >= sliceEnd) null
+            else hl.copy(
+                startOffset = (hl.startOffset - globalCharOffset).coerceIn(0, text.length),
+                endOffset = (hl.endOffset - globalCharOffset).coerceIn(0, text.length)
+            )
+        }
+    }
+    val localHeadings = remember(headings, globalCharOffset, text.length) {
+        headings.mapNotNull { h ->
+            if (h.charOffset !in globalCharOffset until sliceEnd) null
+            else h.copy(charOffset = (h.charOffset - globalCharOffset).coerceIn(0, (text.length - 1).coerceAtLeast(0)))
+        }
+    }
+    fun remapRange(r: IntRange?): IntRange? {
+        if (r == null) return null
+        val rEnd = r.last + 1
+        if (rEnd <= globalCharOffset || r.first >= sliceEnd) return null
+        val s = (r.first - globalCharOffset).coerceIn(0, (text.length - 1).coerceAtLeast(0))
+        val e = (r.last - globalCharOffset).coerceIn(s, (text.length - 1).coerceAtLeast(0))
+        return s..e
+    }
+    val localSelectionRange = remapRange(activeSelectionRange)
+    val localSegmentRange = remapRange(activeSegmentRange)
+    val localWordRange = remapRange(activeWordRange)
 
     LaunchedEffect(onTtsTextLayoutUpdate != null, textLayoutResult, layoutCoords) {
         val cb = currentTtsUpdate
@@ -2126,10 +2812,11 @@ private fun ChapterSelectableTextBlock(
 
     HighlightedChapterText(
         text = text,
-        highlights = highlights,
-        activeSelectionRange = liveDragRange ?: activeSelectionRange,
-        activeSegmentRange = activeSegmentRange,
-        activeWordRange = activeWordRange,
+        highlights = localHighlights,
+        headings = localHeadings,
+        activeSelectionRange = liveDragRange ?: localSelectionRange,
+        activeSegmentRange = localSegmentRange,
+        activeWordRange = localWordRange,
         preferences = preferences,
         hasOpenSelection = hasOpenSelection,
         onLayoutReady = {
@@ -2195,6 +2882,7 @@ private fun FloatingCustomSelectionToolbar(
     onRemoveHighlights: () -> Unit,
     onDictionary: () -> Unit,
     onSearch: () -> Unit,
+    onGoogleSearch: () -> Unit = {},
     onListen: () -> Unit,
     onPronunciation: () -> Unit = {},
     onOpenMorePanel: () -> Unit,
@@ -2417,9 +3105,15 @@ private fun FloatingCustomSelectionToolbar(
                 )
                 FloatingActionPill(
                     icon = Icons.Rounded.Search,
-                    label = "Pesquisar",
+                    label = "No livro",
                     onClick = onSearch,
                     tag = "floating_search_btn"
+                )
+                FloatingActionPill(
+                    icon = Icons.Rounded.Public,
+                    label = "Google",
+                    onClick = onGoogleSearch,
+                    tag = "floating_google_search_btn"
                 )
                 FloatingActionPill(
                     icon = Icons.Rounded.Headphones,
@@ -2495,6 +3189,7 @@ private fun FloatingActionPill(
 private fun HighlightedChapterText(
     text: String,
     highlights: List<HighlightEntity>,
+    headings: List<ChapterHeading> = emptyList(),
     activeSelectionRange: IntRange?,
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
@@ -2513,6 +3208,9 @@ private fun HighlightedChapterText(
 
     val annotatedText = remember(
         text,
+        headings,
+        preferences.fontSizeSp,
+        preferences.paragraphSpacingDp,
         activeSelectionRange,
         activeSegmentRange,
         activeWordRange,
@@ -2521,6 +3219,49 @@ private fun HighlightedChapterText(
         buildAnnotatedString {
             append(text)
             val len = text.length
+
+            // 0A. Paragraph spacing via zero-offset ParagraphStyle on double-newline gap characters
+            val gapLineHeight = preferences.paragraphSpacingDp.coerceIn(4f, 40f).sp
+            var searchFrom = 0
+            while (searchFrom < len - 1) {
+                val nlIdx = text.indexOf("\n\n", searchFrom)
+                if (nlIdx < 0) break
+                val gapCharIdx = nlIdx + 1
+                if (gapCharIdx < len) {
+                    addStyle(
+                        style = ParagraphStyle(lineHeight = gapLineHeight),
+                        start = gapCharIdx,
+                        end = gapCharIdx + 1
+                    )
+                }
+                searchFrom = nlIdx + 2
+            }
+
+            // 0B. Differentiate subchapters and section headings clearly from justified body prose
+            headings.forEach { h ->
+                val hStart = h.charOffset.coerceIn(0, len)
+                if (hStart < len) {
+                    val lineEnd = text.indexOf('\n', hStart).let { if (it < 0) len else it }.coerceIn(hStart, len)
+                    if (lineEnd > hStart) {
+                        val sizeScale = if (h.level <= 1) 1.24f else if (h.level == 2) 1.14f else 1.07f
+                        addStyle(
+                            style = SpanStyle(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (preferences.fontSizeSp * sizeScale).sp,
+                                color = theme.primary,
+                                letterSpacing = 0.2.sp
+                            ),
+                            start = hStart,
+                            end = lineEnd
+                        )
+                        addStyle(
+                            style = ParagraphStyle(textAlign = TextAlign.Start),
+                            start = hStart,
+                            end = lineEnd
+                        )
+                    }
+                }
+            }
 
             // 1. Active user text selection highlight preview
             if (activeSelectionRange != null) {
@@ -2846,16 +3587,14 @@ private fun AudiobookAndProgressDock(
     totalChapters: Int,
     chapterScrollFraction: Float,
     bookProgressFraction: Float,
-    remainingMin: Int,
-    isContinuousMode: Boolean,
+    remainingChapterSec: Int,
+    remainingBookSec: Int,
     layoutStyle: ReaderLayoutStyle,
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
     batchDownloadState: BatchDownloadState,
     narrationMode: AudioNarrationMode,
     speechRate: Float,
-    isAutoScrolling: Boolean,
-    onToggleAutoScroll: () -> Unit,
     onCycleNarrationMode: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -2882,26 +3621,25 @@ private fun AudiobookAndProgressDock(
     var sliderOverride by remember { mutableStateOf<Float?>(null) }
     val shownProgress = sliderOverride ?: displayProgress
 
-    val isCompact = layoutStyle == ReaderLayoutStyle.COMPACT_FOCUS || playerStyle == PlayerVisualStyle.MINIMAL_LINE
     val isFloatingCapsule = playerStyle == PlayerVisualStyle.FLOATING_CAPSULE
     val isCyber = playerStyle == PlayerVisualStyle.CYBER_RIBBON
     val isClassicCard = playerStyle == PlayerVisualStyle.CLASSIC_AUDIO_CARD
     val isEditorial = playerStyle == PlayerVisualStyle.EDITORIAL_FLAT
 
     val dockShape = when (playerStyle) {
-        PlayerVisualStyle.FLOATING_CAPSULE -> RoundedCornerShape(28.dp)
-        PlayerVisualStyle.CYBER_RIBBON -> RoundedCornerShape(topStart = 8.dp, topEnd = 22.dp)
-        PlayerVisualStyle.CLASSIC_AUDIO_CARD -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        PlayerVisualStyle.FLOATING_CAPSULE -> RoundedCornerShape(24.dp)
+        PlayerVisualStyle.CYBER_RIBBON -> RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp)
+        PlayerVisualStyle.CLASSIC_AUDIO_CARD -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
         PlayerVisualStyle.EDITORIAL_FLAT -> RoundedCornerShape(0.dp)
-        PlayerVisualStyle.MINIMAL_LINE -> RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
-        PlayerVisualStyle.GLASS_DOCK -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        PlayerVisualStyle.MINIMAL_LINE -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        PlayerVisualStyle.GLASS_DOCK -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
     }
 
     val outerModifier = if (isFloatingCapsule) {
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .shadow(14.dp, dockShape, spotColor = theme.glowPrimary)
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+            .shadow(10.dp, dockShape, spotColor = theme.glowPrimary)
     } else {
         Modifier.fillMaxWidth()
     }
@@ -2912,99 +3650,71 @@ private fun AudiobookAndProgressDock(
             PlayerVisualStyle.MINIMAL_LINE -> theme.background.copy(alpha = 0.92f)
             else -> theme.glassSurfaceStrong
         },
-        tonalElevation = if (isEditorial) 1.dp else 4.dp,
-        shadowElevation = if (isFloatingCapsule) 14.dp else if (isEditorial) 2.dp else 10.dp,
+        tonalElevation = if (isEditorial) 1.dp else 3.dp,
+        shadowElevation = if (isFloatingCapsule) 10.dp else if (isEditorial) 2.dp else 8.dp,
         border = BorderStroke(
-            width = if (isFloatingCapsule || isCyber) 1.3.dp else 0.9.dp,
+            width = if (isFloatingCapsule || isCyber) 1.1.dp else 0.8.dp,
             color = when {
-                isFloatingCapsule || isCyber -> theme.glowPrimary.copy(alpha = 0.6f)
-                isClassicCard -> theme.secondary.copy(alpha = 0.45f)
-                else -> theme.outline.copy(alpha = 0.25f)
+                isFloatingCapsule || isCyber -> theme.glowPrimary.copy(alpha = 0.55f)
+                isClassicCard -> theme.secondary.copy(alpha = 0.4f)
+                else -> theme.outline.copy(alpha = 0.22f)
             }
         ),
         shape = dockShape,
         modifier = outerModifier.testTag("audiobook_control_dock")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = if (isCompact) 5.dp else 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
             val translatedSnippet = audioState.activeTranslatedSnippet
             if (isPlayingThisChapter && audioState.activeBilingualPhase != null && !translatedSnippet.isNullOrBlank()) {
                 Surface(
                     color = theme.primaryContainer.copy(alpha = 0.82f),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp)
+                        .padding(bottom = 3.dp)
                 ) {
                     Text(
                         text = if (audioState.activeBilingualPhase == "TRANSLATION") "Tradução: $translatedSnippet"
                         else "Original • Tradução: $translatedSnippet",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = theme.onPrimaryContainer,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            // Player-style Progress Header: where we are & how much is left
+            // Compact Player Progress Header: position + Chapter & Whole Book TTS ETA (hours/min)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (isClassicCard || isCyber) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(if (isClassicCard) CircleShape else RoundedCornerShape(6.dp))
-                                .background(theme.primary.copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = playerIcons.audioBadge,
-                                contentDescription = null,
-                                tint = theme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                    val chapterPct = (chapterScrollFraction * 100).roundToInt()
-                    val bookPct = (bookProgressFraction * 100).roundToInt()
-                    val whereText = when {
-                        isThisChapterAudio && audioState.totalSegments > 0 ->
-                            "Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments} • Cap. ${chapterIndex + 1}/$totalChapters ($bookPct% livro)"
-                        isContinuousMode ->
-                            "Fluxo contínuo • Cap. ${chapterIndex + 1}/$totalChapters ($bookPct% do livro)"
-                        else ->
-                            "Cap. ${chapterIndex + 1}/$totalChapters • $chapterPct% lido ($bookPct% livro)"
-                    }
-                    Text(
-                        text = whereText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                val leftText = if (isThisChapterAudio && audioState.remainingDurationSec > 0) {
-                    "Falta ${formatMmSs(audioState.remainingDurationSec)}"
+                val bookPct = (bookProgressFraction * 100).roundToInt()
+                val whereText = if (isThisChapterAudio && audioState.totalSegments > 0) {
+                    "Cap. ${chapterIndex + 1}/$totalChapters • Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments}"
                 } else {
-                    "Falta ~$remainingMin min"
+                    "Cap. ${chapterIndex + 1}/$totalChapters • $bookPct%"
                 }
                 Text(
-                    text = leftText,
+                    text = whereText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = theme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Cap.: ${formatDurationHm(remainingChapterSec)} • Livro: ${formatDurationHm(remainingBookSec)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = theme.onSurfaceVariant
+                    color = theme.onSurfaceVariant,
+                    maxLines = 1
                 )
             }
 
-            // Seekable Player Slider
+            // Compact Seekable Slider
             Slider(
                 value = shownProgress.coerceIn(0f, 1f),
                 onValueChange = { sliderOverride = it },
@@ -3015,11 +3725,11 @@ private fun AudiobookAndProgressDock(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(22.dp)
+                    .height(16.dp)
                     .testTag("reader_player_progress_slider")
             )
 
-            // Controls Row with layout-aware icons & Play button shape
+            // Compact Controls Row (No Autoscroll clutter)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -3027,96 +3737,102 @@ private fun AudiobookAndProgressDock(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    AssistChip(
+                    Surface(
                         onClick = onCycleNarrationMode,
-                        label = { Text(narrationMode.shortLabel, maxLines = 1) },
+                        color = theme.surfaceVariant.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("cycle_narration_mode_chip")
-                    )
+                    ) {
+                        Text(
+                            text = narrationMode.shortLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = theme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
 
-                    FilterChip(
-                        selected = isAutoScrolling,
-                        onClick = onToggleAutoScroll,
-                        leadingIcon = {
-                            Icon(
-                                playerIcons.autoScroll,
-                                contentDescription = "Autoscroll",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text("Auto", maxLines = 1) },
-                        modifier = Modifier.testTag("autoscroll_chip")
-                    )
+                    Surface(
+                        onClick = onCycleRate,
+                        color = theme.surfaceVariant.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("cycle_speech_rate_chip")
+                    ) {
+                        Text(
+                            text = "${String.format("%.2g", speechRate)}x",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    AssistChip(
-                        onClick = onCycleRate,
-                        label = { Text("${String.format("%.2g", speechRate)}x") }
-                    )
-
-                    IconButton(onClick = onSkipPrev, modifier = Modifier.size(34.dp)) {
-                        Icon(playerIcons.prev, contentDescription = "Segmento anterior")
+                    IconButton(onClick = onSkipPrev, modifier = Modifier.size(30.dp)) {
+                        Icon(playerIcons.prev, contentDescription = "Segmento anterior", modifier = Modifier.size(19.dp))
                     }
 
-                    val playShape = if (layoutProfile.useCirclePlayButton) CircleShape else RoundedCornerShape(12.dp)
+                    val playShape = if (layoutProfile.useCirclePlayButton) CircleShape else RoundedCornerShape(10.dp)
                     Surface(
                         onClick = onTogglePlayPause,
                         color = theme.primary,
                         contentColor = theme.onPrimary,
                         shape = playShape,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(34.dp)
                             .testTag("tts_play_pause_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (isPlayingThisChapter) playerIcons.pause else playerIcons.play,
                                 contentDescription = if (isPlayingThisChapter) "Pausar narração" else "Reproduzir narração",
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
-                    IconButton(onClick = onSkipNext, modifier = Modifier.size(34.dp)) {
-                        Icon(playerIcons.next, contentDescription = "Próximo segmento")
+                    IconButton(onClick = onSkipNext, modifier = Modifier.size(30.dp)) {
+                        Icon(playerIcons.next, contentDescription = "Próximo segmento", modifier = Modifier.size(19.dp))
                     }
 
                     IconButton(
                         onClick = onOpenSleepTimer,
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .testTag("dock_sleep_timer_btn")
                     ) {
                         Icon(
                             imageVector = if (sleepTimerState.isActive) Icons.Rounded.Timer else Icons.Rounded.Bedtime,
                             contentDescription = "Temporizador de sono",
                             tint = if (sleepTimerState.isActive) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onOpenDownloadSheet,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(30.dp)
                             .testTag("download_offline_audio_button")
                     ) {
                         if (batchDownloadState.isDownloading || audioState.isDownloadingAudio) {
                             CircularProgressIndicator(
                                 progress = { audioState.downloadProgress.coerceIn(0.05f, 1f) },
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.5.dp
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
                             )
                         } else {
                             Icon(
                                 imageVector = if (hasOfflineAudio) playerIcons.downloadReady else playerIcons.downloadIdle,
-                                contentDescription = "Baixar capítulos ou livro offline",
-                                tint = if (hasOfflineAudio) theme.primary else theme.onSurfaceVariant
+                                contentDescription = "Baixar ou exportar áudio",
+                                tint = if (hasOfflineAudio) theme.primary else theme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -3126,23 +3842,73 @@ private fun AudiobookAndProgressDock(
     }
 }
 
-private fun formatMmSs(totalSeconds: Int): String {
+private fun formatDurationHm(totalSeconds: Int): String {
     val safe = totalSeconds.coerceAtLeast(0)
-    val mins = safe / 60
-    val secs = safe % 60
-    return String.format("%d:%02d", mins, secs)
+    val hrs = safe / 3600
+    val mins = (safe % 3600) / 60
+    return when {
+        hrs > 0 && mins > 0 -> "${hrs}h ${mins}min"
+        hrs > 0 -> "${hrs}h"
+        mins >= 1 -> "${mins} min"
+        else -> "<1 min"
+    }
 }
 
 @Composable
 private fun PdfNormalViewer(
     pdfPath: String,
+    chapters: List<ChapterEntity>,
+    allBookHighlights: List<HighlightEntity>,
+    preferences: ReaderPreferences,
+    audioState: AudioPlaybackUiState,
     isExtracting: Boolean,
+    isConvertingPdfToEpub: Boolean,
+    onPageChanged: (Int) -> Unit,
     onExtractPageWithGemini: (Bitmap, Int) -> Unit,
+    onConvertPdfToEpub: () -> Unit,
+    onApplyPdfHighlight: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String, note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
+    onRemovePdfHighlights: (chapterIndex: Int, startOffset: Int, endOffset: Int) -> Unit,
+    onGoogleSearch: (String) -> Unit,
+    onLookupDictionary: (term: String, sentence: String) -> Unit,
+    onEditPronunciation: (String) -> Unit,
+    onListenFromPdfChar: (chapterIndex: Int, charOffset: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val theme = LocalReaderTheme.current
+    val haptic = LocalHapticFeedback.current
     var currentPageIndex by remember(pdfPath) { mutableIntStateOf(0) }
     var pageCount by remember(pdfPath) { mutableIntStateOf(0) }
     var renderedBitmap by remember(pdfPath) { mutableStateOf<Bitmap?>(null) }
+
+    // Selection state for PDF interactive word overlay
+    var selectedPdfStartIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
+    var selectedPdfEndIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
+    var selectedPdfStyle by remember(preferences.defaultHighlightStyle) { mutableStateOf(preferences.defaultHighlightStyle) }
+
+    // Auto-follow TTS active page when speaking PDF in normal view
+    LaunchedEffect(audioState.activeChapterId, chapters) {
+        val activeId = audioState.activeChapterId ?: return@LaunchedEffect
+        val activeCh = chapters.firstOrNull { it.id == activeId } ?: return@LaunchedEffect
+        val targetPage = if (activeCh.pdfPageIndex >= 0) activeCh.pdfPageIndex else activeCh.chapterIndex
+        if (targetPage in 0 until pageCount.coerceAtLeast(1) && targetPage != currentPageIndex) {
+            currentPageIndex = targetPage
+        }
+    }
+
+    LaunchedEffect(currentPageIndex) {
+        onPageChanged(currentPageIndex)
+    }
+
+    val pageChapter = remember(chapters, currentPageIndex) {
+        chapters.firstOrNull { it.pdfPageIndex == currentPageIndex } ?: chapters.getOrNull(currentPageIndex)
+    }
+    val wordBoxes = remember(pageChapter?.id, pageChapter?.pdfWordBoxesJson) {
+        parsePdfWordBoxesJson(pageChapter?.pdfWordBoxesJson)
+    }
+    val pageHighlights = remember(pageChapter?.chapterIndex, allBookHighlights) {
+        val chIdx = pageChapter?.chapterIndex ?: -1
+        allBookHighlights.filter { it.chapterIndex == chIdx }
+    }
 
     val rendererHolder = remember(pdfPath) {
         runCatching {
@@ -3183,11 +3949,70 @@ private fun PdfNormalViewer(
         }
     }
 
+    val activeSelectionBoxes = remember(wordBoxes, selectedPdfStartIdx, selectedPdfEndIdx) {
+        val s = selectedPdfStartIdx
+        val e = selectedPdfEndIdx
+        if (s == null || e == null || wordBoxes.isEmpty()) emptyList()
+        else {
+            val minIdx = minOf(s, e).coerceIn(0, wordBoxes.lastIndex)
+            val maxIdx = maxOf(s, e).coerceIn(minIdx, wordBoxes.lastIndex)
+            wordBoxes.subList(minIdx, maxIdx + 1)
+        }
+    }
+    val selectedPdfPhrase = remember(activeSelectionBoxes) {
+        activeSelectionBoxes.joinToString(" ") { it.text }.trim()
+    }
+    val selectedPdfCharRange = remember(activeSelectionBoxes) {
+        if (activeSelectionBoxes.isEmpty()) null
+        else {
+            val cs = activeSelectionBoxes.minOf { it.chapterCharStart }
+            val ce = activeSelectionBoxes.maxOf { it.chapterCharEnd }
+            cs to ce
+        }
+    }
+    val overlappingPdfHighlights = remember(selectedPdfCharRange, pageHighlights) {
+        val rng = selectedPdfCharRange ?: return@remember emptyList()
+        pageHighlights.filter { hl -> hl.startOffset < rng.second && hl.endOffset > rng.first }
+    }
+
+    fun findNearestBoxIndex(pos: Offset, boxW: Float, boxH: Float, bmp: Bitmap): Int? {
+        if (wordBoxes.isEmpty() || boxW <= 0f || boxH <= 0f || bmp.width <= 0 || bmp.height <= 0) return null
+        val scale = minOf(boxW / bmp.width.toFloat(), boxH / bmp.height.toFloat())
+        val imgW = bmp.width * scale
+        val imgH = bmp.height * scale
+        val left = (boxW - imgW) * 0.5f
+        val top = (boxH - imgH) * 0.5f
+        val normX = ((pos.x - left) / imgW).coerceIn(0f, 1f)
+        val normY = ((pos.y - top) / imgH).coerceIn(0f, 1f)
+
+        val exactIdx = wordBoxes.indexOfFirst { wb ->
+            normX in (wb.leftNorm - 0.015f)..(wb.rightNorm + 0.015f) &&
+                normY in (wb.topNorm - 0.015f)..(wb.bottomNorm + 0.015f)
+        }
+        if (exactIdx >= 0) return exactIdx
+
+        // Nearest word within generous touch radius
+        var bestIdx = -1
+        var bestDist = Float.MAX_VALUE
+        wordBoxes.forEachIndexed { idx, wb ->
+            val cx = (wb.leftNorm + wb.rightNorm) * 0.5f
+            val cy = (wb.topNorm + wb.bottomNorm) * 0.5f
+            val dx = cx - normX
+            val dy = cy - normY
+            val dist = dx * dx + dy * dy
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = idx
+            }
+        }
+        return if (bestIdx >= 0 && bestDist < 0.008f) bestIdx else null
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3195,21 +4020,40 @@ private fun PdfNormalViewer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Página ${currentPageIndex + 1} de ${pageCount.coerceAtLeast(1)}",
-                style = MaterialTheme.typography.titleMedium
+                text = "Pág. ${currentPageIndex + 1}/${pageCount.coerceAtLeast(1)}",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
-            renderedBitmap?.let { bmp ->
-                OutlinedButton(
-                    onClick = { onExtractPageWithGemini(bmp, currentPageIndex) },
-                    enabled = !isExtracting
-                ) {
-                    if (isExtracting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AssistChip(
+                    onClick = onConvertPdfToEpub,
+                    enabled = !isConvertingPdfToEpub && !isExtracting,
+                    leadingIcon = {
+                        if (isConvertingPdfToEpub) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    label = { Text(if (isConvertingPdfToEpub) "Convertendo..." else "PDF → EPUB", maxLines = 1) },
+                    modifier = Modifier.testTag("pdf_convert_epub_chip")
+                )
+                renderedBitmap?.let { bmp ->
+                    OutlinedButton(
+                        onClick = { onExtractPageWithGemini(bmp, currentPageIndex) },
+                        enabled = !isExtracting,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        if (isExtracting) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("IA OCR", maxLines = 1)
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Reflow IA (Gemini)")
                 }
             }
         }
@@ -3224,17 +4068,338 @@ private fun PdfNormalViewer(
         ) {
             val bmp = renderedBitmap
             if (bmp != null) {
+                var boxWidthPx by remember { mutableFloatStateOf(0f) }
+                var boxHeightPx by remember { mutableFloatStateOf(0f) }
+                var dragAnchorIdx by remember { mutableStateOf<Int?>(null) }
+
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Página PDF ${currentPageIndex + 1}",
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            boxWidthPx = coords.size.width.toFloat()
+                            boxHeightPx = coords.size.height.toFloat()
+                        }
+                        .pointerInput(bmp, wordBoxes) {
+                            detectTapGestures { pos ->
+                                val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp)
+                                if (hitIdx == null) {
+                                    selectedPdfStartIdx = null
+                                    selectedPdfEndIdx = null
+                                } else {
+                                    selectedPdfStartIdx = hitIdx
+                                    selectedPdfEndIdx = hitIdx
+                                }
+                            }
+                        }
+                        .pointerInput(bmp, wordBoxes) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { pos ->
+                                    val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp)
+                                    if (hitIdx != null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        dragAnchorIdx = hitIdx
+                                        selectedPdfStartIdx = hitIdx
+                                        selectedPdfEndIdx = hitIdx
+                                    }
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val anchor = dragAnchorIdx ?: return@detectDragGesturesAfterLongPress
+                                    val hitIdx = findNearestBoxIndex(change.position, boxWidthPx, boxHeightPx, bmp)
+                                    if (hitIdx != null) {
+                                        selectedPdfStartIdx = minOf(anchor, hitIdx)
+                                        selectedPdfEndIdx = maxOf(anchor, hitIdx)
+                                    }
+                                },
+                                onDragEnd = { dragAnchorIdx = null },
+                                onDragCancel = { dragAnchorIdx = null }
+                            )
+                        }
                 )
+
+                // Interactive PDF Word Highlight + Active TTS Glow Overlay Canvas
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
+                    val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
+                    val scale = minOf(size.width / bmpW, size.height / bmpH)
+                    val imgW = bmpW * scale
+                    val imgH = bmpH * scale
+                    val originX = (size.width - imgW) * 0.5f
+                    val originY = (size.height - imgH) * 0.5f
+
+                    fun boxRect(wb: PdfWordBox): Pair<Offset, Size> {
+                        val l = originX + wb.leftNorm * imgW
+                        val t = originY + wb.topNorm * imgH
+                        val r = originX + wb.rightNorm * imgW
+                        val b = originY + wb.bottomNorm * imgH
+                        return Offset(l - 2f, t - 2f) to Size((r - l + 4f).coerceAtLeast(6f), (b - t + 4f).coerceAtLeast(8f))
+                    }
+
+                    // 1. Saved user highlights in PDF Normal Mode
+                    wordBoxes.forEach { wb ->
+                        val matchHl = pageHighlights.firstOrNull { hl ->
+                            wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
+                        }
+                        if (matchHl != null) {
+                            val (pos, boxSz) = boxRect(wb)
+                            val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
+                            val style = preferences.markStyleFor(matchHl.id)
+                            when (style) {
+                                HighlightMarkStyle.UNDERLINE,
+                                HighlightMarkStyle.DOUBLE_UNDERLINE,
+                                HighlightMarkStyle.DASHED_UNDERLINE,
+                                HighlightMarkStyle.DOTTED_UNDERLINE,
+                                HighlightMarkStyle.WAVY -> {
+                                    drawLine(
+                                        color = ink.swatch,
+                                        start = Offset(pos.x, pos.y + boxSz.height),
+                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height),
+                                        strokeWidth = 4f
+                                    )
+                                }
+                                HighlightMarkStyle.STRIKETHROUGH -> {
+                                    drawLine(
+                                        color = ink.swatch,
+                                        start = Offset(pos.x, pos.y + boxSz.height * 0.52f),
+                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height * 0.52f),
+                                        strokeWidth = 4f
+                                    )
+                                }
+                                HighlightMarkStyle.OUTLINE, HighlightMarkStyle.BRACKET_SIDE -> {
+                                    drawRoundRect(
+                                        color = ink.swatch,
+                                        topLeft = pos,
+                                        size = boxSz,
+                                        cornerRadius = CornerRadius(6f, 6f),
+                                        style = Stroke(width = 3f)
+                                    )
+                                }
+                                else -> {
+                                    drawRoundRect(
+                                        color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
+                                        topLeft = pos,
+                                        size = boxSz,
+                                        cornerRadius = CornerRadius(6f, 6f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Active user drag/tap selection on PDF page
+                    activeSelectionBoxes.forEach { wb ->
+                        val (pos, boxSz) = boxRect(wb)
+                        drawRoundRect(
+                            color = theme.primary.copy(alpha = 0.28f),
+                            topLeft = pos,
+                            size = boxSz,
+                            cornerRadius = CornerRadius(6f, 6f)
+                        )
+                        drawRoundRect(
+                            color = theme.primary,
+                            topLeft = pos,
+                            size = boxSz,
+                            cornerRadius = CornerRadius(6f, 6f),
+                            style = Stroke(width = 2.5f)
+                        )
+                    }
+
+                    // 3. Live TTS Active Segment + Active Spoken Word directly on the PDF page
+                    if (pageChapter != null && audioState.activeChapterId == pageChapter.id) {
+                        val segRange = audioState.activeSegmentRange
+                        val wordRange = audioState.activeWordRange
+                        wordBoxes.forEach { wb ->
+                            val inSeg = segRange != null &&
+                                wb.chapterCharStart <= segRange.last && wb.chapterCharEnd >= segRange.first
+                            val inWord = wordRange != null &&
+                                wb.chapterCharStart <= wordRange.last && wb.chapterCharEnd >= wordRange.first
+                            if (inWord || inSeg) {
+                                val (pos, boxSz) = boxRect(wb)
+                                if (inWord) {
+                                    drawRoundRect(
+                                        color = theme.wordHighlightBg.copy(alpha = 0.78f),
+                                        topLeft = pos,
+                                        size = boxSz,
+                                        cornerRadius = CornerRadius(7f, 7f)
+                                    )
+                                    drawRoundRect(
+                                        color = theme.glowPrimary,
+                                        topLeft = pos,
+                                        size = boxSz,
+                                        cornerRadius = CornerRadius(7f, 7f),
+                                        style = Stroke(width = 3.2f)
+                                    )
+                                } else {
+                                    drawRoundRect(
+                                        color = theme.primary.copy(alpha = 0.16f),
+                                        topLeft = pos,
+                                        size = boxSz,
+                                        cornerRadius = CornerRadius(5f, 5f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 Text(
                     text = "Não foi possível renderizar o PDF.",
                     color = Color.DarkGray
                 )
+            }
+        }
+
+        // PDF Selection Action Bar (highlight colors, underline, strike, remove, Google Search, TTS, dictionary)
+        AnimatedVisibility(visible = selectedPdfPhrase.isNotBlank() && pageChapter != null) {
+            val ch = pageChapter ?: return@AnimatedVisibility
+            val charRng = selectedPdfCharRange ?: (0 to 0)
+            Surface(
+                color = theme.glassSurfaceStrong,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pdf_selection_action_bar")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "\"$selectedPdfPhrase\"",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                selectedPdfStartIdx = null
+                                selectedPdfEndIdx = null
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Fechar seleção PDF", modifier = Modifier.size(16.dp))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            HighlightMarkStyle.FILL,
+                            HighlightMarkStyle.UNDERLINE,
+                            HighlightMarkStyle.STRIKETHROUGH,
+                            HighlightMarkStyle.OUTLINE
+                        ).forEach { style ->
+                            FilterChip(
+                                selected = selectedPdfStyle == style,
+                                onClick = { selectedPdfStyle = style },
+                                label = { Text(style.shortLabelPt, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+
+                        if (overlappingPdfHighlights.isNotEmpty()) {
+                            AssistChip(
+                                onClick = {
+                                    onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
+                                    selectedPdfStartIdx = null
+                                    selectedPdfEndIdx = null
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Remover destaque PDF",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                label = { Text("Remover", color = MaterialTheme.colorScheme.error) }
+                            )
+                        }
+
+                        HighlightInkColor.entries.forEach { ink ->
+                            val isUsed = overlappingPdfHighlights.any { it.colorKey.equals(ink.key, ignoreCase = true) }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(ink.swatch)
+                                    .border(
+                                        width = if (isUsed) 2.dp else 1.dp,
+                                        color = if (isUsed) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.7f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        if (isUsed) {
+                                            onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
+                                        } else {
+                                            onApplyPdfHighlight(
+                                                ch.chapterIndex,
+                                                charRng.first,
+                                                charRng.second,
+                                                selectedPdfPhrase,
+                                                "",
+                                                ink.key,
+                                                selectedPdfStyle
+                                            )
+                                        }
+                                        selectedPdfStartIdx = null
+                                        selectedPdfEndIdx = null
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isUsed) {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AssistChip(
+                            onClick = {
+                                onListenFromPdfChar(ch.chapterIndex, charRng.first)
+                                selectedPdfStartIdx = null
+                                selectedPdfEndIdx = null
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Ouvir daqui") }
+                        )
+                        AssistChip(
+                            onClick = { onGoogleSearch(selectedPdfPhrase) },
+                            leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Google") }
+                        )
+                        AssistChip(
+                            onClick = { onLookupDictionary(selectedPdfPhrase, ch.contentText.take(240)) },
+                            leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Dicionário") }
+                        )
+                        AssistChip(
+                            onClick = { onEditPronunciation(selectedPdfPhrase) },
+                            leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Pronúncia") }
+                        )
+                    }
+                }
             }
         }
 
@@ -3244,19 +4409,29 @@ private fun PdfNormalViewer(
         ) {
             OutlinedButton(
                 onClick = { if (currentPageIndex > 0) currentPageIndex-- },
-                enabled = currentPageIndex > 0
+                enabled = currentPageIndex > 0,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Página Anterior")
+                Text("Anterior")
+            }
+            if (wordBoxes.isNotEmpty() && selectedPdfPhrase.isBlank()) {
+                Text(
+                    text = "Toque ou segure em palavras para destacar",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
             }
             Button(
                 onClick = { if (currentPageIndex < pageCount - 1) currentPageIndex++ },
-                enabled = currentPageIndex < pageCount - 1
+                enabled = currentPageIndex < pageCount - 1,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text("Próxima Página")
+                Text("Próxima")
                 Spacer(modifier = Modifier.width(6.dp))
-                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null)
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
             }
         }
     }

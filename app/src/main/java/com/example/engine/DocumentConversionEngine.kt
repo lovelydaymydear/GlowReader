@@ -817,71 +817,6 @@ class DocumentConversionEngine(private val context: Context) {
         return out.toByteArray()
     }
 
-    private fun extractPdfStreamText(pdfBytes: ByteArray): List<String> {
-        val text = pdfBytes.toString(Charsets.ISO_8859_1)
-        val streamRegex = Regex("stream\\r?\\n([\\s\\S]*?)\\r?\\nendstream")
-        val results = mutableListOf<String>()
-
-        for (match in streamRegex.findAll(text)) {
-            val rawStream = match.groupValues[1].toByteArray(Charsets.ISO_8859_1)
-            val content = tryInflate(rawStream)?.toString(Charsets.ISO_8859_1)
-                ?: match.groupValues[1]
-
-            if (!content.contains("BT") && !content.contains("Tj") && !content.contains("TJ")) continue
-
-            val sb = StringBuilder()
-            val literalRegex = Regex("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)\\s*(?:Tj|'|\\\")")
-            for (lit in literalRegex.findAll(content)) {
-                sb.append(unescapePdfString(lit.groupValues[1])).append(' ')
-            }
-            val arrayRegex = Regex("\\[(.*?)\\]\\s*TJ", RegexOption.DOT_MATCHES_ALL)
-            for (arr in arrayRegex.findAll(content)) {
-                val inner = arr.groupValues[1]
-                val partRegex = Regex("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)")
-                for (part in partRegex.findAll(inner)) {
-                    sb.append(unescapePdfString(part.groupValues[1]))
-                }
-                sb.append(' ')
-            }
-            val cleaned = sb.toString().replace(Regex("\\s+"), " ").trim()
-            if (cleaned.length > 20 && cleaned.any { it.isLetter() }) {
-                results.add(cleaned)
-            }
-        }
-        return results
-    }
-
-    private fun tryInflate(compressed: ByteArray): ByteArray? {
-        return try {
-            val inflater = Inflater()
-            inflater.setInput(compressed)
-            val buffer = ByteArray(4096)
-            val output = ByteArrayOutputStream()
-            while (!inflater.finished()) {
-                val count = inflater.inflate(buffer)
-                if (count == 0) {
-                    if (inflater.needsInput() || inflater.needsDictionary()) break
-                } else {
-                    output.write(buffer, 0, count)
-                }
-            }
-            inflater.end()
-            val result = output.toByteArray()
-            if (result.isNotEmpty()) result else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun unescapePdfString(s: String): String {
-        return s.replace("\\n", "\n")
-            .replace("\\r", "")
-            .replace("\\t", " ")
-            .replace("\\(", "(")
-            .replace("\\)", ")")
-            .replace("\\\\", "\\")
-    }
-
     private data class OpfMetadata(
         val title: String,
         val author: String,
@@ -1657,15 +1592,35 @@ class DocumentConversionEngine(private val context: Context) {
         }
 
         val withBreaks = markedHeadings
-            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("</(p|div|h1|h2|h3|h4|h5|h6|li|blockquote|section|article|tr)>", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n[[GLOW_BR]]\n")
+            .replace(Regex("</(p|div|h1|h2|h3|h4|h5|h6|li|blockquote|section|article|tr)>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
+            .replace(Regex("<(p|div|blockquote|section|article|li)\\b[^>]*>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
             .replace(Regex("<[^>]+>"), " ")
 
         val decoded = decodeHtmlEntities(withBreaks)
-        val normalized = decoded
-            .lines()
-            .map { it.replace(Regex("[ \\t\\x0B\\f]+"), " ").trim() }
-            .joinToString("\n")
+            .replace('\u00A0', ' ')
+            .replace("\u00AD", "")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+
+        val rawBlocks = decoded.split(Regex("\\[\\[GLOW_P\\]\\]"))
+        val rebuilt = StringBuilder()
+        for (rawBlock in rawBlocks) {
+            val cleanedBlock = rawBlock
+                .replace(Regex("-\\s*\\n\\s*"), "")
+                .replace(Regex("[ \\t\\x0B\\f\\n]+"), " ")
+                .replace("[[GLOW_BR]]", "\n")
+                .lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+                .trim()
+            if (cleanedBlock.isNotEmpty()) {
+                if (rebuilt.isNotEmpty()) rebuilt.append("\n\n")
+                rebuilt.append(cleanedBlock)
+            }
+        }
+        val normalized = rebuilt.toString()
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
 

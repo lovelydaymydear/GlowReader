@@ -57,7 +57,10 @@ data class SmartIndexEntry(
     val title: String,
     val chapterIndex: Int,
     val charOffset: Int,
-    val topicSummary: String
+    val topicSummary: String,
+    val chapterTitle: String = "",
+    val subchapterTitle: String = "",
+    val level: Int = 1
 )
 
 data class PdfAiStructuredPage(
@@ -142,12 +145,15 @@ class GeminiReaderService {
                 "entries" to Schema.array(
                     items = Schema.obj(
                         properties = mapOf(
-                            "title" to Schema.string(description = "Título claro e curto do tópico/seção em português"),
+                            "title" to Schema.string(description = "Título claro do tópico, capítulo ou subcapítulo em português"),
+                            "chapterTitle" to Schema.string(description = "Nome do capítulo pai ao qual este item pertence"),
+                            "subchapterTitle" to Schema.string(description = "Nome do subcapítulo ou seção interna, se houver (senão vazio)"),
+                            "level" to Schema.integer(description = "Nível hierárquico: 1 para Capítulo principal, 2 para Subcapítulo, 3 para Subseção"),
                             "chapterIndex" to Schema.integer(description = "Índice 0-based do capítulo correspondente"),
                             "topicSummary" to Schema.string(description = "Resumo de 1 frase do que é tratado nesta parte")
                         )
                     ),
-                    description = "Lista organizada de 4 a 16 entradas do índice inteligente."
+                    description = "Lista hierárquica completa contendo capítulos, títulos e subcapítulos em ordem de leitura."
                 )
             )
         )
@@ -537,23 +543,74 @@ class GeminiReaderService {
         }
     }
 
+    suspend fun repairReflowChapterWithAi(
+        chapterTitle: String,
+        chapterText: String,
+        mediaPlaceholders: List<Pair<Int, String>> = emptyList()
+    ): Result<String> {
+        return try {
+            val truncated = chapterText.take(18_000)
+            val mediaHint = if (mediaPlaceholders.isEmpty()) "" else {
+                "\nMarcadores de objetos (mantenha EXATAMENTE os tokens [[M_0]], [[M_1]] onde aparecerem para não perder imagens/tabelas, podendo melhorar apenas o texto ao redor):\n" +
+                    mediaPlaceholders.joinToString("\n") { (idx, label) -> "[[M_$idx]] -> $label" }
+            }
+            val prompt = """
+                Você é um revisor tipográfico especialista em EPUB e PDF reflow.
+                O texto abaixo tem quebras de linha no meio de frases, palavras partidas com hífen, espaços duplos ou má separação de parágrafos.
+                Corrija e reestruture o texto para leitura contínua fluida e ótima narração em voz alta (TTS):
+                - Una linhas quebradas dentro do mesmo parágrafo em frases contínuas sem espaços extras.
+                - Una palavras separadas por hífen de fim de linha.
+                - Separe cada parágrafo distinto com uma única linha em branco (\n\n).
+                - Preserve integralmente o sentido e as palavras originais do livro sem resumir nem cortar conteúdo.
+                - Não adicione explicações ou introduções suas; retorne apenas o texto corrigido.$mediaHint
+
+                Título do capítulo: $chapterTitle
+
+                Texto:
+                $truncated
+            """.trimIndent()
+
+            val settings = userAiSettings
+            val reply = if (shouldUseFirebaseDefault(settings)) {
+                withTimeout(65_000L) {
+                    generalModel.generateContent(prompt).text?.trim().orEmpty()
+                }
+            } else {
+                requestCustomProviderText(settings, prompt, expectJson = false).trim()
+            }
+            if (reply.isBlank()) {
+                Result.failure(Exception("A IA não retornou texto corrigido."))
+            } else {
+                Result.success(reply)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("A organização do texto com IA expirou. Tente novamente.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun generateSmartIndex(
         bookTitle: String,
         chapters: List<com.example.data.local.ChapterEntity>
     ): Result<List<SmartIndexEntry>> {
         if (chapters.isEmpty()) return Result.success(emptyList())
         return try {
-            val digest = chapters.take(24).joinToString("\n\n") { ch ->
+            val digest = chapters.take(28).joinToString("\n\n") { ch ->
                 val headings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
-                    .take(6)
-                    .joinToString(" | ") { it.title }
-                val excerpt = ch.contentText.take(600).replace("\n", " ")
-                "[Cap ${ch.chapterIndex}] Título: ${ch.title}\nSubtítulos: ${headings.ifBlank { "nenhum" }}\nTrecho: $excerpt"
-            }.take(16_000)
+                    .take(10)
+                    .joinToString(" | ") { "[Nível ${it.level}] ${it.title}" }
+                val excerpt = ch.contentText.take(650).replace("\n", " ")
+                "[Cap ${ch.chapterIndex}] Título do Capítulo: ${ch.title}\nSubtítulos/Subcapítulos detectados: ${headings.ifBlank { "nenhum explícito (identifique subseções pelo texto)" }}\nTrecho: $excerpt"
+            }.take(18_000)
 
             val prompt = """
-                Crie um Índice Inteligente em português para o texto/livro "$bookTitle".
-                Retorne JSON válido com chave "entries": array de objetos {"title", "chapterIndex", "topicSummary"} usando o chapterIndex exato (0-based) fornecido entre colchetes.
+                Crie um Índice Inteligente hierárquico e detalhado em português para o livro "$bookTitle".
+                Inclua OBRIGATORIAMENTE cada capítulo com seu título completo (level=1) E também seus subcapítulos/subtópicos internos (level=2 ou 3) sempre que houver seções ou mudanças de cena/tema.
+                Retorne JSON válido com chave "entries": array de objetos:
+                {"title": "título da entrada", "chapterTitle": "título completo do capítulo pai", "subchapterTitle": "nome do subcapítulo/subseção se level>1 ou vazio", "level": 1|2|3, "chapterIndex": 0-based int, "topicSummary": "resumo curto em 1 frase"}.
                 
                 Conteúdo:
                 $digest
@@ -561,7 +618,7 @@ class GeminiReaderService {
 
             val settings = userAiSettings
             val jsonText = if (shouldUseFirebaseDefault(settings)) {
-                val response = withTimeout(50_000L) {
+                val response = withTimeout(55_000L) {
                     smartIndexModel.generateContent(prompt)
                 }
                 response.text ?: error("Resposta vazia do índice inteligente.")
@@ -575,16 +632,31 @@ class GeminiReaderService {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        val title = obj.optString("title").trim()
                         val chIdx = obj.optInt("chapterIndex", 0).coerceIn(0, chapters.lastIndex)
+                        val realChTitle = chapters.getOrNull(chIdx)?.title ?: "Capítulo ${chIdx + 1}"
+                        val chapterTitle = obj.optString("chapterTitle").trim().ifBlank { realChTitle }
+                        val subTitle = obj.optString("subchapterTitle").trim()
+                        val title = obj.optString("title").trim().ifBlank { subTitle.ifBlank { chapterTitle } }
+                        val level = obj.optInt("level", if (subTitle.isNotBlank()) 2 else 1).coerceIn(1, 3)
                         val summary = obj.optString("topicSummary").trim()
+                        val targetCh = chapters.getOrNull(chIdx)
+                        val matchHeading = targetCh?.let { ch ->
+                            com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                                .firstOrNull { h ->
+                                    h.title.equals(subTitle, ignoreCase = true) ||
+                                        h.title.equals(title, ignoreCase = true)
+                                }
+                        }
                         if (title.isNotEmpty()) {
                             add(
                                 SmartIndexEntry(
                                     title = title,
                                     chapterIndex = chIdx,
-                                    charOffset = 0,
-                                    topicSummary = summary
+                                    charOffset = matchHeading?.charOffset ?: 0,
+                                    topicSummary = summary,
+                                    chapterTitle = chapterTitle,
+                                    subchapterTitle = subTitle,
+                                    level = level
                                 )
                             )
                         }

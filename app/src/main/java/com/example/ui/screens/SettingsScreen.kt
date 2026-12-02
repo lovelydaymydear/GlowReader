@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +59,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -100,6 +102,7 @@ import com.example.data.local.ReaderTextAlign
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
+import com.example.ui.AiTaskState
 import com.example.ui.components.HighlightColorAndMixerCard
 import com.example.ui.components.LayoutThemePickerSection
 import com.example.ui.sheets.PronunciationRulesEditorDialog
@@ -127,6 +130,7 @@ fun SettingsScreen(
     audioState: AudioPlaybackUiState,
     activeBookCoverHex: String? = null,
     sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
+    aiTestState: AiTaskState<String> = AiTaskState.Idle,
     onSelectTheme: (ReaderThemeMode) -> Unit,
     onSelectAccentColor: (AccentColorOption) -> Unit,
     onDefaultHighlightStyleChange: (HighlightMarkStyle) -> Unit = {},
@@ -145,6 +149,7 @@ fun SettingsScreen(
     onFontSizeChange: (Float) -> Unit,
     onLineHeightChange: (Float) -> Unit,
     onLetterSpacingChange: (Float) -> Unit,
+    onParagraphSpacingChange: (Float) -> Unit = {},
     onHorizontalPaddingChange: (Float) -> Unit,
     onBoldTextChange: (Boolean) -> Unit,
     onAutoScrollSpeedChange: (Float) -> Unit,
@@ -154,6 +159,7 @@ fun SettingsScreen(
     onAiApiKeyChange: (AiProviderOption, String) -> Unit = { _, _ -> },
     onAiModelChange: (AiProviderOption, String) -> Unit = { _, _ -> },
     onAiCustomBaseUrlChange: (String) -> Unit = {},
+    onTestAiConnection: () -> Unit = {},
     onLibraryLayoutChange: (LibraryLayoutMode) -> Unit,
     onToggleShowHeroOnHome: (Boolean) -> Unit,
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
@@ -163,6 +169,7 @@ fun SettingsScreen(
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
+    onTtsReadFiguresAndTablesChange: (Boolean) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -367,22 +374,32 @@ fun SettingsScreen(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Prévia (${preferences.fontOption.displayName}): \"A leitura ilumina a mente e transforma cada página em uma nova jornada silenciosa e luminosa.\"",
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontFamily = preferences.fontOption.fontFamily,
-                                    fontSize = preferences.fontSizeSp.sp,
-                                    lineHeight = (preferences.fontSizeSp * preferences.lineHeightMultiplier).sp,
-                                    letterSpacing = preferences.letterSpacingSp.sp,
-                                    fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
-                                    textAlign = preferences.textAlign.composeAlign
-                                ),
-                                color = theme.onBackground,
+                            val previewStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = preferences.fontOption.fontFamily,
+                                fontSize = preferences.fontSizeSp.sp,
+                                lineHeight = (preferences.fontSizeSp * preferences.lineHeightMultiplier).sp,
+                                letterSpacing = preferences.letterSpacingSp.sp,
+                                fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
+                                textAlign = preferences.textAlign.composeAlign
+                            )
+                            Column(
                                 modifier = Modifier.padding(
                                     horizontal = preferences.horizontalPaddingDp.dp,
                                     vertical = 14.dp
                                 )
-                            )
+                            ) {
+                                Text(
+                                    text = "Prévia (${preferences.fontOption.displayName}): \"A leitura ilumina a mente e transforma cada página em uma nova jornada.\"",
+                                    style = previewStyle,
+                                    color = theme.onBackground
+                                )
+                                Spacer(modifier = Modifier.height(preferences.paragraphSpacingDp.dp))
+                                Text(
+                                    text = "Segundo parágrafo para visualizar exatamente o espaço entre parágrafos e a justificação.",
+                                    style = previewStyle,
+                                    color = theme.onBackground.copy(alpha = 0.88f)
+                                )
+                            }
                         }
 
                         Text("Alinhamento", style = MaterialTheme.typography.labelLarge)
@@ -453,6 +470,17 @@ fun SettingsScreen(
                             value = preferences.letterSpacingSp,
                             onValueChange = onLetterSpacingChange,
                             valueRange = -0.5f..2.5f
+                        )
+
+                        Text(
+                            text = "Espaçamento entre parágrafos: ${preferences.paragraphSpacingDp.roundToInt()} dp",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.paragraphSpacingDp,
+                            onValueChange = onParagraphSpacingChange,
+                            valueRange = 4f..36f,
+                            modifier = Modifier.testTag("settings_slider_paragraph_spacing")
                         )
 
                         Text(
@@ -856,6 +884,14 @@ fun SettingsScreen(
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                         SettingsSwitchRow(
+                            title = "Narrar imagens, tabelas e figuras no TTS",
+                            subtitle = "Lê descrições visuais, legendas e linhas de tabelas em voz alta",
+                            checked = preferences.ttsReadFiguresAndTables,
+                            onCheckedChange = onTtsReadFiguresAndTablesChange,
+                            tag = "settings_switch_tts_figures_tables"
+                        )
+
+                        SettingsSwitchRow(
                             title = "Notificação de leitura em voz alta no telefone",
                             subtitle = "Exibe controles de reproduzir/pausar e capítulo atual na barra de notificações",
                             checked = preferences.ttsNotificationEnabled,
@@ -1015,6 +1051,57 @@ fun SettingsScreen(
                                     .fillMaxWidth()
                                     .testTag("ai_custom_url_input")
                             )
+                        }
+
+                        OutlinedButton(
+                            onClick = onTestAiConnection,
+                            enabled = aiTestState !is AiTaskState.Loading,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_test_connection_btn")
+                        ) {
+                            if (aiTestState is AiTaskState.Loading) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Testando conexão com ${selectedProvider.shortLabel}...")
+                            } else {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Testar Conexão com IA")
+                            }
+                        }
+
+                        when (aiTestState) {
+                            is AiTaskState.Success -> {
+                                Surface(
+                                    color = theme.primaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = aiTestState.data,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = theme.onPrimaryContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            is AiTaskState.Error -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = aiTestState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            else -> {}
                         }
                     }
                 }

@@ -36,13 +36,16 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material.icons.rounded.Timer
@@ -593,8 +596,13 @@ fun WordActionAndDictionarySheet(
 @Composable
 fun ExportBookSheet(
     book: BookEntity,
+    isConvertingPdfToEpub: Boolean = false,
+    isAudioExporting: Boolean = false,
     onExportEpub: () -> Unit,
     onExportPdf: () -> Unit,
+    onExportM4a: () -> Unit = {},
+    onExportMp3: () -> Unit = {},
+    onConvertPdfToEpub: () -> Unit = {},
     onOpenExternalEpub: () -> Unit,
     onOpenExternalPdf: () -> Unit,
     onDismiss: () -> Unit
@@ -603,15 +611,33 @@ fun ExportBookSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Exportar & Leitores Externos", style = MaterialTheme.typography.headlineSmall)
+            Text("Exportar, Áudio & Conversão", style = MaterialTheme.typography.headlineSmall)
             Text(
                 text = "Livro: ${book.title}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (book.format == "PDF") {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onConvertPdfToEpub()
+                    },
+                    enabled = !isConvertingPdfToEpub,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("convert_pdf_to_epub_button")
+                ) {
+                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (isConvertingPdfToEpub) "Convertendo PDF..." else "Converter PDF para EPUB Reflow")
+                }
+            }
 
             Button(
                 onClick = {
@@ -639,6 +665,43 @@ fun ExportBookSheet(
                 Icon(Icons.Rounded.PictureAsPdf, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Exportar como PDF (com notas)")
+            }
+
+            HorizontalDivider()
+
+            Text("Exportar Audiolivro (Livro / Capítulos)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportM4a()
+                    },
+                    enabled = !isAudioExporting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("export_m4a_button")
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Áudio M4A", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportMp3()
+                    },
+                    enabled = !isAudioExporting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("export_mp3_button")
+                ) {
+                    Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Áudio MP3", maxLines = 1)
+                }
             }
 
             HorizontalDivider()
@@ -1138,6 +1201,7 @@ fun SmartIndexAndChaptersSheet(
     currentChapterIndex: Int,
     smartIndexState: AiTaskState<List<SmartIndexEntry>>,
     isCheckingUpdates: Boolean,
+    speechRate: Float = 1.0f,
     onJumpToLocation: (chapterIndex: Int, charOffset: Int) -> Unit,
     onGenerateSmartIndex: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -1145,6 +1209,14 @@ fun SmartIndexAndChaptersSheet(
 ) {
     val theme = LocalReaderTheme.current
     var activeTab by remember { mutableIntStateOf(0) }
+    val chapterDurationsSec = remember(chapters, speechRate) {
+        chapters.associate { ch ->
+            ch.chapterIndex to estimateChapterTtsSeconds(ch.contentText, speechRate)
+        }
+    }
+    val totalBookTtsSec = remember(chapterDurationsSec) {
+        chapterDurationsSec.values.sum()
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -1162,10 +1234,10 @@ fun SmartIndexAndChaptersSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Índice & Capítulos (${chapters.size})", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = book.title,
+                        text = "${book.title} • TTS total (${String.format("%.2gx", speechRate)}): ${formatTtsDurationPt(totalBookTtsSec)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1216,6 +1288,7 @@ fun SmartIndexAndChaptersSheet(
                     val headings = remember(ch.id, ch.headingsJson) {
                         parseChapterHeadingsJson(ch.headingsJson)
                     }
+                    val chDurSec = chapterDurationsSec[ch.chapterIndex] ?: 15
 
                     Card(
                         onClick = {
@@ -1239,21 +1312,54 @@ fun SmartIndexAndChaptersSheet(
                             ) {
                                 Text(
                                     text = ch.title,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (isCurrent) theme.onPrimaryContainer else theme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (!ch.audioFilePath.isNullOrBlank()) {
-                                    Icon(
-                                        Icons.Rounded.CloudDone,
-                                        contentDescription = "Áudio offline disponível",
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = if (isCurrent) theme.primary.copy(alpha = 0.22f) else theme.background.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Schedule,
+                                                contentDescription = null,
+                                                tint = if (isCurrent) theme.onPrimaryContainer else theme.primary,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = formatTtsDurationPt(chDurSec),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (isCurrent) theme.onPrimaryContainer else theme.primary
+                                            )
+                                        }
+                                    }
+                                    if (!ch.audioFilePath.isNullOrBlank()) {
+                                        Icon(
+                                            Icons.Rounded.CloudDone,
+                                            contentDescription = "Áudio offline disponível",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
 
                             if (headings.isNotEmpty()) {
-                                headings.take(12).forEach { heading ->
+                                headings.take(14).forEachIndexed { hIdx, heading ->
+                                    val nextOff = headings.getOrNull(hIdx + 1)?.charOffset ?: ch.contentText.length
+                                    val subSlice = ch.contentText.substring(
+                                        heading.charOffset.coerceIn(0, ch.contentText.length),
+                                        nextOff.coerceIn(heading.charOffset.coerceIn(0, ch.contentText.length), ch.contentText.length)
+                                    )
+                                    val subDurSec = estimateChapterTtsSeconds(subSlice, speechRate)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1282,7 +1388,13 @@ fun SmartIndexAndChaptersSheet(
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = if (isCurrent) theme.onPrimaryContainer else theme.onSurfaceVariant,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = formatTtsDurationPt(subDurSec),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -1301,8 +1413,8 @@ fun SmartIndexAndChaptersSheet(
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        if (smartIndexState is AiTaskState.Loading) "Mapeando tópicos com Gemini..."
-                        else "Gerar Índice Inteligente do Texto"
+                        if (smartIndexState is AiTaskState.Loading) "Mapeando capítulos e subcapítulos..."
+                        else "Gerar Índice Inteligente Completo"
                     )
                 }
 
@@ -1315,7 +1427,7 @@ fun SmartIndexAndChaptersSheet(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(22.dp))
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("Analisando seções e tópicos principais...")
+                            Text("Analisando capítulos, títulos e subcapítulos...")
                         }
                     }
                     is AiTaskState.Error -> {
@@ -1333,35 +1445,105 @@ fun SmartIndexAndChaptersSheet(
                                 color = theme.onSurfaceVariant
                             )
                         } else {
-                            smartIndexState.data.forEach { entry ->
+                            smartIndexState.data.forEachIndexed { idx, entry ->
+                                val chapter = chapters.firstOrNull { it.chapterIndex == entry.chapterIndex }
+                                val entrySeconds = if (chapter != null) {
+                                    val nextInSameChapter = smartIndexState.data
+                                        .getOrNull(idx + 1)
+                                        ?.takeIf { it.chapterIndex == entry.chapterIndex }
+                                        ?.charOffset ?: chapter.contentText.length
+                                    val startPos = entry.charOffset.coerceIn(0, chapter.contentText.length)
+                                    val endPos = nextInSameChapter.coerceIn(startPos, chapter.contentText.length)
+                                    val slice = if (endPos > startPos + 20) {
+                                        chapter.contentText.substring(startPos, endPos)
+                                    } else {
+                                        chapter.contentText
+                                    }
+                                    estimateChapterTtsSeconds(slice, speechRate)
+                                } else {
+                                    chapterDurationsSec[entry.chapterIndex] ?: 60
+                                }
+                                val indentDp = ((entry.level - 1).coerceIn(0, 2) * 14).dp
+                                val resolvedChapterTitle = entry.chapterTitle.ifBlank {
+                                    chapter?.title ?: "Capítulo ${entry.chapterIndex + 1}"
+                                }
+
                                 Card(
                                     onClick = {
                                         onDismiss()
                                         onJumpToLocation(entry.chapterIndex, entry.charOffset)
                                     },
-                                    colors = CardDefaults.cardColors(containerColor = theme.surfaceVariant),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (entry.level <= 1) theme.surfaceVariant else theme.surfaceVariant.copy(alpha = 0.72f)
+                                    ),
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = indentDp)
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Surface(
-                                            color = theme.primaryContainer,
-                                            shape = RoundedCornerShape(8.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = "Cap. ${entry.chapterIndex + 1}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = theme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
+                                            Surface(
+                                                color = theme.primaryContainer,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            ) {
+                                                Text(
+                                                    text = "Cap. ${entry.chapterIndex + 1} • $resolvedChapterTitle",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = theme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                color = theme.background.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Schedule,
+                                                        contentDescription = null,
+                                                        tint = theme.primary,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = formatTtsDurationPt(entrySeconds),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = theme.primary
+                                                    )
+                                                }
+                                            }
                                         }
+
                                         Text(
                                             text = entry.title,
-                                            style = MaterialTheme.typography.titleMedium
+                                            style = if (entry.level <= 1) {
+                                                MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                            } else {
+                                                MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            }
                                         )
+                                        if (entry.subchapterTitle.isNotBlank() && !entry.subchapterTitle.equals(entry.title, ignoreCase = true)) {
+                                            Text(
+                                                text = "Subseção: ${entry.subchapterTitle}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = theme.primary
+                                            )
+                                        }
                                         if (entry.topicSummary.isNotBlank()) {
                                             Text(
                                                 text = entry.topicSummary,
@@ -1376,7 +1558,7 @@ fun SmartIndexAndChaptersSheet(
                     }
                     else -> {
                         Text(
-                            text = "Ideal para artigos longos da web, ensaios ou fanfics: o Gemini cria um sumário navegável por tópicos com salto direto ao trecho.",
+                            text = "Organiza automaticamente capítulos, títulos, subcapítulos e calcula o tempo falado em TTS na sua velocidade atual (${String.format("%.2gx", speechRate)}).",
                             style = MaterialTheme.typography.bodySmall,
                             color = theme.onSurfaceVariant
                         )
@@ -1386,5 +1568,23 @@ fun SmartIndexAndChaptersSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+private fun estimateChapterTtsSeconds(text: String, speechRate: Float): Int {
+    val words = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    val safeRate = speechRate.coerceIn(0.5f, 3.0f)
+    return (words / (2.583f * safeRate)).roundToInt().coerceAtLeast(15)
+}
+
+private fun formatTtsDurationPt(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val hrs = safe / 3600
+    val mins = (safe % 3600) / 60
+    return when {
+        hrs > 0 && mins > 0 -> "${hrs}h ${mins}min"
+        hrs > 0 -> "${hrs}h"
+        mins >= 1 -> "$mins min"
+        else -> "<1 min"
     }
 }

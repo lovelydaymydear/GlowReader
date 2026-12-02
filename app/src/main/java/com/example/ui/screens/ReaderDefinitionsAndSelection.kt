@@ -45,12 +45,14 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
 import androidx.compose.material.icons.rounded.FormatUnderlined
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
@@ -156,6 +158,7 @@ fun InReaderSelectionPanel(
     onExpandWordDelta: (Int) -> Unit,
     onLookupDictionary: () -> Unit,
     onSearchInBook: () -> Unit,
+    onGoogleSearch: () -> Unit = {},
     onListenFromHere: () -> Unit,
     onEditPronunciation: () -> Unit = {},
     onListenNoteText: (title: String, text: String) -> Unit = { _, _ -> },
@@ -438,8 +441,14 @@ fun InReaderSelectionPanel(
                 AssistChip(
                     onClick = onSearchInBook,
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Pesquisar") },
+                    label = { Text("No livro") },
                     modifier = Modifier.testTag("inline_search_button")
+                )
+                AssistChip(
+                    onClick = onGoogleSearch,
+                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Google") },
+                    modifier = Modifier.testTag("inline_google_search_button")
                 )
                 AssistChip(
                     onClick = {
@@ -611,6 +620,7 @@ fun ReaderDefinitionsTab(
     onFontSizeChange: (Float) -> Unit,
     onLineHeightChange: (Float) -> Unit,
     onLetterSpacingChange: (Float) -> Unit,
+    onParagraphSpacingChange: (Float) -> Unit = {},
     onHorizontalPaddingChange: (Float) -> Unit,
     onBoldTextChange: (Boolean) -> Unit,
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
@@ -619,6 +629,7 @@ fun ReaderDefinitionsTab(
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
+    onTtsReadFiguresAndTablesChange: (Boolean) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -854,6 +865,17 @@ fun ReaderDefinitionsTab(
                         value = preferences.letterSpacingSp,
                         onValueChange = onLetterSpacingChange,
                         valueRange = -0.5f..2.5f
+                    )
+
+                    Text(
+                        text = "Espaçamento entre parágrafos: ${preferences.paragraphSpacingDp.roundToInt()} dp",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Slider(
+                        value = preferences.paragraphSpacingDp,
+                        onValueChange = onParagraphSpacingChange,
+                        valueRange = 4f..36f,
+                        modifier = Modifier.testTag("def_slider_paragraph_spacing")
                     )
 
                     Text(
@@ -1212,6 +1234,26 @@ fun ReaderDefinitionsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Text("Narrar imagens, tabelas e figuras no TTS", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Lê descrições de figuras e conteúdos de tabelas durante a narração",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.ttsReadFiguresAndTables,
+                            onCheckedChange = onTtsReadFiguresAndTablesChange,
+                            modifier = Modifier.testTag("def_switch_tts_figures_tables")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Notificação no telefone (TTS)", style = MaterialTheme.typography.labelLarge)
                             Text(
                                 "Controla a narração pela barra de notificações",
@@ -1307,6 +1349,8 @@ fun BatchAudioDownloadSheet(
     onDownloadCurrentChapter: () -> Unit,
     onDownloadSelectedChapters: (List<Int>) -> Unit,
     onDownloadEntireBook: () -> Unit,
+    onExportM4a: (List<Int>) -> Unit = {},
+    onExportMp3: (List<Int>) -> Unit = {},
     onCancelDownload: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1443,7 +1487,42 @@ fun BatchAudioDownloadSheet(
                     .fillMaxWidth()
                     .testTag("download_selected_chapters_button")
             ) {
-                Text("Baixar Selecionados (${selectedIndices.size})")
+                Text("Baixar Offline com Destaque (${selectedIndices.size})")
+            }
+
+            val exportTargets = selectedIndices.ifEmpty { setOf(currentChapterIndex) }.toList()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportM4a(exportTargets)
+                    },
+                    enabled = !batchDownloadState.isDownloading,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("batch_export_m4a_btn")
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Exportar M4A (${exportTargets.size})", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportMp3(exportTargets)
+                    },
+                    enabled = !batchDownloadState.isDownloading,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("batch_export_mp3_btn")
+                ) {
+                    Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Exportar MP3 (${exportTargets.size})", maxLines = 1)
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))

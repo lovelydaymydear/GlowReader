@@ -1,0 +1,169 @@
+package com.example
+
+import com.example.engine.AudioExportEngine
+import com.example.engine.Mp3Encoder
+import com.example.engine.PdfLayoutExtractor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.sin
+
+class AudioExportEncoderTest {
+
+    @Test
+    fun mp3Encoder_producesValidId3AndMpeg1Layer3Frames() {
+        val sampleRate = 44100
+        val totalSamples = 1152 * 4 // 4 full MP3 frames
+        val pcm = ShortArray(totalSamples) { i ->
+            val phase = 2.0 * PI * 440.0 * i / sampleRate
+            (sin(phase) * 14000.0).toInt().toShort()
+        }
+
+        val baos = ByteArrayOutputStream()
+        var lastProgress = 0f
+        Mp3Encoder().encodePcmStream(
+            pcmMono44100 = pcm,
+            output = baos,
+            id3Title = "Capítulo Um",
+            id3Artist = "Autor Teste",
+            onProgress = { p -> lastProgress = p }
+        )
+
+        val bytes = baos.toByteArray()
+        assertTrue("MP3 output should not be empty", bytes.size > 1600)
+        assertEquals(1f, lastProgress, 0.01f)
+
+        // Verify ID3v2.3 header
+        assertEquals('I'.code.toByte(), bytes[0])
+        assertEquals('D'.code.toByte(), bytes[1])
+        assertEquals('3'.code.toByte(), bytes[2])
+        assertEquals(3.toByte(), bytes[3])
+
+        val id3BodySize = ((bytes[6].toInt() and 0x7F) shl 21) or
+            ((bytes[7].toInt() and 0x7F) shl 14) or
+            ((bytes[8].toInt() and 0x7F) shl 7) or
+            (bytes[9].toInt() and 0x7F)
+        val firstFrameOffset = 10 + id3BodySize
+
+        assertTrue("First MPEG frame offset within output", firstFrameOffset + 4 < bytes.size)
+        // MPEG-1 Layer III no-CRC frame sync: 0xFF 0xFB
+        assertEquals(0xFF, bytes[firstFrameOffset].toInt() and 0xFF)
+        assertEquals(0xFB, bytes[firstFrameOffset + 1].toInt() and 0xFF)
+
+        // Check bitrate index (9 = 128kbps) and samplerate index (0 = 44100Hz)
+        val headerByte2 = bytes[firstFrameOffset + 2].toInt() and 0xFF
+        val bitrateIdx = (headerByte2 ushr 4) and 0x0F
+        val sampleRateIdx = (headerByte2 ushr 2) and 0x03
+        assertEquals(9, bitrateIdx)
+        assertEquals(0, sampleRateIdx)
+
+        // Count consecutive valid MPEG-1 Layer III frame headers across entire stream
+        var offset = firstFrameOffset
+        var frameCount = 0
+        while (offset + 4 <= bytes.size) {
+            assertEquals("Expected frame sync byte 0 at $offset", 0xFF, bytes[offset].toInt() and 0xFF)
+            assertEquals("Expected frame sync byte 1 at $offset", 0xFB, bytes[offset + 1].toInt() and 0xFF)
+            val pad = ((bytes[offset + 2].toInt() and 0xFF) ushr 1) and 1
+            val frameLen = 417 + pad
+            offset += frameLen
+            frameCount++
+        }
+        assertEquals(4, frameCount)
+        assertEquals(bytes.size, offset)
+    }
+
+    @Test
+    fun audioExportEngine_parsesDownmixesAndResamplesStereoWav() {
+        val srcRate = 22050
+        val channels = 2
+        val frames = 2205
+        val dataSize = frames * channels * 2
+        val wavBuffer = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+
+        wavBuffer.put("RIFF".toByteArray(Charsets.US_ASCII))
+        wavBuffer.putInt(36 + dataSize)
+        wavBuffer.put("WAVE".toByteArray(Charsets.US_ASCII))
+        wavBuffer.put("fmt ".toByteArray(Charsets.US_ASCII))
+        wavBuffer.putInt(16) // PCM fmt chunk size
+        wavBuffer.putShort(1) // PCM format
+        wavBuffer.putShort(channels.toShort())
+        wavBuffer.putInt(srcRate)
+        wavBuffer.putInt(srcRate * channels * 2)
+        wavBuffer.putShort((channels * 2).toShort())
+        wavBuffer.putShort(16) // bits per sample
+        wavBuffer.put("data".toByteArray(Charsets.US_ASCII))
+        wavBuffer.putInt(dataSize)
+
+        for (i in 0 until frames) {
+            val l = (sin(2.0 * PI * 300.0 * i / srcRate) * 10000.0).toInt().toShort()
+            val r = (sin(2.0 * PI * 300.0 * i / srcRate) * 6000.0).toInt().toShort()
+            wavBuffer.putShort(l)
+            wavBuffer.putShort(r)
+        }
+
+        val parsed = AudioExportEngine.parseWavPcm(wavBuffer.array())
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.channels)
+        assertEquals(srcRate, parsed.sampleRate)
+        assertEquals(frames * 2, parsed.samples.size)
+
+        val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
+        assertEquals(frames, mono.size)
+
+        val resampled = AudioExportEngine.resampleLinear(mono, srcRate, 44100)
+        assertEquals(frames * 2, resampled.size)
+        assertTrue(resampled.any { it.toInt() != 0 })
+    }
+
+    @Test
+    fun pdfLayoutExtractor_decodesToUnicodeCMapAndWordBoxes() {
+        val cmapStream = """
+            /CIDInit /ProcSet findresource begin
+            beginbfchar
+            <0001> <004F>
+            <0002> <006C>
+            <0003> <00E1>
+            endbfchar
+            end
+        """.trimIndent()
+
+        val validPageStream = """
+            BT
+            /F1 14 Tf
+            72 720 Td
+            [<0001><0002><0003>] TJ
+            0 -24 Td
+            (GlowReader PDF) Tj
+            ET
+        """.trimIndent()
+
+        val syntheticPdf = buildString {
+            append("%PDF-1.4\n")
+            append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+            append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+            append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>\nendobj\n")
+            append("4 0 obj\n<< /Type /Font /Subtype /Type0 /ToUnicode 5 0 R >>\nendobj\n")
+            append("5 0 obj\n<< /Length ${cmapStream.length} >>\nstream\n$cmapStream\nendstream\nendobj\n")
+            append("6 0 obj\n<< /Length ${validPageStream.length} >>\nstream\n$validPageStream\nendstream\nendobj\n")
+            append("%%EOF\n")
+        }
+
+        val pages = PdfLayoutExtractor.extractPages(syntheticPdf.toByteArray(Charsets.ISO_8859_1))
+        assertEquals(1, pages.size)
+        val page = pages.first()
+        assertTrue("Expected decoded CMap word Olá in '${page.cleanText}'", page.cleanText.contains("Olá"))
+        assertTrue("Expected GlowReader PDF in '${page.cleanText}'", page.cleanText.contains("GlowReader PDF"))
+        assertTrue("Expected normalized wordBoxes", page.wordBoxes.size >= 3)
+        page.wordBoxes.forEach { box ->
+            assertTrue("leftNorm in [0,1]", box.leftNorm in 0f..1f)
+            assertTrue("topNorm in [0,1]", box.topNorm in 0f..1f)
+            assertTrue("width positive", box.rightNorm > box.leftNorm)
+            assertTrue("height positive", box.bottomNorm > box.topNorm)
+        }
+    }
+}

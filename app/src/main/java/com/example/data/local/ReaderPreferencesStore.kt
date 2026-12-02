@@ -156,6 +156,7 @@ data class ReaderPreferences(
     val fontSizeSp: Float = 18f,
     val lineHeightMultiplier: Float = 1.55f,
     val letterSpacingSp: Float = 0f,
+    val paragraphSpacingDp: Float = 14f,
     val horizontalPaddingDp: Float = 22f,
     val textAlign: ReaderTextAlign = ReaderTextAlign.JUSTIFY,
     val isBoldText: Boolean = false,
@@ -201,6 +202,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val FONT_SIZE = floatPreferencesKey("font_size_sp")
         val LINE_HEIGHT = floatPreferencesKey("line_height_mult")
         val LETTER_SPACING = floatPreferencesKey("letter_spacing_sp")
+        val PARAGRAPH_SPACING = floatPreferencesKey("paragraph_spacing_dp")
         val HORIZONTAL_PADDING = floatPreferencesKey("horizontal_padding_dp")
         val TEXT_ALIGN = stringPreferencesKey("text_align")
         val BOLD_TEXT = booleanPreferencesKey("is_bold_text")
@@ -295,6 +297,7 @@ class ReaderPreferencesStore(private val context: Context) {
             fontSizeSp = prefs[Keys.FONT_SIZE] ?: 18f,
             lineHeightMultiplier = prefs[Keys.LINE_HEIGHT] ?: 1.55f,
             letterSpacingSp = prefs[Keys.LETTER_SPACING] ?: 0f,
+            paragraphSpacingDp = prefs[Keys.PARAGRAPH_SPACING] ?: 14f,
             horizontalPaddingDp = prefs[Keys.HORIZONTAL_PADDING] ?: 22f,
             textAlign = align,
             isBoldText = prefs[Keys.BOLD_TEXT] ?: false,
@@ -350,6 +353,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setLetterSpacing(spacingSp: Float) {
         context.readerDataStore.edit { it[Keys.LETTER_SPACING] = spacingSp.coerceIn(-0.5f, 2.5f) }
+    }
+
+    suspend fun setParagraphSpacing(spacingDp: Float) {
+        context.readerDataStore.edit { it[Keys.PARAGRAPH_SPACING] = spacingDp.coerceIn(4f, 36f) }
     }
 
     suspend fun setHorizontalPadding(paddingDp: Float) {

@@ -269,6 +269,9 @@ class LuminaViewModel(
     private val _isConvertingPdfToEpub = MutableStateFlow(false)
     val isConvertingPdfToEpub: StateFlow<Boolean> = _isConvertingPdfToEpub.asStateFlow()
 
+    private val _isRepairingReflow = MutableStateFlow(false)
+    val isRepairingReflow: StateFlow<Boolean> = _isRepairingReflow.asStateFlow()
+
     init {
         seedStarterIfEmpty()
         if (isCloudSyncEnabled) {
@@ -1074,6 +1077,114 @@ class LuminaViewModel(
         }
     }
 
+    fun repairCurrentChapterWithAi(chapterIndexOverride: Int? = null) {
+        val book = activeBook.value ?: return
+        val targetIdx = chapterIndexOverride ?: book.currentChapterIndex
+        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetIdx }
+            ?: activeChapters.value.getOrNull(book.currentChapterIndex)
+            ?: return
+        val mediaBlocks = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+            .sortedBy { it.anchorCharStart }
+
+        viewModelScope.launch {
+            _isRepairingReflow.value = true
+            try {
+                // Tokenize media anchors so AI fixes surrounding broken lines without dropping figures/tables
+                val tokenized = StringBuilder()
+                val placeholders = mutableListOf<Pair<Int, String>>()
+                val originalSpans = mutableListOf<String>()
+                var cursor = 0
+                mediaBlocks.forEachIndexed { idx, block ->
+                    val s = block.anchorCharStart.coerceIn(cursor, chapter.contentText.length)
+                    val e = block.anchorCharEnd.coerceIn(s, chapter.contentText.length)
+                    if (s > cursor) {
+                        tokenized.append(chapter.contentText.substring(cursor, s))
+                    }
+                    tokenized.append("\n\n[[M_$idx]]\n\n")
+                    val spanText = chapter.contentText.substring(s, e)
+                        .ifBlank { "[${block.caption.ifBlank { "Figura" }}]" }
+                    originalSpans.add(spanText)
+                    placeholders.add(idx to (block.caption.ifBlank { block.altText }.ifBlank { "Figura ${idx + 1}" }))
+                    cursor = e
+                }
+                if (cursor < chapter.contentText.length) {
+                    tokenized.append(chapter.contentText.substring(cursor))
+                }
+
+                val res = geminiService.repairReflowChapterWithAi(
+                    chapterTitle = chapter.title,
+                    chapterText = tokenized.toString(),
+                    mediaPlaceholders = placeholders
+                )
+                res.onSuccess { repairedRaw ->
+                    // Rehydrate [[M_idx]] markers back with updated anchorCharStart/anchorCharEnd
+                    var working = repairedRaw
+                    val updatedBlocks = mediaBlocks.toMutableList()
+                    val finalContent = StringBuilder()
+                    val markerRegex = Regex("\\[\\[M_(\\d+)\\]\\]")
+                    var pos = 0
+                    val foundIndices = mutableSetOf<Int>()
+                    for (m in markerRegex.findAll(working)) {
+                        val idx = m.groupValues[1].toIntOrNull()
+                        finalContent.append(working.substring(pos, m.range.first))
+                        if (idx != null && idx in updatedBlocks.indices) {
+                            foundIndices.add(idx)
+                            val anchorStart = finalContent.length
+                            val spanText = originalSpans[idx]
+                            finalContent.append(spanText)
+                            val anchorEnd = finalContent.length
+                            updatedBlocks[idx] = updatedBlocks[idx].copy(
+                                anchorCharStart = anchorStart,
+                                anchorCharEnd = anchorEnd
+                            )
+                        }
+                        pos = m.range.last + 1
+                    }
+                    finalContent.append(working.substring(pos))
+
+                    // Append any media block the model omitted so nothing is ever lost
+                    updatedBlocks.indices.filterNot { it in foundIndices }.forEach { idx ->
+                        if (finalContent.isNotEmpty() && !finalContent.endsWith("\n")) {
+                            finalContent.append("\n\n")
+                        }
+                        val anchorStart = finalContent.length
+                        val spanText = originalSpans[idx]
+                        finalContent.append(spanText)
+                        val anchorEnd = finalContent.length
+                        updatedBlocks[idx] = updatedBlocks[idx].copy(
+                            anchorCharStart = anchorStart,
+                            anchorCharEnd = anchorEnd
+                        )
+                    }
+
+                    val newContent = finalContent.toString()
+                        .replace(Regex("\\n{3,}"), "\n\n")
+                        .trim()
+
+                    // Remap existing heading offsets into the cleaned text
+                    val oldHeadings = com.example.data.local.parseChapterHeadingsJson(chapter.headingsJson)
+                    val remappedHeadings = oldHeadings.mapNotNull { h ->
+                        val found = newContent.indexOf(h.title, ignoreCase = true)
+                        if (found >= 0) h.copy(charOffset = found) else null
+                    }
+
+                    dao.upsertChapter(
+                        chapter.copy(
+                            contentText = newContent,
+                            mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
+                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(remappedHeadings)
+                        )
+                    )
+                    _events.emit(AppEvent.ShowMessage("Texto reflow e objetos organizados com IA!"))
+                }.onFailure { err ->
+                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao organizar o capítulo com IA."))
+                }
+            } finally {
+                _isRepairingReflow.value = false
+            }
+        }
+    }
+
     fun addHighlight(
         startOffset: Int,
         endOffset: Int,
@@ -1781,6 +1892,13 @@ class LuminaViewModel(
         }
     }
 
+    fun setTtsReadFiguresAndTables(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsReadFiguresAndTables(enabled)
+            ttsManager.setReadFiguresAndTables(enabled)
+        }
+    }
+
     fun setAutoCheckFicsOnStartup(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setAutoCheckFicsOnStartup(enabled)
@@ -1801,6 +1919,10 @@ class LuminaViewModel(
 
     fun setLetterSpacing(letterSpacingSp: Float) {
         viewModelScope.launch { prefsStore.setLetterSpacing(letterSpacingSp) }
+    }
+
+    fun setParagraphSpacing(spacingDp: Float) {
+        viewModelScope.launch { prefsStore.setParagraphSpacing(spacingDp) }
     }
 
     fun setHorizontalPadding(paddingDp: Float) {
