@@ -94,6 +94,7 @@ import com.example.ui.theme.AccentColorOption
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.deriveBookCoverAccents
@@ -688,6 +689,7 @@ fun QuickAppearanceSheet(
     onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
@@ -726,9 +728,11 @@ fun QuickAppearanceSheet(
                 selectedLayoutStyle = preferences.readerLayoutStyle,
                 selectedTabPosition = preferences.appTabPosition,
                 selectedIconPack = preferences.appIconPack,
+                selectedPlayerStyle = preferences.playerVisualStyle,
                 onSelectLayoutStyle = onReaderLayoutStyleChange,
                 onSelectTabPosition = onAppTabPositionChange,
-                onSelectIconPack = onAppIconPackChange
+                onSelectIconPack = onAppIconPackChange,
+                onSelectPlayerStyle = onPlayerVisualStyleChange
             )
 
             Row(

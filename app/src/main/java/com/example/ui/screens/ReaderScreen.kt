@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -95,6 +96,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -132,6 +135,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -152,6 +156,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,6 +194,7 @@ import com.example.ui.AiTaskState
 import com.example.ui.BatchDownloadState
 import com.example.ui.ChapterSearchMatch
 import com.example.ui.GeminiChatMessage
+import com.example.ui.components.ModernAudiobookDock
 import com.example.ui.components.computeSpanLineBounds
 import com.example.ui.components.drawHighlightBackgroundOrUnderline
 import com.example.ui.components.drawHighlightForegroundOverlay
@@ -320,6 +327,7 @@ fun ReaderScreen(
     onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
@@ -401,6 +409,7 @@ fun ReaderScreen(
     var floatingMenuState by remember(book.id) { mutableStateOf<FloatingSelectionMenuState?>(null) }
     var isAutoScrolling by remember(book.id) { mutableStateOf(false) }
     var isReaderChromeHidden by remember(book.id) { mutableStateOf(preferences.autoHideTabsOnRead) }
+    var showTopOverflowMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(sleepTimerExpiredEvent) {
         sleepTimerExpiredEvent.collect {
@@ -834,7 +843,10 @@ fun ReaderScreen(
                                     }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     if (book.format == "PDF" && !book.localFilePath.isNullOrBlank()) {
                                         FilterChip(
                                             selected = book.pdfReflowEnabled,
@@ -851,93 +863,147 @@ fun ReaderScreen(
                                         )
                                     }
 
-                                    if (!(book.format == "PDF" && !book.pdfReflowEnabled)) {
-                                        IconButton(
-                                            onClick = onRepairReflowWithAi,
-                                            enabled = !isRepairingReflow,
-                                            modifier = Modifier.testTag("repair_reflow_ai_btn")
-                                        ) {
-                                            if (isRepairingReflow) {
-                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                            } else {
-                                                Icon(
-                                                    Icons.Rounded.AutoFixHigh,
-                                                    contentDescription = "Organizar texto, imagens e tabelas com IA",
-                                                    tint = theme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    IconButton(
-                                        onClick = {
-                                            val nextMode = if (preferences.readingMode == ReaderReadingMode.BY_CHAPTER) {
-                                                ReaderReadingMode.CONTINUOUS_VERTICAL
-                                            } else {
-                                                ReaderReadingMode.BY_CHAPTER
-                                            }
-                                            onReadingModeChange(nextMode)
-                                        },
-                                        modifier = Modifier.testTag("quick_reading_mode_toggle")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (preferences.readingMode == ReaderReadingMode.CONTINUOUS_VERTICAL) {
-                                                Icons.Rounded.ViewStream
-                                            } else {
-                                                Icons.Rounded.ViewDay
-                                            },
-                                            contentDescription = "Alternar leitura por capítulo ou vertical contínua",
-                                            tint = theme.primary
-                                        )
-                                    }
-
-                                    if (!isCompactFocus) {
-                                        IconButton(
-                                            onClick = { showSmartSheet = true },
-                                            modifier = Modifier.testTag("smart_chapters_button")
-                                        ) {
-                                            Icon(layoutProfile.readerIcons.gemini, contentDescription = "Capítulos Inteligentes", tint = theme.primary)
-                                        }
-                                    }
-
                                     IconButton(onClick = { showChaptersSheet = true }) {
                                         Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = "Índice e capítulos")
-                                    }
-
-                                    if (allBookHighlights.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = onListenBookNotes,
-                                            modifier = Modifier.testTag("listen_notes_top_btn")
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.VolumeUp,
-                                                contentDescription = "Ouvir notas sem sair da leitura",
-                                                tint = if (notesAudioState.isActive) theme.primary else theme.onSurface
-                                            )
-                                        }
                                     }
 
                                     IconButton(
                                         onClick = { showAppearanceSheet = true },
                                         modifier = Modifier.testTag("quick_appearance_button")
                                     ) {
-                                        Icon(Icons.Rounded.Palette, contentDescription = "Fontes, temas e layout")
+                                        Icon(Icons.Rounded.Palette, contentDescription = "Fontes, temas e player")
                                     }
 
-                                    IconButton(
-                                        onClick = { onAutoHideTabsOnReadChange(!preferences.autoHideTabsOnRead) },
-                                        modifier = Modifier.testTag("toggle_immersive_tabs_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (preferences.autoHideTabsOnRead) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                            contentDescription = if (preferences.autoHideTabsOnRead) "Mostrar sempre as abas" else "Ocultar abas ao ler",
-                                            tint = if (preferences.autoHideTabsOnRead) theme.primary else theme.onSurface
-                                        )
-                                    }
+                                    Box {
+                                        IconButton(
+                                            onClick = { showTopOverflowMenu = true },
+                                            modifier = Modifier.testTag("reader_top_more_menu")
+                                        ) {
+                                            if (isRepairingReflow) {
+                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Rounded.MoreVert, contentDescription = "Mais opções do leitor")
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = showTopOverflowMenu,
+                                            onDismissRequest = { showTopOverflowMenu = false }
+                                        ) {
+                                            if (!(book.format == "PDF" && !book.pdfReflowEnabled)) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (isRepairingReflow) "Organizando com IA..." else "Organizar texto e mídia (IA)"
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = theme.primary)
+                                                    },
+                                                    enabled = !isRepairingReflow,
+                                                    onClick = {
+                                                        showTopOverflowMenu = false
+                                                        onRepairReflowWithAi()
+                                                    },
+                                                    modifier = Modifier.testTag("repair_reflow_ai_btn")
+                                                )
+                                            }
 
-                                    if (!isCompactFocus) {
-                                        IconButton(onClick = { showExportSheet = true }) {
-                                            Icon(Icons.Rounded.IosShare, contentDescription = "Exportar ou abrir externo")
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (preferences.readingMode == ReaderReadingMode.CONTINUOUS_VERTICAL) {
+                                                            "Mudar para Capítulos"
+                                                        } else {
+                                                            "Mudar para Leitura Contínua"
+                                                        }
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (preferences.readingMode == ReaderReadingMode.CONTINUOUS_VERTICAL) {
+                                                            Icons.Rounded.ViewDay
+                                                        } else {
+                                                            Icons.Rounded.ViewStream
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = theme.primary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    val nextMode = if (preferences.readingMode == ReaderReadingMode.BY_CHAPTER) {
+                                                        ReaderReadingMode.CONTINUOUS_VERTICAL
+                                                    } else {
+                                                        ReaderReadingMode.BY_CHAPTER
+                                                    }
+                                                    onReadingModeChange(nextMode)
+                                                },
+                                                modifier = Modifier.testTag("quick_reading_mode_toggle")
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = { Text("Capítulos Inteligentes (IA)") },
+                                                leadingIcon = {
+                                                    Icon(layoutProfile.readerIcons.gemini, contentDescription = null, tint = theme.primary)
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    showSmartSheet = true
+                                                },
+                                                modifier = Modifier.testTag("smart_chapters_button")
+                                            )
+
+                                            if (allBookHighlights.isNotEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Ouvir notas sem sair da leitura") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Rounded.VolumeUp,
+                                                            contentDescription = null,
+                                                            tint = if (notesAudioState.isActive) theme.primary else theme.onSurface
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showTopOverflowMenu = false
+                                                        onListenBookNotes()
+                                                    },
+                                                    modifier = Modifier.testTag("listen_notes_top_btn")
+                                                )
+                                            }
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (preferences.autoHideTabsOnRead) {
+                                                            "Mostrar sempre as abas"
+                                                        } else {
+                                                            "Ocultar abas ao ler"
+                                                        }
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (preferences.autoHideTabsOnRead) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    onAutoHideTabsOnReadChange(!preferences.autoHideTabsOnRead)
+                                                },
+                                                modifier = Modifier.testTag("toggle_immersive_tabs_btn")
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = { Text("Exportar ou abrir externo") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.IosShare, contentDescription = null)
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    showExportSheet = true
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -1841,6 +1907,7 @@ fun ReaderScreen(
             onReaderLayoutStyleChange = onReaderLayoutStyleChange,
             onAppTabPositionChange = onAppTabPositionChange,
             onAppIconPackChange = onAppIconPackChange,
+            onPlayerVisualStyleChange = onPlayerVisualStyleChange,
             onAutoHideTabsOnReadChange = onAutoHideTabsOnReadChange,
             onTapWordQuickMenuChange = onTapWordQuickMenuChange,
             onShowPageFrameChange = onShowPageFrameChange,
@@ -2256,90 +2323,100 @@ private fun ReaderChapterDistinctHeader(
     onBookmark: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    Surface(
-        color = theme.surfaceVariant.copy(alpha = 0.42f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.25f)),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = theme.primary.copy(alpha = 0.14f),
+                shape = CircleShape
             ) {
-                Surface(
-                    color = theme.primaryContainer,
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = "CAPÍTULO $chapterNumber DE $totalChapters",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            letterSpacing = 1.1.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = theme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                Text(
+                    text = "CAPÍTULO $chapterNumber DE $totalChapters",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.2.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = theme.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (showRepairChip) {
+                    AssistChip(
+                        onClick = onRepairWithAi,
+                        enabled = !isRepairingReflow,
+                        leadingIcon = {
+                            if (isRepairingReflow) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = if (isRepairingReflow) "Organizando..." else "Organizar IA",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier.testTag("chapter_repair_ai_chip")
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                IconButton(
+                    onClick = onBookmark,
+                    modifier = Modifier.size(36.dp)
                 ) {
-                    if (showRepairChip) {
-                        AssistChip(
-                            onClick = onRepairWithAi,
-                            enabled = !isRepairingReflow,
-                            leadingIcon = {
-                                if (isRepairingReflow) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = if (isRepairingReflow) "Organizando..." else "Organizar IA",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1
-                                )
-                            },
-                            modifier = Modifier.testTag("chapter_repair_ai_chip")
-                        )
-                    }
-                    IconButton(
-                        onClick = onBookmark,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.BookmarkAdd,
-                            contentDescription = "Marcar página",
-                            tint = theme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        Icons.Rounded.BookmarkAdd,
+                        contentDescription = "Marcar página",
+                        tint = theme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
+        }
 
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontFamily = fontFamily,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Start
-                ),
-                color = theme.onBackground
-            )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontFamily = fontFamily,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Start
+            ),
+            color = theme.onBackground
+        )
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .width(44.dp)
+                    .width(48.dp)
                     .height(3.dp)
                     .clip(CircleShape)
-                    .background(theme.primary)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(theme.primary, theme.glowPrimary.copy(alpha = 0.25f))
+                        )
+                    )
+            )
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                thickness = 0.6.dp,
+                color = theme.outline.copy(alpha = 0.16f)
             )
         }
     }
@@ -3279,30 +3356,15 @@ private fun HighlightedChapterText(
                 }
             }
 
-            // 2. Active TTS segment highlight
-            if (activeSegmentRange != null) {
-                val segStart = activeSegmentRange.first.coerceIn(0, len)
-                val segEnd = (activeSegmentRange.last + 1).coerceIn(segStart, len)
-                if (segEnd > segStart) {
-                    addStyle(
-                        style = SpanStyle(background = theme.segmentHighlight),
-                        start = segStart,
-                        end = segEnd
-                    )
-                }
-            }
-
-            // 3. Active TTS word highlight
+            // 2 & 3. Active TTS word emphasis (soft rounded pill + halo drawn cleanly in drawWithContent)
             if (activeWordRange != null) {
                 val wordStart = activeWordRange.first.coerceIn(0, len)
                 val wordEnd = (activeWordRange.last + 1).coerceIn(wordStart, len)
                 if (wordEnd > wordStart) {
                     addStyle(
                         style = SpanStyle(
-                            background = theme.wordHighlightBg,
-                            color = theme.wordHighlightText,
-                            fontWeight = FontWeight.Bold,
-                            textDecoration = TextDecoration.Underline
+                            color = if (theme.isDark) Color.White else theme.onBackground,
+                            fontWeight = FontWeight.Bold
                         ),
                         start = wordStart,
                         end = wordEnd
@@ -3321,6 +3383,8 @@ private fun HighlightedChapterText(
             letterSpacing = preferences.letterSpacingSp.sp,
             fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
             textAlign = preferences.textAlign.composeAlign,
+            lineBreak = LineBreak.Paragraph,
+            hyphens = Hyphens.Auto,
             color = theme.onBackground
         ),
         onTextLayout = {
@@ -3352,6 +3416,67 @@ private fun HighlightedChapterText(
                         isDark = theme.isDark,
                         opacityScale = preferences.highlightOpacity
                     )
+                }
+
+                // Soft feather wash for active TTS sentence
+                if (tl != null && activeSegmentRange != null && text.isNotEmpty()) {
+                    val segBounds = computeSpanLineBounds(
+                        layout = tl,
+                        textLength = text.length,
+                        startOffset = activeSegmentRange.first.coerceIn(0, text.length - 1),
+                        endOffset = (activeSegmentRange.last + 1).coerceIn(1, text.length)
+                    )
+                    val segPadX = 3.dp.toPx()
+                    val segCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    val segColor = theme.primary.copy(alpha = if (theme.isDark) 0.11f else 0.08f)
+                    segBounds.forEach { b ->
+                        drawRoundRect(
+                            color = segColor,
+                            topLeft = Offset(b.left - segPadX, b.top + 1.dp.toPx()),
+                            size = Size(
+                                (b.right - b.left).coerceAtLeast(1f) + segPadX * 2f,
+                                (b.bottom - b.top - 2.dp.toPx()).coerceAtLeast(4f)
+                            ),
+                            cornerRadius = segCorner
+                        )
+                    }
+                }
+
+                // Soft luminous pill for active TTS spoken word
+                if (tl != null && activeWordRange != null && text.isNotEmpty()) {
+                    val wordBounds = computeSpanLineBounds(
+                        layout = tl,
+                        textLength = text.length,
+                        startOffset = activeWordRange.first.coerceIn(0, text.length - 1),
+                        endOffset = (activeWordRange.last + 1).coerceIn(1, text.length)
+                    )
+                    val haloPadX = 5.dp.toPx()
+                    val pillPadX = 3.dp.toPx()
+                    val haloCorner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                    val pillCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                    wordBounds.forEach { b ->
+                        val w = (b.right - b.left).coerceAtLeast(1f)
+                        val h = (b.bottom - b.top).coerceAtLeast(4f)
+                        drawRoundRect(
+                            color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.24f else 0.18f),
+                            topLeft = Offset(b.left - haloPadX, b.top),
+                            size = Size(w + haloPadX * 2f, h),
+                            cornerRadius = haloCorner
+                        )
+                        drawRoundRect(
+                            color = theme.primary.copy(alpha = if (theme.isDark) 0.30f else 0.22f),
+                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
+                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
+                            cornerRadius = pillCorner
+                        )
+                        drawRoundRect(
+                            color = theme.glowPrimary.copy(alpha = 0.78f),
+                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
+                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
+                            cornerRadius = pillCorner,
+                            style = Stroke(width = 1.1.dp.toPx())
+                        )
+                    }
                 }
 
                 drawContent()
@@ -3604,254 +3729,28 @@ private fun AudiobookAndProgressDock(
     onOpenDownloadSheet: () -> Unit,
     onCycleRate: () -> Unit
 ) {
-    val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    val playerIcons = layoutProfile.playerIcons
-    val playerStyle = layoutProfile.playerStyle
-    val hasOfflineAudio = !chapter.audioFilePath.isNullOrBlank() && File(chapter.audioFilePath).exists()
-    val isThisChapterAudio = audioState.activeChapterId == chapter.id
-    val isPlayingThisChapter = audioState.isPlaying && isThisChapterAudio
-
-    val displayProgress = if (isThisChapterAudio && (audioState.isPlaying || audioState.totalSegments > 0)) {
-        audioState.currentProgressFraction
-    } else {
-        chapterScrollFraction
-    }
-
-    var sliderOverride by remember { mutableStateOf<Float?>(null) }
-    val shownProgress = sliderOverride ?: displayProgress
-
-    val isFloatingCapsule = playerStyle == PlayerVisualStyle.FLOATING_CAPSULE
-    val isCyber = playerStyle == PlayerVisualStyle.CYBER_RIBBON
-    val isClassicCard = playerStyle == PlayerVisualStyle.CLASSIC_AUDIO_CARD
-    val isEditorial = playerStyle == PlayerVisualStyle.EDITORIAL_FLAT
-
-    val dockShape = when (playerStyle) {
-        PlayerVisualStyle.FLOATING_CAPSULE -> RoundedCornerShape(24.dp)
-        PlayerVisualStyle.CYBER_RIBBON -> RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp)
-        PlayerVisualStyle.CLASSIC_AUDIO_CARD -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-        PlayerVisualStyle.EDITORIAL_FLAT -> RoundedCornerShape(0.dp)
-        PlayerVisualStyle.MINIMAL_LINE -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-        PlayerVisualStyle.GLASS_DOCK -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-    }
-
-    val outerModifier = if (isFloatingCapsule) {
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 5.dp)
-            .shadow(10.dp, dockShape, spotColor = theme.glowPrimary)
-    } else {
-        Modifier.fillMaxWidth()
-    }
-
-    Surface(
-        color = when (playerStyle) {
-            PlayerVisualStyle.EDITORIAL_FLAT -> theme.surface
-            PlayerVisualStyle.MINIMAL_LINE -> theme.background.copy(alpha = 0.92f)
-            else -> theme.glassSurfaceStrong
-        },
-        tonalElevation = if (isEditorial) 1.dp else 3.dp,
-        shadowElevation = if (isFloatingCapsule) 10.dp else if (isEditorial) 2.dp else 8.dp,
-        border = BorderStroke(
-            width = if (isFloatingCapsule || isCyber) 1.1.dp else 0.8.dp,
-            color = when {
-                isFloatingCapsule || isCyber -> theme.glowPrimary.copy(alpha = 0.55f)
-                isClassicCard -> theme.secondary.copy(alpha = 0.4f)
-                else -> theme.outline.copy(alpha = 0.22f)
-            }
-        ),
-        shape = dockShape,
-        modifier = outerModifier.testTag("audiobook_control_dock")
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
-            val translatedSnippet = audioState.activeTranslatedSnippet
-            if (isPlayingThisChapter && audioState.activeBilingualPhase != null && !translatedSnippet.isNullOrBlank()) {
-                Surface(
-                    color = theme.primaryContainer.copy(alpha = 0.82f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 3.dp)
-                ) {
-                    Text(
-                        text = if (audioState.activeBilingualPhase == "TRANSLATION") "Tradução: $translatedSnippet"
-                        else "Original • Tradução: $translatedSnippet",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // Compact Player Progress Header: position + Chapter & Whole Book TTS ETA (hours/min)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val bookPct = (bookProgressFraction * 100).roundToInt()
-                val whereText = if (isThisChapterAudio && audioState.totalSegments > 0) {
-                    "Cap. ${chapterIndex + 1}/$totalChapters • Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments}"
-                } else {
-                    "Cap. ${chapterIndex + 1}/$totalChapters • $bookPct%"
-                }
-                Text(
-                    text = whereText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = theme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Cap.: ${formatDurationHm(remainingChapterSec)} • Livro: ${formatDurationHm(remainingBookSec)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-
-            // Compact Seekable Slider
-            Slider(
-                value = shownProgress.coerceIn(0f, 1f),
-                onValueChange = { sliderOverride = it },
-                onValueChangeFinished = {
-                    val target = sliderOverride ?: displayProgress
-                    sliderOverride = null
-                    onSeekFraction(target)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(16.dp)
-                    .testTag("reader_player_progress_slider")
-            )
-
-            // Compact Controls Row (No Autoscroll clutter)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Surface(
-                        onClick = onCycleNarrationMode,
-                        color = theme.surfaceVariant.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("cycle_narration_mode_chip")
-                    ) {
-                        Text(
-                            text = narrationMode.shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = theme.onSurface,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                        )
-                    }
-
-                    Surface(
-                        onClick = onCycleRate,
-                        color = theme.surfaceVariant.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("cycle_speech_rate_chip")
-                    ) {
-                        Text(
-                            text = "${String.format("%.2g", speechRate)}x",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = theme.primary,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(onClick = onSkipPrev, modifier = Modifier.size(30.dp)) {
-                        Icon(playerIcons.prev, contentDescription = "Segmento anterior", modifier = Modifier.size(19.dp))
-                    }
-
-                    val playShape = if (layoutProfile.useCirclePlayButton) CircleShape else RoundedCornerShape(10.dp)
-                    Surface(
-                        onClick = onTogglePlayPause,
-                        color = theme.primary,
-                        contentColor = theme.onPrimary,
-                        shape = playShape,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("tts_play_pause_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPlayingThisChapter) playerIcons.pause else playerIcons.play,
-                                contentDescription = if (isPlayingThisChapter) "Pausar narração" else "Reproduzir narração",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(onClick = onSkipNext, modifier = Modifier.size(30.dp)) {
-                        Icon(playerIcons.next, contentDescription = "Próximo segmento", modifier = Modifier.size(19.dp))
-                    }
-
-                    IconButton(
-                        onClick = onOpenSleepTimer,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .testTag("dock_sleep_timer_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (sleepTimerState.isActive) Icons.Rounded.Timer else Icons.Rounded.Bedtime,
-                            contentDescription = "Temporizador de sono",
-                            tint = if (sleepTimerState.isActive) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onOpenDownloadSheet,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .testTag("download_offline_audio_button")
-                    ) {
-                        if (batchDownloadState.isDownloading || audioState.isDownloadingAudio) {
-                            CircularProgressIndicator(
-                                progress = { audioState.downloadProgress.coerceIn(0.05f, 1f) },
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (hasOfflineAudio) playerIcons.downloadReady else playerIcons.downloadIdle,
-                                contentDescription = "Baixar ou exportar áudio",
-                                tint = if (hasOfflineAudio) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatDurationHm(totalSeconds: Int): String {
-    val safe = totalSeconds.coerceAtLeast(0)
-    val hrs = safe / 3600
-    val mins = (safe % 3600) / 60
-    return when {
-        hrs > 0 && mins > 0 -> "${hrs}h ${mins}min"
-        hrs > 0 -> "${hrs}h"
-        mins >= 1 -> "${mins} min"
-        else -> "<1 min"
-    }
+    ModernAudiobookDock(
+        chapter = chapter,
+        chapterIndex = chapterIndex,
+        totalChapters = totalChapters,
+        chapterScrollFraction = chapterScrollFraction,
+        bookProgressFraction = bookProgressFraction,
+        remainingChapterSec = remainingChapterSec,
+        remainingBookSec = remainingBookSec,
+        audioState = audioState,
+        sleepTimerState = sleepTimerState,
+        batchDownloadState = batchDownloadState,
+        narrationMode = narrationMode,
+        speechRate = speechRate,
+        onCycleNarrationMode = onCycleNarrationMode,
+        onSeekFraction = onSeekFraction,
+        onTogglePlayPause = onTogglePlayPause,
+        onSkipPrev = onSkipPrev,
+        onSkipNext = onSkipNext,
+        onOpenSleepTimer = onOpenSleepTimer,
+        onOpenDownloadSheet = onOpenDownloadSheet,
+        onCycleRate = onCycleRate
+    )
 }
 
 @Composable

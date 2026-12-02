@@ -48,6 +48,7 @@ import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.CustomHighlightColor
 import com.example.ui.theme.HighlightMarkStyle
+import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -1830,6 +1831,10 @@ class LuminaViewModel(
 
     fun setAppIconPack(pack: AppIconPack) {
         viewModelScope.launch { prefsStore.setAppIconPack(pack) }
+    }
+
+    fun setPlayerVisualStyle(style: PlayerVisualStyle) {
+        viewModelScope.launch { prefsStore.setPlayerVisualStyle(style) }
     }
 
     fun setLibraryLayoutMode(mode: LibraryLayoutMode) {

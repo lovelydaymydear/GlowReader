@@ -182,14 +182,15 @@ fun LuminaLeitorTheme(
     layoutStyle: ReaderLayoutStyle = ReaderLayoutStyle.GLOW_GLASS,
     tabPositionOverride: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
     iconPackOverride: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
+    playerStyleOverride: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
     activeBookCoverHex: String? = null,
     content: @Composable () -> Unit
 ) {
     val resolved = remember(themeMode, accentOption, activeBookCoverHex) {
         resolveReaderTheme(themeMode, accentOption, activeBookCoverHex)
     }
-    val layoutProfile = remember(layoutStyle, tabPositionOverride, iconPackOverride) {
-        resolveLayoutProfile(layoutStyle, tabPositionOverride, iconPackOverride)
+    val layoutProfile = remember(layoutStyle, tabPositionOverride, iconPackOverride, playerStyleOverride) {
+        resolveLayoutProfile(layoutStyle, tabPositionOverride, iconPackOverride, playerStyleOverride)
     }
 
     val colorScheme = if (resolved.isDark) {

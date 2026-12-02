@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -164,6 +165,7 @@ class MainActivity : ComponentActivity() {
                 layoutStyle = prefs.readerLayoutStyle,
                 tabPositionOverride = prefs.appTabPosition,
                 iconPackOverride = prefs.appIconPack,
+                playerStyleOverride = prefs.playerVisualStyle,
                 activeBookCoverHex = activeBookCoverHex
             ) {
                 AppContent(
@@ -542,30 +544,21 @@ private fun LuminaMainShell(
                                             selected = selected,
                                             onClick = { currentTab = tab },
                                             icon = {
-                                                if (selected && layoutProfile.useSquircleIconContainers) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .background(theme.primary.copy(alpha = 0.16f))
-                                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = iconVec,
-                                                            contentDescription = tab.label,
-                                                            tint = theme.primary
-                                                        )
-                                                    }
-                                                } else {
-                                                    Icon(
-                                                        imageVector = iconVec,
-                                                        contentDescription = tab.label
-                                                    )
-                                                }
+                                                Icon(
+                                                    imageVector = iconVec,
+                                                    contentDescription = tab.label
+                                                )
                                             },
                                             label = if (layoutProfile.style == ReaderLayoutStyle.COMPACT_FOCUS) null else ({
                                                 Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }),
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = theme.primary,
+                                                selectedTextColor = theme.primary,
+                                                indicatorColor = theme.primary.copy(alpha = 0.16f),
+                                                unselectedIconColor = theme.onSurfaceVariant,
+                                                unselectedTextColor = theme.onSurfaceVariant
+                                            ),
                                             modifier = Modifier.testTag(tab.testTag)
                                         )
                                     }
@@ -733,6 +726,7 @@ private fun LuminaMainShell(
                                 onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
                                 onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
                                 onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
+                                onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
                                 onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
                                 onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
                                 onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
@@ -831,6 +825,7 @@ private fun LuminaMainShell(
                                 onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
                                 onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
                                 onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
+                                onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
                                 onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
                                 onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
                                 onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },

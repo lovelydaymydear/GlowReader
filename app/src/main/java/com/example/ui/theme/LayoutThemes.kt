@@ -96,13 +96,27 @@ enum class ReaderInnerTabVisualStyle {
     BOOKMARK_TABS
 }
 
-enum class PlayerVisualStyle {
-    GLASS_DOCK,
-    FLOATING_CAPSULE,
-    EDITORIAL_FLAT,
-    CYBER_RIBBON,
-    CLASSIC_AUDIO_CARD,
-    MINIMAL_LINE
+enum class PlayerVisualStyle(
+    val labelPt: String,
+    val descriptionPt: String
+) {
+    AUTO_BY_LAYOUT("Do Tema", "Segue automaticamente o player do tema de layout"),
+    SPOTIFY_PILL("Spotify Glow", "Cápsula flutuante com barra luminosa e botão circular"),
+    WAVEFORM_PULSE("Onda Sonora", "Ondas sonoras interativas que pulsam com a narração"),
+    APPLE_PODCASTS_GLASS("Apple Vidro", "Cartão vítreo translúcido com barra limpa e tempo"),
+    DYNAMIC_ISLAND("Ilha Dinâmica", "Ilha compacta escura centralizada com borda brilhante"),
+    AUDIBLE_DECK("Deck Audible", "Painel moderno em 2 níveis com controles completos"),
+    VINYL_DISC("Disco Giratório", "Disco decorativo giratório animado junto aos controles"),
+    ULTRA_MINIMAL_BAR("Linha Minimal", "Faixa discreta com barra fina luminosa no topo"),
+    NEON_EQUALIZER("Neon Equalizer", "Estilo moderno com equalizador animado e brilho neon"),
+    SPLIT_MORPH("Duas Ilhas", "Ilha de progresso separada da cápsula de Play flutuante"),
+    EDITORIAL_PAPER("Papel Editorial", "Player literário limpo com barra segmentada e clássico");
+
+    companion object {
+        val concreteStyles: List<PlayerVisualStyle> by lazy {
+            entries.filter { it != AUTO_BY_LAYOUT }
+        }
+    }
 }
 
 @Immutable
@@ -195,6 +209,17 @@ fun defaultIconPackFor(style: ReaderLayoutStyle): AppIconPack = when (style) {
     ReaderLayoutStyle.SIDE_DOCK -> AppIconPack.ROUNDED_GLOW
     ReaderLayoutStyle.ZEN_TOP_TABS -> AppIconPack.OUTLINED_CLEAN
     ReaderLayoutStyle.RETRO_BOOKSHOP -> AppIconPack.CLASSIC_AUDIO
+}
+
+fun defaultPlayerStyleFor(style: ReaderLayoutStyle): PlayerVisualStyle = when (style) {
+    ReaderLayoutStyle.GLOW_GLASS -> PlayerVisualStyle.APPLE_PODCASTS_GLASS
+    ReaderLayoutStyle.EDITORIAL -> PlayerVisualStyle.EDITORIAL_PAPER
+    ReaderLayoutStyle.COMPACT_FOCUS -> PlayerVisualStyle.ULTRA_MINIMAL_BAR
+    ReaderLayoutStyle.FLOATING_CAPSULE -> PlayerVisualStyle.SPOTIFY_PILL
+    ReaderLayoutStyle.TOP_COMMAND -> PlayerVisualStyle.NEON_EQUALIZER
+    ReaderLayoutStyle.SIDE_DOCK -> PlayerVisualStyle.SPLIT_MORPH
+    ReaderLayoutStyle.ZEN_TOP_TABS -> PlayerVisualStyle.DYNAMIC_ISLAND
+    ReaderLayoutStyle.RETRO_BOOKSHOP -> PlayerVisualStyle.VINYL_DISC
 }
 
 private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIconSet, AudioPlayerIconSet> {
@@ -301,7 +326,8 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
 fun resolveLayoutProfile(
     style: ReaderLayoutStyle,
     tabOverride: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
-    iconPackOverride: AppIconPack = AppIconPack.AUTO_BY_LAYOUT
+    iconPackOverride: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
+    playerStyleOverride: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT
 ): ResolvedLayoutProfile {
     val effectivePos = if (tabOverride == AppTabPosition.AUTO_BY_LAYOUT) {
         defaultTabPositionFor(style)
@@ -313,6 +339,11 @@ fun resolveLayoutProfile(
     } else {
         iconPackOverride
     }
+    val effectivePlayerStyle = if (playerStyleOverride == PlayerVisualStyle.AUTO_BY_LAYOUT) {
+        defaultPlayerStyleFor(style)
+    } else {
+        playerStyleOverride
+    }
 
     val (appIcons, readerIcons, playerIcons) = iconsForPack(effectivePack)
 
@@ -322,7 +353,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.UNDERLINE,
-            playerStyle = PlayerVisualStyle.GLASS_DOCK,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 22.dp,
             frameCornerDp = 26.dp,
             glowIntensity = 1.15f,
@@ -337,7 +368,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.UNDERLINE,
-            playerStyle = PlayerVisualStyle.EDITORIAL_FLAT,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 12.dp,
             frameCornerDp = 8.dp,
             glowIntensity = 0.60f,
@@ -352,7 +383,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.MINIMAL_DOTS,
-            playerStyle = PlayerVisualStyle.MINIMAL_LINE,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 16.dp,
             frameCornerDp = 12.dp,
             glowIntensity = 0.40f,
@@ -367,7 +398,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.PILL_CHIPS,
-            playerStyle = PlayerVisualStyle.FLOATING_CAPSULE,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 26.dp,
             frameCornerDp = 28.dp,
             glowIntensity = 1.30f,
@@ -382,7 +413,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.SEGMENTED_CARDS,
-            playerStyle = PlayerVisualStyle.CYBER_RIBBON,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 14.dp,
             frameCornerDp = 16.dp,
             glowIntensity = 1.10f,
@@ -397,7 +428,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.PILL_CHIPS,
-            playerStyle = PlayerVisualStyle.CLASSIC_AUDIO_CARD,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 20.dp,
             frameCornerDp = 22.dp,
             glowIntensity = 1.00f,
@@ -412,7 +443,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.MINIMAL_DOTS,
-            playerStyle = PlayerVisualStyle.MINIMAL_LINE,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 24.dp,
             frameCornerDp = 20.dp,
             glowIntensity = 0.55f,
@@ -427,7 +458,7 @@ fun resolveLayoutProfile(
             effectiveTabPosition = effectivePos,
             effectiveIconPack = effectivePack,
             innerTabStyle = ReaderInnerTabVisualStyle.BOOKMARK_TABS,
-            playerStyle = PlayerVisualStyle.CLASSIC_AUDIO_CARD,
+            playerStyle = effectivePlayerStyle,
             cardCornerDp = 18.dp,
             frameCornerDp = 18.dp,
             glowIntensity = 0.90f,

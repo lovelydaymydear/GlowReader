@@ -276,5 +276,52 @@ class AudioExportEngine(private val context: Context) {
                 v.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             }
         }
+
+        /**
+         * Scans a synthesized WAV file in 10ms energy buckets to locate where speech
+         * actually begins and ends (trimming TTS engine leading/trailing silence padding).
+         * Returns Pair(activeStartMs, activeEndMs) or null if file cannot be parsed.
+         */
+        fun detectActiveSpeechWindowMs(wavFile: File): Pair<Long, Long>? {
+            if (!wavFile.exists() || wavFile.length() <= 44) return null
+            val decoded = parseWavPcm(wavFile.readBytes()) ?: return null
+            val mono = downmixToMono(decoded.samples, decoded.channels)
+            if (mono.isEmpty() || decoded.sampleRate <= 0) return null
+
+            val totalMs = ((mono.size * 1000L) / decoded.sampleRate).coerceAtLeast(100L)
+            val bucketSamples = (decoded.sampleRate / 100).coerceAtLeast(32) // 10ms window
+            val numBuckets = (mono.size + bucketSamples - 1) / bucketSamples
+            if (numBuckets <= 2) return 0L to totalMs
+
+            val bucketPeak = IntArray(numBuckets)
+            var globalMaxPeak = 0
+            for (b in 0 until numBuckets) {
+                val start = b * bucketSamples
+                val end = (start + bucketSamples).coerceAtMost(mono.size)
+                var peak = 0
+                for (i in start until end) {
+                    val v = kotlin.math.abs(mono[i].toInt())
+                    if (v > peak) peak = v
+                }
+                bucketPeak[b] = peak
+                if (peak > globalMaxPeak) globalMaxPeak = peak
+            }
+
+            if (globalMaxPeak < 120) return 0L to totalMs
+            val threshold = (globalMaxPeak * 0.055f).toInt().coerceIn(140, 900)
+
+            var firstActiveBucket = 0
+            while (firstActiveBucket < numBuckets && bucketPeak[firstActiveBucket] < threshold) {
+                firstActiveBucket++
+            }
+            var lastActiveBucket = numBuckets - 1
+            while (lastActiveBucket > firstActiveBucket && bucketPeak[lastActiveBucket] < threshold) {
+                lastActiveBucket--
+            }
+
+            val startMs = ((firstActiveBucket * 10L) - 15L).coerceIn(0L, (totalMs - 80L).coerceAtLeast(0L))
+            val endMs = (((lastActiveBucket + 1) * 10L) + 25L).coerceIn((startMs + 80L).coerceAtMost(totalMs), totalMs)
+            return startMs to endMs
+        }
     }
 }

@@ -48,9 +48,11 @@ fun LayoutThemePickerSection(
     selectedLayoutStyle: ReaderLayoutStyle,
     selectedTabPosition: AppTabPosition,
     selectedIconPack: AppIconPack,
+    selectedPlayerStyle: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
     onSelectLayoutStyle: (ReaderLayoutStyle) -> Unit,
     onSelectTabPosition: (AppTabPosition) -> Unit,
     onSelectIconPack: (AppIconPack) -> Unit,
+    onSelectPlayerStyle: (PlayerVisualStyle) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
@@ -186,6 +188,290 @@ fun LayoutThemePickerSection(
                     label = { Text(pack.labelPt, maxLines = 1) },
                     modifier = Modifier.testTag("icon_pack_chip_${pack.name}")
                 )
+            }
+        }
+
+        Text(
+            text = "Modelo do Player de Áudio (${PlayerVisualStyle.concreteStyles.size} estilos modernos)",
+            style = MaterialTheme.typography.labelLarge
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PlayerVisualStyle.entries.forEach { pStyle ->
+                val isSelected = selectedPlayerStyle == pStyle
+                val previewStyle = if (pStyle == PlayerVisualStyle.AUTO_BY_LAYOUT) {
+                    resolveLayoutProfile(selectedLayoutStyle).playerStyle
+                } else {
+                    pStyle
+                }
+                Surface(
+                    onClick = { onSelectPlayerStyle(pStyle) },
+                    color = if (isSelected) theme.primaryContainer.copy(alpha = 0.88f) else theme.surfaceVariant.copy(alpha = 0.56f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) theme.primary else theme.glassBorder
+                    ),
+                    modifier = Modifier
+                        .width(148.dp)
+                        .testTag("player_style_card_${pStyle.name}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PlayerStyleMiniSchematic(
+                            playerStyle = previewStyle,
+                            isSelected = isSelected
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = pStyle.labelPt,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (isSelected) theme.onPrimaryContainer else theme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selecionado",
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = pStyle.descriptionPt,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) theme.onPrimaryContainer.copy(alpha = 0.82f) else theme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerStyleMiniSchematic(
+    playerStyle: PlayerVisualStyle,
+    isSelected: Boolean
+) {
+    val theme = LocalReaderTheme.current
+    val accent = if (isSelected) theme.primary else theme.primary.copy(alpha = 0.78f)
+    val trackBg = theme.onBackground.copy(alpha = 0.16f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(theme.background.copy(alpha = 0.9f))
+            .border(0.8.dp, theme.outline.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when (playerStyle) {
+            PlayerVisualStyle.SPLIT_MORPH -> {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.6f)
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                }
+            }
+
+            PlayerVisualStyle.WAVEFORM_PULSE, PlayerVisualStyle.NEON_EQUALIZER -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(if (playerStyle == PlayerVisualStyle.NEON_EQUALIZER) 6.dp else 12.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val heights = listOf(6, 12, 9, 15, 7, 13, 10, 6)
+                        heights.forEachIndexed { i, h ->
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(h.dp)
+                                    .clip(CircleShape)
+                                    .background(if (i < 5) accent else trackBg)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(if (playerStyle == PlayerVisualStyle.NEON_EQUALIZER) RoundedCornerShape(5.dp) else CircleShape)
+                            .background(accent)
+                    )
+                }
+            }
+
+            PlayerVisualStyle.VINYL_DISC -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(theme.onBackground.copy(alpha = 0.85f))
+                            .border(2.dp, accent, CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(trackBg)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                }
+            }
+
+            PlayerVisualStyle.DYNAMIC_ISLAND -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .background(theme.onBackground.copy(alpha = 0.88f))
+                        .border(1.dp, accent, CircleShape)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(2.5.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                val shape = when (playerStyle) {
+                    PlayerVisualStyle.SPOTIFY_PILL -> CircleShape
+                    PlayerVisualStyle.ULTRA_MINIMAL_BAR, PlayerVisualStyle.EDITORIAL_PAPER -> RoundedCornerShape(4.dp)
+                    else -> RoundedCornerShape(9.dp)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(shape)
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(trackBg)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.58f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 24.dp, height = 5.dp)
+                                .clip(CircleShape)
+                                .background(trackBg)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                }
             }
         }
     }
@@ -366,8 +652,8 @@ private fun MiniContentAndPlayer(
         )
         Spacer(modifier = Modifier.height(1.dp))
         val playerShape = when (playerStyle) {
-            PlayerVisualStyle.FLOATING_CAPSULE -> CircleShape
-            PlayerVisualStyle.CYBER_RIBBON -> RoundedCornerShape(4.dp)
+            PlayerVisualStyle.SPOTIFY_PILL, PlayerVisualStyle.DYNAMIC_ISLAND -> CircleShape
+            PlayerVisualStyle.NEON_EQUALIZER -> RoundedCornerShape(4.dp)
             else -> RoundedCornerShape(7.dp)
         }
         Row(

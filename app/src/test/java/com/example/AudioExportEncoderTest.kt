@@ -3,11 +3,13 @@ package com.example
 import com.example.engine.AudioExportEngine
 import com.example.engine.Mp3Encoder
 import com.example.engine.PdfLayoutExtractor
+import com.example.engine.TtsAudiobookManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -164,6 +166,60 @@ class AudioExportEncoderTest {
             assertTrue("topNorm in [0,1]", box.topNorm in 0f..1f)
             assertTrue("width positive", box.rightNorm > box.leftNorm)
             assertTrue("height positive", box.bottomNorm > box.topNorm)
+        }
+    }
+
+    @Test
+    fun ttsSyllableWeight_scalesProportionallyWithWordLengthAndVowels() {
+        val shortWord = TtsAudiobookManager.estimateWordSyllableWeight("e")
+        val mediumWord = TtsAudiobookManager.estimateWordSyllableWeight("casa")
+        val longWord = TtsAudiobookManager.estimateWordSyllableWeight("extraordinariamente")
+        assertTrue("short >= 1.0f", shortWord >= 1.0f)
+        assertTrue("medium > short", mediumWord > shortWord)
+        assertTrue("long > medium * 2", longWord > mediumWord * 2f)
+    }
+
+    @Test
+    fun audioExportEngine_detectActiveSpeechWindowTrimsSilence() {
+        val sampleRate = 22050
+        val leadSilenceSamples = (sampleRate * 0.30).toInt() // 300ms silence
+        val activeSamples = (sampleRate * 0.40).toInt()      // 400ms tone
+        val tailSilenceSamples = (sampleRate * 0.25).toInt() // 250ms silence
+        val totalSamples = leadSilenceSamples + activeSamples + tailSilenceSamples
+        val dataSize = totalSamples * 2
+
+        val wav = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        wav.put("RIFF".toByteArray(Charsets.US_ASCII))
+        wav.putInt(36 + dataSize)
+        wav.put("WAVE".toByteArray(Charsets.US_ASCII))
+        wav.put("fmt ".toByteArray(Charsets.US_ASCII))
+        wav.putInt(16)
+        wav.putShort(1)
+        wav.putShort(1)
+        wav.putInt(sampleRate)
+        wav.putInt(sampleRate * 2)
+        wav.putShort(2)
+        wav.putShort(16)
+        wav.put("data".toByteArray(Charsets.US_ASCII))
+        wav.putInt(dataSize)
+
+        repeat(leadSilenceSamples) { wav.putShort(0) }
+        for (i in 0 until activeSamples) {
+            val s = (sin(2.0 * PI * 440.0 * i / sampleRate) * 12000.0).toInt().toShort()
+            wav.putShort(s)
+        }
+        repeat(tailSilenceSamples) { wav.putShort(0) }
+
+        val tmpFile = File.createTempFile("tts_trim_test", ".wav")
+        try {
+            tmpFile.writeBytes(wav.array())
+            val window = AudioExportEngine.detectActiveSpeechWindowMs(tmpFile)
+            assertNotNull(window)
+            val (startMs, endMs) = window!!
+            assertTrue("Expected startMs near 300ms (was $startMs)", startMs in 260L..340L)
+            assertTrue("Expected endMs near 700ms (was $endMs)", endMs in 660L..740L)
+        } finally {
+            tmpFile.delete()
         }
     }
 }

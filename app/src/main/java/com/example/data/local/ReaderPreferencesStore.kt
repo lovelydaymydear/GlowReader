@@ -13,6 +13,7 @@ import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.CustomHighlightColor
 import com.example.ui.theme.HighlightMarkStyle
+import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -166,6 +167,7 @@ data class ReaderPreferences(
     val readerLayoutStyle: ReaderLayoutStyle = ReaderLayoutStyle.GLOW_GLASS,
     val appTabPosition: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
     val appIconPack: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
+    val playerVisualStyle: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
     val libraryLayoutMode: LibraryLayoutMode = LibraryLayoutMode.GRID,
     val showHeroOnHome: Boolean = true,
     val showProgressOnCovers: Boolean = true,
@@ -212,6 +214,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val READER_LAYOUT_STYLE = stringPreferencesKey("reader_layout_style")
         val APP_TAB_POSITION = stringPreferencesKey("app_tab_position")
         val APP_ICON_PACK = stringPreferencesKey("app_icon_pack")
+        val PLAYER_VISUAL_STYLE = stringPreferencesKey("player_visual_style")
         val LIBRARY_LAYOUT_MODE = stringPreferencesKey("library_layout_mode")
         val SHOW_HERO_ON_HOME = booleanPreferencesKey("show_hero_on_home")
         val SHOW_PROGRESS_ON_COVERS = booleanPreferencesKey("show_progress_on_covers")
@@ -266,6 +269,9 @@ class ReaderPreferencesStore(private val context: Context) {
         val appIconPack = AppIconPack.entries.firstOrNull {
             it.name == prefs[Keys.APP_ICON_PACK]
         } ?: AppIconPack.AUTO_BY_LAYOUT
+        val playerVisualStyle = PlayerVisualStyle.entries.firstOrNull {
+            it.name == prefs[Keys.PLAYER_VISUAL_STYLE]
+        } ?: PlayerVisualStyle.AUTO_BY_LAYOUT
         val libraryLayoutMode = LibraryLayoutMode.entries.firstOrNull {
             it.name == prefs[Keys.LIBRARY_LAYOUT_MODE]
         } ?: LibraryLayoutMode.GRID
@@ -307,6 +313,7 @@ class ReaderPreferencesStore(private val context: Context) {
             readerLayoutStyle = readerLayoutStyle,
             appTabPosition = appTabPosition,
             appIconPack = appIconPack,
+            playerVisualStyle = playerVisualStyle,
             libraryLayoutMode = libraryLayoutMode,
             showHeroOnHome = prefs[Keys.SHOW_HERO_ON_HOME] ?: true,
             showProgressOnCovers = prefs[Keys.SHOW_PROGRESS_ON_COVERS] ?: true,
@@ -388,6 +395,7 @@ class ReaderPreferencesStore(private val context: Context) {
             it[Keys.READER_LAYOUT_STYLE] = style.name
             it[Keys.APP_TAB_POSITION] = AppTabPosition.AUTO_BY_LAYOUT.name
             it[Keys.APP_ICON_PACK] = AppIconPack.AUTO_BY_LAYOUT.name
+            it[Keys.PLAYER_VISUAL_STYLE] = PlayerVisualStyle.AUTO_BY_LAYOUT.name
         }
     }
 
@@ -397,6 +405,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setAppIconPack(pack: AppIconPack) {
         context.readerDataStore.edit { it[Keys.APP_ICON_PACK] = pack.name }
+    }
+
+    suspend fun setPlayerVisualStyle(style: PlayerVisualStyle) {
+        context.readerDataStore.edit { it[Keys.PLAYER_VISUAL_STYLE] = style.name }
     }
 
     suspend fun setLibraryLayoutMode(mode: LibraryLayoutMode) {
