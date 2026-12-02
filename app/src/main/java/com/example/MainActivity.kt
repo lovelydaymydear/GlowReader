@@ -147,13 +147,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        configureAppCheck(this, intent)
+        runCatching { configureAppCheck(this, intent) }
 
         enableEdgeToEdge()
-        parseIncomingIntent(intent)
+        runCatching { parseIncomingIntent(intent) }
 
         setContent {
-            val prefsStore = remember { ReaderPreferencesStore(applicationContext) }
+            val prefsStore = remember(applicationContext) { ReaderPreferencesStore(applicationContext) }
             val prefs by prefsStore.preferences.collectAsStateWithLifecycle(
                 initialValue = ReaderPreferences()
             )
@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
                 activeBookCoverHex = activeBookCoverHex
             ) {
                 AppContent(
+                    prefsStore = prefsStore,
                     pendingExternalUri = pendingExternalUri,
                     pendingSharedUrl = pendingSharedUrl,
                     onActiveBookCoverHexChange = { activeBookCoverHex = it },
@@ -184,7 +185,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        parseIncomingIntent(intent)
+        runCatching { parseIncomingIntent(intent) }
     }
 
     private fun parseIncomingIntent(intent: Intent?) {
@@ -212,6 +213,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppContent(
+    prefsStore: ReaderPreferencesStore,
     pendingExternalUri: Uri?,
     pendingSharedUrl: String?,
     onActiveBookCoverHexChange: (String?) -> Unit,
@@ -219,27 +221,42 @@ private fun AppContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var showOptionalSignInSheet by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
+    val firebaseAuth = remember(context) {
+        runCatching {
+            val appCtx = context.applicationContext
+            if (com.google.firebase.FirebaseApp.getApps(appCtx).isEmpty()) {
+                com.google.firebase.FirebaseApp.initializeApp(appCtx)
+            }
+            Firebase.auth
+        }.getOrNull()
     }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-            onUnauthenticated = {},
-            scope = scope
-        )
+    var currentUser by remember { mutableStateOf(runCatching { firebaseAuth?.currentUser }.getOrNull()) }
+    var showOptionalSignInSheet by remember { mutableStateOf(false) }
+
+    DisposableEffect(firebaseAuth) {
+        val auth = firebaseAuth ?: return@DisposableEffect onDispose {}
+        val listener = FirebaseAuth.AuthStateListener { updatedAuth ->
+            currentUser = runCatching { updatedAuth.currentUser }.getOrNull()
+        }
+        runCatching { auth.addAuthStateListener(listener) }
+        onDispose { runCatching { auth.removeAuthStateListener(listener) } }
+    }
+
+    LaunchedEffect(firebaseAuth, credentialManager) {
+        val cm = credentialManager ?: return@LaunchedEffect
+        if (firebaseAuth != null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = cm,
+                onAuthSuccess = { currentUser = runCatching { firebaseAuth.currentUser }.getOrNull() },
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     val vmKey = currentUser?.uid ?: "guest"
@@ -251,14 +268,19 @@ private fun AppContent(
                     val app = checkNotNull(this[APPLICATION_KEY]) {
                         "APPLICATION_KEY missing from CreationExtras"
                     }
-                    val databaseId = app.getString(R.string.firestore_database_id)
-                    val firestore = FirebaseFirestore.getInstance(databaseId)
+                    val firestore = runCatching {
+                        if (com.google.firebase.FirebaseApp.getApps(app).isEmpty()) {
+                            com.google.firebase.FirebaseApp.initializeApp(app)
+                        }
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        FirebaseFirestore.getInstance(databaseId)
+                    }.getOrNull()
                     val dao = LuminaDatabase.getInstance(app).readerDao()
                     LuminaViewModel(
                         currentUserId = currentUser?.uid,
                         dao = dao,
-                        cloudSync = CloudSyncRepository(firestore),
-                        prefsStore = ReaderPreferencesStore(app),
+                        cloudSync = CloudSyncRepository(firestore, firebaseAuth),
+                        prefsStore = prefsStore,
                         conversionEngine = DocumentConversionEngine(app),
                         exportEngine = BookExportEngine(app),
                         audioExportEngine = AudioExportEngine(app),
@@ -283,7 +305,7 @@ private fun AppContent(
 
     if (showOptionalSignInSheet) {
         OptionalGoogleSignInSheet(
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+            onAuthSuccess = { currentUser = runCatching { firebaseAuth?.currentUser }.getOrNull() },
             onDismiss = { showOptionalSignInSheet = false }
         )
     }
@@ -302,7 +324,7 @@ private fun LuminaMainShell(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
     val snackbarHostState = remember { SnackbarHostState() }
     val theme = LocalReaderTheme.current
 

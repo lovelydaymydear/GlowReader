@@ -511,70 +511,87 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun initEngine(enginePackage: String?, preferredVoiceName: String? = null) {
-        stopAllPlayback()
-        tts?.shutdown()
+        runCatching { stopAllPlayback() }
+        runCatching { tts?.shutdown() }
         tts = null
         engineSupportsRangeStart = false
 
         val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@OnInitListener
-                runCatching { engine.setAudioAttributes(speechAudioAttributes) }
-                val defaultPkg = engine.defaultEngine
-                val engines = engine.engines.map { info ->
-                    TtsEngineOption(
-                        packageName = info.name,
-                        label = info.label.ifBlank { info.name },
-                        isSystemDefault = info.name == defaultPkg
-                    )
-                }.sortedByDescending { it.isSystemDefault }
-
-                val currentPkg = enginePackage ?: defaultPkg
-                val currentLabel = engines.firstOrNull { it.packageName == currentPkg }?.label
-                    ?: "Motor Nativo Android"
-
-                val ptLocale = Locale("pt", "BR")
-                if (engine.isLanguageAvailable(ptLocale) >= TextToSpeech.LANG_AVAILABLE) {
-                    engine.language = ptLocale
-                }
-
-                val voices = runCatching {
-                    engine.voices.orEmpty()
-                        .sortedWith(
-                            compareByDescending<Voice> { it.locale.language == "pt" }
-                                .thenBy { it.isNetworkConnectionRequired }
-                                .thenBy { it.name }
-                        )
-                        .take(30)
-                        .map {
-                            TtsVoiceOption(
-                                name = it.name,
-                                localeLabel = "${it.locale.displayLanguage} (${it.locale.country})".trim(),
-                                isNetworkRequired = it.isNetworkConnectionRequired
+                runCatching {
+                    runCatching { engine.setAudioAttributes(speechAudioAttributes) }
+                    val defaultPkg = runCatching { engine.defaultEngine }.getOrNull()
+                    val engines = runCatching {
+                        engine.engines.orEmpty().mapNotNull { info ->
+                            val pkgName = info?.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            TtsEngineOption(
+                                packageName = pkgName,
+                                label = info.label?.takeIf { it.isNotBlank() } ?: pkgName,
+                                isSystemDefault = pkgName == defaultPkg
                             )
-                        }
-                }.getOrDefault(emptyList())
+                        }.sortedByDescending { it.isSystemDefault }
+                    }.getOrDefault(emptyList())
 
-                if (!preferredVoiceName.isNullOrBlank()) {
+                    val currentPkg = enginePackage ?: defaultPkg
+                    val currentLabel = engines.firstOrNull { it.packageName == currentPkg }?.label
+                        ?: "Motor Nativo Android"
+
+                    val ptLocale = Locale("pt", "BR")
                     runCatching {
-                        engine.voices?.firstOrNull { it.name == preferredVoiceName }?.let { engine.voice = it }
+                        if (engine.isLanguageAvailable(ptLocale) >= TextToSpeech.LANG_AVAILABLE) {
+                            engine.language = ptLocale
+                        }
                     }
-                }
 
-                engine.setSpeechRate(_state.value.speechRate)
-                engine.setPitch(_state.value.pitch)
-                attachUtteranceListener(engine)
+                    val voices = runCatching {
+                        engine.voices.orEmpty()
+                            .filterNotNull()
+                            .sortedWith(
+                                compareByDescending<Voice> { it.locale?.language == "pt" }
+                                    .thenBy { it.isNetworkConnectionRequired }
+                                    .thenBy { it.name }
+                            )
+                            .take(30)
+                            .map {
+                                TtsVoiceOption(
+                                    name = it.name,
+                                    localeLabel = "${it.locale?.displayLanguage.orEmpty()} (${it.locale?.country.orEmpty()})".trim(),
+                                    isNetworkRequired = it.isNetworkConnectionRequired
+                                )
+                            }
+                    }.getOrDefault(emptyList())
 
-                _state.update {
-                    it.copy(
-                        isReady = true,
-                        activeEnginePackage = currentPkg,
-                        activeEngineLabel = currentLabel,
-                        availableEngines = engines,
-                        availableVoices = voices,
-                        activeVoiceName = engine.voice?.name,
-                        statusMessage = null
-                    )
+                    if (!preferredVoiceName.isNullOrBlank()) {
+                        runCatching {
+                            engine.voices?.firstOrNull { it?.name == preferredVoiceName }?.let { engine.voice = it }
+                        }
+                    }
+
+                    runCatching { engine.setSpeechRate(_state.value.speechRate) }
+                    runCatching { engine.setPitch(_state.value.pitch) }
+                    runCatching { attachUtteranceListener(engine) }
+                    val resolvedVoiceName = runCatching { engine.voice?.name }.getOrNull()
+
+                    _state.update {
+                        it.copy(
+                            isReady = true,
+                            activeEnginePackage = currentPkg,
+                            activeEngineLabel = currentLabel,
+                            availableEngines = engines,
+                            availableVoices = voices,
+                            activeVoiceName = resolvedVoiceName,
+                            statusMessage = null
+                        )
+                    }
+                }.onFailure { err ->
+                    Log.e(TAG, "TTS post-init configuration error", err)
+                    _state.update {
+                        it.copy(
+                            isReady = false,
+                            statusMessage = "Motor de voz indisponível neste dispositivo."
+                        )
+                    }
                 }
             } else {
                 Log.e(TAG, "TTS initialization failed with status $status")
@@ -587,11 +604,21 @@ class TtsAudiobookManager(context: Context) {
             }
         }
 
-        tts = if (enginePackage.isNullOrBlank()) {
-            TextToSpeech(context.applicationContext, listener)
-        } else {
-            TextToSpeech(context.applicationContext, listener, enginePackage)
-        }
+        tts = runCatching {
+            if (enginePackage.isNullOrBlank()) {
+                TextToSpeech(context.applicationContext, listener)
+            } else {
+                TextToSpeech(context.applicationContext, listener, enginePackage)
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to construct TextToSpeech engine", err)
+            _state.update {
+                it.copy(
+                    isReady = false,
+                    statusMessage = "Serviço de voz não encontrado neste aparelho."
+                )
+            }
+        }.getOrNull()
     }
 
     fun selectVoice(voiceName: String) {

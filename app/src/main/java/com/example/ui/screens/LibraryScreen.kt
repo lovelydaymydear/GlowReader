@@ -456,7 +456,7 @@ fun LibraryScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp)) {
                                         Text(
-                                            text = "Convertendo e salvando para leitura offline...",
+                                            text = "Abrindo e preparando para leitura offline...",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = theme.onPrimaryContainer
                                         )
@@ -597,7 +597,7 @@ fun LibraryScreen(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "Converta documentos ou links da web automaticamente para leitura offline e audiolivro TTS.",
+                    text = "Importe EPUB, PDF, MOBI e TXT diretamente (sem converter), ou salve links da web para leitura offline e audiolivro TTS.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

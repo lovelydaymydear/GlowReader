@@ -2,8 +2,10 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.compose.ui.text.style.TextAlign
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -17,11 +19,16 @@ import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
-private val Context.readerDataStore by preferencesDataStore(name = "lumina_reader_prefs")
+private val Context.readerDataStore by preferencesDataStore(
+    name = "lumina_reader_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 enum class ReaderTextAlign(val labelPt: String, val composeAlign: TextAlign) {
     START("Esquerda", TextAlign.Start),
@@ -241,7 +248,14 @@ class ReaderPreferencesStore(private val context: Context) {
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
     }
 
-    val preferences: Flow<ReaderPreferences> = context.readerDataStore.data.map { prefs ->
+    private val appContext: Context = context.applicationContext
+
+    val preferences: Flow<ReaderPreferences> = appContext.readerDataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences())
+            else throw exception
+        }
+        .map { prefs ->
         val theme = ReaderThemeMode.entries.firstOrNull {
             it.name == prefs[Keys.THEME_MODE]
         } ?: ReaderThemeMode.AURORA_GLOW

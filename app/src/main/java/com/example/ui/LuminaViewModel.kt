@@ -136,15 +136,35 @@ class LuminaViewModel(
     val events: SharedFlow<AppEvent> = _events.asSharedFlow()
 
     val preferences: StateFlow<ReaderPreferences> = prefsStore.preferences
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Preferences flow error", err)
+            emit(ReaderPreferences())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ReaderPreferences())
 
     val books: StateFlow<List<BookEntity>> = dao.observeBooks()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Books flow error", err)
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allHighlights: StateFlow<List<HighlightEntity>> = dao.observeAllHighlights()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Highlights flow error", err)
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allBookmarks: StateFlow<List<BookmarkEntity>> = dao.observeAllBookmarks()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Bookmarks flow error", err)
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val audioState: StateFlow<AudioPlaybackUiState> = ttsManager.state
@@ -159,14 +179,29 @@ class LuminaViewModel(
 
     val activeBook: StateFlow<BookEntity?> = _activeBookId
         .flatMapLatest { id -> if (id == null) flowOf(null) else dao.observeBook(id) }
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Active book flow error", err)
+            emit(null)
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val activeChapters: StateFlow<List<ChapterEntity>> = _activeBookId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeChapters(id) }
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Active chapters flow error", err)
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeBookBookmarks: StateFlow<List<BookmarkEntity>> = _activeBookId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeBookBookmarks(id) }
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Active bookmarks flow error", err)
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeChapterHighlights: StateFlow<List<HighlightEntity>> = combine(
@@ -177,10 +212,19 @@ class LuminaViewModel(
     }.flatMapLatest { pair ->
         if (pair == null) flowOf(emptyList())
         else dao.observeChapterHighlights(pair.first, pair.second)
+    }.catch { err ->
+        if (err is CancellationException) throw err
+        Log.e(TAG, "Active chapter highlights flow error", err)
+        emit(emptyList())
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeBookHighlights: StateFlow<List<HighlightEntity>> = _activeBookId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeBookHighlights(id) }
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Active book highlights flow error", err)
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _isImporting = MutableStateFlow(false)
@@ -317,41 +361,56 @@ class LuminaViewModel(
 
     private fun maybeAutoCheckFicsOnStartup() {
         viewModelScope.launch {
-            val prefs = prefsStore.preferences.first()
-            if (prefs.autoCheckFicsOnStartup) {
-                checkAllAutoUpdateFics(silentIfNone = true)
+            runCatching {
+                val prefs = prefsStore.preferences.first()
+                if (prefs.autoCheckFicsOnStartup) {
+                    checkAllAutoUpdateFics(silentIfNone = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Auto-check fics skipped on startup", err)
             }
         }
     }
 
     private fun syncPreferencesToTts() {
         viewModelScope.launch {
-            val prefs = prefsStore.preferences.first()
-            ttsManager.setSpeechRate(prefs.ttsSpeechRate)
-            ttsManager.setPitch(prefs.ttsPitch)
-            ttsManager.updatePronunciationRules(prefs.pronunciationRules)
-            ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
-            ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
-            geminiService.userAiSettings = prefs.aiSettings
-            if (!prefs.ttsEnginePackage.isNullOrBlank()) {
-                ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
+            runCatching {
+                val prefs = prefsStore.preferences.first()
+                ttsManager.setSpeechRate(prefs.ttsSpeechRate)
+                ttsManager.setPitch(prefs.ttsPitch)
+                ttsManager.updatePronunciationRules(prefs.pronunciationRules)
+                ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
+                ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                geminiService.userAiSettings = prefs.aiSettings
+                if (!prefs.ttsEnginePackage.isNullOrBlank()) {
+                    ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Initial TTS preference sync skipped", err)
             }
         }
     }
 
     private fun seedStarterIfEmpty() {
         viewModelScope.launch {
-            val list = dao.observeBooks().first()
-            if (list.isEmpty()) {
-                val starter = conversionEngine.createStarterPortugueseBook()
-                dao.upsertBook(starter.book)
-                dao.upsertChapters(starter.chapters)
-                _activeBookId.value = starter.book.id
-                if (isCloudSyncEnabled) {
-                    cloudSync.syncNewBook(starter.book)
+            runCatching {
+                val list = dao.observeBooks().first()
+                if (list.isEmpty()) {
+                    val starter = conversionEngine.createStarterPortugueseBook()
+                    dao.upsertBook(starter.book)
+                    dao.upsertChapters(starter.chapters)
+                    _activeBookId.value = starter.book.id
+                    if (isCloudSyncEnabled) {
+                        cloudSync.syncNewBook(starter.book)
+                    }
+                } else if (_activeBookId.value == null) {
+                    _activeBookId.value = list.first().id
                 }
-            } else if (_activeBookId.value == null) {
-                _activeBookId.value = list.first().id
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.e(TAG, "Failed to seed starter book", err)
             }
         }
     }
@@ -692,7 +751,7 @@ class LuminaViewModel(
                 }
                 _activeBookId.value = bundle.book.id
                 _geminiChatMessages.value = emptyList()
-                _events.emit(AppEvent.ShowMessage("Livro '${bundle.book.title}' convertido e salvo offline!"))
+                _events.emit(AppEvent.ShowMessage("Livro '${bundle.book.title}' importado e salvo offline!"))
                 _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao importar documento."))

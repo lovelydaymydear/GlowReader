@@ -22,17 +22,22 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class CloudSyncRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        runCatching {
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        }.getOrNull()
     )
 
+    private fun requireDb(): FirebaseFirestore =
+        db ?: throw IllegalStateException("Sincronização em nuvem indisponível neste dispositivo.")
+
     private fun requireUserId(): String {
-        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        return auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Usuário precisa estar conectado com o Google para sincronizar.")
     }
 
@@ -42,13 +47,14 @@ class CloudSyncRepository(
     }
 
     fun observeCloudBooks(userId: String): Flow<List<CloudBook>> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(emptyList())
             return@flow
         }
         val path = "users/$userId/books"
         emitAll(
-            db.collection("users").document(userId).collection("books")
+            firestore.collection("users").document(userId).collection("books")
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -62,7 +68,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -71,13 +77,14 @@ class CloudSyncRepository(
     }
 
     fun observeCloudHighlights(userId: String): Flow<List<CloudHighlight>> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(emptyList())
             return@flow
         }
         val path = "users/$userId/highlights"
         emitAll(
-            db.collection("users").document(userId).collection("highlights")
+            firestore.collection("users").document(userId).collection("highlights")
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -91,7 +98,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -100,13 +107,14 @@ class CloudSyncRepository(
     }
 
     fun observeCloudBookmarks(userId: String): Flow<List<CloudBookmark>> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(emptyList())
             return@flow
         }
         val path = "users/$userId/bookmarks"
         emitAll(
-            db.collection("users").document(userId).collection("bookmarks")
+            firestore.collection("users").document(userId).collection("bookmarks")
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -120,7 +128,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -130,10 +138,11 @@ class CloudSyncRepository(
 
     suspend fun syncNewBook(book: BookEntity): Result<Unit> {
         val docId = sanitizeDocId(book.id)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/books/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/books/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("books").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("books").document(docId)
             docPath = docRef.path
 
             val safeFormat = book.format.uppercase().let {
@@ -187,10 +196,11 @@ class CloudSyncRepository(
         progressPercent: Double
     ): Result<Unit> {
         val docId = sanitizeDocId(bookId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/books/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/books/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("books").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("books").document(docId)
             docPath = docRef.path
             docRef.update(
                 mapOf(
@@ -212,10 +222,11 @@ class CloudSyncRepository(
 
     suspend fun updateBookCollection(bookId: String, collectionTag: String): Result<Unit> {
         val docId = sanitizeDocId(bookId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/books/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/books/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("books").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("books").document(docId)
             docPath = docRef.path
             docRef.update(
                 mapOf(
@@ -240,10 +251,11 @@ class CloudSyncRepository(
         coverColorHex: String
     ): Result<Unit> {
         val docId = sanitizeDocId(bookId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/books/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/books/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("books").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("books").document(docId)
             docPath = docRef.path
             docRef.update(
                 mapOf(
@@ -265,10 +277,11 @@ class CloudSyncRepository(
 
     suspend fun deleteBook(bookId: String): Result<Unit> {
         val docId = sanitizeDocId(bookId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/books/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/books/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("books").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("books").document(docId)
             docPath = docRef.path
             docRef.delete().await()
             Result.success(Unit)
@@ -282,10 +295,11 @@ class CloudSyncRepository(
 
     suspend fun saveHighlight(highlight: HighlightEntity): Result<Unit> {
         val docId = sanitizeDocId(highlight.id)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("highlights").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("highlights").document(docId)
             docPath = docRef.path
             val start = highlight.startOffset.coerceAtLeast(0)
             val end = highlight.endOffset.coerceAtLeast(start)
@@ -318,10 +332,11 @@ class CloudSyncRepository(
 
     suspend fun updateHighlight(highlightId: String, noteText: String, colorKey: String): Result<Unit> {
         val docId = sanitizeDocId(highlightId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("highlights").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("highlights").document(docId)
             docPath = docRef.path
             val safeColor = colorKey.trim().uppercase().let { raw ->
                 if (raw.matches(Regex("^[A-Z0-9_]{1,32}$"))) raw else "AMBER"
@@ -344,10 +359,11 @@ class CloudSyncRepository(
 
     suspend fun deleteHighlight(highlightId: String): Result<Unit> {
         val docId = sanitizeDocId(highlightId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("highlights").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("highlights").document(docId)
             docPath = docRef.path
             docRef.delete().await()
             Result.success(Unit)
@@ -361,10 +377,11 @@ class CloudSyncRepository(
 
     suspend fun saveBookmark(bookmark: BookmarkEntity): Result<Unit> {
         val docId = sanitizeDocId(bookmark.id)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/bookmarks/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/bookmarks/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("bookmarks").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("bookmarks").document(docId)
             docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
@@ -389,10 +406,11 @@ class CloudSyncRepository(
 
     suspend fun deleteBookmark(bookmarkId: String): Result<Unit> {
         val docId = sanitizeDocId(bookmarkId)
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/bookmarks/$docId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/bookmarks/$docId"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("bookmarks").document(docId)
+            val docRef = firestore.collection("users").document(uid).collection("bookmarks").document(docId)
             docPath = docRef.path
             docRef.delete().await()
             Result.success(Unit)
