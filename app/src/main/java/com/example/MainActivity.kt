@@ -706,6 +706,9 @@ private fun LuminaMainShell(
                                 onDescribeChapterMedia = { chId, mediaId ->
                                     viewModel.describeChapterMediaWithAi(chId, mediaId)
                                 },
+                                onListenChapterMedia = { chId, mediaId ->
+                                    viewModel.speakChapterMediaBlock(chId, mediaId)
+                                },
                                 onTogglePlayPause = { offset, chIdx -> viewModel.togglePlayCurrentChapter(offset, chIdx) },
                                 onSeekAudioFraction = { frac -> viewModel.seekAudioToFraction(frac) },
                                 onSkipSegment = { delta -> viewModel.skipAudioSegment(delta) },

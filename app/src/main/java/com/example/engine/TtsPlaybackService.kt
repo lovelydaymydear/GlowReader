@@ -51,19 +51,29 @@ object TtsNotificationBridge {
         subtitle = extra
 
         if (playing) {
-            // Active background media playback on Android 8+ requires an active Foreground Service.
+            if (!enabled && !isServiceRunning) return
             hasShownSessionNotification = true
-            val intent = Intent(appCtx, TtsPlaybackService::class.java).apply {
+            val fgsIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
                 action = TtsPlaybackService.ACTION_UPDATE
+                putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, true)
             }
-            runCatching {
-                ContextCompat.startForegroundService(appCtx, intent)
+            val startedFgs = runCatching {
+                ContextCompat.startForegroundService(appCtx, fgsIntent)
+                true
+            }.getOrDefault(false)
+            if (!startedFgs) {
+                val fallbackIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
+                    action = TtsPlaybackService.ACTION_UPDATE
+                    putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, false)
+                }
+                runCatching { appCtx.startService(fallbackIntent) }
             }
         } else if (!enabled) {
             dismiss(appCtx)
         } else if (hasShownSessionNotification && isServiceRunning) {
             val intent = Intent(appCtx, TtsPlaybackService::class.java).apply {
                 action = TtsPlaybackService.ACTION_UPDATE
+                putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, false)
             }
             runCatching {
                 appCtx.startService(intent)
@@ -96,31 +106,44 @@ class TtsPlaybackService : Service() {
     override fun onCreate() {
         super.onCreate()
         TtsNotificationBridge.isServiceRunning = true
-        ensureNotificationChannel()
-        initMediaSession()
+        runCatching { ensureNotificationChannel() }
+        runCatching { initMediaSession() }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureNotificationChannel()
-        if (mediaSession == null) initMediaSession()
+        runCatching { ensureNotificationChannel() }
+        if (mediaSession == null) {
+            runCatching { initMediaSession() }
+        }
+
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_FOREGROUND, false) == true
+        // Android 12+ throws ForegroundServiceDidNotStartInTimeException if startForegroundService()
+        // is not immediately followed by startForeground() inside onStartCommand().
+        if (startedAsForeground && !isInForeground) {
+            val initialNotification = buildNotificationSafely()
+            if (!promoteToForeground(initialNotification)) {
+                stopForegroundAndSelf()
+                return START_NOT_STICKY
+            }
+        }
 
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
-                TtsNotificationBridge.onPlayPause?.invoke()
-                updateMediaSessionAndNotification()
+                runCatching { TtsNotificationBridge.onPlayPause?.invoke() }
+                runCatching { updateMediaSessionAndNotification() }
             }
             ACTION_PREV -> {
-                TtsNotificationBridge.onPrevious?.invoke()
-                updateMediaSessionAndNotification()
+                runCatching { TtsNotificationBridge.onPrevious?.invoke() }
+                runCatching { updateMediaSessionAndNotification() }
             }
             ACTION_NEXT -> {
-                TtsNotificationBridge.onNext?.invoke()
-                updateMediaSessionAndNotification()
+                runCatching { TtsNotificationBridge.onNext?.invoke() }
+                runCatching { updateMediaSessionAndNotification() }
             }
             ACTION_STOP -> {
-                TtsNotificationBridge.onStop?.invoke()
+                runCatching { TtsNotificationBridge.onStop?.invoke() }
                 stopForegroundAndSelf()
             }
             ACTION_STOP_SERVICE -> {
@@ -128,17 +151,15 @@ class TtsPlaybackService : Service() {
             }
             else -> {
                 if (!TtsNotificationBridge.isNotificationEnabled && !TtsNotificationBridge.isPlaying) {
-                    if (!isInForeground) {
-                        // Satisfy startForeground contract safely before stopping if launched via startForegroundService
-                        promoteToForeground(buildNotification())
-                    }
+                    stopForegroundAndSelf()
+                } else if (!TtsNotificationBridge.isPlaying && startedAsForeground) {
                     stopForegroundAndSelf()
                 } else {
-                    updateMediaSessionAndNotification()
+                    runCatching { updateMediaSessionAndNotification() }
                 }
             }
         }
-        return START_STICKY
+        return if (TtsNotificationBridge.isPlaying) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -158,30 +179,30 @@ class TtsPlaybackService : Service() {
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() {
                 if (!TtsNotificationBridge.isPlaying) {
-                    TtsNotificationBridge.onPlayPause?.invoke()
+                    runCatching { TtsNotificationBridge.onPlayPause?.invoke() }
                 }
-                updateMediaSessionAndNotification()
+                runCatching { updateMediaSessionAndNotification() }
             }
 
             override fun onPause() {
                 if (TtsNotificationBridge.isPlaying) {
-                    TtsNotificationBridge.onPlayPause?.invoke()
+                    runCatching { TtsNotificationBridge.onPlayPause?.invoke() }
                 }
-                updateMediaSessionAndNotification()
+                runCatching { updateMediaSessionAndNotification() }
             }
 
             override fun onSkipToNext() {
-                TtsNotificationBridge.onNext?.invoke()
-                updateMediaSessionAndNotification()
+                runCatching { TtsNotificationBridge.onNext?.invoke() }
+                runCatching { updateMediaSessionAndNotification() }
             }
 
             override fun onSkipToPrevious() {
-                TtsNotificationBridge.onPrevious?.invoke()
-                updateMediaSessionAndNotification()
+                runCatching { TtsNotificationBridge.onPrevious?.invoke() }
+                runCatching { updateMediaSessionAndNotification() }
             }
 
             override fun onStop() {
-                TtsNotificationBridge.onStop?.invoke()
+                runCatching { TtsNotificationBridge.onStop?.invoke() }
                 stopForegroundAndSelf()
             }
         })
@@ -193,46 +214,53 @@ class TtsPlaybackService : Service() {
         val isPlaying = TtsNotificationBridge.isPlaying
         syncWakeLock(isPlaying)
 
-        mediaSession?.let { session ->
-            val metadata = MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, TtsNotificationBridge.chapterTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, TtsNotificationBridge.bookTitle)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "GlowReader")
-                .build()
-            session.setMetadata(metadata)
+        runCatching {
+            mediaSession?.let { session ->
+                val metadata = MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, TtsNotificationBridge.chapterTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, TtsNotificationBridge.bookTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, "GlowReader")
+                    .build()
+                session.setMetadata(metadata)
 
-            val actions = PlaybackState.ACTION_PLAY_PAUSE or
-                PlaybackState.ACTION_PLAY or
-                PlaybackState.ACTION_PAUSE or
-                PlaybackState.ACTION_SKIP_TO_NEXT or
-                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackState.ACTION_STOP
-            val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-            val pbState = PlaybackState.Builder()
-                .setActions(actions)
-                .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
-                .build()
-            session.setPlaybackState(pbState)
-            session.isActive = true
+                val actions = PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_STOP
+                val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+                val pbState = PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .build()
+                session.setPlaybackState(pbState)
+                session.isActive = true
+            }
         }
 
-        val notification = buildNotification()
+        val notification = buildNotificationSafely()
         if (isPlaying) {
-            promoteToForeground(notification)
+            if (!promoteToForeground(notification)) {
+                runCatching {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.notify(NOTIFICATION_ID, notification)
+                }
+            }
         } else {
             runCatching {
                 if (isInForeground) {
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                     isInForeground = false
                 }
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, notification)
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, notification)
             }
         }
     }
 
-    private fun promoteToForeground(notification: Notification) {
-        try {
+    private fun promoteToForeground(notification: Notification): Boolean {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
                     this,
@@ -244,11 +272,10 @@ class TtsPlaybackService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             isInForeground = true
-        } catch (_: Exception) {
-            runCatching {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, notification)
-            }
+            true
+        } catch (_: Throwable) {
+            isInForeground = false
+            false
         }
     }
 
@@ -259,19 +286,21 @@ class TtsPlaybackService : Service() {
             isInForeground = false
         }
         runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIFICATION_ID)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIFICATION_ID)
         }
-        stopSelf()
+        runCatching { stopSelf() }
     }
 
     private fun syncWakeLock(acquire: Boolean) {
         if (acquire) {
             if (wakeLock == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GlowReader:TtsPlaybackLock")?.apply {
-                    setReferenceCounted(false)
-                }
+                val pm = runCatching { getSystemService(Context.POWER_SERVICE) as? PowerManager }.getOrNull()
+                wakeLock = runCatching {
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GlowReader:TtsPlaybackLock")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }.getOrNull()
             }
             runCatching {
                 if (wakeLock?.isHeld == false) {
@@ -293,7 +322,7 @@ class TtsPlaybackService : Service() {
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val existing = nm.getNotificationChannel(CHANNEL_ID)
             if (existing == null) {
                 val channel = NotificationChannel(
@@ -307,6 +336,23 @@ class TtsPlaybackService : Service() {
                 }
                 nm.createNotificationChannel(channel)
             }
+        }
+    }
+
+    private fun buildNotificationSafely(): Notification {
+        return runCatching { buildNotification() }.getOrElse {
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            builder
+                .setSmallIcon(R.drawable.ic_notification_audio)
+                .setContentTitle(TtsNotificationBridge.bookTitle.ifBlank { "GlowReader" })
+                .setContentText(TtsNotificationBridge.chapterTitle.ifBlank { "Leitura em voz alta" })
+                .setOnlyAlertOnce(true)
+                .build()
         }
     }
 
@@ -407,6 +453,7 @@ class TtsPlaybackService : Service() {
         const val CHANNEL_ID = "glowreader_tts_channel"
         const val NOTIFICATION_ID = 4107
 
+        const val EXTRA_STARTED_FOREGROUND = "extra_started_foreground"
         const val ACTION_UPDATE = "com.example.tts.ACTION_UPDATE"
         const val ACTION_PLAY_PAUSE = "com.example.tts.ACTION_PLAY_PAUSE"
         const val ACTION_PREV = "com.example.tts.ACTION_PREV"

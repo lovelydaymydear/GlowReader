@@ -1079,6 +1079,77 @@ class LuminaViewModel(
         }
     }
 
+    fun speakChapterMediaBlock(chapterId: String, mediaBlockId: String) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val chapter = chapters.firstOrNull { it.id == chapterId }
+            ?: chapters.firstOrNull { it.chapterIndex == book.currentChapterIndex }
+            ?: return
+        val blocks = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+        val block = blocks.firstOrNull { it.id == mediaBlockId } ?: return
+
+        val startOff = block.anchorCharStart.coerceIn(0, chapter.contentText.length)
+        val endOff = block.anchorCharEnd.coerceIn(startOff, chapter.contentText.length)
+        val sliceText = if (endOff > startOff) chapter.contentText.substring(startOff, endOff).trim() else ""
+
+        if (endOff > startOff && sliceText.isNotEmpty()) {
+            // Switch active reading chapter if triggered from another chapter in continuous view
+            if (book.currentChapterIndex != chapter.chapterIndex) {
+                val progress = ((chapter.chapterIndex + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+                viewModelScope.launch {
+                    dao.updateProgress(book.id, chapter.chapterIndex, startOff, progress, System.currentTimeMillis())
+                }
+            }
+            if (_showTranslatedChapter.value) {
+                _showTranslatedChapter.value = false
+            }
+            togglePlayCurrentChapter(
+                startCharOffset = startOff,
+                chapterIndexOverride = chapter.chapterIndex,
+                forceStart = true,
+                includeMediaRange = startOff until endOff
+            )
+            return
+        }
+
+        // Fallback when media block has no text anchor slice in chapter content
+        val spokenText = buildString {
+            val aiDesc = block.aiDescription?.trim().orEmpty()
+            val caption = block.caption.trim()
+            val alt = block.altText.trim()
+            if (block.type == com.example.data.local.ChapterMediaType.TABLE) {
+                if (caption.isNotBlank()) append(caption).append(". ")
+                if (block.tableHeaders.isNotEmpty()) {
+                    append("Colunas: ").append(block.tableHeaders.joinToString(", ")).append(". ")
+                }
+                if (block.tableRows.isNotEmpty()) {
+                    block.tableRows.take(20).forEachIndexed { rIdx, row ->
+                        append("Linha ${rIdx + 1}: ").append(row.joinToString(", ")).append(". ")
+                    }
+                }
+            } else {
+                when {
+                    aiDesc.isNotBlank() -> {
+                        if (caption.isNotBlank() && !aiDesc.contains(caption, ignoreCase = true)) {
+                            append(caption).append(". ")
+                        }
+                        append(aiDesc)
+                    }
+                    caption.isNotBlank() -> append(caption)
+                    alt.isNotBlank() -> append(alt)
+                    else -> append("Figura do livro. Use descrever com IA para ouvir detalhes visuais.")
+                }
+            }
+        }.trim()
+
+        ttsManager.updateNotificationMetadata(book.title, "${chapter.title} • Figura")
+        ttsManager.speakMediaBlockDescription(
+            chapterId = chapter.id,
+            descriptionText = spokenText.ifBlank { "Figura do capítulo" },
+            highlightRange = null
+        )
+    }
+
     fun describeChapterMediaWithAi(chapterId: String, mediaBlockId: String) {
         val chapter = activeChapters.value.firstOrNull { it.id == chapterId } ?: return
         val blocks = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
@@ -1090,15 +1161,18 @@ class LuminaViewModel(
         viewModelScope.launch {
             _describingMediaId.value = mediaBlockId
             val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                BitmapFactory.decodeFile(imgPath)
+                com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(imgPath, 1024, 1024)
             }
             if (bmp == null) {
                 _describingMediaId.value = null
-                _events.emit(AppEvent.ShowMessage("Imagem local não encontrada."))
+                _events.emit(AppEvent.ShowMessage("Imagem local não encontrada ou inválida."))
                 return@launch
             }
-            val res = geminiService.describeMediaForTts(bmp, block.caption.ifBlank { block.altText })
-            bmp.recycle()
+            val res = try {
+                geminiService.describeMediaForTts(bmp, block.caption.ifBlank { block.altText })
+            } finally {
+                runCatching { bmp.recycle() }
+            }
             _describingMediaId.value = null
 
             res.onSuccess { desc ->
@@ -1127,7 +1201,9 @@ class LuminaViewModel(
                 dao.upsertChapter(
                     chapter.copy(
                         contentText = updatedContent,
-                        mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks)
+                        mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
+                        audioFilePath = null,
+                        wordTimingsJson = null
                     )
                 )
                 _events.emit(AppEvent.ShowMessage("Descrição adicionada para leitura em voz alta!"))
@@ -1232,7 +1308,9 @@ class LuminaViewModel(
                         chapter.copy(
                             contentText = newContent,
                             mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
-                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(remappedHeadings)
+                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(remappedHeadings),
+                            audioFilePath = null,
+                            wordTimingsJson = null
                         )
                     )
                     _events.emit(AppEvent.ShowMessage("Texto reflow e objetos organizados com IA!"))
@@ -1475,7 +1553,12 @@ class LuminaViewModel(
         }
     }
 
-    fun togglePlayCurrentChapter(startCharOffset: Int = 0, chapterIndexOverride: Int? = null) {
+    fun togglePlayCurrentChapter(
+        startCharOffset: Int = 0,
+        chapterIndexOverride: Int? = null,
+        forceStart: Boolean = false,
+        includeMediaRange: IntRange? = null
+    ) {
         val book = activeBook.value ?: return
         val targetIdx = chapterIndexOverride ?: book.currentChapterIndex
         val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetIdx }
@@ -1494,8 +1577,13 @@ class LuminaViewModel(
             }
         }
 
-        val mediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+        val allMediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
             .map { it.anchorCharStart..it.anchorCharEnd }
+        val mediaRanges = if (includeMediaRange != null) {
+            allMediaRanges.filterNot { it.first <= includeMediaRange.last && it.last >= includeMediaRange.first }
+        } else {
+            allMediaRanges
+        }
 
         if (mode == AudioNarrationMode.ORIGINAL) {
             val textToRead = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
@@ -1503,13 +1591,15 @@ class LuminaViewModel(
             } else {
                 chapter.contentText
             }
+            val canUseOfflineForMedia = includeMediaRange == null || preferences.value.ttsReadFiguresAndTables
             ttsManager.togglePlayPause(
                 chapterId = chapter.id,
                 chapterText = textToRead,
-                offlineAudioPath = if (_showTranslatedChapter.value) null else chapter.audioFilePath,
-                wordTimingsJson = if (_showTranslatedChapter.value) null else chapter.wordTimingsJson,
+                offlineAudioPath = if (_showTranslatedChapter.value || !canUseOfflineForMedia) null else chapter.audioFilePath,
+                wordTimingsJson = if (_showTranslatedChapter.value || !canUseOfflineForMedia) null else chapter.wordTimingsJson,
                 startCharOffset = startCharOffset,
                 mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
+                forceStart = forceStart,
                 onChapterCompleted = onChapterDone
             )
             return

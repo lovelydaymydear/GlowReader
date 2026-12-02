@@ -432,7 +432,7 @@ class BookExportEngine(private val context: Context) {
                     }
                 } else {
                     val imgFile = mb.localImagePath?.let { File(it) }?.takeIf { it.exists() }
-                    val bmp = imgFile?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
+                    val bmp = imgFile?.let { SafeBitmapDecoder.decodeSampledBitmapFromFile(it.absolutePath, 1024, 1024) }
                     if (bmp != null) {
                         val maxW = contentWidth.toFloat()
                         val maxH = 260f

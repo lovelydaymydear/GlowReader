@@ -538,8 +538,8 @@ class GeminiReaderService {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Result.failure(if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha ao descrever figura."))
         }
     }
 

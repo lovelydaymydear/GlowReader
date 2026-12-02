@@ -1036,8 +1036,8 @@ private fun BookCoverArt(
     }
     val coverBitmap = remember(book.coverImagePath) {
         val path = book.coverImagePath
-        if (!path.isNullOrBlank() && File(path).exists()) {
-            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+        if (!path.isNullOrBlank()) {
+            com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(path, 512, 720)?.asImageBitmap()
         } else null
     }
     val formatTint = when (book.format.uppercase()) {

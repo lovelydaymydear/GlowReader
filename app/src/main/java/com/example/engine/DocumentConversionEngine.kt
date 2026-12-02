@@ -95,8 +95,10 @@ class DocumentConversionEngine(private val context: Context) {
                 else -> parseTxt(bookId, localFile, fallbackTitle)
             }
             Result.success(bundle)
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Erro ao abrir arquivo."))
         }
     }
 
@@ -348,7 +350,7 @@ class DocumentConversionEngine(private val context: Context) {
                 .toList()
             val entryByName = entryList.associateBy { it.name }
 
-            fun readEntryBytes(entry: ZipEntry?, maxBytes: Long = 12L * 1024L * 1024L): ByteArray? {
+            fun readEntryBytes(entry: ZipEntry?, maxBytes: Long = 24L * 1024L * 1024L): ByteArray? {
                 if (entry == null || entry.size > maxBytes) return null
                 return runCatching {
                     zip.getInputStream(entry).use { stream ->
@@ -1092,7 +1094,7 @@ class DocumentConversionEngine(private val context: Context) {
                 if (bodyBytes.size > 5 * 1024 * 1024) return@runCatching null to null
                 bodyBytes
             }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null to null
+            val decoded = SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 600, 600) ?: return@runCatching null to null
             val maxDim = 600
             val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
                 val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
@@ -1119,7 +1121,7 @@ class DocumentConversionEngine(private val context: Context) {
 
     private fun saveCoverBytesAndSampleColor(bookId: String, bytes: ByteArray): Pair<String?, String?> {
         return runCatching {
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null to null
+            val decoded = SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 600, 600) ?: return@runCatching null to null
             val maxDim = 600
             val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
                 val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
@@ -1847,7 +1849,7 @@ class DocumentConversionEngine(private val context: Context) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             if (opts.outWidth in 1 until 24 || opts.outHeight in 1 until 24) return@runCatching null
 
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+            val decoded = SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1280, 1280) ?: return@runCatching null
             val maxDim = 1280
             val outBmp = if (decoded.width > maxDim || decoded.height > maxDim) {
                 val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)

@@ -117,39 +117,46 @@ fun computeSpanLineBounds(
     startOffset: Int,
     endOffset: Int
 ): List<TextLineBounds> {
-    if (textLength <= 0) return emptyList()
-    val safeStart = startOffset.coerceIn(0, textLength - 1)
-    val safeEnd = endOffset.coerceIn(safeStart + 1, textLength)
+    val layoutTextLen = layout.layoutInput.text.length
+    val effectiveLen = minOf(textLength, layoutTextLen)
+    if (effectiveLen <= 0 || layout.lineCount <= 0) return emptyList()
+    val safeStart = startOffset.coerceIn(0, effectiveLen - 1)
+    val safeEnd = endOffset.coerceIn(safeStart + 1, effectiveLen)
     if (safeEnd <= safeStart) return emptyList()
 
-    val startLine = layout.getLineForOffset(safeStart)
-    val endLine = layout.getLineForOffset((safeEnd - 1).coerceAtLeast(safeStart))
-    return buildList {
-        for (line in startLine..endLine) {
-            val lineStart = if (line == startLine) safeStart else layout.getLineStart(line)
-            val lineEnd = if (line == endLine) safeEnd else layout.getLineEnd(line, visibleEnd = true)
-            if (lineEnd <= lineStart) continue
-            var minLeft = Float.MAX_VALUE
-            var maxRight = -Float.MAX_VALUE
-            for (c in lineStart until lineEnd) {
-                val box = layout.getBoundingBox(c)
-                if (box.width > 0.2f) {
-                    if (box.left < minLeft) minLeft = box.left
-                    if (box.right > maxRight) maxRight = box.right
+    return runCatching {
+        val startLine = layout.getLineForOffset(safeStart).coerceIn(0, layout.lineCount - 1)
+        val endLine = layout.getLineForOffset((safeEnd - 1).coerceAtLeast(safeStart))
+            .coerceIn(startLine, layout.lineCount - 1)
+        buildList {
+            for (line in startLine..endLine) {
+                val lineStart = if (line == startLine) safeStart else layout.getLineStart(line)
+                val lineEnd = if (line == endLine) safeEnd else layout.getLineEnd(line, visibleEnd = true)
+                val clampedStart = lineStart.coerceIn(0, effectiveLen)
+                val clampedEnd = lineEnd.coerceIn(clampedStart, effectiveLen)
+                if (clampedEnd <= clampedStart) continue
+                var minLeft = Float.MAX_VALUE
+                var maxRight = -Float.MAX_VALUE
+                for (c in clampedStart until clampedEnd) {
+                    val box = layout.getBoundingBox(c)
+                    if (box.width > 0.2f) {
+                        if (box.left < minLeft) minLeft = box.left
+                        if (box.right > maxRight) maxRight = box.right
+                    }
+                }
+                if (minLeft < Float.MAX_VALUE && maxRight > minLeft) {
+                    add(
+                        TextLineBounds(
+                            left = minLeft,
+                            top = layout.getLineTop(line),
+                            right = maxRight,
+                            bottom = layout.getLineBottom(line)
+                        )
+                    )
                 }
             }
-            if (minLeft < Float.MAX_VALUE && maxRight > minLeft) {
-                add(
-                    TextLineBounds(
-                        left = minLeft,
-                        top = layout.getLineTop(line),
-                        right = maxRight,
-                        bottom = layout.getLineBottom(line)
-                    )
-                )
-            }
         }
-    }
+    }.getOrDefault(emptyList())
 }
 
 fun DrawScope.drawHighlightBackgroundOrUnderline(

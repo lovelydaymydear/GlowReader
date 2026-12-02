@@ -232,34 +232,38 @@ class TtsAudiobookManager(context: Context) {
 
     private fun requestAudioFocus(): Boolean {
         if (hasAudioFocus) return true
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(speechAudioAttributes)
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .build()
-            audioFocusRequest = req
-            audioManager.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        }
+        val result = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(speechAudioAttributes)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         return hasAudioFocus
     }
 
     private fun abandonAudioFocus() {
         if (!hasAudioFocus && audioFocusRequest == null) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(audioFocusListener)
+            }
         }
         hasAudioFocus = false
     }
@@ -424,6 +428,21 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun safeTtsSpeak(
+        engine: TextToSpeech,
+        rawSpokenText: String,
+        queueMode: Int,
+        params: Bundle,
+        utteranceId: String
+    ): Boolean {
+        val maxLen = runCatching { TextToSpeech.getMaxSpeechInputLength() }.getOrDefault(3800).coerceIn(500, 3900)
+        val safeText = rawSpokenText.trim().take(maxLen)
+        if (safeText.isEmpty()) return false
+        return runCatching {
+            engine.speak(safeText, queueMode, params, utteranceId) == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
+    }
+
     fun speakPreviewText(rawText: String) {
         val engine = tts ?: return
         val clean = rawText.trim()
@@ -431,7 +450,72 @@ class TtsAudiobookManager(context: Context) {
         if (_state.value.isPlaying) pausePlayback()
         if (_notesAudioState.value.isPlaying) pauseNotesAudio()
         val spoken = applyPronunciationRules(clean, pronunciationRules).spokenText
-        engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, Bundle(), "preview_${System.nanoTime()}")
+        safeTtsSpeak(engine, spoken, TextToSpeech.QUEUE_FLUSH, Bundle(), "preview_${System.nanoTime()}")
+    }
+
+    fun speakMediaBlockDescription(
+        chapterId: String,
+        descriptionText: String,
+        highlightRange: IntRange? = null
+    ) {
+        val clean = descriptionText.trim()
+        if (clean.isEmpty()) return
+        val engine = tts ?: run {
+            _state.update { it.copy(statusMessage = "Motor de voz TTS indisponível neste dispositivo.") }
+            return
+        }
+        if (_notesAudioState.value.isActive) {
+            stopNotesAudio()
+        }
+        runCatching { requestAudioFocus() }
+        mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
+        playbackGeneration++
+        tickerJob?.cancel()
+        fallbackWordJob?.cancel()
+        rangeSyncJob?.cancel()
+        queuedLiveUtterances.clear()
+        utteranceStartTimes.clear()
+        utteranceSegments.clear()
+        utteranceMappings.clear()
+
+        val seg = SegmentRange(index = 0, startChar = 0, endChar = clean.length, text = clean)
+        currentText = clean
+        currentExcludedMediaRanges = emptyList()
+        currentSegments = listOf(seg)
+        isBilingualActive = false
+
+        val mapping = applyPronunciationRules(clean, pronunciationRules)
+        activeSpokenSegmentIndex = 0
+        activeSpokenMapping = mapping
+        val utteranceId = "media_${playbackGeneration}_${chapterId}_0"
+
+        _state.update {
+            it.copy(
+                isPlaying = true,
+                isOfflineAudioMode = false,
+                activeBilingualPhase = null,
+                activeTranslatedSnippet = null,
+                activeChapterId = chapterId,
+                currentSegmentIndex = 0,
+                totalSegments = 1,
+                currentProgressFraction = 0f,
+                remainingDurationSec = estimateSecondsForChars(clean.length, it.speechRate),
+                activeSegmentRange = highlightRange,
+                activeWordRange = highlightRange,
+                statusMessage = null
+            )
+        }
+
+        val ok = safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
+        if (!ok) {
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    statusMessage = "Não foi possível reproduzir o áudio desta figura."
+                )
+            }
+        }
+        syncNotificationState()
     }
 
     fun playNotesQueue(items: List<NoteAudioItem>, startIndex: Int = 0) {
@@ -461,7 +545,10 @@ class TtsAudiobookManager(context: Context) {
             currentTitle = item.title,
             currentText = item.text
         )
-        engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), "note_overlay_$index")
+        val ok = safeTtsSpeak(engine, spoken, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), "note_overlay_$index")
+        if (!ok) {
+            _notesAudioState.update { it.copy(isPlaying = false) }
+        }
         syncNotificationState()
     }
 
@@ -654,6 +741,7 @@ class TtsAudiobookManager(context: Context) {
         wordTimingsJson: String?,
         startCharOffset: Int = 0,
         mediaRanges: List<IntRange> = emptyList(),
+        forceStart: Boolean = false,
         onChapterCompleted: () -> Unit = {}
     ) {
         if (_notesAudioState.value.isActive) {
@@ -662,13 +750,13 @@ class TtsAudiobookManager(context: Context) {
         onChapterFinishedCallback = onChapterCompleted
         val current = _state.value
 
-        if (current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive) {
+        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive) {
             pausePlayback()
             return
         }
 
         // Resume cleanly from paused position when triggered with startCharOffset == 0
-        if (!current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && startCharOffset == 0) {
+        if (!forceStart && !current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && startCharOffset == 0) {
             if (current.isOfflineAudioMode && mediaPlayer != null && !offlineAudioPath.isNullOrBlank() && File(offlineAudioPath).exists()) {
                 resumeOfflineMediaPlayer()
                 return
@@ -690,7 +778,9 @@ class TtsAudiobookManager(context: Context) {
             playOfflineAudio(chapterId, offlineAudioPath, timings, startCharOffset)
         } else {
             val segIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
-                .takeIf { it >= 0 } ?: 0
+                .takeIf { it >= 0 }
+                ?: currentSegments.indexOfFirst { it.startChar >= startCharOffset }.takeIf { it >= 0 }
+                ?: 0
             playLiveTtsFromSegment(chapterId, segIdx)
         }
     }
@@ -716,7 +806,9 @@ class TtsAudiobookManager(context: Context) {
         currentTranslatedSegments = segmentText(translatedText)
 
         val segIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
-            .takeIf { it >= 0 } ?: 0
+            .takeIf { it >= 0 }
+            ?: currentSegments.indexOfFirst { it.startChar >= startCharOffset }.takeIf { it >= 0 }
+            ?: 0
         playBilingualSegment(chapterId, segIdx, phase = "ORIGINAL")
     }
 
@@ -998,8 +1090,19 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun playLiveTtsFromSegment(chapterId: String, segmentIndex: Int) {
-        val engine = tts ?: return
-        val segment = currentSegments.getOrNull(segmentIndex) ?: return
+        val engine = tts ?: run {
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    statusMessage = "Motor de voz TTS indisponível neste dispositivo."
+                )
+            }
+            return
+        }
+        val segment = currentSegments.getOrNull(segmentIndex) ?: run {
+            _state.update { it.copy(isPlaying = false) }
+            return
+        }
 
         requestAudioFocus()
         mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
@@ -1030,7 +1133,8 @@ class TtsAudiobookManager(context: Context) {
                 currentProgressFraction = progress.coerceIn(0f, 1f),
                 remainingDurationSec = remSec,
                 activeSegmentRange = segment.startChar until segment.endChar,
-                activeWordRange = findFirstWordInSegment(segment)
+                activeWordRange = findFirstWordInSegment(segment),
+                statusMessage = null
             )
         }
 
@@ -1042,7 +1146,18 @@ class TtsAudiobookManager(context: Context) {
         utteranceSegments[utteranceId] = segment
         utteranceMappings[utteranceId] = mapping
         queuedLiveUtterances.add(utteranceId)
-        engine.speak(mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
+        val spokeOk = safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
+        if (!spokeOk) {
+            queuedLiveUtterances.remove(utteranceId)
+            utteranceSegments.remove(utteranceId)
+            utteranceMappings.remove(utteranceId)
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    statusMessage = "Falha ao iniciar leitura em voz alta."
+                )
+            }
+        }
         syncNotificationState()
     }
 
@@ -1056,7 +1171,11 @@ class TtsAudiobookManager(context: Context) {
         val nextMapping = applyPronunciationRules(nextSeg.text, pronunciationRules)
         utteranceSegments[nextId] = nextSeg
         utteranceMappings[nextId] = nextMapping
-        engine.speak(nextMapping.spokenText, TextToSpeech.QUEUE_ADD, createTtsBundle(), nextId)
+        if (!safeTtsSpeak(engine, nextMapping.spokenText, TextToSpeech.QUEUE_ADD, createTtsBundle(), nextId)) {
+            queuedLiveUtterances.remove(nextId)
+            utteranceSegments.remove(nextId)
+            utteranceMappings.remove(nextId)
+        }
     }
 
     private fun playBilingualSegment(chapterId: String, segmentIndex: Int, phase: String) {
@@ -1096,7 +1215,9 @@ class TtsAudiobookManager(context: Context) {
             val utteranceId = "bil_orig_${playbackGeneration}_${chapterId}_$segmentIndex"
             utteranceSegments[utteranceId] = origSeg
             utteranceMappings[utteranceId] = mapping
-            engine.speak(mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
+            if (!safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
+                _state.update { it.copy(isPlaying = false) }
+            }
         } else {
             _state.update {
                 it.copy(
@@ -1115,7 +1236,9 @@ class TtsAudiobookManager(context: Context) {
             }
             val spokenTrans = applyPronunciationRules(transSeg.text, pronunciationRules).spokenText
             val utteranceId = "bil_trans_${chapterId}_$segmentIndex"
-            engine.speak(spokenTrans, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
+            if (!safeTtsSpeak(engine, spokenTrans, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
+                _state.update { it.copy(isPlaying = false) }
+            }
         }
         syncNotificationState()
     }
@@ -1127,7 +1250,7 @@ class TtsAudiobookManager(context: Context) {
         startCharOffset: Int
     ) {
         requestAudioFocus()
-        tts?.stop()
+        runCatching { tts?.stop() }
         fallbackWordJob?.cancel()
         tickerJob?.cancel()
         currentWordTimings = timings
@@ -1135,12 +1258,27 @@ class TtsAudiobookManager(context: Context) {
         runCatching {
             mediaPlayer?.release()
         }
-        val mp = MediaPlayer().apply {
-            setAudioAttributes(speechAudioAttributes)
-            setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-            setDataSource(wavPath)
-            prepare()
+        val preparedMp = runCatching {
+            MediaPlayer().apply {
+                setAudioAttributes(speechAudioAttributes)
+                setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
+                setDataSource(wavPath)
+                prepare()
+            }
+        }.getOrNull()
+
+        if (preparedMp == null) {
+            mediaPlayer = null
+            // Fall back smoothly to live TTS if offline audio file is corrupted/unplayable
+            val segIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
+                .takeIf { it >= 0 }
+                ?: currentSegments.indexOfFirst { it.startChar >= startCharOffset }.takeIf { it >= 0 }
+                ?: 0
+            playLiveTtsFromSegment(chapterId, segIdx)
+            return
         }
+
+        val mp = preparedMp
         mediaPlayer = mp
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1151,7 +1289,7 @@ class TtsAudiobookManager(context: Context) {
 
         val seekTargetMs = timings.firstOrNull { it.startChar >= startCharOffset }?.startMs ?: 0L
         if (seekTargetMs > 0L) {
-            mp.seekTo(seekTargetMs.toInt())
+            runCatching { mp.seekTo(seekTargetMs.toInt()) }
         }
 
         mp.setOnCompletionListener {
@@ -1169,7 +1307,14 @@ class TtsAudiobookManager(context: Context) {
             onChapterFinishedCallback?.invoke()
         }
 
-        mp.start()
+        val startedOk = runCatching { mp.start(); true }.getOrDefault(false)
+        if (!startedOk) {
+            runCatching { mp.release() }
+            mediaPlayer = null
+            _state.update { it.copy(isPlaying = false) }
+            syncNotificationState()
+            return
+        }
         val totalMs = mp.duration.coerceAtLeast(1)
         val initialRem = (((totalMs - seekTargetMs).coerceAtLeast(0L)) / 1000f / _state.value.speechRate).roundToInt()
         _state.update {
@@ -1355,6 +1500,27 @@ class TtsAudiobookManager(context: Context) {
                 }
 
                 if (utteranceId.startsWith("preview_")) return
+                if (utteranceId.startsWith("media_")) {
+                    val parts = utteranceId.split('_')
+                    val uttGen = parts.getOrNull(1)?.toLongOrNull() ?: playbackGeneration
+                    scope.launch {
+                        if (uttGen != playbackGeneration) return@launch
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                currentProgressFraction = 1f,
+                                remainingDurationSec = 0,
+                                activeSegmentRange = null,
+                                activeWordRange = null
+                            )
+                        }
+                        syncNotificationState()
+                        if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
+                            abandonAudioFocus()
+                        }
+                    }
+                    return
+                }
                 if (utteranceId.startsWith("note_overlay_")) {
                     val idx = utteranceId.removePrefix("note_overlay_").toIntOrNull() ?: return
                     scope.launch {
@@ -1834,7 +2000,8 @@ class TtsAudiobookManager(context: Context) {
                 Regex.escape(rule.original)
             }
             val options = if (rule.matchCase) emptySet() else setOf(RegexOption.IGNORE_CASE)
-            for (m in Regex(pattern, options).findAll(original)) {
+            val foundMatches = runCatching { Regex(pattern, options).findAll(original).toList() }.getOrDefault(emptyList())
+            for (m in foundMatches) {
                 val start = m.range.first
                 val end = m.range.last + 1
                 var overlaps = false

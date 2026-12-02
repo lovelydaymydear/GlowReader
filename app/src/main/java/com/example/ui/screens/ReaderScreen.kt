@@ -298,6 +298,7 @@ fun ReaderScreen(
     onConvertPdfToEpub: () -> Unit = {},
     onRepairReflowWithAi: () -> Unit = {},
     onDescribeChapterMedia: (chapterId: String, mediaBlockId: String) -> Unit = { _, _ -> },
+    onListenChapterMedia: (chapterId: String, mediaBlockId: String) -> Unit = { _, _ -> },
     onTogglePlayPause: (Int, Int?) -> Unit,
     onSeekAudioFraction: (Float) -> Unit,
     onSkipSegment: (Int) -> Unit,
@@ -463,6 +464,7 @@ fun ReaderScreen(
     var readingViewportHeightPx by remember { mutableFloatStateOf(0f) }
     var activeTtsTextLayout by remember(book.id) { mutableStateOf<TextLayoutResult?>(null) }
     var activeTtsLayoutCoords by remember(book.id) { mutableStateOf<LayoutCoordinates?>(null) }
+    var activeTtsMediaCoords by remember(book.id) { mutableStateOf<LayoutCoordinates?>(null) }
     var activeTtsLayoutChapterId by remember(book.id) { mutableStateOf<String?>(null) }
     var activeTtsGlobalOffset by remember(book.id) { mutableIntStateOf(0) }
 
@@ -470,6 +472,7 @@ fun ReaderScreen(
         if (audioState.activeChapterId != activeTtsLayoutChapterId) {
             activeTtsTextLayout = null
             activeTtsLayoutCoords = null
+            activeTtsMediaCoords = null
             activeTtsLayoutChapterId = null
             activeTtsGlobalOffset = 0
         }
@@ -514,12 +517,13 @@ fun ReaderScreen(
         }
     }
 
-    // TTS Highlight Auto-Scroll: automatically follows spoken words & paragraphs smoothly
+    // TTS Highlight Auto-Scroll: automatically follows spoken words, paragraphs, images & tables smoothly
     val activeAudioRange = audioState.activeWordRange ?: audioState.activeSegmentRange
     LaunchedEffect(
         audioState.isPlaying,
         audioState.activeChapterId,
         activeTtsLayoutChapterId,
+        activeTtsMediaCoords,
         activeAudioRange,
         isContinuousMode,
         activeInnerTab
@@ -539,19 +543,36 @@ fun ReaderScreen(
             }
         }
 
-        if (activeTtsLayoutChapterId != activeChId) return@LaunchedEffect
-        val layout = activeTtsTextLayout ?: return@LaunchedEffect
-        val coords = activeTtsLayoutCoords ?: return@LaunchedEffect
-        if (!coords.isAttached || readingViewportHeightPx <= 0f) return@LaunchedEffect
-
+        if (activeTtsLayoutChapterId != activeChId || readingViewportHeightPx <= 0f) return@LaunchedEffect
         val range = activeAudioRange ?: return@LaunchedEffect
-        val textLen = layout.layoutInput.text.length
-        if (textLen <= 0) return@LaunchedEffect
 
-        val localOffset = (range.first - activeTtsGlobalOffset).coerceIn(0, textLen - 1)
-        val line = layout.getLineForOffset(localOffset)
-        val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
-        val lineMidRootY = coords.localToRoot(Offset(0f, lineMidLocalY)).y
+        val layout = activeTtsTextLayout
+        val coords = activeTtsLayoutCoords
+        val mediaCoords = activeTtsMediaCoords?.takeIf { it.isAttached }
+        val textLen = layout?.layoutInput?.text?.length ?: 0
+
+        val rawMidRootY: Float? = if (
+            layout != null &&
+            coords != null &&
+            coords.isAttached &&
+            textLen > 0 &&
+            layout.lineCount > 0 &&
+            range.first in activeTtsGlobalOffset until (activeTtsGlobalOffset + textLen)
+        ) {
+            runCatching {
+                val localOffset = (range.first - activeTtsGlobalOffset).coerceIn(0, textLen - 1)
+                val line = layout.getLineForOffset(localOffset).coerceIn(0, layout.lineCount - 1)
+                val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
+                coords.localToRoot(Offset(0f, lineMidLocalY)).y
+            }.getOrNull()
+        } else if (mediaCoords != null) {
+            runCatching {
+                mediaCoords.localToRoot(Offset(0f, mediaCoords.size.height * 0.35f)).y
+            }.getOrNull()
+        } else {
+            null
+        }
+        val lineMidRootY = rawMidRootY ?: return@LaunchedEffect
 
         val comfortTop = readingViewportTopInRoot + readingViewportHeightPx * 0.14f
         val comfortBottom = readingViewportTopInRoot + readingViewportHeightPx * 0.58f
@@ -560,10 +581,12 @@ fun ReaderScreen(
         if (lineMidRootY < comfortTop || lineMidRootY > comfortBottom) {
             val delta = lineMidRootY - desiredAnchorY
             if (abs(delta) > 8f) {
-                if (isContinuousMode) {
-                    lazyListState.animateScrollBy(delta)
-                } else {
-                    scrollState.animateScrollBy(delta)
+                runCatching {
+                    if (isContinuousMode) {
+                        lazyListState.animateScrollBy(delta)
+                    } else {
+                        scrollState.animateScrollBy(delta)
+                    }
                 }
             }
         }
@@ -1287,8 +1310,8 @@ fun ReaderScreen(
                                                             onDescribeMedia = { mediaId ->
                                                                 onDescribeChapterMedia(chapterItem.id, mediaId)
                                                             },
-                                                            onListenMedia = { anchorStart ->
-                                                                onTogglePlayPause(anchorStart, chapterItem.chapterIndex)
+                                                            onListenMedia = { mediaId ->
+                                                                onListenChapterMedia(chapterItem.id, mediaId)
                                                             },
                                                             onTtsTextLayoutUpdate = if (audioState.activeChapterId == chapterItem.id) {
                                                                 { layout, coords, globalOffset ->
@@ -1296,6 +1319,12 @@ fun ReaderScreen(
                                                                     activeTtsLayoutCoords = coords
                                                                     activeTtsLayoutChapterId = chapterItem.id
                                                                     activeTtsGlobalOffset = globalOffset
+                                                                }
+                                                            } else null,
+                                                            onTtsMediaCoordsUpdate = if (audioState.activeChapterId == chapterItem.id) {
+                                                                { coords ->
+                                                                    activeTtsMediaCoords = coords
+                                                                    activeTtsLayoutChapterId = chapterItem.id
                                                                 }
                                                             } else null
                                                         )
@@ -1455,8 +1484,8 @@ fun ReaderScreen(
                                                         onDescribeMedia = { mediaId ->
                                                             onDescribeChapterMedia(currentChapter.id, mediaId)
                                                         },
-                                                        onListenMedia = { anchorStart ->
-                                                            onTogglePlayPause(anchorStart, currentChapter.chapterIndex)
+                                                        onListenMedia = { mediaId ->
+                                                            onListenChapterMedia(currentChapter.id, mediaId)
                                                         },
                                                         onTtsTextLayoutUpdate = if (audioState.activeChapterId == currentChapter.id) {
                                                             { layout, coords, globalOffset ->
@@ -1464,6 +1493,12 @@ fun ReaderScreen(
                                                                 activeTtsLayoutCoords = coords
                                                                 activeTtsLayoutChapterId = currentChapter.id
                                                                 activeTtsGlobalOffset = globalOffset
+                                                            }
+                                                        } else null,
+                                                        onTtsMediaCoordsUpdate = if (audioState.activeChapterId == currentChapter.id) {
+                                                            { coords ->
+                                                                activeTtsMediaCoords = coords
+                                                                activeTtsLayoutChapterId = currentChapter.id
                                                             }
                                                         } else null
                                                     )
@@ -2445,8 +2480,9 @@ private fun ChapterBodyWithMedia(
     onClearSelection: () -> Unit,
     onWordTapped: (Int) -> Unit,
     onDescribeMedia: (String) -> Unit,
-    onListenMedia: (Int) -> Unit,
-    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
+    onListenMedia: (String) -> Unit,
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
+    onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
 ) {
     if (mediaBlocks.isEmpty()) {
         ChapterSelectableTextBlock(
@@ -2518,7 +2554,10 @@ private fun ChapterBodyWithMedia(
                                 onWordTapped(localOffset + part.start)
                             },
                             onTtsTextLayoutUpdate = if (isSliceAudioActive) {
-                                { layout, coords -> onTtsTextLayoutUpdate.invoke(layout, coords, part.start) }
+                                { layout, coords ->
+                                    onTtsMediaCoordsUpdate?.invoke(null)
+                                    onTtsTextLayoutUpdate.invoke(layout, coords, part.start)
+                                }
                             } else null
                         )
                     }
@@ -2526,21 +2565,40 @@ private fun ChapterBodyWithMedia(
 
                 is ChapterBodyPart.Media -> {
                     val b = part.block
-                    val isSpeakingThisBlock = activeAudioChar != null &&
-                        activeAudioChar in b.anchorCharStart..b.anchorCharEnd.coerceAtLeast(b.anchorCharStart)
+                    val bStart = b.anchorCharStart.coerceIn(0, text.length)
+                    val bEnd = b.anchorCharEnd.coerceIn(bStart, text.length)
+                    val anchorSlice = if (bEnd > bStart) text.substring(bStart, bEnd) else ""
+                    val segOverlaps = activeSegmentRange != null && bEnd > bStart &&
+                        activeSegmentRange.first < bEnd && activeSegmentRange.last >= bStart
+                    val wordOverlaps = activeWordRange != null && bEnd > bStart &&
+                        activeWordRange.first < bEnd && activeWordRange.last >= bStart
+                    val isSpeakingThisBlock = segOverlaps || wordOverlaps
+
                     if (b.type == ChapterMediaType.TABLE) {
                         ChapterMediaTableCard(
                             block = b,
+                            anchorTextSlice = anchorSlice,
+                            anchorGlobalStart = bStart,
+                            activeSegmentRange = if (isSpeakingThisBlock) activeSegmentRange else null,
+                            activeWordRange = if (isSpeakingThisBlock) activeWordRange else null,
                             isTtsActive = isSpeakingThisBlock,
-                            onListen = { onListenMedia(b.anchorCharStart) }
+                            onListen = { onListenMedia(b.id) },
+                            onTtsTextLayoutUpdate = if (isSpeakingThisBlock) onTtsTextLayoutUpdate else null,
+                            onTtsMediaCoordsUpdate = if (isSpeakingThisBlock) onTtsMediaCoordsUpdate else null
                         )
                     } else {
                         ChapterMediaImageCard(
                             block = b,
+                            anchorTextSlice = anchorSlice,
+                            anchorGlobalStart = bStart,
+                            activeSegmentRange = if (isSpeakingThisBlock) activeSegmentRange else null,
+                            activeWordRange = if (isSpeakingThisBlock) activeWordRange else null,
                             isTtsActive = isSpeakingThisBlock,
                             isDescribing = describingMediaId == b.id,
                             onDescribeWithAi = { onDescribeMedia(b.id) },
-                            onListen = { onListenMedia(b.anchorCharStart) }
+                            onListen = { onListenMedia(b.id) },
+                            onTtsTextLayoutUpdate = if (isSpeakingThisBlock) onTtsTextLayoutUpdate else null,
+                            onTtsMediaCoordsUpdate = if (isSpeakingThisBlock) onTtsMediaCoordsUpdate else null
                         )
                     }
                 }
@@ -2550,33 +2608,210 @@ private fun ChapterBodyWithMedia(
 }
 
 @Composable
+private fun TtsHighlightedMediaText(
+    text: String,
+    globalCharOffset: Int,
+    activeSegmentRange: IntRange?,
+    activeWordRange: IntRange?,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
+) {
+    val theme = LocalReaderTheme.current
+    var textLayoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    var layoutCoords by remember(text) { mutableStateOf<LayoutCoordinates?>(null) }
+    val sliceEnd = globalCharOffset + text.length
+
+    fun remapRange(r: IntRange?): IntRange? {
+        if (r == null || text.isEmpty()) return null
+        val rEnd = r.last + 1
+        if (rEnd <= globalCharOffset || r.first >= sliceEnd) return null
+        val s = (r.first - globalCharOffset).coerceIn(0, text.lastIndex)
+        val e = (r.last - globalCharOffset).coerceIn(s, text.lastIndex)
+        return s..e
+    }
+
+    val localSegmentRange = remapRange(activeSegmentRange)
+    val localWordRange = remapRange(activeWordRange)
+    val hasActiveSpan = localWordRange != null || localSegmentRange != null
+
+    LaunchedEffect(onTtsTextLayoutUpdate != null, hasActiveSpan, textLayoutResult, layoutCoords, globalCharOffset) {
+        if (onTtsTextLayoutUpdate != null && hasActiveSpan && textLayoutResult != null && layoutCoords != null) {
+            onTtsTextLayoutUpdate(textLayoutResult, layoutCoords, globalCharOffset)
+        }
+    }
+
+    val annotated = remember(text, localWordRange, theme.isDark, theme.onBackground) {
+        buildAnnotatedString {
+            append(text)
+            if (localWordRange != null && text.isNotEmpty()) {
+                val wStart = localWordRange.first.coerceIn(0, text.length)
+                val wEnd = (localWordRange.last + 1).coerceIn(wStart, text.length)
+                if (wEnd > wStart) {
+                    addStyle(
+                        style = SpanStyle(
+                            color = if (theme.isDark) Color.White else theme.onBackground,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        start = wStart,
+                        end = wEnd
+                    )
+                }
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        style = style,
+        color = color,
+        onTextLayout = { layout ->
+            textLayoutResult = layout
+            if (onTtsTextLayoutUpdate != null && hasActiveSpan && layoutCoords != null) {
+                onTtsTextLayoutUpdate(layout, layoutCoords, globalCharOffset)
+            }
+        },
+        modifier = modifier
+            .drawWithContent {
+                val tl = textLayoutResult
+                if (tl != null && text.isNotEmpty() && localSegmentRange != null) {
+                    val segBounds = computeSpanLineBounds(
+                        layout = tl,
+                        textLength = text.length,
+                        startOffset = localSegmentRange.first.coerceIn(0, text.length - 1),
+                        endOffset = (localSegmentRange.last + 1).coerceIn(1, text.length)
+                    )
+                    val segPadX = 3.dp.toPx()
+                    val segCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    val segColor = theme.primary.copy(alpha = if (theme.isDark) 0.14f else 0.10f)
+                    segBounds.forEach { b ->
+                        drawRoundRect(
+                            color = segColor,
+                            topLeft = Offset(b.left - segPadX, b.top + 1.dp.toPx()),
+                            size = Size(
+                                (b.right - b.left).coerceAtLeast(1f) + segPadX * 2f,
+                                (b.bottom - b.top - 2.dp.toPx()).coerceAtLeast(4f)
+                            ),
+                            cornerRadius = segCorner
+                        )
+                    }
+                }
+                if (tl != null && text.isNotEmpty() && localWordRange != null) {
+                    val wordBounds = computeSpanLineBounds(
+                        layout = tl,
+                        textLength = text.length,
+                        startOffset = localWordRange.first.coerceIn(0, text.length - 1),
+                        endOffset = (localWordRange.last + 1).coerceIn(1, text.length)
+                    )
+                    val haloPadX = 4.dp.toPx()
+                    val pillPadX = 2.5.dp.toPx()
+                    val haloCorner = CornerRadius(9.dp.toPx(), 9.dp.toPx())
+                    val pillCorner = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+                    wordBounds.forEach { b ->
+                        val w = (b.right - b.left).coerceAtLeast(1f)
+                        val h = (b.bottom - b.top).coerceAtLeast(4f)
+                        drawRoundRect(
+                            color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.24f else 0.18f),
+                            topLeft = Offset(b.left - haloPadX, b.top),
+                            size = Size(w + haloPadX * 2f, h),
+                            cornerRadius = haloCorner
+                        )
+                        drawRoundRect(
+                            color = theme.primary.copy(alpha = if (theme.isDark) 0.30f else 0.22f),
+                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
+                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
+                            cornerRadius = pillCorner
+                        )
+                        drawRoundRect(
+                            color = theme.glowPrimary.copy(alpha = 0.80f),
+                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
+                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
+                            cornerRadius = pillCorner,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                }
+                drawContent()
+            }
+            .onGloballyPositioned { coords ->
+                layoutCoords = coords
+                if (onTtsTextLayoutUpdate != null && hasActiveSpan && textLayoutResult != null) {
+                    onTtsTextLayoutUpdate(textLayoutResult, coords, globalCharOffset)
+                }
+            }
+    )
+}
+
+@Composable
 private fun ChapterMediaImageCard(
     block: ChapterMediaBlock,
+    anchorTextSlice: String,
+    anchorGlobalStart: Int,
+    activeSegmentRange: IntRange?,
+    activeWordRange: IntRange?,
     isTtsActive: Boolean,
     isDescribing: Boolean,
     onDescribeWithAi: () -> Unit,
-    onListen: () -> Unit
+    onListen: () -> Unit,
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
+    onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
 ) {
     val theme = LocalReaderTheme.current
     var bitmap by remember(block.localImagePath) { mutableStateOf<Bitmap?>(null) }
+    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var showZoomDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(block.localImagePath) {
         val path = block.localImagePath ?: return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
-            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+            com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(path, 1280, 1280)
+        }
+    }
+
+    LaunchedEffect(isTtsActive, cardCoords) {
+        if (isTtsActive && cardCoords != null) {
+            onTtsMediaCoordsUpdate?.invoke(cardCoords)
+        }
+    }
+
+    val mediaSpeechProgress = remember(isTtsActive, anchorTextSlice, anchorGlobalStart, activeWordRange, activeSegmentRange) {
+        if (!isTtsActive || anchorTextSlice.isEmpty()) 0f
+        else {
+            val activeChar = (activeWordRange ?: activeSegmentRange)?.first ?: anchorGlobalStart
+            ((activeChar - anchorGlobalStart).toFloat() / anchorTextSlice.length.coerceAtLeast(1)).coerceIn(0.06f, 1f)
+        }
+    }
+    val activeWordPreview = remember(isTtsActive, anchorTextSlice, anchorGlobalStart, activeWordRange) {
+        if (!isTtsActive || activeWordRange == null || anchorTextSlice.isEmpty()) ""
+        else {
+            val s = (activeWordRange.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length)
+            val e = (activeWordRange.last + 1 - anchorGlobalStart).coerceIn(s, anchorTextSlice.length)
+            if (e > s) anchorTextSlice.substring(s, e).trim('[', ']', ' ') else ""
         }
     }
 
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = theme.surfaceVariant.copy(alpha = 0.55f)),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isTtsActive) {
+                theme.primaryContainer.copy(alpha = 0.28f)
+            } else {
+                theme.surfaceVariant.copy(alpha = 0.55f)
+            }
+        ),
         border = BorderStroke(
-            width = if (isTtsActive) 2.dp else 1.dp,
+            width = if (isTtsActive) 2.2.dp else 1.dp,
             color = if (isTtsActive) theme.glowPrimary else theme.glassBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                cardCoords = coords
+                if (isTtsActive) {
+                    onTtsMediaCoordsUpdate?.invoke(coords)
+                }
+            }
             .testTag("chapter_media_image_${block.id}")
     ) {
         Column(
@@ -2599,6 +2834,64 @@ private fun ChapterMediaImageCard(
                             .fillMaxWidth()
                             .heightIn(max = 360.dp)
                     )
+                    if (isTtsActive) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            theme.glowPrimary.copy(alpha = 0.14f),
+                                            Color.Transparent,
+                                            theme.primary.copy(alpha = 0.22f)
+                                        )
+                                    )
+                                )
+                                .border(2.dp, theme.glowPrimary, RoundedCornerShape(12.dp))
+                        )
+                        Surface(
+                            color = theme.primary.copy(alpha = 0.92f),
+                            shape = CircleShape,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.VolumeUp,
+                                    contentDescription = "Lendo figura",
+                                    tint = theme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (activeWordPreview.isNotBlank()) "Lendo: $activeWordPreview" else "Lendo figura",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = theme.onPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.35f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(mediaSpeechProgress)
+                                    .height(4.dp)
+                                    .background(theme.glowPrimary)
+                            )
+                        }
+                    }
                     Surface(
                         color = Color.Black.copy(alpha = 0.55f),
                         shape = CircleShape,
@@ -2629,26 +2922,85 @@ private fun ChapterMediaImageCard(
                 }
             }
 
-            val labelText = block.caption.ifBlank { block.altText }
-            if (labelText.isNotBlank()) {
-                Text(
-                    text = labelText,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = theme.onSurfaceVariant
-                )
+            val labelText = block.caption.ifBlank { block.altText }.trim()
+            val aiDesc = block.aiDescription?.trim().orEmpty()
+            val labelOffsetInAnchor = remember(anchorTextSlice, labelText) {
+                if (labelText.isNotEmpty() && anchorTextSlice.isNotEmpty()) anchorTextSlice.indexOf(labelText) else -1
+            }
+            val aiDescOffsetInAnchor = remember(anchorTextSlice, aiDesc) {
+                if (aiDesc.isNotEmpty() && anchorTextSlice.isNotEmpty()) anchorTextSlice.indexOf(aiDesc) else -1
             }
 
-            if (!block.aiDescription.isNullOrBlank()) {
+            if (labelText.isNotEmpty()) {
+                if (aiDesc.isEmpty() && labelOffsetInAnchor >= 0) {
+                    TtsHighlightedMediaText(
+                        text = labelText,
+                        globalCharOffset = anchorGlobalStart + labelOffsetInAnchor,
+                        activeSegmentRange = activeSegmentRange,
+                        activeWordRange = activeWordRange,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = theme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                        onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                    )
+                } else {
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = theme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (aiDesc.isNotEmpty()) {
                 Surface(
-                    color = theme.primaryContainer.copy(alpha = 0.72f),
+                    color = theme.primaryContainer.copy(alpha = if (isTtsActive) 0.88f else 0.72f),
                     shape = RoundedCornerShape(12.dp),
+                    border = if (isTtsActive) BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.65f)) else null,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Descrição IA: ${block.aiDescription}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = theme.onPrimaryContainer,
-                        modifier = Modifier.padding(10.dp)
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Descrição IA:",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.primary
+                        )
+                        if (aiDescOffsetInAnchor >= 0) {
+                            TtsHighlightedMediaText(
+                                text = aiDesc,
+                                globalCharOffset = anchorGlobalStart + aiDescOffsetInAnchor,
+                                activeSegmentRange = activeSegmentRange,
+                                activeWordRange = activeWordRange,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onPrimaryContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                                onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                            )
+                        } else {
+                            Text(
+                                text = aiDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            } else if (labelText.isEmpty() || (labelOffsetInAnchor < 0 && isTtsActive)) {
+                val cleanFallback = anchorTextSlice.removePrefix("[").removeSuffix("]").trim()
+                val fbOffset = anchorTextSlice.indexOf(cleanFallback).coerceAtLeast(0)
+                if (cleanFallback.isNotEmpty()) {
+                    TtsHighlightedMediaText(
+                        text = cleanFallback,
+                        globalCharOffset = anchorGlobalStart + fbOffset,
+                        activeSegmentRange = activeSegmentRange,
+                        activeWordRange = activeWordRange,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (isTtsActive) theme.onSurface else theme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                        onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
                     )
                 }
             }
@@ -2660,7 +3012,7 @@ private fun ChapterMediaImageCard(
                 AssistChip(
                     onClick = onListen,
                     leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Ouvir figura") }
+                    label = { Text("Ouvir daqui") }
                 )
                 AssistChip(
                     onClick = onDescribeWithAi,
@@ -2713,19 +3065,81 @@ private fun ChapterMediaImageCard(
 @Composable
 private fun ChapterMediaTableCard(
     block: ChapterMediaBlock,
+    anchorTextSlice: String,
+    anchorGlobalStart: Int,
+    activeSegmentRange: IntRange?,
+    activeWordRange: IntRange?,
     isTtsActive: Boolean,
-    onListen: () -> Unit
+    onListen: () -> Unit,
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
+    onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
 ) {
     val theme = LocalReaderTheme.current
+    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    LaunchedEffect(isTtsActive, cardCoords) {
+        if (isTtsActive && cardCoords != null) {
+            onTtsMediaCoordsUpdate?.invoke(cardCoords)
+        }
+    }
+
+    val activeAudioChar = (activeWordRange ?: activeSegmentRange)?.first
+    val headerGlobalRange = remember(anchorTextSlice, anchorGlobalStart) {
+        val colStart = anchorTextSlice.indexOf("Colunas:")
+        if (colStart < 0) null
+        else {
+            val row1Start = anchorTextSlice.indexOf("Linha 1:", startIndex = colStart)
+                .takeIf { it >= 0 } ?: anchorTextSlice.length
+            (anchorGlobalStart + colStart) until (anchorGlobalStart + row1Start)
+        }
+    }
+    val rowGlobalRanges = remember(anchorTextSlice, anchorGlobalStart, block.tableRows.size) {
+        block.tableRows.indices.map { rIdx ->
+            val marker = "Linha ${rIdx + 1}:"
+            val rStart = anchorTextSlice.indexOf(marker)
+            if (rStart < 0) null
+            else {
+                val nextMarker = "Linha ${rIdx + 2}:"
+                val rEnd = anchorTextSlice.indexOf(nextMarker, startIndex = rStart + marker.length)
+                    .takeIf { it >= 0 } ?: anchorTextSlice.length
+                (anchorGlobalStart + rStart) until (anchorGlobalStart + rEnd)
+            }
+        }
+    }
+    val activeWordClean = remember(isTtsActive, activeWordRange, anchorTextSlice, anchorGlobalStart) {
+        if (!isTtsActive || activeWordRange == null || anchorTextSlice.isEmpty()) ""
+        else {
+            val s = (activeWordRange.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length)
+            val e = (activeWordRange.last + 1 - anchorGlobalStart).coerceIn(s, anchorTextSlice.length)
+            if (e > s) anchorTextSlice.substring(s, e).trim { !it.isLetterOrDigit() } else ""
+        }
+    }
+    val isHeaderRowActive = isTtsActive &&
+        activeAudioChar != null &&
+        headerGlobalRange != null &&
+        activeAudioChar in headerGlobalRange
+
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = theme.surfaceVariant.copy(alpha = 0.55f)),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isTtsActive) {
+                theme.primaryContainer.copy(alpha = 0.25f)
+            } else {
+                theme.surfaceVariant.copy(alpha = 0.55f)
+            }
+        ),
         border = BorderStroke(
-            width = if (isTtsActive) 2.dp else 1.dp,
+            width = if (isTtsActive) 2.2.dp else 1.dp,
             color = if (isTtsActive) theme.glowPrimary else theme.glassBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                cardCoords = coords
+                if (isTtsActive) {
+                    onTtsMediaCoordsUpdate?.invoke(coords)
+                }
+            }
             .testTag("chapter_media_table_${block.id}")
     ) {
         Column(
@@ -2743,16 +3157,32 @@ private fun ChapterMediaTableCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.TableChart, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = block.caption.ifBlank { "Tabela do livro" },
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = theme.onSurface
-                    )
+                    val tableTitle = block.caption.ifBlank { "Tabela do livro" }
+                    val capOffset = if (anchorTextSlice.isNotEmpty() && block.caption.isNotBlank()) {
+                        anchorTextSlice.indexOf(block.caption)
+                    } else -1
+                    if (capOffset >= 0) {
+                        TtsHighlightedMediaText(
+                            text = tableTitle,
+                            globalCharOffset = anchorGlobalStart + capOffset,
+                            activeSegmentRange = activeSegmentRange,
+                            activeWordRange = activeWordRange,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface,
+                            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                        )
+                    } else {
+                        Text(
+                            text = tableTitle,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface
+                        )
+                    }
                 }
                 AssistChip(
                     onClick = onListen,
                     leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    label = { Text("Ouvir tabela") }
+                    label = { Text("Ouvir daqui") }
                 )
             }
 
@@ -2765,16 +3195,34 @@ private fun ChapterMediaTableCard(
                 if (block.tableHeaders.isNotEmpty()) {
                     Row(
                         modifier = Modifier
-                            .background(theme.primaryContainer.copy(alpha = 0.6f))
+                            .background(
+                                if (isHeaderRowActive) theme.primary.copy(alpha = 0.28f)
+                                else theme.primaryContainer.copy(alpha = 0.6f)
+                            )
+                            .then(
+                                if (isHeaderRowActive) Modifier.border(1.2.dp, theme.glowPrimary) else Modifier
+                            )
                             .padding(vertical = 6.dp, horizontal = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         block.tableHeaders.forEach { header ->
+                            val cellWordMatch = isHeaderRowActive &&
+                                activeWordClean.length >= 2 &&
+                                header.contains(activeWordClean, ignoreCase = true)
                             Text(
                                 text = header,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = theme.onPrimaryContainer,
-                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp)
+                                color = if (cellWordMatch) theme.onPrimary else theme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .widthIn(min = 72.dp, max = 180.dp)
+                                    .then(
+                                        if (cellWordMatch) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(theme.glowPrimary.copy(alpha = 0.45f))
+                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                        } else Modifier
+                                    )
                             )
                         }
                     }
@@ -2782,23 +3230,81 @@ private fun ChapterMediaTableCard(
                 }
 
                 block.tableRows.forEachIndexed { rIdx, rowCells ->
+                    val rRange = rowGlobalRanges.getOrNull(rIdx)
+                    val isRowActive = isTtsActive && activeAudioChar != null && rRange != null && activeAudioChar in rRange
                     Row(
                         modifier = Modifier
-                            .background(if (rIdx % 2 == 1) theme.background.copy(alpha = 0.35f) else Color.Transparent)
+                            .background(
+                                when {
+                                    isRowActive -> theme.primary.copy(alpha = 0.24f)
+                                    rIdx % 2 == 1 -> theme.background.copy(alpha = 0.35f)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .then(
+                                if (isRowActive) Modifier.border(1.2.dp, theme.glowPrimary.copy(alpha = 0.85f)) else Modifier
+                            )
                             .padding(vertical = 6.dp, horizontal = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         rowCells.forEach { cell ->
+                            val cellWordMatch = isRowActive &&
+                                activeWordClean.length >= 2 &&
+                                cell.contains(activeWordClean, ignoreCase = true)
                             Text(
                                 text = cell,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = if (cellWordMatch) FontWeight.Bold else FontWeight.Normal
+                                ),
                                 color = theme.onSurface,
-                                modifier = Modifier.widthIn(min = 72.dp, max = 180.dp)
+                                modifier = Modifier
+                                    .widthIn(min = 72.dp, max = 180.dp)
+                                    .then(
+                                        if (cellWordMatch) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(theme.glowPrimary.copy(alpha = 0.35f))
+                                                .border(1.dp, theme.glowPrimary, RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                        } else Modifier
+                                    )
                             )
                         }
                     }
                     if (rIdx < block.tableRows.lastIndex) {
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.16f))
+                    }
+                }
+            }
+
+            if (isTtsActive && anchorTextSlice.isNotEmpty()) {
+                val segStartInAnchor = if (activeSegmentRange != null) {
+                    (activeSegmentRange.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length)
+                } else 0
+                val segEndInAnchor = if (activeSegmentRange != null) {
+                    (activeSegmentRange.last + 1 - anchorGlobalStart).coerceIn(segStartInAnchor, anchorTextSlice.length)
+                } else anchorTextSlice.length.coerceAtMost(240)
+                val segSliceRaw = anchorTextSlice.substring(segStartInAnchor, segEndInAnchor)
+                val segClean = segSliceRaw.trim('[', ']', ' ')
+                if (segClean.isNotEmpty()) {
+                    val cleanOffset = segStartInAnchor + segSliceRaw.indexOf(segClean).coerceAtLeast(0)
+                    Surface(
+                        color = theme.primaryContainer.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TtsHighlightedMediaText(
+                            text = segClean,
+                            globalCharOffset = anchorGlobalStart + cleanOffset,
+                            activeSegmentRange = activeSegmentRange,
+                            activeWordRange = activeWordRange,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                        )
                     }
                 }
             }
@@ -3832,17 +4338,24 @@ private fun PdfNormalViewer(
         val renderer = rendererHolder?.second ?: return@LaunchedEffect
         if (currentPageIndex in 0 until renderer.pageCount) {
             val bmp = withContext(Dispatchers.IO) {
-                renderer.openPage(currentPageIndex).use { page ->
-                    val scale = 2
-                    val bitmap = Bitmap.createBitmap(
-                        page.width * scale,
-                        page.height * scale,
-                        Bitmap.Config.ARGB_8888
-                    )
-                    bitmap.eraseColor(android.graphics.Color.WHITE)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bitmap
-                }
+                runCatching {
+                    renderer.openPage(currentPageIndex).use { page ->
+                        val rawW = (page.width * 2f).coerceAtLeast(1f)
+                        val rawH = (page.height * 2f).coerceAtLeast(1f)
+                        val maxSide = 1800f
+                        val capScale = minOf(1f, maxSide / maxOf(rawW, rawH))
+                        val targetW = (rawW * capScale).toInt().coerceIn(200, 1800)
+                        val targetH = (rawH * capScale).toInt().coerceIn(200, 1800)
+                        val bitmap = Bitmap.createBitmap(
+                            targetW,
+                            targetH,
+                            Bitmap.Config.ARGB_8888
+                        )
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmap
+                    }
+                }.getOrNull()
             }
             renderedBitmap = bmp
         }
