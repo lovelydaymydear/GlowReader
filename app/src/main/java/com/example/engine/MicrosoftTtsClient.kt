@@ -80,17 +80,28 @@ class MicrosoftTtsClient(private val context: Context) {
 
     suspend fun fetchAllVoices(): Result<List<MsNeuralVoice>> = withContext(Dispatchers.IO) {
         if (EdgeTtsNative.isAvailable()) {
-            val nativeRes = runCatching {
-                val rawJson = EdgeTtsNative.nativeListVoices()
-                if (rawJson.isBlank() || rawJson.startsWith("ERROR:")) {
-                    error(rawJson.ifBlank { "Resposta vazia do motor nativo." })
-                }
-                val parsed = parseVoicesJson(rawJson)
-                if (parsed.isEmpty()) error("Lista nativa de vozes vazia.")
-                runCatching { voicesCacheFile.writeText(rawJson) }
-                sortVoicesPtFirst(parsed)
+            val rawJson = runCatching { EdgeTtsNative.nativeListVoices() }
+                .getOrElse { return@withContext Result.failure(it) }
+
+            Log.d(TAG, "nativeListVoices raw length=${rawJson.length}, prefix=${rawJson.take(120)}")
+
+            if (rawJson.isBlank() || rawJson.startsWith("ERROR:", ignoreCase = true)) {
+                return@withContext Result.failure(
+                    IllegalStateException(rawJson.ifBlank { "Resposta vazia de nativeListVoices()" })
+                )
             }
-            if (nativeRes.isSuccess) return@withContext nativeRes
+
+            val parsed = runCatching { parseVoicesJson(rawJson) }
+                .getOrElse { return@withContext Result.failure(it) }
+
+            if (parsed.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalStateException("JSON de vozes nativas parseou vazio: ${rawJson.take(200)}")
+                )
+            }
+
+            runCatching { voicesCacheFile.writeText(rawJson) }
+            return@withContext Result.success(sortVoicesPtFirst(parsed))
         }
 
         runCatching {
@@ -347,10 +358,10 @@ class MicrosoftTtsClient(private val context: Context) {
     companion object {
         private const val TAG = "MicrosoftTtsClient"
         const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-        private const val SEC_MS_GEC_VERSION = "1-143.0.3650.77"
+        private const val SEC_MS_GEC_VERSION = "1-144.0.3719.82"
         private const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmghianbfold"
         private const val EDGE_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 Edg/144.0.0.0"
         private const val VOICES_LIST_URL =
             "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=$TRUSTED_CLIENT_TOKEN"
         private const val WSS_BASE =
