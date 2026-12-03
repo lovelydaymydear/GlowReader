@@ -665,6 +665,7 @@ private fun LuminaMainShell(
                                 onLibraryLayoutChange = { mode -> viewModel.setLibraryLayoutMode(mode) },
                                 onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
                                 onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
+                                onGenerateSmartCover = { id -> viewModel.generateSmartCover(id) },
                                 onDeleteBook = { id -> viewModel.deleteBook(id) },
                                 onOpenExportSheet = { book ->
                                     viewModel.openBook(book.id)
@@ -793,6 +794,8 @@ private fun LuminaMainShell(
                                 onConsumePendingScrollRatio = { viewModel.consumePendingScrollRatio() },
                                 onSendGeminiMessage = { q -> viewModel.sendGeminiReaderMessage(q) },
                                 onClearGeminiChat = { viewModel.clearGeminiChat() },
+                                onSelectAiProvider = { provider -> viewModel.setAiProvider(provider) },
+                                onOpenAiSettings = { currentTab = AppTab.SETTINGS },
                                 onSaveHighlight = { s, e, txt, note, color, markStyle, chIdx ->
                                     viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)
                                 },
@@ -883,6 +886,7 @@ private fun LuminaMainShell(
                                 onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
                                 onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
                                 onAutoCheckFicsChange = { enabled -> viewModel.setAutoCheckFicsOnStartup(enabled) },
+                                onAutoOrganizeChange = { enabled -> viewModel.setAutoOrganizeOnImport(enabled) },
                                 onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
                                 onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
                                 onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },

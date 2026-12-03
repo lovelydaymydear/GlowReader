@@ -63,10 +63,17 @@ enum class ReaderLayoutStyle(val labelPt: String, val descriptionPt: String) {
     STUDIO_MINIMAL("Estúdio Aéreo", "Visual limpo espaçado com cápsula minimalista e contornos")
 }
 
-enum class LibraryLayoutMode(val labelPt: String) {
-    GRID("Grelha"),
-    LIST("Lista"),
-    COMPACT("Compacto")
+enum class LibraryLayoutMode(val labelPt: String, val descriptionPt: String = "") {
+    GRID("Grelha Clássica", "Capas organizadas em grade 2 colunas"),
+    LIST("Cartões Vítreos", "Lista detalhada com progresso e ações rápidas"),
+    COMPACT("Lista Enxuta", "Linhas densas ideais para grandes coleções"),
+    BOOKSHELF_3D("Estante 3D", "Prateleiras com apoio visual para 3 livros por fileira"),
+    EDITORIAL_MAGAZINE("Revista Editorial", "Capa principal em destaque e resumos literários"),
+    BENTO_MOSAIC("Mosaico Bento", "Blocos assimétricos alternando destaque e pares"),
+    CAROUSEL_SHOWCASE("Vitrine Carrossel", "Capas grandes deslizantes com foco central"),
+    POSTER_GALLERY("Galeria Pôsteres", "Cartazes verticais de capa cheia e bordas limpas"),
+    ARCHIVAL_LEDGER("Catálogo Arquivo", "Fichas técnicas com código, formato e progresso"),
+    SPINE_SHELF("Estante Lombadas", "Lombadas verticais lado a lado como livraria real")
 }
 
 data class PronunciationRule(
@@ -84,8 +91,16 @@ enum class AiProviderOption(
     val requiresApiKey: Boolean,
     val keyHint: String
 ) {
+    NONE(
+        labelPt = "Nenhum provedor selecionado (Escolher)",
+        shortLabel = "Escolher IA",
+        defaultModel = "",
+        defaultBaseUrl = "",
+        requiresApiKey = false,
+        keyHint = "Selecione um provedor acima"
+    ),
     FIREBASE_GEMINI(
-        labelPt = "Gemini Padrão (Integrado)",
+        labelPt = "Gemini Integrado (Sem chave)",
         shortLabel = "Gemini App",
         defaultModel = "gemini-3.8-flash",
         defaultBaseUrl = "",
@@ -143,7 +158,7 @@ enum class AiProviderOption(
 }
 
 data class UserAiSettings(
-    val provider: AiProviderOption = AiProviderOption.FIREBASE_GEMINI,
+    val provider: AiProviderOption = AiProviderOption.NONE,
     val apiKeys: Map<String, String> = emptyMap(),
     val modelOverrides: Map<String, String> = emptyMap(),
     val customBaseUrl: String = ""
@@ -208,6 +223,7 @@ data class ReaderPreferences(
     val pronunciationRules: List<PronunciationRule> = emptyList(),
     val ttsNotificationEnabled: Boolean = true,
     val autoCheckFicsOnStartup: Boolean = true,
+    val autoOrganizeOnImport: Boolean = true,
     val aiSettings: UserAiSettings = UserAiSettings()
 ) {
     fun markStyleFor(highlightId: String): HighlightMarkStyle {
@@ -263,6 +279,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val PRONUNCIATION_RULES = stringPreferencesKey("pronunciation_rules_json")
         val TTS_NOTIFICATION_ENABLED = booleanPreferencesKey("tts_notification_enabled")
         val AUTO_CHECK_FICS_ON_STARTUP = booleanPreferencesKey("auto_check_fics_on_startup")
+        val AUTO_ORGANIZE_ON_IMPORT = booleanPreferencesKey("auto_organize_on_import")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
@@ -323,7 +340,7 @@ class ReaderPreferencesStore(private val context: Context) {
 
         val aiProvider = AiProviderOption.entries.firstOrNull {
             it.name == prefs[Keys.AI_PROVIDER]
-        } ?: AiProviderOption.FIREBASE_GEMINI
+        } ?: AiProviderOption.NONE
         val aiSettings = UserAiSettings(
             provider = aiProvider,
             apiKeys = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]),
@@ -383,6 +400,7 @@ class ReaderPreferencesStore(private val context: Context) {
             pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
             ttsNotificationEnabled = prefs[Keys.TTS_NOTIFICATION_ENABLED] ?: true,
             autoCheckFicsOnStartup = prefs[Keys.AUTO_CHECK_FICS_ON_STARTUP] ?: true,
+            autoOrganizeOnImport = prefs[Keys.AUTO_ORGANIZE_ON_IMPORT] ?: true,
             aiSettings = aiSettings
         )
     }
@@ -603,6 +621,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setAutoCheckFicsOnStartup(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.AUTO_CHECK_FICS_ON_STARTUP] = enabled }
+    }
+
+    suspend fun setAutoOrganizeOnImport(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.AUTO_ORGANIZE_ON_IMPORT] = enabled }
     }
 
     suspend fun setAiProvider(provider: AiProviderOption) {

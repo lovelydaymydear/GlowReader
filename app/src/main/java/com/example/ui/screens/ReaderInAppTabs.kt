@@ -79,10 +79,12 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AiProviderOption
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
+import com.example.data.local.UserAiSettings
 import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
@@ -150,7 +152,7 @@ fun ReaderSearchTab(
                     leadingIcon = {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("Definir \"$trimmed\" com Gemini") }
+                    label = { Text("Definir \"$trimmed\" com IA") }
                 )
                 AssistChip(
                     onClick = {
@@ -201,7 +203,7 @@ fun ReaderSearchTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Consultando definição no Gemini...", style = MaterialTheme.typography.bodyMedium)
+                        Text("Consultando definição com IA...", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -358,6 +360,9 @@ fun ReaderGeminiTab(
     translationState: AiTaskState<String>,
     selectedTargetLang: String,
     showTranslated: Boolean,
+    aiSettings: UserAiSettings = UserAiSettings(),
+    onSelectAiProvider: (AiProviderOption) -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
     onSendMessage: (String) -> Unit,
     onClearChat: () -> Unit,
     onAnalyzeChapter: () -> Unit,
@@ -371,6 +376,8 @@ fun ReaderGeminiTab(
     var chosenLang by remember(selectedTargetLang) { mutableStateOf(selectedTargetLang) }
     val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
     val listState = rememberLazyListState()
+    val activeProvider = aiSettings.provider
+    val activeAiLabel = if (activeProvider == AiProviderOption.NONE) "Assistente IA" else activeProvider.shortLabel
 
     LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text?.length) {
         if (chatMessages.isNotEmpty()) {
@@ -407,7 +414,7 @@ fun ReaderGeminiTab(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Gemini no Leitor • ${chapter.title}",
+                        text = "$activeAiLabel no Leitor • ${chapter.title}",
                         style = MaterialTheme.typography.titleSmall,
                         color = theme.onSurface,
                         maxLines = 1,
@@ -522,6 +529,48 @@ fun ReaderGeminiTab(
                 }
             }
 
+            if (activeProvider == AiProviderOption.NONE) {
+                Surface(
+                    color = theme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Nenhuma IA selecionada por padrão. Escolha qual IA usar ou configure sua chave API:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AiProviderOption.entries
+                                .filter { it != AiProviderOption.NONE }
+                                .forEach { provider ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSelectAiProvider(provider) },
+                                        label = { Text(provider.shortLabel, maxLines = 1) }
+                                    )
+                                }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAiSettings,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Configurar Chave API nas Definições")
+                        }
+                    }
+                }
+            }
+
             // Quick Prompt Chips
             Row(
                 modifier = Modifier
@@ -566,7 +615,7 @@ fun ReaderGeminiTab(
                         modifier = Modifier.size(38.dp)
                     )
                     Text(
-                        text = "Converse com o Gemini sobre \"$bookTitle\"",
+                        text = "Converse com a IA sobre \"$bookTitle\"",
                         style = MaterialTheme.typography.titleMedium,
                         color = theme.onBackground
                     )
@@ -620,7 +669,7 @@ fun ReaderGeminiTab(
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(
-                                            text = "Gemini",
+                                            text = if (activeProvider == AiProviderOption.NONE) "Assistente IA" else activeProvider.shortLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = theme.primary
                                         )
@@ -653,7 +702,7 @@ fun ReaderGeminiTab(
                 OutlinedTextField(
                     value = promptDraft,
                     onValueChange = { promptDraft = it },
-                    placeholder = { Text("Perguntar ao Gemini sobre este capítulo...") },
+                    placeholder = { Text("Perguntar à IA sobre este capítulo...") },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier

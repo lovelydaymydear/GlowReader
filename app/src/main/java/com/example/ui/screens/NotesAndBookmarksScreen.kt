@@ -383,7 +383,7 @@ fun NotesAndBookmarksScreen(
             if (filteredBookmarks.isEmpty()) {
                 EmptyNotesBanner(
                     title = "Nenhuma marcação de página",
-                    subtitle = "Crie marcações manuais na barra do leitor ou gere Marcações Inteligentes com o Gemini."
+                    subtitle = "Crie marcações manuais na barra do leitor ou gere Marcações Inteligentes com IA."
                 )
             } else {
                 LazyColumn(
@@ -429,7 +429,7 @@ fun NotesAndBookmarksScreen(
                                     )
                                     Text(
                                         text = "${bookTitles[bm.bookId] ?: "Livro"} • Cap. ${bm.chapterIndex + 1}" +
-                                            if (bm.smart) " • Inteligente (Gemini)" else "",
+                                            if (bm.smart) " • Inteligente (IA)" else "",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = theme.primary
                                     )

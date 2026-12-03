@@ -180,6 +180,7 @@ fun SettingsScreen(
     onToggleShowHeroOnHome: (Boolean) -> Unit,
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
     onAutoCheckFicsChange: (Boolean) -> Unit = {},
+    onAutoOrganizeChange: (Boolean) -> Unit = {},
     onSwitchTtsEngine: (String) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
@@ -1407,7 +1408,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 7: Inteligência Artificial (OpenRouter, Gemini, OpenAI, Groq, Claude)
+            // Item 7: Inteligência Artificial (Escolha do Usuário: OpenRouter, OpenAI, Claude, Groq, Gemini)
             item {
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -1432,14 +1433,14 @@ fun SettingsScreen(
                             Column {
                                 Text("Inteligência Artificial & Chaves API", style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Escolha OpenRouter, Gemini API, OpenAI, Groq, Claude ou servidor compatível",
+                                    "Nenhuma IA é forçada como padrão — escolha OpenRouter, OpenAI, Claude, Groq, Gemini ou servidor compatível",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = theme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        Text("Provedor de IA", style = MaterialTheme.typography.labelLarge)
+                        Text("Provedor de IA escolhido", style = MaterialTheme.typography.labelLarge)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1462,92 +1463,115 @@ fun SettingsScreen(
                             color = theme.primary
                         )
 
-                        if (selectedProvider.requiresApiKey || selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
+                        if (selectedProvider == AiProviderOption.NONE) {
+                            Surface(
+                                color = theme.surfaceVariant.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, theme.glassBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Você está no controle: nenhuma IA vem ativada por padrão. Escolha acima OpenRouter (multi-modelos com 1 chave), OpenAI, Claude, Groq, Gemini ou servidor próprio para ativar análises, tradução e organização por IA.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            if (selectedProvider.requiresApiKey || selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
+                                OutlinedTextField(
+                                    value = currentApiKey,
+                                    onValueChange = { onAiApiKeyChange(selectedProvider, it) },
+                                    label = {
+                                        Text(
+                                            when {
+                                                selectedProvider == AiProviderOption.OPENROUTER ->
+                                                    "Chave API OpenRouter (sk-or-...) — vale para TODOS os modelos"
+                                                selectedProvider.requiresApiKey ->
+                                                    "Chave API (${selectedProvider.keyHint})"
+                                                else ->
+                                                    "Chave API (opcional)"
+                                            }
+                                        )
+                                    },
+                                    placeholder = { Text(selectedProvider.keyHint) },
+                                    leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                                            Icon(
+                                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showApiKey) "Ocultar chave" else "Mostrar chave"
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("ai_api_key_input")
+                                )
+                            }
+
                             OutlinedTextField(
-                                value = currentApiKey,
-                                onValueChange = { onAiApiKeyChange(selectedProvider, it) },
-                                label = {
-                                    Text(
-                                        if (selectedProvider.requiresApiKey) "Chave API (${selectedProvider.keyHint})"
-                                        else "Chave API (opcional)"
-                                    )
-                                },
-                                placeholder = { Text(selectedProvider.keyHint) },
-                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                                trailingIcon = {
-                                    IconButton(onClick = { showApiKey = !showApiKey }) {
-                                        Icon(
-                                            imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showApiKey) "Ocultar chave" else "Mostrar chave"
+                                value = currentModel,
+                                onValueChange = { onAiModelChange(selectedProvider, it) },
+                                label = { Text("Modelo (padrão: ${selectedProvider.defaultModel})") },
+                                placeholder = { Text(selectedProvider.defaultModel) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_model_input")
+                            )
+
+                            if (selectedProvider == AiProviderOption.OPENROUTER) {
+                                Text(
+                                    text = "No OpenRouter você usa apenas UMA chave própria da OpenRouter (sk-or-...) para acessar modelos da OpenAI, Anthropic, DeepSeek, Meta Llama, Qwen, Google e vários outros — não precisa de chave separada de nenhum provedor.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                                val openRouterPresets = listOf(
+                                    "openrouter/auto" to "Auto (Multi-IA)",
+                                    "openai/gpt-4o-mini" to "GPT-4o mini",
+                                    "anthropic/claude-3.5-sonnet" to "Claude 3.5",
+                                    "deepseek/deepseek-chat" to "DeepSeek V3",
+                                    "meta-llama/llama-3.3-70b-instruct" to "Llama 3.3",
+                                    "qwen/qwen-2.5-72b-instruct" to "Qwen 2.5",
+                                    "google/gemini-2.5-flash" to "Gemini 2.5"
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    openRouterPresets.forEach { (modelId, chipLabel) ->
+                                        FilterChip(
+                                            selected = currentModel.equals(modelId, ignoreCase = true),
+                                            onClick = { onAiModelChange(AiProviderOption.OPENROUTER, modelId) },
+                                            label = { Text(chipLabel, maxLines = 1) },
+                                            modifier = Modifier.testTag("openrouter_preset_${chipLabel.replace(" ", "_")}")
                                         )
                                     }
-                                },
-                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("ai_api_key_input")
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = currentModel,
-                            onValueChange = { onAiModelChange(selectedProvider, it) },
-                            label = { Text("Modelo (padrão: ${selectedProvider.defaultModel})") },
-                            placeholder = { Text(selectedProvider.defaultModel) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("ai_model_input")
-                        )
-
-                        if (selectedProvider == AiProviderOption.OPENROUTER) {
-                            Text(
-                                text = "O OpenRouter é um roteador multi-modelos (GPT, Claude, Gemini, Llama, DeepSeek). Em \"openrouter/auto\", ele escolhe o melhor modelo automaticamente; para imagens/tabelas, use modelos com visão como Gemini ou GPT-4o.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.onSurfaceVariant
-                            )
-                            val openRouterPresets = listOf(
-                                "openrouter/auto" to "Auto (Multi)",
-                                "google/gemini-2.5-flash" to "Gemini 2.5 Flash",
-                                "openai/gpt-4o-mini" to "GPT-4o mini",
-                                "anthropic/claude-3.5-sonnet" to "Claude 3.5",
-                                "meta-llama/llama-3.3-70b-instruct" to "Llama 3.3",
-                                "deepseek/deepseek-chat" to "DeepSeek V3"
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                openRouterPresets.forEach { (modelId, chipLabel) ->
-                                    FilterChip(
-                                        selected = currentModel.equals(modelId, ignoreCase = true),
-                                        onClick = { onAiModelChange(AiProviderOption.OPENROUTER, modelId) },
-                                        label = { Text(chipLabel, maxLines = 1) },
-                                        modifier = Modifier.testTag("openrouter_preset_${chipLabel.replace(" ", "_")}")
-                                    )
                                 }
                             }
-                        }
 
-                        if (selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
-                            OutlinedTextField(
-                                value = preferences.aiSettings.customBaseUrl,
-                                onValueChange = onAiCustomBaseUrlChange,
-                                label = { Text("URL Base do Servidor (ex.: https://api.openai.com/v1)") },
-                                placeholder = { Text(selectedProvider.defaultBaseUrl) },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("ai_custom_url_input")
-                            )
+                            if (selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
+                                OutlinedTextField(
+                                    value = preferences.aiSettings.customBaseUrl,
+                                    onValueChange = onAiCustomBaseUrlChange,
+                                    label = { Text("URL Base do Servidor (ex.: https://api.openai.com/v1)") },
+                                    placeholder = { Text(selectedProvider.defaultBaseUrl) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("ai_custom_url_input")
+                                )
+                            }
                         }
 
                         OutlinedButton(
                             onClick = onTestAiConnection,
-                            enabled = aiTestState !is AiTaskState.Loading,
+                            enabled = selectedProvider != AiProviderOption.NONE && aiTestState !is AiTaskState.Loading,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1560,7 +1584,10 @@ fun SettingsScreen(
                             } else {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Testar Conexão com IA")
+                                Text(
+                                    if (selectedProvider == AiProviderOption.NONE) "Selecione um provedor acima para testar"
+                                    else "Testar Conexão com IA"
+                                )
                             }
                         }
 
@@ -1595,6 +1622,16 @@ fun SettingsScreen(
                             }
                             else -> {}
                         }
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        SettingsSwitchRow(
+                            title = "Organizar texto, figuras e índice automaticamente",
+                            subtitle = "Corrige quebras de linha de PDF/EPUB, detecta subcapítulos e descreve imagens/tabelas para o TTS ao abrir o livro",
+                            checked = preferences.autoOrganizeOnImport,
+                            onCheckedChange = onAutoOrganizeChange,
+                            tag = "settings_switch_auto_organize"
+                        )
                     }
                 }
             }
@@ -1623,17 +1660,31 @@ fun SettingsScreen(
                             Text("Biblioteca & Página Inicial", style = MaterialTheme.typography.titleLarge)
                         }
 
-                        Text("Visualização padrão da estante", style = MaterialTheme.typography.labelLarge)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            LibraryLayoutMode.entries.forEachIndexed { idx, mode ->
-                                SegmentedButton(
+                        Text(
+                            text = "Layout da estante (${LibraryLayoutMode.entries.size} estilos)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LibraryLayoutMode.entries.forEach { mode ->
+                                FilterChip(
                                     selected = preferences.libraryLayoutMode == mode,
                                     onClick = { onLibraryLayoutChange(mode) },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, LibraryLayoutMode.entries.size)
-                                ) {
-                                    Text(mode.labelPt, maxLines = 1)
-                                }
+                                    label = { Text(mode.labelPt, maxLines = 1) },
+                                    modifier = Modifier.testTag("library_mode_${mode.name}")
+                                )
                             }
+                        }
+                        if (preferences.libraryLayoutMode.descriptionPt.isNotBlank()) {
+                            Text(
+                                text = preferences.libraryLayoutMode.descriptionPt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
                         }
 
                         SettingsSwitchRow(

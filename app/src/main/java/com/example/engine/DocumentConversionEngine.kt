@@ -112,22 +112,21 @@ class DocumentConversionEngine(private val context: Context) {
             val html = fetchHtml(effectiveUrl)
 
             val bookId = "web_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            val title = extractHtmlTitle(html).ifBlank {
+            val rawTitle = extractHtmlTitle(html)
+            val rawAuthor = extractHtmlAuthor(html)
+            val (cleanTitle, cleanAuthor) = cleanWebTitleAndAuthor(
+                rawTitle = rawTitle,
+                rawAuthor = rawAuthor,
+                url = normalizedUrl
+            )
+            val title = cleanTitle.ifBlank {
                 normalizedUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
-            }
-            val author = extractHtmlAuthor(html).ifBlank {
-                normalizedUrl.substringAfter("://").substringBefore("/")
             }
 
             val isFic = isFanficOrSerial(normalizedUrl, html)
-
-            val coverUrl = extractCoverUrl(html, effectiveUrl)
-            val (coverImagePath, sampledHex) = if (!coverUrl.isNullOrBlank()) {
-                downloadCoverAndSampleColor(bookId, coverUrl)
-            } else {
-                null to null
+            val resolvedAuthorFallback = cleanAuthor.ifBlank {
+                normalizedUrl.substringAfter("://").substringBefore("/").removePrefix("www.")
             }
-            val coverColorHex = sampledHex ?: pickCoverColor(title)
 
             val extractedChapters = extractMultiChaptersIfPresent(
                 bookId = bookId,
@@ -170,19 +169,39 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             }
 
-            val resolvedIsSerial = isFic || chapters.size > 1 && chapters.any { !it.sourceUrl.isNullOrBlank() && it.sourceUrl != normalizedUrl }
+            val resolvedIsSerial = isFic || (chapters.size > 1 && chapters.any { !it.sourceUrl.isNullOrBlank() && canonicalUrlForDedup(it.sourceUrl!!) != canonicalUrlForDedup(normalizedUrl) })
             val autoUpdate = autoUpdateOverride ?: resolvedIsSerial
+            val collectionTag = if (resolvedIsSerial) "Fanfics" else "Artigos Web"
+
+            val coverUrl = extractCoverUrl(html, effectiveUrl)
+            var (coverImagePath, sampledHex) = if (!coverUrl.isNullOrBlank()) {
+                downloadCoverAndSampleColor(bookId, coverUrl)
+            } else {
+                null to null
+            }
+            if (coverImagePath == null) {
+                val (smartPath, smartHex) = SmartCoverGenerator(context).generateCover(
+                    bookId = bookId,
+                    title = title,
+                    author = resolvedAuthorFallback,
+                    format = "WEB",
+                    collectionTag = collectionTag
+                )
+                coverImagePath = smartPath
+                sampledHex = sampledHex ?: smartHex
+            }
+            val coverColorHex = sampledHex ?: pickCoverColor(title)
 
             val book = BookEntity(
                 id = bookId,
                 title = title.take(200),
-                author = author.take(120),
+                author = resolvedAuthorFallback.take(120),
                 format = "WEB",
                 localFilePath = null,
                 coverColorHex = coverColorHex,
                 coverImagePath = coverImagePath,
                 sourceUrl = normalizedUrl,
-                collectionTag = if (resolvedIsSerial) "Fanfics" else "Artigos Web",
+                collectionTag = collectionTag,
                 totalChapters = chapters.size,
                 pdfReflowEnabled = true,
                 isOfflineAvailable = true,
@@ -201,6 +220,16 @@ class DocumentConversionEngine(private val context: Context) {
             Result.failure(e)
         }
     }
+
+    fun generateSmartCoverForBook(book: BookEntity, styleSeed: Int? = null): Pair<String?, String?> =
+        SmartCoverGenerator(context).generateCover(
+            bookId = book.id,
+            title = book.title,
+            author = book.author,
+            format = book.format,
+            collectionTag = book.collectionTag,
+            styleSeed = styleSeed
+        )
 
     suspend fun fetchNewChaptersForBook(
         book: BookEntity,
@@ -225,7 +254,7 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             }
 
-            val existingUrls = existingChapters.mapNotNull { it.sourceUrl?.trim() }.toSet()
+            val existingUrls = existingChapters.mapNotNull { it.sourceUrl?.trim()?.let(::canonicalUrlForDedup) }.toSet()
             val existingTitles = existingChapters.map { it.title.trim().lowercase() }.toSet()
             val discovered = mutableListOf<ChapterEntity>()
 
@@ -241,15 +270,15 @@ class DocumentConversionEngine(private val context: Context) {
                     )
                 }
             } else {
-                val tocLinks = extractTocChapterUrls(html, effectiveUrl)
+                val tocLinks = collectAllTocLinksWithAo3Navigate(html, effectiveUrl)
                 if (tocLinks.isNotEmpty()) {
-                    val unseenLinks = tocLinks.filterNot { it in existingUrls }
+                    val unseenLinks = tocLinks.filterNot { canonicalUrlForDedup(it) in existingUrls }
                     val candidateLinks = if (existingUrls.isEmpty() && tocLinks.size > existingChapters.size) {
                         tocLinks.drop(existingChapters.size)
                     } else {
                         unseenLinks
                     }
-                    candidateLinks.take(40).forEach { chUrl ->
+                    candidateLinks.take(120).forEach { chUrl ->
                         runCatching {
                             val chHtml = fetchHtml(chUrl)
                             val nextIdx = existingChapters.size + discovered.size
@@ -260,7 +289,7 @@ class DocumentConversionEngine(private val context: Context) {
                                 baseUrl = chUrl
                             )
                             val rawTitle = extractHeadingFromHtml(chHtml)
-                                .ifBlank { extractHtmlTitle(chHtml) }
+                                .ifBlank { cleanWebTitleAndAuthor(extractHtmlTitle(chHtml), "", chUrl).first }
                                 .ifBlank { "Capítulo ${nextIdx + 1}" }
                             if (parsed.text.length > 40 && rawTitle.trim().lowercase() !in existingTitles) {
                                 discovered.add(
@@ -280,13 +309,13 @@ class DocumentConversionEngine(private val context: Context) {
                     }
                 } else {
                     var cursorUrl = existingChapters.lastOrNull()?.sourceUrl ?: effectiveUrl
-                    val visited = existingUrls.toMutableSet().apply { add(cursorUrl) }
+                    val visited = existingUrls.toMutableSet().apply { add(canonicalUrlForDedup(cursorUrl)) }
                     var safety = 0
-                    while (safety < 25) {
+                    while (safety < 80) {
                         safety++
                         val pageHtml = if (cursorUrl == effectiveUrl) html else fetchHtml(cursorUrl)
                         val nextUrl = extractNextChapterUrl(pageHtml, cursorUrl) ?: break
-                        if (!visited.add(nextUrl)) break
+                        if (!visited.add(canonicalUrlForDedup(nextUrl))) break
                         val nextHtml = fetchHtml(nextUrl)
                         val nextIdx = existingChapters.size + discovered.size
                         val parsed = extractMainArticleTextAndMedia(
@@ -447,7 +476,13 @@ class DocumentConversionEngine(private val context: Context) {
                     if (firstExtractedImagePath == null) {
                         firstExtractedImagePath = parsed.mediaBlocks.firstOrNull { !it.localImagePath.isNullOrBlank() }?.localImagePath
                     }
-                    if (parsed.text.length > 20 || parsed.mediaBlocks.isNotEmpty()) {
+                    val cleanText = normalizeAndOrganizeBookText(
+                        parsed.text.ifBlank { parsed.mediaBlocks.joinToString("\n\n") { it.caption } },
+                        isPdfOrOcr = false
+                    )
+                    val remappedMedia = remapMediaBlocksToText(cleanText, parsed.mediaBlocks)
+                    val detectedHeadings = mergeHeadings(parsed.headings, extractSubchapterHeadings(cleanText))
+                    if (cleanText.length > 20 || remappedMedia.isNotEmpty()) {
                         val chIdx = chapters.size
                         chapters.add(
                             ChapterEntity(
@@ -455,9 +490,9 @@ class DocumentConversionEngine(private val context: Context) {
                                 bookId = bookId,
                                 chapterIndex = chIdx,
                                 title = extractedTitle.ifBlank { "Capítulo ${chIdx + 1}" },
-                                contentText = parsed.text.ifBlank { parsed.mediaBlocks.joinToString("\n\n") { it.caption } },
-                                headingsJson = encodeChapterHeadingsJson(parsed.headings),
-                                mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
+                                contentText = cleanText,
+                                headingsJson = encodeChapterHeadingsJson(detectedHeadings),
+                                mediaBlocksJson = encodeChapterMediaBlocksJson(remappedMedia)
                             )
                         )
                     }
@@ -494,6 +529,17 @@ class DocumentConversionEngine(private val context: Context) {
                     coverImagePath = cPath
                     sampledHex = cHex
                 }
+            }
+            if (coverImagePath == null) {
+                val (smartPath, smartHex) = SmartCoverGenerator(context).generateCover(
+                    bookId = bookId,
+                    title = title,
+                    author = author,
+                    format = "EPUB",
+                    collectionTag = "eBooks"
+                )
+                coverImagePath = smartPath
+                sampledHex = sampledHex ?: smartHex
             }
 
             if (chapters.isEmpty()) {
@@ -540,19 +586,31 @@ class DocumentConversionEngine(private val context: Context) {
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
         val chapters = (0 until pageCount).map { pageIdx ->
             val extracted = extractedByPage[pageIdx]
-            val pageText = extracted?.cleanText?.takeIf { it.isNotBlank() }
+            val rawPageText = extracted?.cleanText?.takeIf { it.isNotBlank() }
+                ?.let { normalizeAndOrganizeBookText(it, isPdfOrOcr = true) }
+            val pageText = rawPageText?.takeIf { it.isNotBlank() }
                 ?: "Página ${pageIdx + 1} (digitalizada ou com codificação personalizada). Use 'OCR + Destaques IA' no topo para reconhecer palavras e destacar diretamente nesta página."
+            val pageHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
+            val detectedTitle = pageHeadings.firstOrNull { it.charOffset < 120 }?.title
             ChapterEntity(
                 id = "${bookId}_$pageIdx",
                 bookId = bookId,
                 chapterIndex = pageIdx,
-                title = "Página ${pageIdx + 1}",
+                title = detectedTitle?.take(120) ?: "Página ${pageIdx + 1}",
                 contentText = pageText,
+                headingsJson = encodeChapterHeadingsJson(pageHeadings),
                 pdfWordBoxesJson = extracted?.wordBoxes?.let { encodePdfWordBoxesJson(it) },
                 pdfPageIndex = pageIdx
             )
         }
 
+        val resolvedCoverPath = coverPath ?: SmartCoverGenerator(context).generateCover(
+            bookId = bookId,
+            title = fallbackTitle,
+            author = "Documento PDF",
+            format = "PDF",
+            collectionTag = "PDFs"
+        ).first
         val book = BookEntity(
             id = bookId,
             title = fallbackTitle.take(200),
@@ -560,7 +618,7 @@ class DocumentConversionEngine(private val context: Context) {
             format = "PDF",
             localFilePath = pdfFile.absolutePath,
             coverColorHex = coverHex ?: pickCoverColor(fallbackTitle),
-            coverImagePath = coverPath,
+            coverImagePath = resolvedCoverPath,
             collectionTag = "PDFs",
             totalChapters = chapters.size,
             pdfReflowEnabled = false,
@@ -627,17 +685,21 @@ class DocumentConversionEngine(private val context: Context) {
                             }
                         }
 
-                        val reflowed = normalizePdfReflowParagraphs(
-                            pageText.ifBlank { "Página ${pageIdx + 1}" }
+                        val reflowed = normalizeAndOrganizeBookText(
+                            pageText.ifBlank { "Página ${pageIdx + 1}" },
+                            isPdfOrOcr = true
                         )
+                        val pageHeadings = extractSubchapterHeadings(reflowed)
                         convertedPages.add(
                             ChapterEntity(
                                 id = "${book.id}_$pageIdx",
                                 bookId = book.id,
                                 chapterIndex = pageIdx,
                                 title = existing?.title?.takeIf { !it.startsWith("Visualização PDF") }
+                                    ?: pageHeadings.firstOrNull { it.charOffset < 120 }?.title?.take(120)
                                     ?: "Página ${pageIdx + 1}",
                                 contentText = reflowed,
+                                headingsJson = encodeChapterHeadingsJson(pageHeadings),
                                 pdfWordBoxesJson = encodePdfWordBoxesJson(wordBoxes),
                                 pdfPageIndex = pageIdx
                             )
@@ -666,26 +728,8 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
-    private fun normalizePdfReflowParagraphs(raw: String): String {
-        val blocks = raw.split(Regex("\\n\\s*\\n"))
-        return blocks.joinToString("\n\n") { block ->
-            val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            val merged = StringBuilder()
-            for (line in lines) {
-                if (merged.isEmpty()) {
-                    merged.append(line)
-                } else if (merged.endsWith("-")) {
-                    merged.deleteCharAt(merged.length - 1)
-                    merged.append(line)
-                } else if (line.contains("  ")) {
-                    merged.append('\n').append(line)
-                } else {
-                    merged.append(' ').append(line)
-                }
-            }
-            merged.toString()
-        }.trim()
-    }
+    private fun normalizePdfReflowParagraphs(raw: String): String =
+        normalizeAndOrganizeBookText(raw, isPdfOrOcr = true)
 
     private fun countAndRenderPdfCover(bookId: String, pdfFile: File): Triple<Int, String?, String?> {
         return runCatching {
@@ -735,24 +779,33 @@ class DocumentConversionEngine(private val context: Context) {
             "Este arquivo MOBI utiliza compressão proprietária (HUFF/CDIC) ou DRM. Tente exportar ou converter para EPUB/TXT sem DRM."
         }
 
-        val rawChapters = splitTextIntoChapters(finalText, defaultPrefix = "Capítulo", maxCharsPerChapter = 4500)
+        val rawChapters = splitTextIntoChapters(normalizeAndOrganizeBookText(finalText), defaultPrefix = "Capítulo", maxCharsPerChapter = 4500)
         val chapters = rawChapters.mapIndexed { idx, (chTitle, chBody) ->
             ChapterEntity(
                 id = "${bookId}_$idx",
                 bookId = bookId,
                 chapterIndex = idx,
                 title = chTitle,
-                contentText = chBody
+                contentText = chBody,
+                headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
             )
         }
 
+        val (smartCoverPath, smartHex) = SmartCoverGenerator(context).generateCover(
+            bookId = bookId,
+            title = fallbackTitle,
+            author = "eBook MOBI",
+            format = "MOBI",
+            collectionTag = "eBooks"
+        )
         val book = BookEntity(
             id = bookId,
             title = fallbackTitle.take(200),
             author = "eBook MOBI",
             format = "MOBI",
             localFilePath = mobiFile.absolutePath,
-            coverColorHex = pickCoverColor(fallbackTitle),
+            coverColorHex = smartHex ?: pickCoverColor(fallbackTitle),
+            coverImagePath = smartCoverPath,
             collectionTag = "eBooks",
             totalChapters = chapters.size,
             pdfReflowEnabled = true,
@@ -774,8 +827,11 @@ class DocumentConversionEngine(private val context: Context) {
             }
             sb.toString()
         }.replace("\r\n", "\n").trim()
+        val organized = normalizeAndOrganizeBookText(
+            text.ifBlank { "Arquivo de texto vazio." }
+        )
         val split = splitTextIntoChapters(
-            text.ifBlank { "Arquivo de texto vazio." },
+            organized,
             defaultPrefix = "Parte",
             maxCharsPerChapter = 4200
         )
@@ -785,16 +841,25 @@ class DocumentConversionEngine(private val context: Context) {
                 bookId = bookId,
                 chapterIndex = idx,
                 title = chTitle,
-                contentText = chBody
+                contentText = chBody,
+                headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
             )
         }
+        val (smartCoverPath, smartHex) = SmartCoverGenerator(context).generateCover(
+            bookId = bookId,
+            title = fallbackTitle,
+            author = "Texto Simples",
+            format = "TXT",
+            collectionTag = "Documentos"
+        )
         val book = BookEntity(
             id = bookId,
             title = fallbackTitle.take(200),
             author = "Texto Simples",
             format = "TXT",
             localFilePath = txtFile.absolutePath,
-            coverColorHex = pickCoverColor(fallbackTitle),
+            coverColorHex = smartHex ?: pickCoverColor(fallbackTitle),
+            coverImagePath = smartCoverPath,
             collectionTag = "Documentos",
             totalChapters = chapters.size,
             pdfReflowEnabled = true,
@@ -1012,7 +1077,11 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun maybeUpgradeAo3FullWorkUrl(url: String): String {
-        return if (url.contains("archiveofourown.org/works/", ignoreCase = true) && !url.contains("view_full_work=")) {
+        if (!url.contains("archiveofourown.org/works/", ignoreCase = true)) return url
+        val workId = Regex("/works/(\\d+)").find(url)?.groupValues?.getOrNull(1)
+        return if (workId != null) {
+            "https://archiveofourown.org/works/$workId?view_full_work=true&view_adult=true"
+        } else if (!url.contains("view_full_work=")) {
             val sep = if ('?' in url) "&" else "?"
             "${url}${sep}view_full_work=true&view_adult=true"
         } else {
@@ -1184,6 +1253,23 @@ class DocumentConversionEngine(private val context: Context) {
         )
     }
 
+    private fun collectAllTocLinksWithAo3Navigate(initialHtml: String, baseUrl: String): List<String> {
+        val urls = linkedSetOf<String>()
+        urls.addAll(extractTocChapterUrls(initialHtml, baseUrl))
+        if (urls.size < 2 && baseUrl.contains("archiveofourown.org/works/", ignoreCase = true)) {
+            val workId = Regex("/works/(\\d+)").find(baseUrl)?.groupValues?.getOrNull(1)
+            if (workId != null) {
+                val navHtml = runCatching {
+                    fetchHtml("https://archiveofourown.org/works/$workId/navigate")
+                }.getOrNull()
+                if (!navHtml.isNullOrBlank()) {
+                    urls.addAll(extractTocChapterUrls(navHtml, baseUrl))
+                }
+            }
+        }
+        return urls.toList()
+    }
+
     private fun extractMultiChaptersIfPresent(
         bookId: String,
         baseUrl: String,
@@ -1191,16 +1277,27 @@ class DocumentConversionEngine(private val context: Context) {
         isFicHint: Boolean
     ): List<ChapterEntity> {
         val inline = extractInlineFicChapters(bookId, initialHtml, baseUrl)
-        if (inline.size >= 2 || (isFicHint && inline.isNotEmpty())) {
+        val tocUrls = collectAllTocLinksWithAo3Navigate(initialHtml, baseUrl)
+
+        if (inline.size >= 2 && inline.size >= tocUrls.size) {
             return inline
         }
 
-        val tocUrls = extractTocChapterUrls(initialHtml, baseUrl)
         if (tocUrls.size >= 2) {
             val collected = mutableListOf<ChapterEntity>()
-            tocUrls.take(60).forEach { chUrl ->
+            val seenCanonUrls = mutableSetOf<String>()
+            val baseCanon = canonicalUrlForDedup(baseUrl)
+            tocUrls.take(120).forEach { rawChUrl ->
+                val chUrl = if (rawChUrl.contains("archiveofourown.org/works/", true) && !rawChUrl.contains("view_adult=")) {
+                    rawChUrl + (if ('?' in rawChUrl) "&" else "?") + "view_adult=true"
+                } else {
+                    rawChUrl
+                }
+                val canon = canonicalUrlForDedup(chUrl)
+                if (!seenCanonUrls.add(canon)) return@forEach
+
                 runCatching {
-                    val chHtml = if (chUrl == baseUrl) initialHtml else fetchHtml(chUrl)
+                    val chHtml = if (canon == baseCanon) initialHtml else fetchHtml(chUrl)
                     val idx = collected.size
                     val parsed = extractMainArticleTextAndMedia(
                         html = chHtml,
@@ -1209,8 +1306,9 @@ class DocumentConversionEngine(private val context: Context) {
                         baseUrl = chUrl
                     )
                     if (parsed.text.length > 40) {
-                        val title = extractHeadingFromHtml(chHtml)
-                            .ifBlank { extractHtmlTitle(chHtml) }
+                        val rawHeading = extractHeadingFromHtml(chHtml)
+                        val title = rawHeading
+                            .ifBlank { cleanWebTitleAndAuthor(extractHtmlTitle(chHtml), "", chUrl).first }
                             .ifBlank { "Capítulo ${idx + 1}" }
                         collected.add(
                             ChapterEntity(
@@ -1230,80 +1328,82 @@ class DocumentConversionEngine(private val context: Context) {
             if (collected.isNotEmpty()) return collected
         }
 
-        if (isFicHint) {
-            val firstNext = extractNextChapterUrl(initialHtml, baseUrl)
-            if (firstNext != null) {
-                val collected = mutableListOf<ChapterEntity>()
-                val visited = mutableSetOf(baseUrl)
-                val firstParsed = extractMainArticleTextAndMedia(
-                    html = initialHtml,
-                    bookId = bookId,
-                    chapterKey = "serial_0",
-                    baseUrl = baseUrl
+        val firstNext = extractNextChapterUrl(initialHtml, baseUrl)
+        if (firstNext != null && (isFicHint || canonicalUrlForDedup(firstNext) != canonicalUrlForDedup(baseUrl))) {
+            val collected = mutableListOf<ChapterEntity>()
+            val visited = mutableSetOf(canonicalUrlForDedup(baseUrl))
+            val firstParsed = extractMainArticleTextAndMedia(
+                html = initialHtml,
+                bookId = bookId,
+                chapterKey = "serial_0",
+                baseUrl = baseUrl
+            )
+            if (firstParsed.text.length > 40) {
+                val firstTitle = extractHeadingFromHtml(initialHtml).ifBlank { "Capítulo 1" }
+                collected.add(
+                    ChapterEntity(
+                        id = "${bookId}_0",
+                        bookId = bookId,
+                        chapterIndex = 0,
+                        title = firstTitle.take(140),
+                        contentText = firstParsed.text,
+                        sourceUrl = baseUrl,
+                        headingsJson = encodeChapterHeadingsJson(firstParsed.headings),
+                        mediaBlocksJson = encodeChapterMediaBlocksJson(firstParsed.mediaBlocks)
+                    )
                 )
-                if (firstParsed.text.length > 40) {
-                    val firstTitle = extractHeadingFromHtml(initialHtml).ifBlank { "Capítulo 1" }
+            }
+            var nextUrl: String? = firstNext
+            while (nextUrl != null && collected.size < 120 && visited.add(canonicalUrlForDedup(nextUrl))) {
+                val pageHtml = runCatching { fetchHtml(nextUrl!!) }.getOrNull() ?: break
+                val idx = collected.size
+                val parsed = extractMainArticleTextAndMedia(
+                    html = pageHtml,
+                    bookId = bookId,
+                    chapterKey = "serial_$idx",
+                    baseUrl = nextUrl
+                )
+                if (parsed.text.length > 40) {
+                    val chTitle = extractHeadingFromHtml(pageHtml).ifBlank { "Capítulo ${idx + 1}" }
                     collected.add(
                         ChapterEntity(
-                            id = "${bookId}_0",
+                            id = "${bookId}_$idx",
                             bookId = bookId,
-                            chapterIndex = 0,
-                            title = firstTitle.take(140),
-                            contentText = firstParsed.text,
-                            sourceUrl = baseUrl,
-                            headingsJson = encodeChapterHeadingsJson(firstParsed.headings),
-                            mediaBlocksJson = encodeChapterMediaBlocksJson(firstParsed.mediaBlocks)
+                            chapterIndex = idx,
+                            title = chTitle.take(140),
+                            contentText = parsed.text,
+                            sourceUrl = nextUrl,
+                            headingsJson = encodeChapterHeadingsJson(parsed.headings),
+                            mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
                         )
                     )
                 }
-                var nextUrl: String? = firstNext
-                while (nextUrl != null && collected.size < 40 && visited.add(nextUrl)) {
-                    val pageHtml = runCatching { fetchHtml(nextUrl!!) }.getOrNull() ?: break
-                    val idx = collected.size
-                    val parsed = extractMainArticleTextAndMedia(
-                        html = pageHtml,
-                        bookId = bookId,
-                        chapterKey = "serial_$idx",
-                        baseUrl = nextUrl
-                    )
-                    if (parsed.text.length > 40) {
-                        val chTitle = extractHeadingFromHtml(pageHtml).ifBlank { "Capítulo ${idx + 1}" }
-                        collected.add(
-                            ChapterEntity(
-                                id = "${bookId}_$idx",
-                                bookId = bookId,
-                                chapterIndex = idx,
-                                title = chTitle.take(140),
-                                contentText = parsed.text,
-                                sourceUrl = nextUrl,
-                                headingsJson = encodeChapterHeadingsJson(parsed.headings),
-                                mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
-                            )
-                        )
-                    }
-                    nextUrl = extractNextChapterUrl(pageHtml, nextUrl!!)
-                }
-                if (collected.isNotEmpty()) return collected
+                nextUrl = extractNextChapterUrl(pageHtml, nextUrl!!)
             }
+            if (collected.isNotEmpty()) return collected
         }
 
+        if (inline.isNotEmpty()) return inline
         return emptyList()
     }
 
     private fun extractInlineFicChapters(bookId: String, html: String, baseUrl: String): List<ChapterEntity> {
-        val chapterBlockRegex = Regex(
-            "<div[^>]*id=[\"']chapter-\\d+[\"'][^>]*>([\\s\\S]*?)(?=<div[^>]*id=[\"']chapter-\\d+[\"']|<div[^>]*id=[\"']feedback[\"']|$)",
-            RegexOption.IGNORE_CASE
-        )
-        val blocks = chapterBlockRegex.findAll(html).toList()
-        if (blocks.isEmpty()) return emptyList()
+        val chapterOpenRegex = Regex("<div[^>]*id=[\"']chapter-\\d+[\"'][^>]*>", RegexOption.IGNORE_CASE)
+        val openMatches = chapterOpenRegex.findAll(html).toList()
+        if (openMatches.isEmpty()) return emptyList()
         val result = mutableListOf<ChapterEntity>()
-        blocks.forEach { match ->
-            val blockHtml = match.groupValues[1]
+        openMatches.forEach { openMatch ->
+            val blockHtml = extractBalancedElementInnerHtml(html, openMatch.range.first, "div")
+                ?: return@forEach
             val idx = result.size
             val title = extractHeadingFromHtml(blockHtml).ifBlank { "Capítulo ${idx + 1}" }
+            val cleanedBlock = stripWebBoilerplate(blockHtml)
+            val userstuff = Regex("<div[^>]*class=[\"'][^\"']*userstuff[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE)
+                .find(cleanedBlock)
+                ?.let { extractBalancedElementInnerHtml(cleanedBlock, it.range.first, "div") }
+                ?: cleanedBlock
             val parsed = htmlToReadableTextHeadingsAndMedia(
-                html = blockHtml,
+                html = userstuff,
                 bookId = bookId,
                 chapterKey = "fic_$idx",
                 zipEntryLookup = null,
@@ -1328,108 +1428,35 @@ class DocumentConversionEngine(private val context: Context) {
         return result
     }
 
-    private fun extractTocChapterUrls(html: String, baseUrl: String): List<String> {
-        val urls = linkedSetOf<String>()
-        val baseUri = runCatching { URI(baseUrl) }.getOrNull()
+    private fun extractTocChapterUrls(html: String, baseUrl: String): List<String> =
+        extractTocChapterUrlsFromHtml(html, baseUrl)
 
-        val selectMatch = Regex(
-            "<select[^>]*id=[\"'](?:selected_id|chap_select)[\"'][^>]*>([\\s\\S]*?)</select>",
-            RegexOption.IGNORE_CASE
-        ).find(html)
-        if (selectMatch != null) {
-            val selectHtml = selectMatch.groupValues[1]
-            val optRegex = Regex("<option[^>]*value=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-            val rawValues = optRegex.findAll(selectHtml).map { it.groupValues[1].trim() }.toList()
-            for (valStr in rawValues) {
-                if (valStr.startsWith("http") || valStr.startsWith("/")) {
-                    resolveAbsoluteUrl(baseUrl, valStr)?.let { urls.add(it) }
-                } else if (valStr.all { it.isDigit() } && baseUri != null) {
-                    val path = baseUri.path.orEmpty()
-                    if (baseUrl.contains("archiveofourown.org") && path.contains("/works/")) {
-                        val workId = Regex("/works/(\\d+)").find(path)?.groupValues?.getOrNull(1)
-                        if (workId != null) {
-                            urls.add("https://archiveofourown.org/works/$workId/chapters/$valStr?view_adult=true")
-                        }
-                    } else if (baseUrl.contains("fanfiction.net") && path.contains("/s/")) {
-                        val storyId = Regex("/s/(\\d+)").find(path)?.groupValues?.getOrNull(1)
-                        if (storyId != null) {
-                            urls.add("https://www.fanfiction.net/s/$storyId/$valStr")
-                        }
-                    }
-                }
-            }
-            if (urls.size >= 2) return urls.toList()
-        }
+    private fun extractNextChapterUrl(html: String, baseUrl: String): String? =
+        extractNextChapterUrlFromHtml(html, baseUrl)
 
-        val tocBlockRegex = Regex(
-            "<(?:ul|ol|div|table)[^>]*(?:id|class)=[\"'][^\"']*(?:chapter-list|chapters|toc|capitulos|indice)[^\"']*[\"'][^>]*>([\\s\\S]*?)</(?:ul|ol|div|table)>",
-            RegexOption.IGNORE_CASE
-        )
-        tocBlockRegex.findAll(html).forEach { m ->
-            val inner = m.groupValues[1]
-            Regex("<a[^>]*href=[\"']([^\"'#]+)[\"']", RegexOption.IGNORE_CASE).findAll(inner).forEach { a ->
-                resolveAbsoluteUrl(baseUrl, decodeHtmlEntities(a.groupValues[1]))?.let { urls.add(it) }
-            }
-        }
-        return urls.toList()
-    }
+    private fun extractHtmlTitle(html: String): String =
+        extractRawHtmlTitle(html)
 
-    private fun extractNextChapterUrl(html: String, baseUrl: String): String? {
-        val relNext = Regex(
-            "<a[^>]*rel=[\"']next[\"'][^>]*href=[\"']([^\"']+)[\"']",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-            ?: Regex(
-                "<a[^>]*href=[\"']([^\"']+)[\"'][^>]*rel=[\"']next[\"']",
-                RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.getOrNull(1)
-        if (!relNext.isNullOrBlank()) {
-            return resolveAbsoluteUrl(baseUrl, decodeHtmlEntities(relNext))
-        }
-
-        val textNext = Regex(
-            "<a[^>]*href=[\"']([^\"'#]+)[\"'][^>]*>\\s*(?:Próximo Capítulo|Pr[oó]ximo|Next Chapter|Next|Seguinte)\\s*(?:→|»|>)?\\s*</a>",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-        if (!textNext.isNullOrBlank()) {
-            return resolveAbsoluteUrl(baseUrl, decodeHtmlEntities(textNext))
-        }
-        return null
-    }
-
-    private fun extractHtmlTitle(html: String): String {
-        val ogTitle = Regex(
-            "<meta[^>]*property=[\"']og:title[\"'][^>]*content=[\"']([^\"']+)[\"']",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-        if (!ogTitle.isNullOrBlank()) return decodeHtmlEntities(ogTitle).trim()
-
-        val titleTag = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .find(html)?.groupValues?.getOrNull(1)
-        return decodeHtmlEntities(titleTag.orEmpty()).replace(Regex("\\s+"), " ").trim()
-    }
-
-    private fun extractHtmlAuthor(html: String): String {
-        val authorMeta = Regex(
-            "<meta[^>]*name=[\"']author[\"'][^>]*content=[\"']([^\"']+)[\"']",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-        if (!authorMeta.isNullOrBlank()) return decodeHtmlEntities(authorMeta).trim()
-
-        val relAuthor = Regex(
-            "<a[^>]*rel=[\"']author[\"'][^>]*>(.*?)</a>",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        ).find(html)?.groupValues?.getOrNull(1)
-        return decodeHtmlEntities(relAuthor.orEmpty().replace(Regex("<[^>]+>"), " ")).trim()
-    }
+    private fun extractHtmlAuthor(html: String): String =
+        extractAuthorFromHtml(html)
 
     private fun extractHeadingFromHtml(html: String): String {
         val h = Regex("<h[1-3][^>]*>(.*?)</h[1-3]>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .find(html)?.groupValues?.getOrNull(1).orEmpty()
-        return decodeHtmlEntities(h.replace(Regex("<[^>]+>"), " "))
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(120)
+            .findAll(html)
+            .map { m ->
+                decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+            .firstOrNull { candidate ->
+                candidate.isNotBlank() &&
+                    !candidate.equals("Chapter Text", true) &&
+                    !candidate.equals("Work Text", true) &&
+                    !candidate.equals("Notes:", true) &&
+                    !candidate.equals("Summary:", true)
+            }
+            .orEmpty()
+        return h.take(120)
     }
 
     private data class HtmlExtractedContent(
@@ -1461,28 +1488,9 @@ class DocumentConversionEngine(private val context: Context) {
         chapterKey: String,
         baseUrl: String?
     ): HtmlExtractedContent {
-        var cleaned = html
-            .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("<nav[^>]*>[\\s\\S]*?</nav>", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("<footer[^>]*>[\\s\\S]*?</footer>", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("<aside[^>]*>[\\s\\S]*?</aside>", RegexOption.IGNORE_CASE), " ")
-
-        val containerRegexes = listOf(
-            Regex("<div[^>]*id=[\"']storytext[\"'][^>]*>([\\s\\S]*?)</div>", RegexOption.IGNORE_CASE),
-            Regex("<div[^>]*class=[\"'][^\"']*userstuff[^\"']*[\"'][^>]*>([\\s\\S]*?)</div>", RegexOption.IGNORE_CASE),
-            Regex("<article[^>]*>([\\s\\S]*?)</article>", RegexOption.IGNORE_CASE),
-            Regex("<main[^>]*>([\\s\\S]*?)</main>", RegexOption.IGNORE_CASE)
-        )
-        for (regex in containerRegexes) {
-            val match = regex.find(cleaned)
-            if (match != null && match.groupValues[1].length > 250) {
-                cleaned = match.groupValues[1]
-                break
-            }
-        }
+        val mainSlice = extractMainArticleHtmlSlice(html)
         return htmlToReadableTextHeadingsAndMedia(
-            html = cleaned,
+            html = mainSlice,
             bookId = bookId,
             chapterKey = chapterKey,
             zipEntryLookup = null,
@@ -1694,10 +1702,23 @@ class DocumentConversionEngine(private val context: Context) {
 
         val headingMarkerRegex = Regex("^\\[\\[GLOW_H([1-4]):(.*?)\\]\\]$")
         val mediaMarkerRegex = Regex("\\[\\[GLOW_MEDIA:(\\d+)\\]\\]")
+        val rawParagraphs = normalized.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
+        // Merge adjacent plain-text HTML paragraphs that were split mid-sentence (broken OCR/EPUB HTML)
+        val paragraphs = mutableListOf<String>()
+        for (p in rawParagraphs) {
+            val prev = paragraphs.lastOrNull()
+            val isSpecial = headingMarkerRegex.matches(p) || mediaMarkerRegex.containsMatchIn(p)
+            val prevSpecial = prev == null || headingMarkerRegex.matches(prev) || mediaMarkerRegex.containsMatchIn(prev)
+            if (!isSpecial && !prevSpecial && shouldMergeBrokenParagraphs(prev!!, p)) {
+                paragraphs[paragraphs.lastIndex] = mergeTwoLinesSmartly(prev, p)
+            } else {
+                paragraphs.add(p)
+            }
+        }
+
         val sb = StringBuilder()
         val headings = mutableListOf<ChapterHeading>()
         val mediaBlocks = mutableListOf<ChapterMediaBlock>()
-        val paragraphs = normalized.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
 
         for (p in paragraphs) {
             val hMatch = headingMarkerRegex.matchEntire(p)
@@ -1752,10 +1773,13 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             }
         }
+        val finalText = normalizeAndOrganizeBookText(sb.toString().trim(), isPdfOrOcr = false)
+        val remappedMedia = remapMediaBlocksToText(finalText, mediaBlocks)
+        val finalHeadings = mergeHeadings(headings, extractSubchapterHeadings(finalText))
         return HtmlExtractedContent(
-            text = sb.toString().trim(),
-            headings = headings,
-            mediaBlocks = mediaBlocks
+            text = finalText,
+            headings = finalHeadings,
+            mediaBlocks = remappedMedia
         )
     }
 
@@ -1908,41 +1932,8 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
-    private fun decodeHtmlEntities(input: String): String {
-        var result = input
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace("&mdash;", "—")
-            .replace("&ndash;", "–")
-            .replace("&hellip;", "...")
-            .replace("&laquo;", "«")
-            .replace("&raquo;", "»")
-            .replace("&aacute;", "á").replace("&Aacute;", "Á")
-            .replace("&agrave;", "à").replace("&Agrave;", "À")
-            .replace("&acirc;", "â").replace("&Acirc;", "Â")
-            .replace("&atilde;", "ã").replace("&Atilde;", "Ã")
-            .replace("&eacute;", "é").replace("&Eacute;", "É")
-            .replace("&ecirc;", "ê").replace("&Ecirc;", "Ê")
-            .replace("&iacute;", "í").replace("&Iacute;", "Í")
-            .replace("&oacute;", "ó").replace("&Oacute;", "Ó")
-            .replace("&ocirc;", "ô").replace("&Ocirc;", "Ô")
-            .replace("&otilde;", "õ").replace("&Otilde;", "Õ")
-            .replace("&uacute;", "ú").replace("&Uacute;", "Ú")
-            .replace("&ccedil;", "ç").replace("&Ccedil;", "Ç")
-
-        result = Regex("&#(\\d+);").replace(result) { m ->
-            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
-        }
-        result = Regex("&#x([0-9a-fA-F]+);").replace(result) { m ->
-            m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: ""
-        }
-        return result
-    }
+    private fun decodeHtmlEntities(input: String): String =
+        decodeHtmlEntitiesStatic(input)
 
     private fun splitTextIntoChapters(
         text: String,
@@ -2057,5 +2048,573 @@ class DocumentConversionEngine(private val context: Context) {
             )
         )
         return ConvertedBookBundle(book, chapters)
+    }
+
+    companion object {
+
+        fun decodeHtmlEntitiesStatic(input: String): String {
+            var result = input
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&mdash;", "—")
+                .replace("&ndash;", "–")
+                .replace("&hellip;", "...")
+                .replace("&laquo;", "«")
+                .replace("&raquo;", "»")
+                .replace("&aacute;", "á").replace("&Aacute;", "Á")
+                .replace("&agrave;", "à").replace("&Agrave;", "À")
+                .replace("&acirc;", "â").replace("&Acirc;", "Â")
+                .replace("&atilde;", "ã").replace("&Atilde;", "Ã")
+                .replace("&eacute;", "é").replace("&Eacute;", "É")
+                .replace("&ecirc;", "ê").replace("&Ecirc;", "Ê")
+                .replace("&iacute;", "í").replace("&Iacute;", "Í")
+                .replace("&oacute;", "ó").replace("&Oacute;", "Ó")
+                .replace("&ocirc;", "ô").replace("&Ocirc;", "Ô")
+                .replace("&otilde;", "õ").replace("&Otilde;", "Õ")
+                .replace("&uacute;", "ú").replace("&Uacute;", "Ú")
+                .replace("&ccedil;", "ç").replace("&Ccedil;", "Ç")
+
+            result = Regex("&#(\\d+);").replace(result) { m ->
+                m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
+            }
+            result = Regex("&#x([0-9a-fA-F]+);").replace(result) { m ->
+                m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: ""
+            }
+            return result
+        }
+
+        fun canonicalUrlForDedup(url: String): String {
+            val noFrag = url.substringBefore('#').trim()
+            val cleanedQuery = if ('?' in noFrag) {
+                val base = noFrag.substringBefore('?')
+                val keptParams = noFrag.substringAfter('?').split('&').filter { param ->
+                    val k = param.substringBefore('=').lowercase()
+                    k != "view_full_work" && k != "view_adult"
+                }
+                if (keptParams.isEmpty()) base else "$base?${keptParams.joinToString("&")}"
+            } else {
+                noFrag
+            }
+            return cleanedQuery.trimEnd('/')
+        }
+
+        fun stripWebBoilerplate(html: String): String {
+            var out = html
+                .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<noscript[^>]*>[\\s\\S]*?</noscript>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<svg[^>]*>[\\s\\S]*?</svg>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<nav[^>]*>[\\s\\S]*?</nav>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<footer[^>]*>[\\s\\S]*?</footer>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<aside[^>]*>[\\s\\S]*?</aside>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<header[^>]*>[\\s\\S]*?</header>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<form[^>]*>[\\s\\S]*?</form>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<select[^>]*>[\\s\\S]*?</select>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<button[^>]*>[\\s\\S]*?</button>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<!--([\\s\\S]*?)-->"), " ")
+
+            val junkClassOrIdRegex = Regex(
+                "<(div|section|ul|ol)\\b[^>]*(?:id|class)=[\"'][^\"']*(?:sidebar|navbar|nav-links|breadcrumb|share|social|comment|comments|kudos|feedback|cookie|popup|modal|advert|related-posts|recommend|subscribe|pagination|pager|chapter-nav|chapter_nav|actions|landmark)[^\"']*[\"'][^>]*>",
+                RegexOption.IGNORE_CASE
+            )
+            var guard = 0
+            while (guard < 25) {
+                guard++
+                val m = junkClassOrIdRegex.find(out) ?: break
+                val tag = m.groupValues[1].lowercase()
+                val endIdx = findBalancedElementEndIndex(out, m.range.first, tag) ?: (m.range.last + 1)
+                out = out.removeRange(m.range.first, endIdx.coerceAtMost(out.length))
+            }
+            return out
+        }
+
+        private fun findBalancedElementEndIndex(html: String, openTagStartIndex: Int, tagName: String): Int? {
+            val tag = tagName.lowercase()
+            val closeTagPrefix = "</$tag"
+            val openEnd = html.indexOf('>', openTagStartIndex).takeIf { it >= 0 } ?: return null
+            if (openEnd > openTagStartIndex && html[openEnd - 1] == '/') return openEnd + 1
+
+            var depth = 1
+            var cursor = openEnd + 1
+            val tokenRegex = Regex("<(/?)$tag(?:\\s|>|/)", RegexOption.IGNORE_CASE)
+            while (cursor < html.length) {
+                val m = tokenRegex.find(html, cursor) ?: return null
+                val isClose = m.groupValues[1] == "/"
+                if (isClose) {
+                    depth--
+                    val tagCloseEnd = html.indexOf('>', m.range.first).takeIf { it >= 0 } ?: return m.range.last + 1
+                    if (depth <= 0) return tagCloseEnd + 1
+                    cursor = tagCloseEnd + 1
+                } else {
+                    val gt = html.indexOf('>', m.range.first).takeIf { it >= 0 } ?: return null
+                    val selfClosing = gt > m.range.first && html[gt - 1] == '/'
+                    if (!selfClosing) depth++
+                    cursor = gt + 1
+                }
+            }
+            return null
+        }
+
+        fun extractBalancedElementInnerHtml(html: String, openTagStartIndex: Int, tagName: String): String? {
+            val openEnd = html.indexOf('>', openTagStartIndex).takeIf { it >= 0 } ?: return null
+            val closeOuterEnd = findBalancedElementEndIndex(html, openTagStartIndex, tagName) ?: return null
+            val closeStart = html.lastIndexOf("</", closeOuterEnd - 1, ignoreCase = true)
+            if (closeStart <= openEnd) return null
+            return html.substring(openEnd + 1, closeStart)
+        }
+
+        fun extractMainArticleHtmlSlice(html: String): String {
+            val preCleaned = stripWebBoilerplate(html)
+
+            val containerOpenRegexes = listOf(
+                Regex("<div[^>]*id=[\"'](?:storytext|storytextp|chapter-content|texto-capitulo|fic-content)[\"'][^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<div[^>]*class=[\"'][^\"']*(?:userstuff|chapter-inner|entry-content|post-content|article-content|story-content|reading-content)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<article[^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<main[^>]*>", RegexOption.IGNORE_CASE)
+            )
+            for (openRegex in containerOpenRegexes) {
+                val matches = openRegex.findAll(preCleaned).toList()
+                val best = matches.mapNotNull { m ->
+                    val tag = m.value.substring(1).takeWhile { it.isLetterOrDigit() }.lowercase()
+                    val inner = extractBalancedElementInnerHtml(preCleaned, m.range.first, tag) ?: return@mapNotNull null
+                    val plainLen = inner.replace(Regex("<[^>]+>"), "").trim().length
+                    if (plainLen >= 180) inner to plainLen else null
+                }.maxByOrNull { it.second }
+                if (best != null) {
+                    return best.first
+                }
+            }
+
+            // Paragraph-density fallback: pick the container with highest readable <p> density and low link ratio
+            val divMatches = Regex("<(div|section)\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(preCleaned).take(60).toList()
+            var bestScore = 0
+            var bestSlice: String? = null
+            for (m in divMatches) {
+                val tag = m.groupValues[1].lowercase()
+                val inner = extractBalancedElementInnerHtml(preCleaned, m.range.first, tag) ?: continue
+                if (inner.length !in 200..450_000) continue
+                val pTextLen = Regex("<p[^>]*>([\\s\\S]*?)</p>", RegexOption.IGNORE_CASE)
+                    .findAll(inner)
+                    .sumOf { it.groupValues[1].replace(Regex("<[^>]+>"), "").trim().length }
+                val linkCount = Regex("<a\\b", RegexOption.IGNORE_CASE).findAll(inner).count()
+                val score = pTextLen - (linkCount * 45)
+                if (score > bestScore && pTextLen >= 220) {
+                    bestScore = score
+                    bestSlice = inner
+                }
+            }
+            return bestSlice ?: preCleaned
+        }
+
+        fun extractRawHtmlTitle(html: String): String {
+            val h1Title = Regex("<h1[^>]*class=[\"'][^\"']*(?:title|heading|entry-title|work)[^\"']*[\"'][^>]*>([\\s\\S]*?)</h1>", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)
+                ?.replace(Regex("<[^>]+>"), " ")
+                ?.let { decodeHtmlEntitiesStatic(it).replace(Regex("\\s+"), " ").trim() }
+            if (!h1Title.isNullOrBlank()) return h1Title
+
+            val ogTitle = Regex(
+                "<meta[^>]*property=[\"']og:title[\"'][^>]*content=[\"']([^\"']+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(
+                    "<meta[^>]*content=[\"']([^\"']+)[\"'][^>]*property=[\"']og:title[\"']",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+            if (!ogTitle.isNullOrBlank()) return decodeHtmlEntitiesStatic(ogTitle).trim()
+
+            val titleTag = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(html)?.groupValues?.getOrNull(1)
+            return decodeHtmlEntitiesStatic(titleTag.orEmpty()).replace(Regex("\\s+"), " ").trim()
+        }
+
+        fun extractAuthorFromHtml(html: String): String {
+            val authorMeta = Regex(
+                "<meta[^>]*name=[\"']author[\"'][^>]*content=[\"']([^\"']+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(
+                    "<meta[^>]*content=[\"']([^\"']+)[\"'][^>]*name=[\"']author[\"']",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+            if (!authorMeta.isNullOrBlank()) return decodeHtmlEntitiesStatic(authorMeta).trim()
+
+            val relAuthor = Regex(
+                "<a[^>]*rel=[\"']author[\"'][^>]*>(.*?)</a>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(html)?.groupValues?.getOrNull(1)
+            if (!relAuthor.isNullOrBlank()) {
+                return decodeHtmlEntitiesStatic(relAuthor.replace(Regex("<[^>]+>"), " "))
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+
+            val bylineAuthor = Regex(
+                "<a[^>]*href=[\"'][^\"']*(?:/users/|/perfil/|/u/)[^\"']*[\"'][^>]*>(.*?)</a>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(html)?.groupValues?.getOrNull(1)
+            if (!bylineAuthor.isNullOrBlank()) {
+                return decodeHtmlEntitiesStatic(bylineAuthor.replace(Regex("<[^>]+>"), " "))
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+
+            val jsonLdAuthor = Regex("\"author\"\\s*:\\s*\\{[^}]*\"name\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)
+            if (!jsonLdAuthor.isNullOrBlank()) return decodeHtmlEntitiesStatic(jsonLdAuthor).trim()
+
+            return ""
+        }
+
+        fun cleanWebTitleAndAuthor(rawTitle: String, rawAuthor: String, url: String): Pair<String, String> {
+            var title = rawTitle.replace(Regex("\\s+"), " ").trim()
+            var author = rawAuthor.replace(Regex("\\s+"), " ").trim()
+
+            val siteSuffixes = listOf(
+                " - Archive of Our Own",
+                " | Archive of Our Own",
+                " [Archive of Our Own]",
+                " | FanFiction",
+                " - FanFiction.Net",
+                " - Spirit Fanfics",
+                " - Spirit Fanfictions",
+                " - Wattpad",
+                " | Royal Road",
+                " - Scribble Hub"
+            )
+            siteSuffixes.forEach { suffix ->
+                if (title.endsWith(suffix, ignoreCase = true)) {
+                    title = title.dropLast(suffix.length).trim()
+                }
+            }
+
+            // AO3 pattern: "Story Title - Author - Fandom" or "Story Title - Chapter 1 - Author [- Fandom]"
+            if (url.contains("archiveofourown.org", ignoreCase = true) || title.contains(" - ")) {
+                val parts = title.split(" - ").map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.size >= 3 && url.contains("archiveofourown.org", ignoreCase = true)) {
+                    val storyTitle = parts.first()
+                    val secondIsChapter = parts[1].matches(
+                        Regex("^(?:Chapter|Cap[ií]tulo)\\s+\\d+.*$", RegexOption.IGNORE_CASE)
+                    )
+                    val candidateAuthor = if (secondIsChapter) parts[2] else parts[1]
+                    title = storyTitle
+                    if (author.isBlank() && candidateAuthor.isNotBlank()) author = candidateAuthor
+                } else if (parts.size == 2 && url.contains("archiveofourown.org", ignoreCase = true)) {
+                    title = parts[0]
+                    if (author.isBlank() && !parts[1].startsWith("Chapter ", ignoreCase = true)) {
+                        author = parts[1]
+                    }
+                }
+            }
+
+            // FanFiction.Net pattern: "Story Title Chapter 2: Reunion, a harry potter fanfic"
+            if (url.contains("fanfiction.net", ignoreCase = true)) {
+                title = title
+                    .replace(Regex(",\\s*a\\s+.+?\\sfanfic$", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("\\s+Chapter\\s+\\d+(?::[^,]+)?$", RegexOption.IGNORE_CASE), "")
+                    .trim()
+            }
+
+            // Generic trailing "| Site Name" or "— Site Name"
+            if (title.contains(" | ") && title.substringAfterLast(" | ").length < 28) {
+                title = title.substringBeforeLast(" | ").trim()
+            }
+            return title to author
+        }
+
+        private fun resolveAbsoluteUrlStatic(baseUrl: String, candidate: String): String? =
+            runCatching { URI(baseUrl).resolve(candidate.trim()).toString() }.getOrNull()
+
+        fun extractTocChapterUrlsFromHtml(html: String, baseUrl: String): List<String> {
+            val urls = linkedSetOf<String>()
+            val seenCanon = mutableSetOf<String>()
+            fun addUrl(candidate: String?) {
+                val clean = candidate?.substringBefore('#')?.trim()?.takeIf { it.isNotBlank() } ?: return
+                if (seenCanon.add(canonicalUrlForDedup(clean))) {
+                    urls.add(clean)
+                }
+            }
+
+            val baseUri = runCatching { URI(baseUrl) }.getOrNull()
+            val selectMatch = Regex(
+                "<select[^>]*(?:id=[\"'](?:selected_id|chap_select|chapter[-_]select|capitulos)[\"']|(?:name|class)=[\"'][^\"']*(?:chapter|selected_id|chap)[^\"']*[\"'])[^>]*>([\\s\\S]*?)</select>",
+                RegexOption.IGNORE_CASE
+            ).find(html)
+            if (selectMatch != null) {
+                val selectHtml = selectMatch.groupValues[1]
+                val rawValues = Regex("<option[^>]*value=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .findAll(selectHtml).map { it.groupValues[1].trim() }.toList()
+                for (valStr in rawValues) {
+                    if (valStr.startsWith("http") || valStr.startsWith("/")) {
+                        addUrl(resolveAbsoluteUrlStatic(baseUrl, valStr))
+                    } else if (valStr.all { it.isDigit() } && valStr.isNotEmpty() && baseUri != null) {
+                        val path = baseUri.path.orEmpty()
+                        if (baseUrl.contains("archiveofourown.org", true) && path.contains("/works/")) {
+                            val workId = Regex("/works/(\\d+)").find(path)?.groupValues?.getOrNull(1)
+                            if (workId != null) {
+                                addUrl("https://archiveofourown.org/works/$workId/chapters/$valStr?view_adult=true")
+                            }
+                        } else if (baseUrl.contains("fanfiction.net", true) && path.contains("/s/")) {
+                            val storyId = Regex("/s/(\\d+)").find(path)?.groupValues?.getOrNull(1)
+                            if (storyId != null) {
+                                addUrl("https://www.fanfiction.net/s/$storyId/$valStr")
+                            }
+                        }
+                    }
+                }
+                if (urls.size >= 2) return urls.toList()
+            }
+
+            val tocBlockRegex = Regex(
+                "<(ul|ol|div|table)[^>]*(?:id|class)=[\"'][^\"']*(?:chapter-list|chapter index|chapters|toc|capitulos|indice|part-list)[^\"']*[\"'][^>]*>",
+                RegexOption.IGNORE_CASE
+            )
+            tocBlockRegex.findAll(html).forEach { m ->
+                val tag = m.groupValues[1].lowercase()
+                val inner = extractBalancedElementInnerHtml(html, m.range.first, tag) ?: return@forEach
+                Regex("<a[^>]*href=[\"']([^\"'#]+)[\"']", RegexOption.IGNORE_CASE).findAll(inner).forEach { a ->
+                    addUrl(resolveAbsoluteUrlStatic(baseUrl, decodeHtmlEntitiesStatic(a.groupValues[1])))
+                }
+            }
+            if (urls.size >= 2) return urls.toList()
+
+            // Site-specific chapter href patterns anywhere on page (AO3 navigate, Spirit, RoyalRoad, ScribbleHub)
+            val patternRegex = Regex(
+                "<a[^>]*href=[\"']([^\"'#]*(?:/works/\\d+/chapters/\\d+|/historia/[^\"']+/capitulo-[^\"']+|/fiction/\\d+/[^\"']+/chapter/\\d+|/chapter-\\d+[^\"']*))[\"']",
+                RegexOption.IGNORE_CASE
+            )
+            patternRegex.findAll(html).forEach { a ->
+                addUrl(resolveAbsoluteUrlStatic(baseUrl, decodeHtmlEntitiesStatic(a.groupValues[1])))
+            }
+            return urls.toList()
+        }
+
+        fun extractNextChapterUrlFromHtml(html: String, baseUrl: String): String? {
+            val relNext = Regex(
+                "<a[^>]*rel=[\"']next[\"'][^>]*href=[\"']([^\"']+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(
+                    "<a[^>]*href=[\"']([^\"']+)[\"'][^>]*rel=[\"']next[\"']",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+            if (!relNext.isNullOrBlank()) {
+                return resolveAbsoluteUrlStatic(baseUrl, decodeHtmlEntitiesStatic(relNext))?.substringBefore('#')
+            }
+
+            val textNext = Regex(
+                "<a[^>]*href=[\"']([^\"'#]+)[\"'][^>]*>\\s*(?:Próximo Capítulo|Pr[oó]ximo|Capítulo Seguinte|Next Chapter|Next|Seguinte)\\s*(?:→|»|>)?\\s*</a>",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+            if (!textNext.isNullOrBlank()) {
+                return resolveAbsoluteUrlStatic(baseUrl, decodeHtmlEntitiesStatic(textNext))?.substringBefore('#')
+            }
+            return null
+        }
+
+        private fun shouldMergeBrokenParagraphs(prev: String, next: String): Boolean {
+            if (prev.isBlank() || next.isBlank()) return false
+            if (prev.startsWith("[") || next.startsWith("[") || next.startsWith("#")) return false
+            if (prev.length > 500 || prev.length < 3) return false
+            val trimmedNext = next.trimStart()
+            // Don't merge dialogues, lists, headings, or numbered sections
+            if (trimmedNext.startsWith("—") || trimmedNext.startsWith("–") ||
+                trimmedNext.startsWith("- ") || trimmedNext.startsWith("•") ||
+                trimmedNext.startsWith("\"") || trimmedNext.startsWith("«")
+            ) return false
+            if (Regex("^(?:cap[ií]tulo|chapter|parte|se[çc][ãa]o|livro|\\d+\\.)\\b", RegexOption.IGNORE_CASE).containsMatchIn(trimmedNext)) {
+                return false
+            }
+
+            val lastChar = prev.trimEnd().lastOrNull() ?: return false
+            if (lastChar == '-') return true
+            val endsCleanSentence = lastChar in setOf('.', '!', '?', ':', ';', '»', '"', '\'', ')', ']', '—', '…')
+            if (endsCleanSentence) return false
+
+            val firstNext = trimmedNext.firstOrNull { it.isLetterOrDigit() } ?: return false
+            // Unpunctuated wrap ending before lowercase or short phrase wrap inside OCR/PDF
+            return firstNext.isLowerCase() || (lastChar == ',') || prev.trimEnd().length < 72
+        }
+
+        private fun mergeTwoLinesSmartly(prev: String, next: String): String {
+            val left = prev.trimEnd()
+            val right = next.trimStart()
+            return if (left.endsWith("-") && left.length >= 2 && left[left.length - 2].isLetter() &&
+                right.firstOrNull()?.isLowerCase() == true
+            ) {
+                left.dropLast(1) + right
+            } else {
+                "$left $right"
+            }
+        }
+
+        fun normalizeAndOrganizeBookText(rawText: String, isPdfOrOcr: Boolean = false): String {
+            val normalizedNewlines = rawText
+                .replace('\u00A0', ' ')
+                .replace("\u00AD", "")
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .trim()
+            if (normalizedNewlines.isEmpty()) return ""
+
+            val rawLines = normalizedNewlines.lines()
+            val cleanedParagraphs = mutableListOf<String>()
+            val currentBlock = mutableListOf<String>()
+
+            fun flushCurrentBlock() {
+                if (currentBlock.isEmpty()) return
+                val merged = StringBuilder()
+                for (line in currentBlock) {
+                    val trimmed = line.replace(Regex("[ \\t]+"), " ").trim()
+                    if (trimmed.isEmpty()) continue
+                    if (merged.isEmpty()) {
+                        merged.append(trimmed)
+                    } else if (merged.endsWith("-") &&
+                        merged.length >= 2 &&
+                        merged[merged.length - 2].isLetter() &&
+                        trimmed.firstOrNull()?.isLowerCase() == true
+                    ) {
+                        merged.deleteCharAt(merged.length - 1)
+                        merged.append(trimmed)
+                    } else if (trimmed.startsWith("[") || trimmed.startsWith("[[GLOW_") ||
+                        trimmed.startsWith("—") || trimmed.startsWith("–") || trimmed.startsWith("- ")
+                    ) {
+                        merged.append('\n').append(trimmed)
+                    } else {
+                        val prevText = merged.toString()
+                        val lastCh = prevText.lastOrNull()
+                        val prevLooksLikeHeading = prevText.length < 70 && lastCh != null && lastCh !in setOf('.', ',', ';', ':') &&
+                            Regex("^(?:cap[ií]tulo|chapter|parte|se[çc][ãa]o|pr[oó]logo|ep[ií]logo|\\d+(?:\\.\\d+)+)", RegexOption.IGNORE_CASE).containsMatchIn(prevText)
+                        if (prevLooksLikeHeading) {
+                            cleanedParagraphs.add(prevText)
+                            merged.clear()
+                            merged.append(trimmed)
+                        } else {
+                            merged.append(' ').append(trimmed)
+                        }
+                    }
+                }
+                if (merged.isNotEmpty()) {
+                    cleanedParagraphs.add(merged.toString().trim())
+                }
+                currentBlock.clear()
+            }
+
+            for (rawLine in rawLines) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) {
+                    flushCurrentBlock()
+                    continue
+                }
+                // Drop standalone PDF page numbers / running headers
+                if (isPdfOrOcr && Regex("^(?:p[áa]g(?:ina)?\\.?\\s*)?\\d{1,4}$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                    continue
+                }
+                // Media / heading marker lines stay isolated as their own paragraph
+                if (trimmed.startsWith("[Figura ") || trimmed.startsWith("[Tabela ") || trimmed.startsWith("[[GLOW_")) {
+                    flushCurrentBlock()
+                    cleanedParagraphs.add(trimmed)
+                    continue
+                }
+                currentBlock.add(rawLine)
+            }
+            flushCurrentBlock()
+
+            // Pass 2: Repair false paragraph breaks between consecutive paragraphs in OCR / broken reflow
+            val repaired = mutableListOf<String>()
+            for (p in cleanedParagraphs) {
+                val prev = repaired.lastOrNull()
+                if (prev != null && shouldMergeBrokenParagraphs(prev, p)) {
+                    if (isPdfOrOcr || p.firstOrNull { it.isLetterOrDigit() }?.isLowerCase() == true || prev.trimEnd().endsWith("-")) {
+                        repaired[repaired.lastIndex] = mergeTwoLinesSmartly(prev, p)
+                        continue
+                    }
+                }
+                repaired.add(p)
+            }
+
+            return repaired.joinToString("\n\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+        }
+
+        fun extractSubchapterHeadings(text: String): List<ChapterHeading> {
+            if (text.isBlank()) return emptyList()
+            val out = mutableListOf<ChapterHeading>()
+            var offset = 0
+            val lines = text.split('\n')
+
+            val markdownRegex = Regex("^(#{1,4})\\s+(.+)$")
+            val level1Regex = Regex("^(?:cap[ií]tulo|chapter|cap\\.|livro|book|parte|part|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o)(?:\\s+[0-9ivxlcdm]+.*)?$", RegexOption.IGNORE_CASE)
+            val numberedSubRegex = Regex("^(\\d+(?:\\.\\d+){1,3})\\s+(.{2,90})$")
+            val level2Regex = Regex("^(?:se[çc][ãa]o|section|subcap[ií]tulo|cena|ato|t[oó]pico|ap[êe]ndice|anexo)\\s+[0-9ivxlcdm]+.*$", RegexOption.IGNORE_CASE)
+
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.length in 3..95 &&
+                    !trimmed.startsWith("[") &&
+                    !trimmed.endsWith(",") &&
+                    !trimmed.endsWith(";")
+                ) {
+                    val mdMatch = markdownRegex.matchEntire(trimmed)
+                    if (mdMatch != null) {
+                        val lvl = mdMatch.groupValues[1].length.coerceIn(1, 3)
+                        val title = mdMatch.groupValues[2].trim()
+                        if (title.isNotEmpty()) out.add(ChapterHeading(title = title, charOffset = offset, level = lvl))
+                    } else if (level1Regex.matches(trimmed) && !trimmed.endsWith(".")) {
+                        out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 1))
+                    } else {
+                        val numMatch = numberedSubRegex.matchEntire(trimmed)
+                        if (numMatch != null) {
+                            val dots = numMatch.groupValues[1].count { it == '.' }
+                            val lvl = if (dots >= 2) 3 else 2
+                            out.add(ChapterHeading(title = trimmed, charOffset = offset, level = lvl))
+                        } else if (level2Regex.matches(trimmed)) {
+                            out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 2))
+                        } else if (trimmed.length in 5..55 &&
+                            trimmed.count { it.isLetter() } >= 4 &&
+                            trimmed.filter { it.isLetter() }.all { it.isUpperCase() } &&
+                            trimmed.lastOrNull() !in setOf('.', '!', '?')
+                        ) {
+                            out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 2))
+                        }
+                    }
+                }
+                offset += line.length + 1
+            }
+            return out
+        }
+
+        fun mergeHeadings(
+            primary: List<ChapterHeading>,
+            secondary: List<ChapterHeading>
+        ): List<ChapterHeading> {
+            val combined = (primary + secondary)
+                .distinctBy { it.title.trim().lowercase() to (it.charOffset / 40) }
+                .sortedBy { it.charOffset }
+            return combined
+        }
+
+        fun remapMediaBlocksToText(
+            text: String,
+            blocks: List<ChapterMediaBlock>
+        ): List<ChapterMediaBlock> {
+            if (blocks.isEmpty()) return emptyList()
+            var searchFrom = 0
+            return blocks.map { block ->
+                val needle = if (block.type == ChapterMediaType.TABLE) "[Tabela" else "[Figura"
+                val foundStart = text.indexOf(needle, startIndex = searchFrom).takeIf { it >= 0 }
+                    ?: text.indexOf(needle).takeIf { it >= 0 }
+                    ?: block.anchorCharStart.coerceIn(0, text.length)
+                val foundEnd = text.indexOf(']', startIndex = foundStart).takeIf { it >= 0 }
+                    ?.plus(1)
+                    ?: block.anchorCharEnd.coerceIn(foundStart, text.length)
+                searchFrom = foundEnd.coerceAtMost(text.length)
+                block.copy(anchorCharStart = foundStart, anchorCharEnd = foundEnd)
+            }
+        }
     }
 }

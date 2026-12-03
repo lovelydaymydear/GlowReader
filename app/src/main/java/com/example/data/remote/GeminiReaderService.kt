@@ -69,6 +69,11 @@ data class PdfAiStructuredPage(
     val wordBoxes: List<PdfWordBox>
 )
 
+data class AiChapterRepairResult(
+    val cleanedTitle: String,
+    val cleanedText: String
+)
+
 class GeminiReaderService {
 
     @Volatile
@@ -169,6 +174,7 @@ class GeminiReaderService {
 
     suspend fun testConnection(settings: UserAiSettings): Result<String> {
         return try {
+            ensureProviderSelected(settings)
             val reply = if (settings.provider == AiProviderOption.FIREBASE_GEMINI) {
                 withTimeout(30_000L) {
                     generalModel.generateContent("Responda apenas: Conexão OK.")
@@ -210,11 +216,12 @@ class GeminiReaderService {
             """.trimIndent()
 
             val settings = userAiSettings
+            ensureProviderSelected(settings)
             val rawJson = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(60_000L) {
                     smartChapterModel.generateContent(prompt)
                 }
-                response.text ?: error("Resposta vazia do modelo Gemini.")
+                response.text ?: error("Resposta vazia do modelo de IA.")
             } else {
                 requestCustomProviderText(settings, prompt, expectJson = true)
             }
@@ -289,6 +296,11 @@ class GeminiReaderService {
         """.trimIndent()
 
         val settings = userAiSettings
+        if (settings.provider == AiProviderOption.NONE) {
+            return flow {
+                error("Nenhum provedor de IA selecionado. Escolha um provedor nas Definições.")
+            }
+        }
         return if (shouldUseFirebaseDefault(settings)) {
             flow {
                 emitAll(generalModel.generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
@@ -318,11 +330,12 @@ class GeminiReaderService {
             """.trimIndent()
 
             val settings = userAiSettings
+            ensureProviderSelected(settings)
             val jsonText = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(45_000L) {
                     dictionaryModel.generateContent(prompt)
                 }
-                response.text ?: error("Resposta vazia do dicionário Gemini.")
+                response.text ?: error("Resposta vazia do dicionário de IA.")
             } else {
                 requestCustomProviderText(settings, prompt, expectJson = true)
             }
@@ -378,12 +391,17 @@ class GeminiReaderService {
         """.trimIndent()
 
         val settings = userAiSettings
+        if (settings.provider == AiProviderOption.NONE) {
+            return flow {
+                error("Nenhum provedor de IA selecionado. Escolha um provedor acima ou nas Definições.")
+            }
+        }
         return if (shouldUseFirebaseDefault(settings)) {
             flow {
                 emitAll(generalModel.generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
             }.catch { error ->
                 if (error is CancellationException) throw error
-                Log.e(TAG, "Reader Gemini Q&A failed", error)
+                Log.e(TAG, "Reader AI Q&A failed", error)
                 throw error
             }
         } else {
@@ -395,6 +413,7 @@ class GeminiReaderService {
         return try {
             val prompt = "Extraia todo o texto desta página de PDF de forma limpa e corrida em parágrafos legíveis para leitura em tela móvel (modo reflow), preservando tabelas em linhas legíveis e acentuação original. Não adicione comentários."
             val settings = userAiSettings
+            ensureProviderSelected(settings)
             val extracted = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(60_000L) {
                     generalModel.generateContent(
@@ -437,6 +456,7 @@ class GeminiReaderService {
                 Retorne apenas o JSON válido.
             """.trimIndent()
             val settings = userAiSettings
+            ensureProviderSelected(settings)
             val raw = if (shouldUseFirebaseDefault(settings)) {
                 withTimeout(65_000L) {
                     generalModel.generateContent(
@@ -520,6 +540,7 @@ class GeminiReaderService {
                 append(" Se houver texto ou números na tabela/figura, mencione os principais dados.")
             }
             val settings = userAiSettings
+            ensureProviderSelected(settings)
             val reply = if (shouldUseFirebaseDefault(settings)) {
                 withTimeout(45_000L) {
                     generalModel.generateContent(
@@ -549,6 +570,15 @@ class GeminiReaderService {
         chapterText: String,
         mediaPlaceholders: List<Pair<Int, String>> = emptyList()
     ): Result<String> {
+        return repairAndOrganizeChapterWithAi(chapterTitle, chapterText, mediaPlaceholders)
+            .map { it.cleanedText }
+    }
+
+    suspend fun repairAndOrganizeChapterWithAi(
+        chapterTitle: String,
+        chapterText: String,
+        mediaPlaceholders: List<Pair<Int, String>> = emptyList()
+    ): Result<AiChapterRepairResult> {
         return try {
             val truncated = chapterText.take(18_000)
             val mediaHint = if (mediaPlaceholders.isEmpty()) "" else {
@@ -556,34 +586,40 @@ class GeminiReaderService {
                     mediaPlaceholders.joinToString("\n") { (idx, label) -> "[[M_$idx]] -> $label" }
             }
             val prompt = """
-                Você é um revisor tipográfico especialista em EPUB e PDF reflow.
-                O texto abaixo tem quebras de linha no meio de frases, palavras partidas com hífen, espaços duplos ou má separação de parágrafos.
-                Corrija e reestruture o texto para leitura contínua fluida e ótima narração em voz alta (TTS):
-                - Una linhas quebradas dentro do mesmo parágrafo em frases contínuas sem espaços extras.
-                - Una palavras separadas por hífen de fim de linha.
-                - Separe cada parágrafo distinto com uma única linha em branco (\n\n).
-                - Preserve integralmente o sentido e as palavras originais do livro sem resumir nem cortar conteúdo.
-                - Não adicione explicações ou introduções suas; retorne apenas o texto corrigido.$mediaHint
+                Você é um revisor tipográfico e editor de eBooks (EPUB/PDF/Web).
+                Organize este capítulo para leitura fluida e narração contínua em voz alta (TTS):
+                - Corrija palavras separadas por quebra de linha/hífen, falhas de OCR, quebras de parágrafo no meio de frases sem ponto final e espaços irregulares.
+                - Remova lixo residual de página/site (números de página soltos, rodapés repetidos, links de menu) se existirem.
+                - Estruture um título limpo em "cleanedTitle" e preserve/organize subcapítulos no texto usando "## Subtítulo" quando houver seções claras.
+                - Separe parágrafos reais com uma única linha em branco (\n\n) e preserve integralmente a história/conteúdo sem resumir.$mediaHint
+                Retorne JSON válido com as chaves: {"cleanedTitle": "...", "cleanedText": "..."}.
 
-                Título do capítulo: $chapterTitle
+                Título original: $chapterTitle
 
                 Texto:
                 $truncated
             """.trimIndent()
 
             val settings = userAiSettings
-            val reply = if (shouldUseFirebaseDefault(settings)) {
+            ensureProviderSelected(settings)
+            val raw = if (shouldUseFirebaseDefault(settings)) {
                 withTimeout(65_000L) {
                     generalModel.generateContent(prompt).text?.trim().orEmpty()
                 }
             } else {
-                requestCustomProviderText(settings, prompt, expectJson = false).trim()
+                requestCustomProviderText(settings, prompt, expectJson = true).trim()
             }
-            if (reply.isBlank()) {
-                Result.failure(Exception("A IA não retornou texto corrigido."))
-            } else {
-                Result.success(reply)
+            if (raw.isBlank()) {
+                return Result.failure(Exception("A IA não retornou texto corrigido."))
             }
+            val parsed = runCatching {
+                val json = JSONObject(extractJsonObject(raw))
+                val cTitle = json.optString("cleanedTitle").trim().ifBlank { chapterTitle }
+                val cText = json.optString("cleanedText").trim()
+                if (cText.isNotBlank()) AiChapterRepairResult(cTitle, cText) else null
+            }.getOrNull() ?: AiChapterRepairResult(chapterTitle, raw)
+
+            Result.success(parsed)
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("A organização do texto com IA expirou. Tente novamente.", e))
         } catch (e: CancellationException) {
@@ -618,6 +654,7 @@ class GeminiReaderService {
             """.trimIndent()
 
             val settings = userAiSettings
+            ensureProviderSelected(settings)
             val jsonText = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(55_000L) {
                     smartIndexModel.generateContent(prompt)
@@ -676,6 +713,12 @@ class GeminiReaderService {
         }
     }
 
+    private fun ensureProviderSelected(settings: UserAiSettings) {
+        if (settings.provider == AiProviderOption.NONE) {
+            error("Nenhum provedor de IA selecionado. Escolha um provedor nas Definições.")
+        }
+    }
+
     private fun shouldUseFirebaseDefault(settings: UserAiSettings): Boolean {
         return settings.provider == AiProviderOption.FIREBASE_GEMINI
     }
@@ -685,6 +728,7 @@ class GeminiReaderService {
         prompt: String,
         expectJson: Boolean
     ): String = withContext(Dispatchers.IO) {
+        ensureProviderSelected(settings)
         val provider = settings.provider
         val apiKey = settings.apiKeyFor()
         if (provider.requiresApiKey && apiKey.isBlank()) {
@@ -792,6 +836,7 @@ class GeminiReaderService {
                 }
             }
 
+            AiProviderOption.NONE,
             AiProviderOption.FIREBASE_GEMINI -> ""
         }
     }
@@ -801,6 +846,7 @@ class GeminiReaderService {
         bitmap: Bitmap,
         prompt: String
     ): String = withContext(Dispatchers.IO) {
+        ensureProviderSelected(settings)
         val provider = settings.provider
         val apiKey = settings.apiKeyFor()
         if (provider.requiresApiKey && apiKey.isBlank()) {
@@ -945,6 +991,7 @@ class GeminiReaderService {
                 }
             }
 
+            AiProviderOption.NONE,
             AiProviderOption.FIREBASE_GEMINI -> ""
         }
     }
@@ -953,6 +1000,7 @@ class GeminiReaderService {
         settings: UserAiSettings,
         prompt: String
     ): Flow<String> = flow {
+        ensureProviderSelected(settings)
         val provider = settings.provider
         val apiKey = settings.apiKeyFor()
         if (provider.requiresApiKey && apiKey.isBlank()) {

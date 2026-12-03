@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
@@ -106,6 +107,10 @@ import com.example.R
 import com.example.data.local.BookEntity
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.ReaderPreferences
+import com.example.ui.components.LibraryLayoutPickerSheet
+import com.example.ui.components.gridColumnCount
+import com.example.ui.components.libraryLayoutIcon
+import com.example.ui.components.renderBooksForLayoutMode
 import com.example.ui.theme.AmbientGlowBackdrop
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
@@ -148,6 +153,7 @@ fun LibraryScreen(
     onLibraryLayoutChange: (LibraryLayoutMode) -> Unit,
     onToggleShowHeroOnHome: (Boolean) -> Unit,
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
+    onGenerateSmartCover: (String) -> Unit = {},
     onDeleteBook: (String) -> Unit,
     onOpenExportSheet: (BookEntity) -> Unit
 ) {
@@ -157,6 +163,7 @@ fun LibraryScreen(
     var isEditMode by remember { mutableStateOf(false) }
     var showImportSheet by remember { mutableStateOf(false) }
     var showWebUrlDialog by remember { mutableStateOf(false) }
+    var showLayoutPickerSheet by remember { mutableStateOf(false) }
     var tagDialogBook by remember { mutableStateOf<BookEntity?>(null) }
     var editDialogBook by remember { mutableStateOf<BookEntity?>(null) }
     val hasWebOrFicBooks = remember(books) { books.any { !it.sourceUrl.isNullOrBlank() } }
@@ -214,11 +221,7 @@ fun LibraryScreen(
                     .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
             ) {
                 val isWide = maxWidth >= 640.dp
-                val columns = when (preferences.libraryLayoutMode) {
-                    LibraryLayoutMode.GRID -> if (isWide) 3 else 2
-                    LibraryLayoutMode.LIST -> if (isWide) 2 else 1
-                    LibraryLayoutMode.COMPACT -> if (isWide) 2 else 1
-                }
+                val columns = preferences.libraryLayoutMode.gridColumnCount(isWide)
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
@@ -291,28 +294,17 @@ fun LibraryScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    // Cycle Layout Mode (Grelha -> Lista -> Compacto)
+                                    // Open 10-layout Visual Picker Sheet
                                     Surface(
-                                        onClick = {
-                                            val next = when (preferences.libraryLayoutMode) {
-                                                LibraryLayoutMode.GRID -> LibraryLayoutMode.LIST
-                                                LibraryLayoutMode.LIST -> LibraryLayoutMode.COMPACT
-                                                LibraryLayoutMode.COMPACT -> LibraryLayoutMode.GRID
-                                            }
-                                            onLibraryLayoutChange(next)
-                                        },
+                                        onClick = { showLayoutPickerSheet = true },
                                         color = theme.glassSurface,
                                         shape = RoundedCornerShape(14.dp),
                                         border = BorderStroke(1.dp, theme.glassBorder),
                                         modifier = Modifier.testTag("home_layout_cycle_button")
                                     ) {
                                         Icon(
-                                            imageVector = when (preferences.libraryLayoutMode) {
-                                                LibraryLayoutMode.GRID -> Icons.Rounded.GridView
-                                                LibraryLayoutMode.LIST -> Icons.Rounded.ViewAgenda
-                                                LibraryLayoutMode.COMPACT -> Icons.Rounded.ViewList
-                                            },
-                                            contentDescription = "Alternar visualização da biblioteca",
+                                            imageVector = libraryLayoutIcon(preferences.libraryLayoutMode),
+                                            contentDescription = "Escolher layout da biblioteca (${LibraryLayoutMode.entries.size} opções)",
                                             tint = theme.primary,
                                             modifier = Modifier
                                                 .padding(9.dp)
@@ -410,28 +402,37 @@ fun LibraryScreen(
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Text(
-                                            text = "Personalizar Página Inicial",
+                                            text = "Personalizar Página Inicial (${LibraryLayoutMode.entries.size} layouts)",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                             color = theme.primary
                                         )
-                                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                            LibraryLayoutMode.entries.forEachIndexed { idx, mode ->
-                                                val modeIcon = when (mode) {
-                                                    LibraryLayoutMode.GRID -> Icons.Rounded.GridView
-                                                    LibraryLayoutMode.LIST -> Icons.Rounded.ViewAgenda
-                                                    LibraryLayoutMode.COMPACT -> Icons.Rounded.ViewList
-                                                }
-                                                SegmentedButton(
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            LibraryLayoutMode.entries.forEach { mode ->
+                                                FilterChip(
                                                     selected = preferences.libraryLayoutMode == mode,
                                                     onClick = { onLibraryLayoutChange(mode) },
-                                                    shape = SegmentedButtonDefaults.itemShape(idx, LibraryLayoutMode.entries.size),
-                                                    icon = { Icon(modeIcon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = libraryLayoutIcon(mode),
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    },
+                                                    label = { Text(mode.labelPt, maxLines = 1) },
                                                     modifier = Modifier.testTag("library_mode_${mode.name}")
-                                                ) {
-                                                    Text(mode.labelPt, maxLines = 1)
-                                                }
+                                                )
                                             }
                                         }
+                                        Text(
+                                            text = preferences.libraryLayoutMode.descriptionPt,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.onSurfaceVariant
+                                        )
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -555,51 +556,24 @@ fun LibraryScreen(
                             )
                         }
                     } else {
-                        items(filteredBooks, key = { it.id }) { book ->
-                            when (preferences.libraryLayoutMode) {
-                                LibraryLayoutMode.GRID -> BookGridCoverCard(
-                                    book = book,
-                                    isEditMode = isEditMode,
-                                    showProgress = preferences.showProgressOnCovers,
-                                    onClick = {
-                                        if (isEditMode) editDialogBook = book
-                                        else onOpenBook(book.id)
-                                    },
-                                    onEdit = { editDialogBook = book },
-                                    onChangeTag = { tagDialogBook = book },
-                                    onCheckUpdates = { onCheckUpdatesForBook(book.id) },
-                                    onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book.id, enabled) },
-                                    onExport = { onOpenExportSheet(book) },
-                                    onDelete = { onDeleteBook(book.id) }
-                                )
-                                LibraryLayoutMode.LIST -> BookListGlassCard(
-                                    book = book,
-                                    isEditMode = isEditMode,
-                                    showProgress = preferences.showProgressOnCovers,
-                                    onClick = {
-                                        if (isEditMode) editDialogBook = book
-                                        else onOpenBook(book.id)
-                                    },
-                                    onEdit = { editDialogBook = book },
-                                    onChangeTag = { tagDialogBook = book },
-                                    onCheckUpdates = { onCheckUpdatesForBook(book.id) },
-                                    onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book.id, enabled) },
-                                    onExport = { onOpenExportSheet(book) },
-                                    onDelete = { onDeleteBook(book.id) }
-                                )
-                                LibraryLayoutMode.COMPACT -> BookCompactShelfCard(
-                                    book = book,
-                                    isEditMode = isEditMode,
-                                    showProgress = preferences.showProgressOnCovers,
-                                    onClick = {
-                                        if (isEditMode) editDialogBook = book
-                                        else onOpenBook(book.id)
-                                    },
-                                    onEdit = { editDialogBook = book },
-                                    onDelete = { onDeleteBook(book.id) }
-                                )
-                            }
-                        }
+                        renderBooksForLayoutMode(
+                            mode = preferences.libraryLayoutMode,
+                            columns = columns,
+                            books = filteredBooks,
+                            isEditMode = isEditMode,
+                            showProgress = preferences.showProgressOnCovers,
+                            onBookClick = { book ->
+                                if (isEditMode) editDialogBook = book
+                                else onOpenBook(book.id)
+                            },
+                            onEdit = { editDialogBook = it },
+                            onChangeTag = { tagDialogBook = it },
+                            onCheckUpdates = { onCheckUpdatesForBook(it.id) },
+                            onToggleAutoUpdate = { book, enabled -> onToggleAutoUpdate(book.id, enabled) },
+                            onGenerateSmartCover = { onGenerateSmartCover(it.id) },
+                            onExport = { onOpenExportSheet(it) },
+                            onDelete = { onDeleteBook(it.id) }
+                        )
                     }
                 }
             }
@@ -888,6 +862,20 @@ fun LibraryScreen(
                             }
                         }
                     }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            onGenerateSmartCover(book.id)
+                            editDialogBook = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("generate_smart_cover_dialog_btn")
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Criar Capa Inteligente")
+                    }
                 }
             },
             confirmButton = {
@@ -907,10 +895,18 @@ fun LibraryScreen(
             }
         )
     }
+
+    if (showLayoutPickerSheet) {
+        LibraryLayoutPickerSheet(
+            currentMode = preferences.libraryLayoutMode,
+            onSelectMode = { mode -> onLibraryLayoutChange(mode) },
+            onDismiss = { showLayoutPickerSheet = false }
+        )
+    }
 }
 
 @Composable
-private fun SleekBookProgressBar(
+internal fun SleekBookProgressBar(
     progress: Float,
     color: Color,
     trackColor: Color,
@@ -1070,7 +1066,7 @@ private fun ContinueReadingHeroCard(
 }
 
 @Composable
-private fun BookCoverArt(
+internal fun BookCoverArt(
     book: BookEntity,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
@@ -1308,7 +1304,7 @@ private fun BookCoverArt(
 }
 
 @Composable
-private fun BookGridCoverCard(
+internal fun BookGridCoverCard(
     book: BookEntity,
     isEditMode: Boolean,
     showProgress: Boolean,
@@ -1317,6 +1313,7 @@ private fun BookGridCoverCard(
     onChangeTag: () -> Unit,
     onCheckUpdates: () -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit = {},
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1422,6 +1419,7 @@ private fun BookGridCoverCard(
                             onChangeTag = onChangeTag,
                             onCheckUpdates = onCheckUpdates,
                             onToggleAutoUpdate = onToggleAutoUpdate,
+                            onGenerateSmartCover = onGenerateSmartCover,
                             onExport = onExport,
                             onDelete = onDelete
                         )
@@ -1469,7 +1467,7 @@ private fun BookGridCoverCard(
 }
 
 @Composable
-private fun BookListGlassCard(
+internal fun BookListGlassCard(
     book: BookEntity,
     isEditMode: Boolean,
     showProgress: Boolean,
@@ -1478,6 +1476,7 @@ private fun BookListGlassCard(
     onChangeTag: () -> Unit,
     onCheckUpdates: () -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit = {},
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1609,6 +1608,7 @@ private fun BookListGlassCard(
                         onChangeTag = onChangeTag,
                         onCheckUpdates = onCheckUpdates,
                         onToggleAutoUpdate = onToggleAutoUpdate,
+                        onGenerateSmartCover = onGenerateSmartCover,
                         onExport = onExport,
                         onDelete = onDelete
                     )
@@ -1619,7 +1619,7 @@ private fun BookListGlassCard(
 }
 
 @Composable
-private fun BookCompactShelfCard(
+internal fun BookCompactShelfCard(
     book: BookEntity,
     isEditMode: Boolean,
     showProgress: Boolean,
@@ -1709,7 +1709,7 @@ private fun BookCompactShelfCard(
 }
 
 @Composable
-private fun BookActionsDropdown(
+internal fun BookActionsDropdown(
     book: BookEntity,
     expanded: Boolean,
     onDismiss: () -> Unit,
@@ -1717,6 +1717,7 @@ private fun BookActionsDropdown(
     onChangeTag: () -> Unit,
     onCheckUpdates: () -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit = {},
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1744,6 +1745,14 @@ private fun BookActionsDropdown(
                 }
             )
         }
+        DropdownMenuItem(
+            text = { Text("Criar capa inteligente") },
+            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onGenerateSmartCover()
+            }
+        )
         DropdownMenuItem(
             text = { Text("Editar capa e detalhes") },
             leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },

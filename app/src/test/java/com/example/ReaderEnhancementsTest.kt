@@ -1,0 +1,129 @@
+package com.example
+
+import com.example.data.local.AiProviderOption
+import com.example.data.local.LibraryLayoutMode
+import com.example.data.local.UserAiSettings
+import com.example.engine.DocumentConversionEngine
+import com.example.engine.MicrosoftTtsClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReaderEnhancementsTest {
+
+    @Test
+    fun libraryLayoutModes_hasTenDistinctLayouts() {
+        val entries = LibraryLayoutMode.entries
+        assertEquals(10, entries.size)
+        assertTrue(entries.all { it.labelPt.isNotBlank() && it.descriptionPt.isNotBlank() })
+        assertEquals(entries.size, entries.map { it.labelPt }.toSet().size)
+    }
+
+    @Test
+    fun aiSettings_defaultsToNoneAndOpenRouterIsMultiModel() {
+        val defaults = UserAiSettings()
+        assertEquals(AiProviderOption.NONE, defaults.provider)
+        assertEquals("openrouter/auto", AiProviderOption.OPENROUTER.defaultModel)
+        assertTrue(AiProviderOption.OPENROUTER.requiresApiKey)
+        assertTrue(AiProviderOption.OPENROUTER.labelPt.contains("Multi-Modelos"))
+    }
+
+    @Test
+    fun normalizeAndOrganizeBookText_repairsBrokenPdfAndOcrLinesAndPreservesFigures() {
+        val messy = """
+            42
+            Este é um texto com palavra quebra-
+            da no meio da linha sem ponto final
+            e que continua logo abaixo
+
+            [Figura: Gráfico de vendas 2025]
+
+            Outro parágrafo bem formado termina aqui.
+            43
+        """.trimIndent()
+
+        val cleaned = DocumentConversionEngine.normalizeAndOrganizeBookText(messy, isPdfOrOcr = true)
+
+        assertTrue(cleaned.contains("quebrada no meio da linha sem ponto final e que continua logo abaixo"))
+        assertTrue(cleaned.contains("[Figura: Gráfico de vendas 2025]"))
+        assertFalse(cleaned.lines().any { it.trim() == "42" || it.trim() == "43" })
+    }
+
+    @Test
+    fun extractSubchapterHeadings_detectsHierarchyLevels() {
+        val text = """
+            ## Introdução Geral
+            Texto introdutório explicando o contexto completo da obra e suas seções.
+            1.1 Primeiros Conceitos
+            Detalhamento inicial sobre os conceitos básicos apresentados.
+            1.1.1 Caso Prático
+            Um exemplo aplicado para demonstrar o funcionamento.
+        """.trimIndent()
+
+        val headings = DocumentConversionEngine.extractSubchapterHeadings(text)
+        assertTrue(headings.any { it.title.contains("Introdução Geral") && it.level == 2 })
+        assertTrue(headings.any { it.title.contains("1.1 Primeiros Conceitos") && it.level == 2 })
+        assertTrue(headings.any { it.title.contains("1.1.1 Caso Prático") && it.level == 3 })
+    }
+
+    @Test
+    fun webExtraction_extractsMultiChaptersAndStripsBoilerplateAndCleansMetadata() {
+        val ao3Html = """
+            <html>
+              <head><title>Estrelas Distantes - Chapter 1 - AutorTeste [Archive of Our Own]</title></head>
+              <body>
+                <nav>Home Fandoms Browse Search</nav>
+                <select id="selected_id">
+                  <option value="101">1. Prólogo</option>
+                  <option value="102">2. O Despertar</option>
+                  <option value="103">3. Retorno</option>
+                </select>
+                <div id="workskin">
+                  <div class="userstuff">
+                    <div class="inner">
+                      <p>Primeiro parágrafo da história principal com bastante texto narrativo.</p>
+                      <p>Segundo parágrafo emocionante da aventura espacial.</p>
+                    </div>
+                  </div>
+                </div>
+                <div id="comments_placeholder">Comentários dos leitores e botões de kudos</div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val urls = DocumentConversionEngine.extractTocChapterUrlsFromHtml(
+            ao3Html,
+            "https://archiveofourown.org/works/55555/chapters/101"
+        )
+        assertEquals(3, urls.size)
+        assertTrue(urls[1].contains("/works/55555/chapters/102"))
+
+        val mainSlice = DocumentConversionEngine.extractMainArticleHtmlSlice(
+            DocumentConversionEngine.stripWebBoilerplate(ao3Html)
+        )
+        assertTrue(mainSlice.contains("Primeiro parágrafo da história principal"))
+        assertFalse(mainSlice.contains("Comentários dos leitores"))
+        assertFalse(mainSlice.contains("Home Fandoms Browse"))
+
+        val (title, author) = DocumentConversionEngine.cleanWebTitleAndAuthor(
+            rawTitle = "Estrelas Distantes - Chapter 1 - AutorTeste [Archive of Our Own]",
+            rawAuthor = "",
+            url = "https://archiveofourown.org/works/55555"
+        )
+        assertEquals("Estrelas Distantes", title)
+        assertEquals("AutorTeste", author)
+    }
+
+    @Test
+    fun microsoftTtsClient_timestampHasNoTrailingZAndValidatesMp3Header() {
+        val ts = MicrosoftTtsClient.edgeTimestamp(skewSeconds = 0L, nowMillis = 1_700_000_000_000L)
+        assertTrue(ts.endsWith("GMT+0000 (Coordinated Universal Time)"))
+        assertFalse(ts.endsWith("Z"))
+
+        assertTrue(MicrosoftTtsClient.isValidMp3Header("ID3\u0003\u0000".toByteArray()))
+        assertTrue(MicrosoftTtsClient.isValidMp3Header(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00)))
+        assertFalse(MicrosoftTtsClient.isValidMp3Header("<html>403 Forbidden</html>".toByteArray()))
+        assertFalse(MicrosoftTtsClient.isValidMp3Header(byteArrayOf()))
+    }
+}

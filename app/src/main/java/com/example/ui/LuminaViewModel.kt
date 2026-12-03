@@ -54,6 +54,7 @@ import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.UiFontOption
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -72,6 +73,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
 
@@ -305,6 +307,8 @@ class LuminaViewModel(
     private val _batchDownloadState = MutableStateFlow(BatchDownloadState())
     val batchDownloadState: StateFlow<BatchDownloadState> = _batchDownloadState.asStateFlow()
     private var batchDownloadJob: Job? = null
+    private var autoOrganizeJob: Job? = null
+    private val organizedBookIds = mutableSetOf<String>()
 
     private val _aiTestState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
     val aiTestState: StateFlow<AiTaskState<String>> = _aiTestState.asStateFlow()
@@ -340,6 +344,11 @@ class LuminaViewModel(
             viewModelScope.launch {
                 _sleepTimerExpiredEvent.emit(Unit)
                 _events.emit(AppEvent.ShowMessage("Temporizador concluído. Reprodução pausada."))
+            }
+        }
+        ttsManager.onStatusError = { msg ->
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage(msg))
             }
         }
         viewModelScope.launch {
@@ -630,6 +639,7 @@ class LuminaViewModel(
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = AiTaskState.Idle
             _events.emit(AppEvent.OpenBookInReader(bookId))
+            scheduleAutoBookOrganization(bookId)
         }
     }
 
@@ -733,7 +743,7 @@ class LuminaViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val errMsg = "Não foi possível consultar o Gemini agora: ${e.localizedMessage ?: "tente novamente."}"
+                val errMsg = "Não foi possível consultar a IA agora: ${e.localizedMessage ?: "tente novamente."}"
                 _geminiChatMessages.update { list ->
                     list.map { msg ->
                         if (msg.id == assistantMsgId) msg.copy(text = errMsg, isStreaming = false) else msg
@@ -762,6 +772,7 @@ class LuminaViewModel(
                 _geminiChatMessages.value = emptyList()
                 _events.emit(AppEvent.ShowMessage("Livro '${bundle.book.title}' importado e salvo offline!"))
                 _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
+                scheduleAutoBookOrganization(bundle.book.id)
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao importar documento."))
             }
@@ -790,6 +801,7 @@ class LuminaViewModel(
                 }
                 _events.emit(AppEvent.ShowMessage(msg))
                 _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
+                scheduleAutoBookOrganization(bundle.book.id)
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível importar o link."))
             }
@@ -914,15 +926,289 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         if (chapters.isEmpty()) return
+        val fallbackIndex = buildDeterministicSmartIndex(chapters)
         viewModelScope.launch {
+            if (preferences.value.aiSettings.provider == AiProviderOption.NONE) {
+                _smartIndexState.value = AiTaskState.Success(fallbackIndex)
+                return@launch
+            }
             _smartIndexState.value = AiTaskState.Loading
             val res = geminiService.generateSmartIndex(book.title, chapters)
             res.onSuccess { list ->
-                _smartIndexState.value = AiTaskState.Success(list)
-            }.onFailure { err ->
-                _smartIndexState.value = AiTaskState.Error(err.localizedMessage ?: "Erro ao gerar índice inteligente.")
+                _smartIndexState.value = AiTaskState.Success(if (list.isNotEmpty()) list else fallbackIndex)
+            }.onFailure {
+                _smartIndexState.value = AiTaskState.Success(fallbackIndex)
             }
         }
+    }
+
+    fun generateSmartCover(bookId: String, styleSeed: Int? = null) {
+        viewModelScope.launch {
+            val book = dao.getBookById(bookId) ?: return@launch
+            val seed = styleSeed ?: ((System.currentTimeMillis() and 0xFFFF).toInt())
+            val (path, hex) = withContext(Dispatchers.IO) {
+                conversionEngine.generateSmartCoverForBook(book, styleSeed = seed)
+            }
+            if (path != null) {
+                dao.updateBookCover(book.id, path, hex ?: book.coverColorHex)
+                _events.emit(AppEvent.ShowMessage("Capa inteligente criada para '${book.title}'!"))
+            } else {
+                _events.emit(AppEvent.ShowMessage("Não foi possível gerar a capa inteligente."))
+            }
+        }
+    }
+
+    private fun scheduleAutoBookOrganization(bookId: String) {
+        autoOrganizeJob?.cancel()
+        autoOrganizeJob = viewModelScope.launch {
+            val book = dao.getBookById(bookId) ?: return@launch
+            val chapters = dao.getChaptersForBook(bookId)
+            if (chapters.isEmpty()) return@launch
+
+            // 1. Always publish deterministic chapter + subchapter hierarchy immediately
+            val deterministic = buildDeterministicSmartIndex(chapters)
+            if (_activeBookId.value == bookId) {
+                _smartIndexState.value = AiTaskState.Success(deterministic)
+            }
+
+            val prefs = preferences.value
+            if (!prefs.autoOrganizeOnImport || !organizedBookIds.add(bookId)) return@launch
+
+            val aiSettings = prefs.aiSettings
+            val aiReady = aiSettings.provider != AiProviderOption.NONE &&
+                (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
+
+            // 2. Clean text/titles + subchapters across chapters
+            val prioritized = buildList {
+                chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
+                chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
+            }.take(10)
+
+            var anyChapterUpdated = false
+            for (ch in prioritized) {
+                if (ch.contentText.startsWith("Página ${ch.chapterIndex + 1} (digitalizada")) continue
+                val mediaBlocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson).sortedBy { it.anchorCharStart }
+
+                if (aiReady && ch.contentText.length >= 60) {
+                    val repaired = runCatching {
+                        repairChapterInternal(ch, mediaBlocks)
+                    }.getOrNull()
+                    if (repaired != null) {
+                        dao.upsertChapter(repaired)
+                        anyChapterUpdated = true
+                        continue
+                    }
+                }
+
+                // Deterministic repair + heading detection if AI is not configured or skipped
+                val detText = if (mediaBlocks.isEmpty()) {
+                    DocumentConversionEngine.normalizeAndOrganizeBookText(
+                        ch.contentText,
+                        isPdfOrOcr = book.format.equals("PDF", ignoreCase = true)
+                    )
+                } else {
+                    ch.contentText
+                }
+                val existingHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                val mergedHeadings = DocumentConversionEngine.mergeHeadings(
+                    existingHeadings,
+                    DocumentConversionEngine.extractSubchapterHeadings(detText)
+                )
+                if (detText != ch.contentText || mergedHeadings.size > existingHeadings.size) {
+                    dao.upsertChapter(
+                        ch.copy(
+                            contentText = detText,
+                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings)
+                        )
+                    )
+                    anyChapterUpdated = true
+                }
+            }
+
+            // 3. Automatically describe embedded images/figures in the background so continuous TTS reads them
+            if (aiReady) {
+                var describedCount = 0
+                val latestChapters = dao.getChaptersForBook(bookId)
+                for (ch in latestChapters) {
+                    if (describedCount >= 8) break
+                    val blocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+                    val pendingIdx = blocks.indexOfFirst { !it.localImagePath.isNullOrBlank() && it.aiDescription.isNullOrBlank() }
+                    if (pendingIdx >= 0) {
+                        val b = blocks[pendingIdx]
+                        val imgPath = b.localImagePath ?: continue
+                        val bmp = withContext(Dispatchers.IO) {
+                            com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(imgPath, 1024, 1024)
+                        } ?: continue
+                        val descRes = try {
+                            geminiService.describeMediaForTts(bmp, b.caption.ifBlank { b.altText })
+                        } finally {
+                            runCatching { bmp.recycle() }
+                        }
+                        val desc = descRes.getOrNull()?.trim().orEmpty()
+                        if (desc.isNotBlank()) {
+                            describedCount++
+                            val start = b.anchorCharStart.coerceIn(0, ch.contentText.length)
+                            val end = b.anchorCharEnd.coerceIn(start, ch.contentText.length)
+                            val replacementText = "[Figura: $desc]"
+                            val delta = replacementText.length - (end - start)
+                            val updatedContent = ch.contentText.substring(0, start) +
+                                replacementText + ch.contentText.substring(end)
+                            val updatedBlocks = blocks.mapIndexed { idx, item ->
+                                when {
+                                    idx == pendingIdx -> item.copy(aiDescription = desc, anchorCharEnd = start + replacementText.length)
+                                    idx > pendingIdx -> item.copy(
+                                        anchorCharStart = (item.anchorCharStart + delta).coerceAtLeast(0),
+                                        anchorCharEnd = (item.anchorCharEnd + delta).coerceAtLeast(0)
+                                    )
+                                    else -> item
+                                }
+                            }
+                            dao.upsertChapter(
+                                ch.copy(
+                                    contentText = updatedContent,
+                                    mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
+                                    audioFilePath = null,
+                                    wordTimingsJson = null
+                                )
+                            )
+                            anyChapterUpdated = true
+                        }
+                    }
+                }
+            }
+
+            // 4. Refresh Smart Index with updated structure / AI hierarchy
+            val finalChapters = dao.getChaptersForBook(bookId)
+            val updatedDeterministic = buildDeterministicSmartIndex(finalChapters)
+            if (_activeBookId.value == bookId) {
+                if (aiReady) {
+                    val aiIndex = geminiService.generateSmartIndex(book.title, finalChapters).getOrNull()
+                    _smartIndexState.value = AiTaskState.Success(
+                        if (!aiIndex.isNullOrEmpty()) aiIndex else updatedDeterministic
+                    )
+                } else if (anyChapterUpdated) {
+                    _smartIndexState.value = AiTaskState.Success(updatedDeterministic)
+                }
+            }
+        }
+    }
+
+    private suspend fun repairChapterInternal(
+        chapter: ChapterEntity,
+        mediaBlocks: List<com.example.data.local.ChapterMediaBlock>
+    ): ChapterEntity? {
+        val tokenized = StringBuilder()
+        val placeholders = mutableListOf<Pair<Int, String>>()
+        val originalSpans = mutableListOf<String>()
+        var cursor = 0
+        mediaBlocks.forEachIndexed { idx, block ->
+            val s = block.anchorCharStart.coerceIn(cursor, chapter.contentText.length)
+            val e = block.anchorCharEnd.coerceIn(s, chapter.contentText.length)
+            if (s > cursor) tokenized.append(chapter.contentText.substring(cursor, s))
+            tokenized.append("\n\n[[M_$idx]]\n\n")
+            val spanText = chapter.contentText.substring(s, e)
+                .ifBlank { "[${block.caption.ifBlank { "Figura" }}]" }
+            originalSpans.add(spanText)
+            placeholders.add(idx to (block.caption.ifBlank { block.altText }.ifBlank { "Figura ${idx + 1}" }))
+            cursor = e
+        }
+        if (cursor < chapter.contentText.length) tokenized.append(chapter.contentText.substring(cursor))
+
+        val repaired = geminiService.repairAndOrganizeChapterWithAi(
+            chapterTitle = chapter.title,
+            chapterText = tokenized.toString(),
+            mediaPlaceholders = placeholders
+        ).getOrNull() ?: return null
+
+        val working = repaired.cleanedText
+        val updatedBlocks = mediaBlocks.toMutableList()
+        val finalContent = StringBuilder()
+        val markerRegex = Regex("\\[\\[M_(\\d+)\\]\\]")
+        var pos = 0
+        val foundIndices = mutableSetOf<Int>()
+        for (m in markerRegex.findAll(working)) {
+            val idx = m.groupValues[1].toIntOrNull()
+            finalContent.append(working.substring(pos, m.range.first))
+            if (idx != null && idx in updatedBlocks.indices) {
+                foundIndices.add(idx)
+                val anchorStart = finalContent.length
+                val spanText = originalSpans[idx]
+                finalContent.append(spanText)
+                val anchorEnd = finalContent.length
+                updatedBlocks[idx] = updatedBlocks[idx].copy(anchorCharStart = anchorStart, anchorCharEnd = anchorEnd)
+            }
+            pos = m.range.last + 1
+        }
+        finalContent.append(working.substring(pos))
+        updatedBlocks.indices.filterNot { it in foundIndices }.forEach { idx ->
+            if (finalContent.isNotEmpty() && !finalContent.endsWith("\n")) finalContent.append("\n\n")
+            val anchorStart = finalContent.length
+            val spanText = originalSpans[idx]
+            finalContent.append(spanText)
+            val anchorEnd = finalContent.length
+            updatedBlocks[idx] = updatedBlocks[idx].copy(anchorCharStart = anchorStart, anchorCharEnd = anchorEnd)
+        }
+
+        val newContent = finalContent.toString().replace(Regex("\\n{3,}"), "\n\n").trim()
+        val oldHeadings = com.example.data.local.parseChapterHeadingsJson(chapter.headingsJson)
+        val remappedOld = oldHeadings.mapNotNull { h ->
+            val found = newContent.indexOf(h.title, ignoreCase = true)
+            if (found >= 0) h.copy(charOffset = found) else null
+        }
+        val mergedHeadings = DocumentConversionEngine.mergeHeadings(
+            remappedOld,
+            DocumentConversionEngine.extractSubchapterHeadings(newContent)
+        )
+        return chapter.copy(
+            title = repaired.cleanedTitle.ifBlank { chapter.title }.take(140),
+            contentText = newContent,
+            mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
+            headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings),
+            audioFilePath = null,
+            wordTimingsJson = null
+        )
+    }
+
+    private fun buildDeterministicSmartIndex(chapters: List<ChapterEntity>): List<SmartIndexEntry> {
+        val entries = mutableListOf<SmartIndexEntry>()
+        chapters.forEach { ch ->
+            val firstSentence = ch.contentText
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.length > 20 && !it.startsWith("[") && !it.equals(ch.title, ignoreCase = true) }
+                ?.take(120)
+                .orEmpty()
+            entries.add(
+                SmartIndexEntry(
+                    title = ch.title,
+                    chapterIndex = ch.chapterIndex,
+                    charOffset = 0,
+                    topicSummary = firstSentence,
+                    chapterTitle = ch.title,
+                    subchapterTitle = "",
+                    level = 1
+                )
+            )
+            val storedHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+            val detected = DocumentConversionEngine.extractSubchapterHeadings(ch.contentText)
+            val allSub = DocumentConversionEngine.mergeHeadings(storedHeadings, detected)
+                .filter { !it.title.equals(ch.title, ignoreCase = true) }
+                .take(12)
+            allSub.forEach { sub ->
+                entries.add(
+                    SmartIndexEntry(
+                        title = sub.title,
+                        chapterIndex = ch.chapterIndex,
+                        charOffset = sub.charOffset,
+                        topicSummary = "",
+                        chapterTitle = ch.title,
+                        subchapterTitle = sub.title,
+                        level = sub.level.coerceIn(2, 3)
+                    )
+                )
+            }
+        }
+        return entries
     }
 
     fun updateBookCollection(bookId: String, tag: String) {
@@ -1256,14 +1542,14 @@ class LuminaViewModel(
                     tokenized.append(chapter.contentText.substring(cursor))
                 }
 
-                val res = geminiService.repairReflowChapterWithAi(
+                val res = geminiService.repairAndOrganizeChapterWithAi(
                     chapterTitle = chapter.title,
                     chapterText = tokenized.toString(),
                     mediaPlaceholders = placeholders
                 )
-                res.onSuccess { repairedRaw ->
+                res.onSuccess { repairedObj ->
                     // Rehydrate [[M_idx]] markers back with updated anchorCharStart/anchorCharEnd
-                    var working = repairedRaw
+                    var working = repairedObj.cleanedText
                     val updatedBlocks = mediaBlocks.toMutableList()
                     val finalContent = StringBuilder()
                     val markerRegex = Regex("\\[\\[M_(\\d+)\\]\\]")
@@ -1306,23 +1592,28 @@ class LuminaViewModel(
                         .replace(Regex("\\n{3,}"), "\n\n")
                         .trim()
 
-                    // Remap existing heading offsets into the cleaned text
+                    // Remap existing heading offsets into the cleaned text and add detected subchapters
                     val oldHeadings = com.example.data.local.parseChapterHeadingsJson(chapter.headingsJson)
                     val remappedHeadings = oldHeadings.mapNotNull { h ->
                         val found = newContent.indexOf(h.title, ignoreCase = true)
                         if (found >= 0) h.copy(charOffset = found) else null
                     }
+                    val mergedHeadings = DocumentConversionEngine.mergeHeadings(
+                        remappedHeadings,
+                        DocumentConversionEngine.extractSubchapterHeadings(newContent)
+                    )
 
                     dao.upsertChapter(
                         chapter.copy(
+                            title = repairedObj.cleanedTitle.ifBlank { chapter.title }.take(140),
                             contentText = newContent,
                             mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
-                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(remappedHeadings),
+                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings),
                             audioFilePath = null,
                             wordTimingsJson = null
                         )
                     )
-                    _events.emit(AppEvent.ShowMessage("Texto reflow e objetos organizados com IA!"))
+                    _events.emit(AppEvent.ShowMessage("Título, texto e objetos organizados com IA!"))
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao organizar o capítulo com IA."))
                 }
@@ -2068,6 +2359,12 @@ class LuminaViewModel(
         }
     }
 
+    fun setAutoOrganizeOnImport(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoOrganizeOnImport(enabled)
+        }
+    }
+
     fun setUiFontOption(option: UiFontOption) {
         viewModelScope.launch { prefsStore.setUiFontOption(option) }
     }
@@ -2264,6 +2561,7 @@ class LuminaViewModel(
 
     override fun onCleared() {
         batchDownloadJob?.cancel()
+        autoOrganizeJob?.cancel()
         super.onCleared()
     }
 }

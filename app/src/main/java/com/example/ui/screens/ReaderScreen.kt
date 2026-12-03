@@ -167,6 +167,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
@@ -260,7 +261,7 @@ private data class FloatingSelectionMenuState(
 private enum class ReaderInnerTab(val label: String, val tag: String) {
     READ("Leitura", "reader_tab_read"),
     SEARCH("Pesquisar", "reader_tab_search"),
-    GEMINI("Gemini IA", "reader_tab_gemini"),
+    GEMINI("IA Leitor", "reader_tab_gemini"),
     DEFINITIONS("Definições", "reader_tab_definitions")
 }
 
@@ -364,6 +365,8 @@ fun ReaderScreen(
     onConsumePendingScrollRatio: () -> Unit,
     onSendGeminiMessage: (String) -> Unit,
     onClearGeminiChat: () -> Unit,
+    onSelectAiProvider: (AiProviderOption) -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
     onSaveHighlight: (Int, Int, String, String, String, HighlightMarkStyle, Int?) -> Unit,
     onRemoveHighlightsInRange: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onAddBookmark: (String, String, Int, Int?) -> Unit,
@@ -1590,6 +1593,9 @@ fun ReaderScreen(
                                 translationState = translationState,
                                 selectedTargetLang = preferences.translationTargetLang,
                                 showTranslated = showTranslatedChapter,
+                                aiSettings = preferences.aiSettings,
+                                onSelectAiProvider = onSelectAiProvider,
+                                onOpenAiSettings = onOpenAiSettings,
                                 onSendMessage = onSendGeminiMessage,
                                 onClearChat = onClearGeminiChat,
                                 onAnalyzeChapter = onAnalyzeChapter,

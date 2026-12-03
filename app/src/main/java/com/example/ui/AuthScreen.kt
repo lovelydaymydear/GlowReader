@@ -409,7 +409,7 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Seus e-books, PDFs, artigos da web e audiolivros TTS com destaque palavra por palavra e recursos Gemini.",
+                    text = "Seus e-books, PDFs, artigos da web e audiolivros TTS com destaque palavra por palavra e recursos de IA à sua escolha.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -434,7 +434,7 @@ fun AuthScreen(
                         )
                         AuthFeatureRow(
                             icon = Icons.Rounded.AutoAwesome,
-                            text = "Capítulos Inteligentes, pesquisa e chat com Gemini dentro do leitor"
+                            text = "Capítulos Inteligentes, pesquisa e chat com IA dentro do leitor"
                         )
                         AuthFeatureRow(
                             icon = Icons.AutoMirrored.Rounded.MenuBook,

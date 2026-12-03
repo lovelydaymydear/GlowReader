@@ -66,6 +66,9 @@ class MicrosoftTtsClient(private val context: Context) {
     private val voicesCacheFile: File
         get() = File(appContext.filesDir, "ms_voices_cache.json")
 
+    @Volatile
+    private var currentMuid: String = generateMuid()
+
     fun loadCachedOrDefaultVoices(): List<MsNeuralVoice> {
         if (voicesCacheFile.exists()) {
             val cached = runCatching { parseVoicesJson(voicesCacheFile.readText()) }.getOrDefault(emptyList())
@@ -80,10 +83,15 @@ class MicrosoftTtsClient(private val context: Context) {
                 .url(VOICES_LIST_URL)
                 .header("User-Agent", EDGE_USER_AGENT)
                 .header("Origin", EDGE_ORIGIN)
+                .header("Cookie", "muid=$currentMuid;")
+                .header("Accept", "*/*")
+                .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
+                updateClockSkewFromResponse(resp)
                 if (!resp.isSuccessful) {
+                    if (resp.code == 403) currentMuid = generateMuid()
                     error("HTTP ${resp.code} ao listar vozes Microsoft.")
                 }
                 val body = resp.body?.string().orEmpty()
@@ -114,25 +122,57 @@ class MicrosoftTtsClient(private val context: Context) {
         val outMp3 = File(mp3CacheDir, "$cacheKey.mp3")
         val outMeta = File(mp3CacheDir, "$cacheKey.meta.json")
         if (outMp3.exists() && outMp3.length() > 128 && outMeta.exists()) {
-            val cachedBounds = runCatching { decodeBoundariesJson(outMeta.readText()) }.getOrNull()
-            if (cachedBounds != null) {
+            val validMp3 = runCatching {
+                val head = ByteArray(4)
+                outMp3.inputStream().use { it.read(head) }
+                isValidMp3Header(head)
+            }.getOrDefault(false)
+            val cachedBounds = if (validMp3) {
+                runCatching { decodeBoundariesJson(outMeta.readText()) }.getOrNull()
+            } else {
+                outMp3.delete()
+                outMeta.delete()
+                null
+            }
+            if (validMp3 && cachedBounds != null) {
                 return@withContext Result.success(MsSynthesisResult(outMp3, cachedBounds))
             }
         }
 
-        // Trim oldest cache files occasionally so cache stays lean
         runCatching { pruneCacheIfLarge() }
 
-        val res = withTimeoutOrNull(26_000L) {
+        var res = withTimeoutOrNull(24_000L) {
             executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
-        } ?: return@withContext Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
+        } ?: Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
+
+        // Auto-retry once if rejected (e.g. clock skew adjusted from HTTP Date or stale MUID)
+        if (res.isFailure) {
+            currentMuid = generateMuid()
+            res = withTimeoutOrNull(24_000L) {
+                executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
+            } ?: res
+        }
 
         res.onSuccess { (bytes, boundaries) ->
-            if (bytes.isEmpty()) {
-                return@withContext Result.failure(IllegalStateException("Áudio Microsoft retornou vazio."))
+            if (bytes.size <= 128 || !isValidMp3Header(bytes)) {
+                return@withContext Result.failure(IllegalStateException("Áudio Microsoft retornou formato inválido ou vazio."))
             }
-            outMp3.writeBytes(bytes)
-            runCatching { outMeta.writeText(encodeBoundariesJson(boundaries)) }
+            val tmpMp3 = File(mp3CacheDir, "$cacheKey.mp3.tmp")
+            val tmpMeta = File(mp3CacheDir, "$cacheKey.meta.json.tmp")
+            tmpMp3.writeBytes(bytes)
+            if (outMp3.exists()) outMp3.delete()
+            if (!tmpMp3.renameTo(outMp3)) {
+                outMp3.writeBytes(bytes)
+                tmpMp3.delete()
+            }
+            runCatching {
+                tmpMeta.writeText(encodeBoundariesJson(boundaries))
+                if (outMeta.exists()) outMeta.delete()
+                if (!tmpMeta.renameTo(outMeta)) {
+                    outMeta.writeText(encodeBoundariesJson(boundaries))
+                    tmpMeta.delete()
+                }
+            }
             return@withContext Result.success(MsSynthesisResult(outMp3, boundaries))
         }.onFailure { err ->
             return@withContext Result.failure(err)
@@ -147,7 +187,8 @@ class MicrosoftTtsClient(private val context: Context) {
         pitch: Float
     ): Result<Pair<ByteArray, List<MsWordBoundary>>> = suspendCancellableCoroutine { cont ->
         val connId = UUID.randomUUID().toString().replace("-", "")
-        val secMsGec = computeSecMsGecToken()
+        val adjustedEpochSec = (System.currentTimeMillis() / 1000L) + clockSkewSeconds
+        val secMsGec = computeSecMsGecToken(adjustedEpochSec)
         val wsUrl = "$WSS_BASE?TrustedClientToken=$TRUSTED_CLIENT_TOKEN" +
             "&Sec-MS-GEC=$secMsGec&Sec-MS-GEC-Version=$SEC_MS_GEC_VERSION&ConnectionId=$connId"
 
@@ -157,7 +198,9 @@ class MicrosoftTtsClient(private val context: Context) {
             .header("Cache-Control", "no-cache")
             .header("Origin", EDGE_ORIGIN)
             .header("User-Agent", EDGE_USER_AGENT)
+            .header("Cookie", "muid=$currentMuid;")
             .header("Accept-Encoding", "gzip, deflate, br")
+            .header("Accept-Language", "en-US,en;q=0.9,pt-BR;q=0.8")
             .build()
 
         val audioBuffer = ByteArrayOutputStream()
@@ -172,7 +215,8 @@ class MicrosoftTtsClient(private val context: Context) {
 
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val ts = edgeTimestamp()
+                updateClockSkewFromResponse(response)
+                val ts = edgeTimestamp(clockSkewSeconds)
                 val configMsg = buildString {
                     append("X-Timestamp:").append(ts).append("\r\n")
                     append("Content-Type:application/json; charset=utf-8\r\n")
@@ -186,7 +230,7 @@ class MicrosoftTtsClient(private val context: Context) {
                 val ssmlMsg = buildString {
                     append("X-RequestId:").append(reqId).append("\r\n")
                     append("Content-Type:application/ssml+xml\r\n")
-                    append("X-Timestamp:").append(ts).append("Z\r\n")
+                    append("X-Timestamp:").append(ts).append("\r\n")
                     append("Path:ssml\r\n\r\n")
                     append(ssml)
                 }
@@ -255,18 +299,19 @@ class MicrosoftTtsClient(private val context: Context) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.w(TAG, "MS TTS WebSocket failure: ${t.message}")
+                updateClockSkewFromResponse(response)
+                val httpCode = response?.code
+                Log.w(TAG, "MS TTS WebSocket failure (HTTP $httpCode): ${t.message}")
                 val bytes = audioBuffer.toByteArray()
                 if (bytes.isNotEmpty()) {
                     completeWith(Result.success(bytes to boundaries.toList()))
                 } else {
-                    completeWith(
-                        Result.failure(
-                            IllegalStateException(
-                                t.localizedMessage ?: "Sem conexão com o serviço de voz Microsoft."
-                            )
-                        )
-                    )
+                    val detail = when (httpCode) {
+                        403 -> "Serviço Microsoft recusou a autenticação temporária (HTTP 403). Tentando reconectar..."
+                        null -> t.localizedMessage ?: "Sem conexão com o serviço de voz Microsoft."
+                        else -> "Erro HTTP $httpCode no serviço de voz Microsoft."
+                    }
+                    completeWith(Result.failure(IllegalStateException(detail)))
                 }
             }
         })
@@ -288,16 +333,41 @@ class MicrosoftTtsClient(private val context: Context) {
     companion object {
         private const val TAG = "MicrosoftTtsClient"
         const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-        private const val SEC_MS_GEC_VERSION = "1-130.0.2849.68"
+        private const val SEC_MS_GEC_VERSION = "1-143.0.3650.77"
         private const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmghianbfold"
         private const val EDGE_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
         private const val VOICES_LIST_URL =
             "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=$TRUSTED_CLIENT_TOKEN"
         private const val WSS_BASE =
             "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
 
-        fun computeSecMsGecToken(unixSeconds: Long = System.currentTimeMillis() / 1000L): String {
+        @Volatile
+        private var clockSkewSeconds: Long = 0L
+
+        fun generateMuid(): String =
+            UUID.randomUUID().toString().replace("-", "").uppercase(Locale.US)
+
+        fun isValidMp3Header(bytes: ByteArray): Boolean {
+            if (bytes.size < 3) return false
+            val isId3 = bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+            val isSync = bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xE0) == 0xE0
+            return isId3 || isSync
+        }
+
+        private fun updateClockSkewFromResponse(response: Response?) {
+            val dateHeader = response?.header("Date") ?: return
+            val serverDate = runCatching {
+                SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(dateHeader)
+            }.getOrNull() ?: return
+            val serverEpochSec = serverDate.time / 1000L
+            val localEpochSec = System.currentTimeMillis() / 1000L
+            clockSkewSeconds = serverEpochSec - localEpochSec
+        }
+
+        fun computeSecMsGecToken(unixSeconds: Long = (System.currentTimeMillis() / 1000L) + clockSkewSeconds): String {
             val winEpochOffset = 11_644_473_600L
             val roundedSec = ((unixSeconds + winEpochOffset) / 300L) * 300L
             val ticks = roundedSec * 10_000_000L
@@ -311,10 +381,10 @@ class MicrosoftTtsClient(private val context: Context) {
             return digest.joinToString("") { "%02x".format(it) }
         }
 
-        private fun edgeTimestamp(): String {
+        fun edgeTimestamp(skewSeconds: Long = clockSkewSeconds, nowMillis: Long = System.currentTimeMillis()): String {
             val sdf = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
             sdf.timeZone = TimeZone.getTimeZone("UTC")
-            return sdf.format(Date())
+            return sdf.format(Date(nowMillis + skewSeconds * 1000L))
         }
 
         fun buildSsml(

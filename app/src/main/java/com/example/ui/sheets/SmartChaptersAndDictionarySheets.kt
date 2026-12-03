@@ -134,7 +134,7 @@ fun SmartChaptersSheet(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_smart_chapters),
-                contentDescription = "Capítulos Inteligentes com Gemini",
+                contentDescription = "Capítulos Inteligentes com IA",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -148,7 +148,7 @@ fun SmartChaptersSheet(
             ) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column {
-                    Text("Capítulos Inteligentes (Gemini)", style = MaterialTheme.typography.headlineSmall)
+                    Text("Capítulos Inteligentes (IA)", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         text = chapter.title,
                         style = MaterialTheme.typography.bodyMedium,
@@ -182,7 +182,7 @@ fun SmartChaptersSheet(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("Processando insights literários com Gemini...")
+                        Text("Processando insights literários com IA...")
                     }
                 }
                 is AiTaskState.Error -> {
@@ -497,7 +497,7 @@ fun WordActionAndDictionarySheet(
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Traduzir com Gemini")
+                    Text("Traduzir com IA")
                 }
                 OutlinedButton(
                     onClick = { launchExternalDictionary(context, selectedWord) }

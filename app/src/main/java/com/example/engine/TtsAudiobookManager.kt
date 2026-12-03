@@ -149,6 +149,7 @@ class TtsAudiobookManager(context: Context) {
     private var sleepTimerJob: Job? = null
     private var onChapterFinishedCallback: (() -> Unit)? = null
     var onSleepTimerExpired: (() -> Unit)? = null
+    var onStatusError: ((String) -> Unit)? = null
 
     private val audioDir: File
         get() = File(this.context.filesDir, "audiobooks").apply { mkdirs() }
@@ -591,15 +592,28 @@ class TtsAudiobookManager(context: Context) {
                             setDataSource(synth.mp3File.absolutePath)
                             prepare()
                             setOnCompletionListener { runCatching { release() } }
+                            setOnErrorListener { _, what, extra ->
+                                synth.mp3File.delete()
+                                val msg = "Erro ao reproduzir prévia Microsoft ($what/$extra)."
+                                _state.update { it.copy(statusMessage = msg) }
+                                onStatusError?.invoke(msg)
+                                runCatching { release() }
+                                true
+                            }
                             start()
                         }
                     }.getOrNull()
                     mediaPlayer = mp
                     if (mp == null) {
-                        _state.update { it.copy(statusMessage = "Não foi possível reproduzir prévia da voz Microsoft.") }
+                        synth.mp3File.delete()
+                        val msg = "Não foi possível reproduzir prévia da voz Microsoft."
+                        _state.update { it.copy(statusMessage = msg) }
+                        onStatusError?.invoke(msg)
                     }
                 }.onFailure { err ->
-                    _state.update { it.copy(statusMessage = err.localizedMessage ?: "Sem conexão com Microsoft TTS.") }
+                    val msg = err.localizedMessage ?: "Sem conexão com Microsoft TTS."
+                    _state.update { it.copy(statusMessage = msg) }
+                    onStatusError?.invoke(msg)
                 }
             }
             return
@@ -695,20 +709,46 @@ class TtsAudiobookManager(context: Context) {
                                 }
                                 syncNotificationState()
                             }
+                            setOnErrorListener { _, _, _ ->
+                                synth.mp3File.delete()
+                                val msg = "Falha no áudio Microsoft; tentando voz do dispositivo."
+                                _state.update { it.copy(isPlaying = false, statusMessage = msg) }
+                                onStatusError?.invoke(msg)
+                                syncNotificationState()
+                                true
+                            }
                             start()
                         }
                     }.getOrNull()
                     mediaPlayer = mp
                     if (mp == null) {
-                        _state.update { it.copy(isPlaying = false, statusMessage = "Erro ao reproduzir áudio da figura.") }
+                        synth.mp3File.delete()
+                        val engine = tts
+                        if (engine != null) {
+                            onStatusError?.invoke("Microsoft TTS falhou ao abrir áudio; usando voz do aparelho.")
+                            applyAndroidVoiceForRole(engine, isDialogue = false)
+                            if (!safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
+                                _state.update { it.copy(isPlaying = false, statusMessage = "Erro ao reproduzir áudio da figura.") }
+                            }
+                        } else {
+                            val msg = "Erro ao reproduzir áudio da figura."
+                            _state.update { it.copy(isPlaying = false, statusMessage = msg) }
+                            onStatusError?.invoke(msg)
+                        }
                     }
                     syncNotificationState()
                 }.onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            isPlaying = false,
-                            statusMessage = err.localizedMessage ?: "Falha na voz Microsoft."
-                        )
+                    val errDetail = err.localizedMessage ?: "Falha na voz Microsoft."
+                    val engine = tts
+                    if (engine != null) {
+                        onStatusError?.invoke("Voz Microsoft indisponível ($errDetail). Usando voz do aparelho.")
+                        applyAndroidVoiceForRole(engine, isDialogue = false)
+                        if (!safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
+                            _state.update { it.copy(isPlaying = false, statusMessage = errDetail) }
+                        }
+                    } else {
+                        _state.update { it.copy(isPlaying = false, statusMessage = errDetail) }
+                        onStatusError?.invoke(errDetail)
                     }
                     syncNotificationState()
                 }
@@ -1356,8 +1396,12 @@ class TtsAudiobookManager(context: Context) {
         return ((chars / (14f * rate.coerceAtLeast(0.5f)))).roundToInt().coerceAtLeast(1)
     }
 
-    private fun playLiveTtsFromSegment(chapterId: String, segmentIndex: Int) {
-        if (useMicrosoftOnline && !isBilingualActive) {
+    private fun playLiveTtsFromSegment(
+        chapterId: String,
+        segmentIndex: Int,
+        bypassMicrosoft: Boolean = false
+    ) {
+        if (useMicrosoftOnline && !isBilingualActive && !bypassMicrosoft) {
             playMicrosoftLiveSegment(chapterId, segmentIndex)
             return
         }
@@ -1548,11 +1592,35 @@ class TtsAudiobookManager(context: Context) {
                 }.getOrNull()
 
                 if (mp == null) {
-                    _state.update { it.copy(isPlaying = false, statusMessage = "Erro ao abrir áudio Microsoft.") }
-                    syncNotificationState()
+                    synth.mp3File.delete()
+                    prefetchedMsSegments.remove(cacheKey)
+                    val msg = "Erro ao abrir áudio Microsoft. Usando voz do aparelho."
+                    onStatusError?.invoke(msg)
+                    if (tts != null) {
+                        playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
+                    } else {
+                        _state.update { it.copy(isPlaying = false, statusMessage = msg) }
+                        syncNotificationState()
+                    }
                     return@launch
                 }
                 mediaPlayer = mp
+                mp.setOnErrorListener { _, _, _ ->
+                    synth.mp3File.delete()
+                    prefetchedMsSegments.remove(cacheKey)
+                    tickerJob?.cancel()
+                    scope.launch {
+                        if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+                        onStatusError?.invoke("Falha na reprodução Microsoft; alternando para voz local.")
+                        if (tts != null) {
+                            playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
+                        } else {
+                            _state.update { it.copy(isPlaying = false, statusMessage = "Falha ao reproduzir voz Microsoft.") }
+                            syncNotificationState()
+                        }
+                    }
+                    true
+                }
                 mp.setOnCompletionListener {
                     tickerJob?.cancel()
                     scope.launch {
@@ -1580,8 +1648,16 @@ class TtsAudiobookManager(context: Context) {
                 }
                 val started = runCatching { mp.start(); true }.getOrDefault(false)
                 if (!started) {
-                    _state.update { it.copy(isPlaying = false, statusMessage = "Falha ao reproduzir voz Microsoft.") }
-                    syncNotificationState()
+                    synth.mp3File.delete()
+                    prefetchedMsSegments.remove(cacheKey)
+                    val msg = "Falha ao iniciar voz Microsoft."
+                    onStatusError?.invoke(msg)
+                    if (tts != null) {
+                        playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
+                    } else {
+                        _state.update { it.copy(isPlaying = false, statusMessage = msg) }
+                        syncNotificationState()
+                    }
                     return@launch
                 }
 
@@ -1593,14 +1669,21 @@ class TtsAudiobookManager(context: Context) {
                 }
                 startMsSegmentWordTicker(mp, segment, wordTimings, gen)
             }.onFailure { err ->
-                _state.update {
-                    it.copy(
-                        isPlaying = false,
-                        statusMessage = err.localizedMessage ?: "Sem conexão com as vozes neurais Microsoft."
-                    )
+                val detail = err.localizedMessage ?: "Sem conexão com as vozes neurais Microsoft."
+                if (tts != null) {
+                    onStatusError?.invoke("Microsoft TTS indisponível ($detail). Usando voz do aparelho.")
+                    playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
+                } else {
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            statusMessage = detail
+                        )
+                    }
+                    onStatusError?.invoke(detail)
+                    syncNotificationState()
+                    if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
                 }
-                syncNotificationState()
-                if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
             }
         }
     }
