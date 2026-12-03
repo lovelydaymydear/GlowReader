@@ -19,14 +19,75 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
+      - name: Configurar Android SDK e aceitar licenças
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools,build-tools;36.0.0,platforms;android-36
+
+      - name: Instalar NDK e plataformas Android adicionais
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" "platforms;android-36"
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platforms;android-36.1" >/dev/null 2>&1 || true
+
+      - name: Configurar alvos Android do Rust e cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+
+      - name: Compilar biblioteca nativa Rust (glowtts_native)
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$NDK_DIR" ]; then
+            echo "Erro: Android NDK não encontrado em $SDK_ROOT/ndk"
+            exit 1
+          fi
+          export ANDROID_NDK_HOME="$NDK_DIR"
+          export ANDROID_NDK_ROOT="$NDK_DIR"
+
+          RUST_DIR=$(find . -maxdepth 4 -path "*/Cargo.toml" -exec grep -l 'name = "glowtts_native"' {} + | head -n 1 | xargs -r dirname)
+          if [ -z "$RUST_DIR" ]; then
+            echo "Erro: Cargo.toml do pacote glowtts_native não encontrado!"
+            exit 1
+          fi
+
+          JNILIBS_DIR=$(find . -maxdepth 4 -type d -name "src" | while read -r s; do
+            if [ -d "$s/main" ] && [ -f "$(dirname "$s")/build.gradle.kts" -o -f "$(dirname "$s")/build.gradle" ]; then
+              echo "$s/main/jniLibs"
+              break
+            fi
+          done)
+
+          if [ -z "$JNILIBS_DIR" ]; then
+            JNILIBS_DIR="./app/src/main/jniLibs"
+          fi
+          mkdir -p "$JNILIBS_DIR"
+
+          ROOT_DIR=$(pwd)
+          echo "Compilando Rust em: $RUST_DIR -> $JNILIBS_DIR"
+          cd "$RUST_DIR"
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o "$ROOT_DIR/$JNILIBS_DIR" \
+            build --release
+
       - name: Configurar Gradle no ambiente
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
 
-      - name: Preparar debug.keystore e google-services.json temporários para o build
+      - name: Preparar debug.keystore, .env e google-services.json para o build
         run: |
-          if [ ! -f "./debug.keystore" ]; then
+          if [ ! -f "./debug.keystore" ] && [ -f "./debug.keystore.base64" ]; then
+            base64 -d ./debug.keystore.base64 > ./debug.keystore || true
+          fi
+
+          if [ ! -s "./debug.keystore" ]; then
+            rm -f ./debug.keystore
             keytool -genkeypair -v \
               -keystore ./debug.keystore \
               -storepass android \
@@ -38,6 +99,11 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+          if [ ! -f "./.env" ] && [ -f "./.env.example" ]; then
+            cp ./.env.example ./.env
+          fi
+
+          mkdir -p ./app
           if [ ! -f "./app/google-services.json" ]; then
             cat << 'EOF' > ./app/google-services.json
           {
@@ -88,9 +154,9 @@ jobs:
           cd "$PROJECT_DIR"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug --no-configuration-cache --stacktrace
           else
-            gradle assembleDebug
+            gradle assembleDebug --no-configuration-cache --stacktrace
           fi
 
       - name: Disponibilizar APK para download
@@ -98,3 +164,4 @@ jobs:
         with:
           name: GlowReader-debug-apk
           path: "**/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error
