@@ -997,9 +997,6 @@ fun SettingsScreen(
                             val nativeAvailable = runCatching {
                                 EdgeTtsNative.isAvailable()
                             }.getOrDefault(false)
-                            val nativeErr = runCatching {
-                                EdgeTtsNative.loadErrorMessage()
-                            }.getOrNull()
 
                             val selectedNarrationMs = audioState.availableMsVoices.firstOrNull {
                                 it.shortName == preferences.msNarrationVoiceShortName
@@ -1018,7 +1015,7 @@ fun SettingsScreen(
                                     text = if (nativeAvailable) {
                                         "Motor Rust Native ativo (EdgeTtsNative • PCM 48 kHz)"
                                     } else {
-                                        "Motor Rust Native indisponível: ${nativeErr ?: "biblioteca não carregada"}"
+                                        "Motor Rust Native indisponível: biblioteca nativa não carregada"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (nativeAvailable) theme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
