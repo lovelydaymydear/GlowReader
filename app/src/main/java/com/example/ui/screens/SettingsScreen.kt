@@ -131,6 +131,7 @@ import com.example.ui.theme.UiFontOption
 import com.example.ui.theme.deriveBookCoverAccents
 import com.example.ui.theme.deriveBookCoverPalette
 import com.example.ui.theme.scaledIconSize
+import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -934,7 +935,7 @@ fun SettingsScreen(
                             Column {
                                 Text("Narração, Tradução & TTS", style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Escolha motor Nativo ou Microsoft Neural Online e vozes de narração e diálogo",
+                                    "Escolha motor Nativo ou Rust Native e vozes de narração e diálogo",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = theme.onSurfaceVariant
                                 )
@@ -988,16 +989,49 @@ fun SettingsScreen(
                                 shape = SegmentedButtonDefaults.itemShape(1, 2),
                                 modifier = Modifier.testTag("tts_source_microsoft")
                             ) {
-                                Text("Microsoft Neural", maxLines = 1)
+                                Text("Rust Native", maxLines = 1)
                             }
                         }
 
                         if (preferences.ttsUseMicrosoftOnline) {
+                            val nativeAvailable = runCatching {
+                                EdgeTtsNative.isAvailable()
+                            }.getOrDefault(false)
+                            val nativeErr = runCatching {
+                                EdgeTtsNative.loadErrorMessage()
+                            }.getOrNull()
+
                             val selectedNarrationMs = audioState.availableMsVoices.firstOrNull {
                                 it.shortName == preferences.msNarrationVoiceShortName
                             }
                             val selectedDialogueMs = audioState.availableMsVoices.firstOrNull {
                                 it.shortName == preferences.msDialogueVoiceShortName
+                            }
+
+                            Surface(
+                                color = if (nativeAvailable) theme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (nativeAvailable) {
+                                        "Motor Rust Native ativo (EdgeTtsNative • PCM 48 kHz)"
+                                    } else {
+                                        "Motor Rust Native indisponível: ${nativeErr ?: "biblioteca não carregada"}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (nativeAvailable) theme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+
+                            if (!audioState.statusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = audioState.statusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
 
                             Row(
@@ -1017,7 +1051,7 @@ fun SettingsScreen(
                                         modifier = Modifier.size(scaledIconSize(18.dp))
                                     )
                                     Text(
-                                        text = "Catálogo Microsoft (${audioState.availableMsVoices.size} vozes • Todos os idiomas)",
+                                        text = "Catálogo Rust Native (${audioState.availableMsVoices.size} vozes • Todos os idiomas)",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = theme.primary
                                     )
@@ -1031,7 +1065,7 @@ fun SettingsScreen(
                                     } else {
                                         Icon(
                                             Icons.Rounded.Refresh,
-                                            contentDescription = "Atualizar catálogo Microsoft",
+                                            contentDescription = "Atualizar catálogo Rust Native",
                                             tint = theme.primary,
                                             modifier = Modifier.size(scaledIconSize(18.dp))
                                         )
@@ -1049,7 +1083,7 @@ fun SettingsScreen(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Voz de Narração (Microsoft)", style = MaterialTheme.typography.labelLarge)
+                                    Text("Voz de Narração (Rust Native)", style = MaterialTheme.typography.labelLarge)
                                     Text(
                                         text = selectedNarrationMs?.let {
                                             "${it.displayName} (${it.gender}) • ${it.languageLabelPt}"
@@ -1118,7 +1152,7 @@ fun SettingsScreen(
                                                 tint = theme.primary,
                                                 modifier = Modifier.size(scaledIconSize(18.dp))
                                             )
-                                            Text("Voz de Diálogo (Microsoft)", style = MaterialTheme.typography.labelLarge)
+                                            Text("Voz de Diálogo (Rust Native)", style = MaterialTheme.typography.labelLarge)
                                         }
                                         Text(
                                             text = selectedDialogueMs?.let {
@@ -1812,7 +1846,7 @@ fun SettingsScreen(
 
     if (showMsNarrationPicker) {
         MsVoicePickerBottomSheet(
-            title = "Voz de Narração (Microsoft)",
+            title = "Voz de Narração (Rust Native)",
             voices = audioState.availableMsVoices,
             selectedShortName = preferences.msNarrationVoiceShortName,
             isLoading = audioState.isMsVoicesLoading,
@@ -1825,7 +1859,7 @@ fun SettingsScreen(
 
     if (showMsDialoguePicker) {
         MsVoicePickerBottomSheet(
-            title = "Voz de Diálogo (Microsoft)",
+            title = "Voz de Diálogo (Rust Native)",
             voices = audioState.availableMsVoices,
             selectedShortName = preferences.msDialogueVoiceShortName,
             isLoading = audioState.isMsVoicesLoading,
