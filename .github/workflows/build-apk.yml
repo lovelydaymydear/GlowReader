@@ -24,9 +24,9 @@ jobs:
 
       - name: Instalar plataforma Android SDK 36
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" >/dev/null 2>&1 || \
-          sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
 
       - name: Configurar Gradle no ambiente
         uses: gradle/actions/setup-gradle@v4
@@ -56,6 +56,7 @@ jobs:
             cp ./.env.example ./.env
           fi
 
+          mkdir -p ./app
           if [ ! -f "./app/google-services.json" ]; then
             cat << 'EOF' > ./app/google-services.json
           {
