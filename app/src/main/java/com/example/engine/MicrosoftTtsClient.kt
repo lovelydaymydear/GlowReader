@@ -5,6 +5,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.util.Log
+import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -78,6 +79,20 @@ class MicrosoftTtsClient(private val context: Context) {
     }
 
     suspend fun fetchAllVoices(): Result<List<MsNeuralVoice>> = withContext(Dispatchers.IO) {
+        if (EdgeTtsNative.isAvailable()) {
+            val nativeRes = runCatching {
+                val rawJson = EdgeTtsNative.nativeListVoices()
+                if (rawJson.isBlank() || rawJson.startsWith("ERROR:")) {
+                    error(rawJson.ifBlank { "Resposta vazia do motor nativo." })
+                }
+                val parsed = parseVoicesJson(rawJson)
+                if (parsed.isEmpty()) error("Lista nativa de vozes vazia.")
+                runCatching { voicesCacheFile.writeText(rawJson) }
+                sortVoicesPtFirst(parsed)
+            }
+            if (nativeRes.isSuccess) return@withContext nativeRes
+        }
+
         runCatching {
             val req = Request.Builder()
                 .url(VOICES_LIST_URL)
@@ -145,7 +160,6 @@ class MicrosoftTtsClient(private val context: Context) {
             executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
         } ?: Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
 
-        // Auto-retry once if rejected (e.g. clock skew adjusted from HTTP Date or stale MUID)
         if (res.isFailure) {
             currentMuid = generateMuid()
             res = withTimeoutOrNull(24_000L) {
@@ -476,9 +490,9 @@ class MicrosoftTtsClient(private val context: Context) {
             return buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val shortName = obj.optString("ShortName").trim()
-                    val locale = obj.optString("Locale").trim()
-                    val gender = obj.optString("Gender").trim()
+                    val shortName = obj.optString("ShortName").ifBlank { obj.optString("short_name") }.trim()
+                    val locale = obj.optString("Locale").ifBlank { obj.optString("locale") }.trim()
+                    val gender = obj.optString("Gender").ifBlank { obj.optString("gender") }.trim()
                     if (shortName.isBlank() || locale.isBlank()) continue
                     add(
                         MsNeuralVoice(
@@ -661,7 +675,6 @@ class MicrosoftTtsClient(private val context: Context) {
         }
 
         val DEFAULT_NEURAL_VOICES = listOf(
-            // Português (Brasil & Portugal)
             MsNeuralVoice("pt-BR-FranciscaNeural", "Francisca", "pt-BR", "Português (Brasil)", "Feminina"),
             MsNeuralVoice("pt-BR-AntonioNeural", "Antonio", "pt-BR", "Português (Brasil)", "Masculina"),
             MsNeuralVoice("pt-BR-ThalitaMultilingualNeural", "Thalita (Multilíngue)", "pt-BR", "Português (Brasil)", "Feminina"),
@@ -681,7 +694,6 @@ class MicrosoftTtsClient(private val context: Context) {
             MsNeuralVoice("pt-PT-RaquelNeural", "Raquel", "pt-PT", "Português (Portugal)", "Feminina"),
             MsNeuralVoice("pt-PT-DuarteNeural", "Duarte", "pt-PT", "Português (Portugal)", "Masculina"),
             MsNeuralVoice("pt-PT-FernandaNeural", "Fernanda", "pt-PT", "Português (Portugal)", "Feminina"),
-            // Inglês
             MsNeuralVoice("en-US-AvaMultilingualNeural", "Ava (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
             MsNeuralVoice("en-US-AndrewMultilingualNeural", "Andrew (Multilíngue)", "en-US", "Inglês (EUA)", "Masculina"),
             MsNeuralVoice("en-US-EmmaMultilingualNeural", "Emma (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
@@ -691,14 +703,12 @@ class MicrosoftTtsClient(private val context: Context) {
             MsNeuralVoice("en-US-JennyNeural", "Jenny", "en-US", "Inglês (EUA)", "Feminina"),
             MsNeuralVoice("en-GB-SoniaNeural", "Sonia", "en-GB", "Inglês (Reino Unido)", "Feminina"),
             MsNeuralVoice("en-GB-RyanNeural", "Ryan", "en-GB", "Inglês (Reino Unido)", "Masculina"),
-            // Espanhol
             MsNeuralVoice("es-ES-ElviraNeural", "Elvira", "es-ES", "Espanhol (Espanha)", "Feminina"),
             MsNeuralVoice("es-ES-AlvaroNeural", "Alvaro", "es-ES", "Espanhol (Espanha)", "Masculina"),
             MsNeuralVoice("es-MX-DaliaNeural", "Dalia", "es-MX", "Espanhol (México)", "Feminina"),
             MsNeuralVoice("es-MX-JorgeNeural", "Jorge", "es-MX", "Espanhol (México)", "Masculina"),
             MsNeuralVoice("es-AR-ElenaNeural", "Elena", "es-AR", "Espanhol (Argentina)", "Feminina"),
             MsNeuralVoice("es-AR-TomasNeural", "Tomas", "es-AR", "Espanhol (Argentina)", "Masculina"),
-            // Francês, Alemão, Italiano, Japonês, Coreano, Chinês
             MsNeuralVoice("fr-FR-DeniseNeural", "Denise", "fr-FR", "Francês (França)", "Feminina"),
             MsNeuralVoice("fr-FR-HenriNeural", "Henri", "fr-FR", "Francês (França)", "Masculina"),
             MsNeuralVoice("de-DE-KatjaNeural", "Katja", "de-DE", "Alemão (Alemanha)", "Feminina"),
