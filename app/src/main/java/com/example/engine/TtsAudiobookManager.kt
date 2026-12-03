@@ -32,6 +32,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -319,6 +320,104 @@ class TtsAudiobookManager(context: Context) {
         return if (hz >= 0) "+${hz}Hz" else "${hz}Hz"
     }
 
+    private suspend fun synthesizeSegmentViaRustNativeToWav(
+        segment: SegmentRange,
+        spokenText: String,
+        voice: String,
+        speechRate: Float,
+        pitch: Float,
+        outWavFile: File
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!EdgeTtsNative.isAvailable()) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    EdgeTtsNative.loadErrorMessage() ?: "Biblioteca nativa Rust indisponível."
+                )
+            )
+        }
+        val requestId = "glowtts_dl_${segment.index}_${UUID.randomUUID()}"
+        val rateStr = formatRateOffset(speechRate)
+        val pitchStr = formatPitchOffset(pitch)
+        val beginErr = EdgeTtsNative.nativeBeginSynthesis(
+            requestId = requestId,
+            text = spokenText,
+            voice = voice,
+            rate = rateStr,
+            volume = "+0%",
+            pitch = pitchStr
+        )
+        if (!beginErr.isNullOrBlank()) {
+            runCatching { EdgeTtsNative.nativeStop(requestId) }
+            return@withContext Result.failure(IllegalStateException(beginErr))
+        }
+
+        val pcmBuffer = ByteArrayOutputStream()
+        var streamError: String? = null
+        try {
+            while (isActive) {
+                val chunk = EdgeTtsNative.nativeReadPcmChunk(requestId, NATIVE_PCM_CHUNK_BYTES)
+                if (chunk == null) {
+                    val nativeErr = EdgeTtsNative.nativeGetLastError(requestId)
+                    if (!nativeErr.isNullOrBlank()) {
+                        streamError = nativeErr
+                    }
+                    break
+                }
+                if (chunk.isNotEmpty()) {
+                    pcmBuffer.write(chunk)
+                }
+            }
+        } finally {
+            runCatching { EdgeTtsNative.nativeStop(requestId) }
+        }
+
+        if (!streamError.isNullOrBlank()) {
+            return@withContext Result.failure(IllegalStateException(streamError))
+        }
+
+        val pcmBytes = pcmBuffer.toByteArray()
+        if (pcmBytes.size < 2) {
+            return@withContext Result.failure(
+                IllegalStateException("Áudio vazio retornado pelo Rust Native no segmento ${segment.index + 1}.")
+            )
+        }
+
+        writePcm16MonoWavFile(
+            pcmBytes = pcmBytes,
+            sampleRate = NATIVE_PCM_SAMPLE_RATE,
+            dest = outWavFile
+        )
+        Result.success(Unit)
+    }
+
+    private fun writePcm16MonoWavFile(
+        pcmBytes: ByteArray,
+        sampleRate: Int,
+        dest: File
+    ) {
+        val dataLen = pcmBytes.size
+        val header = ByteArray(44)
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        bb.putInt(4, 36 + dataLen)
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        bb.putInt(16, 16)
+        bb.putShort(20, 1) // PCM
+        bb.putShort(22, 1) // Mono
+        bb.putInt(24, sampleRate)
+        bb.putInt(28, sampleRate * 2)
+        bb.putShort(32, 2)
+        bb.putShort(34, 16)
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        bb.putInt(40, dataLen)
+
+        FileOutputStream(dest).use { out ->
+            out.write(header)
+            out.write(pcmBytes)
+        }
+    }
+
     private fun requestAudioFocus(): Boolean {
         if (hasAudioFocus) return true
         val result = runCatching {
@@ -390,7 +489,7 @@ class TtsAudiobookManager(context: Context) {
             _state.update {
                 it.copy(
                     isMicrosoftOnlineMode = microsoftOnline,
-                    statusMessage = if (microsoftOnline) "Microsoft Neural TTS ativo." else null
+                    statusMessage = if (microsoftOnline) "Rust Native TTS ativo." else null
                 )
             }
             if (microsoftOnline && _state.value.availableMsVoices.size <= MicrosoftTtsClient.DEFAULT_NEURAL_VOICES.size) {
@@ -444,14 +543,14 @@ class TtsAudiobookManager(context: Context) {
                     it.copy(
                         isMsVoicesLoading = false,
                         availableMsVoices = voices,
-                        statusMessage = if (silent) it.statusMessage else "${voices.size} vozes Microsoft carregadas."
+                        statusMessage = if (silent) it.statusMessage else "${voices.size} vozes Rust Native carregadas."
                     )
                 }
             }.onFailure { err ->
                 _state.update {
                     it.copy(
                         isMsVoicesLoading = false,
-                        statusMessage = if (silent) it.statusMessage else (err.localizedMessage ?: "Usando catálogo offline Microsoft.")
+                        statusMessage = if (silent) it.statusMessage else (err.localizedMessage ?: "Usando catálogo offline de vozes.")
                     )
                 }
             }
@@ -643,24 +742,34 @@ class TtsAudiobookManager(context: Context) {
             val gen = playbackGeneration
             requestAudioFocus()
             msPlaybackJob = scope.launch {
-                val res = msClient.synthesizeSpeechToMp3WithBoundaries(
-                    text = spoken,
-                    voiceShortName = voiceToUse,
+                val previewWav = File(audioDir, "preview_${System.nanoTime()}.wav")
+                val dummySeg = SegmentRange(0, 0, clean.length, clean, isDialogue = false)
+                val res = synthesizeSegmentViaRustNativeToWav(
+                    segment = dummySeg,
+                    spokenText = spoken,
+                    voice = voiceToUse,
                     speechRate = _state.value.speechRate,
-                    pitch = _state.value.pitch
+                    pitch = _state.value.pitch,
+                    outWavFile = previewWav
                 )
-                if (gen != playbackGeneration) return@launch
-                res.onSuccess { synth ->
+                if (gen != playbackGeneration) {
+                    previewWav.delete()
+                    return@launch
+                }
+                res.onSuccess {
                     runCatching { mediaPlayer?.release() }
                     val mp = runCatching {
                         MediaPlayer().apply {
                             setAudioAttributes(speechAudioAttributes)
-                            setDataSource(synth.mp3File.absolutePath)
+                            setDataSource(previewWav.absolutePath)
                             prepare()
-                            setOnCompletionListener { runCatching { release() } }
+                            setOnCompletionListener {
+                                previewWav.delete()
+                                runCatching { release() }
+                            }
                             setOnErrorListener { _, what, extra ->
-                                synth.mp3File.delete()
-                                val msg = "Erro ao reproduzir prévia Microsoft ($what/$extra)."
+                                previewWav.delete()
+                                val msg = "Erro ao reproduzir prévia Rust Native ($what/$extra)."
                                 _state.update { it.copy(statusMessage = msg) }
                                 onStatusError?.invoke(msg)
                                 runCatching { release() }
@@ -671,13 +780,14 @@ class TtsAudiobookManager(context: Context) {
                     }.getOrNull()
                     mediaPlayer = mp
                     if (mp == null) {
-                        synth.mp3File.delete()
-                        val msg = "Não foi possível reproduzir prévia da voz Microsoft."
+                        previewWav.delete()
+                        val msg = "Não foi possível reproduzir prévia da voz Rust Native."
                         _state.update { it.copy(statusMessage = msg) }
                         onStatusError?.invoke(msg)
                     }
                 }.onFailure { err ->
-                    val msg = err.localizedMessage ?: "Sem conexão com Microsoft TTS."
+                    previewWav.delete()
+                    val msg = err.localizedMessage ?: "Falha na prévia Rust Native."
                     _state.update { it.copy(statusMessage = msg) }
                     onStatusError?.invoke(msg)
                 }
@@ -747,79 +857,7 @@ class TtsAudiobookManager(context: Context) {
         }
 
         if (useMicrosoftOnline) {
-            val gen = playbackGeneration
-            msPlaybackJob = scope.launch {
-                val res = msClient.synthesizeSpeechToMp3WithBoundaries(
-                    text = mapping.spokenText,
-                    voiceShortName = msNarrationVoice,
-                    speechRate = _state.value.speechRate,
-                    pitch = _state.value.pitch
-                )
-                if (gen != playbackGeneration) return@launch
-                res.onSuccess { synth ->
-                    runCatching { mediaPlayer?.release() }
-                    val mp = runCatching {
-                        MediaPlayer().apply {
-                            setAudioAttributes(speechAudioAttributes)
-                            setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-                            setDataSource(synth.mp3File.absolutePath)
-                            prepare()
-                            setOnCompletionListener {
-                                _state.update {
-                                    it.copy(
-                                        isPlaying = false,
-                                        currentProgressFraction = 1f,
-                                        remainingDurationSec = 0,
-                                        activeSegmentRange = null,
-                                        activeWordRange = null
-                                    )
-                                }
-                                syncNotificationState()
-                            }
-                            setOnErrorListener { _, _, _ ->
-                                synth.mp3File.delete()
-                                val msg = "Falha no áudio Microsoft; tentando voz do dispositivo."
-                                _state.update { it.copy(isPlaying = false, statusMessage = msg) }
-                                onStatusError?.invoke(msg)
-                                syncNotificationState()
-                                true
-                            }
-                            start()
-                        }
-                    }.getOrNull()
-                    mediaPlayer = mp
-                    if (mp == null) {
-                        synth.mp3File.delete()
-                        val engine = tts
-                        if (engine != null) {
-                            onStatusError?.invoke("Microsoft TTS falhou ao abrir áudio; usando voz do aparelho.")
-                            applyAndroidVoiceForRole(engine, isDialogue = false)
-                            if (!safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
-                                _state.update { it.copy(isPlaying = false, statusMessage = "Erro ao reproduzir áudio da figura.") }
-                            }
-                        } else {
-                            val msg = "Erro ao reproduzir áudio da figura."
-                            _state.update { it.copy(isPlaying = false, statusMessage = msg) }
-                            onStatusError?.invoke(msg)
-                        }
-                    }
-                    syncNotificationState()
-                }.onFailure { err ->
-                    val errDetail = err.localizedMessage ?: "Falha na voz Microsoft."
-                    val engine = tts
-                    if (engine != null) {
-                        onStatusError?.invoke("Voz Microsoft indisponível ($errDetail). Usando voz do aparelho.")
-                        applyAndroidVoiceForRole(engine, isDialogue = false)
-                        if (!safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
-                            _state.update { it.copy(isPlaying = false, statusMessage = errDetail) }
-                        }
-                    } else {
-                        _state.update { it.copy(isPlaying = false, statusMessage = errDetail) }
-                        onStatusError?.invoke(errDetail)
-                    }
-                    syncNotificationState()
-                }
-            }
+            playNativeRustSegment(chapterId, 0)
             return
         }
 
@@ -1275,59 +1313,81 @@ class TtsAudiobookManager(context: Context) {
         chapterText: String,
         mediaRanges: List<IntRange> = emptyList()
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
-        val usingMs = useMicrosoftOnline
-        val engine = if (!usingMs) tts else null
-        if (!usingMs && engine == null) {
+        val usingRustNative = useMicrosoftOnline
+        val engine = tts
+        if (!usingRustNative && engine == null) {
             return@withContext Result.failure(IllegalStateException("Motor TTS não inicializado."))
         }
+        if (usingRustNative && !EdgeTtsNative.isAvailable() && engine == null) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    EdgeTtsNative.loadErrorMessage() ?: "Motor Rust Native indisponível e TTS local não inicializado."
+                )
+            )
+        }
+
+        val activeRate = _state.value.speechRate
+        val activePitch = _state.value.pitch
+
         withContext(Dispatchers.Main.immediate) {
             _state.update {
                 it.copy(
                     isDownloadingAudio = true,
                     downloadProgress = 0.05f,
-                    statusMessage = if (usingMs) "Baixando vozes neurais Microsoft..." else "Sintetizando audiolivro offline..."
+                    statusMessage = if (usingRustNative) {
+                        "Gerando audiolivro com destaque via Rust Native..."
+                    } else {
+                        "Sintetizando audiolivro offline com destaque..."
+                    }
                 )
             }
         }
 
+        val tempFiles = mutableListOf<File>()
         try {
             val segments = segmentText(
                 chapterText,
                 if (readFiguresAndTables) emptyList() else mediaRanges,
                 detectDialogue = true
             ).ifEmpty { segmentText(chapterText, detectDialogue = true) }
-            val tempFiles = mutableListOf<File>()
+            if (segments.isEmpty()) {
+                error("Nenhum segmento de texto encontrado para gerar o áudio.")
+            }
+
             val capturedTimings = mutableListOf<WordTiming>()
             var cumulativeMs = 0L
 
             segments.forEachIndexed { idx, segment ->
-                val partFile = File(audioDir, "${chapterId}_part_$idx.wav")
-                var segMsTimings: List<WordTiming>? = null
-                if (usingMs) {
-                    val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+                val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
+                tempFiles.add(partFile)
+                val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+
+                if (usingRustNative && EdgeTtsNative.isAvailable()) {
                     val voiceName = resolveMsVoiceForSegment(segment)
-                    val res = msClient.synthesizeSpeechToMp3WithBoundaries(
-                        text = spokenMapping.spokenText,
-                        voiceShortName = voiceName,
-                        speechRate = _state.value.speechRate,
-                        pitch = _state.value.pitch
+                    val rustRes = synthesizeSegmentViaRustNativeToWav(
+                        segment = segment,
+                        spokenText = spokenMapping.spokenText,
+                        voice = voiceName,
+                        speechRate = activeRate,
+                        pitch = activePitch,
+                        outWavFile = partFile
                     )
-                    val synth = res.getOrElse {
-                        error(it.localizedMessage ?: "Falha na síntese Microsoft do segmento ${idx + 1}.")
-                    }
-                    if (!MicrosoftTtsClient.decodeMp3ToWavFile(synth.mp3File, partFile) || !partFile.exists()) {
-                        error("Falha ao decodificar áudio Microsoft do segmento ${idx + 1}.")
-                    }
-                    if (synth.wordBoundaries.isNotEmpty()) {
-                        segMsTimings = mapMsBoundariesToWordTimings(
-                            segment = segment,
-                            mapping = spokenMapping,
-                            boundaries = synth.wordBoundaries,
-                            baseOffsetMs = cumulativeMs
-                        )
+                    if (rustRes.isFailure || !partFile.exists()) {
+                        val rustErr = rustRes.exceptionOrNull()?.localizedMessage ?: "Falha no Rust Native."
+                        if (engine != null) {
+                            withContext(Dispatchers.Main.immediate) {
+                                applyAndroidVoiceForRole(engine, segment.isDialogue)
+                            }
+                            val okFallback = synthesizeSegmentToFile(engine, segment, partFile)
+                            if (!okFallback || !partFile.exists()) {
+                                error("Falha no Rust Native ($rustErr) e no fallback TTS no segmento ${idx + 1}.")
+                            }
+                        } else {
+                            error("Falha no Rust Native no segmento ${idx + 1}: $rustErr")
+                        }
                     }
                 } else {
-                    val safeEngine = engine!!
+                    val safeEngine = engine ?: error("Motor TTS Android indisponível.")
                     withContext(Dispatchers.Main.immediate) {
                         applyAndroidVoiceForRole(safeEngine, segment.isDialogue)
                     }
@@ -1336,27 +1396,26 @@ class TtsAudiobookManager(context: Context) {
                         error("Falha ao sintetizar áudio do segmento ${idx + 1}.")
                     }
                 }
-                tempFiles.add(partFile)
+
                 val segDurationMs = estimateWavDurationMs(partFile).coerceAtLeast(320L)
-                if (!segMsTimings.isNullOrEmpty()) {
-                    capturedTimings.addAll(segMsTimings!!)
-                } else {
-                    val speechWindow = AudioExportEngine.detectActiveSpeechWindowMs(partFile)
-                        ?: (0L to segDurationMs)
-                    val activeStartMs = cumulativeMs + speechWindow.first
-                    val activeDurationMs = (speechWindow.second - speechWindow.first).coerceAtLeast(180L)
-                    capturedTimings.addAll(
-                        buildSegmentWordTimings(
-                            segment = segment,
-                            segmentStartMs = activeStartMs,
-                            segmentDurationMs = activeDurationMs
-                        )
+                val speechWindow = AudioExportEngine.detectActiveSpeechWindowMs(partFile)
+                    ?: (0L to segDurationMs)
+                val activeStartMs = cumulativeMs + speechWindow.first
+                val activeDurationMs = (speechWindow.second - speechWindow.first).coerceAtLeast(180L)
+                capturedTimings.addAll(
+                    buildSegmentWordTimings(
+                        segment = segment,
+                        segmentStartMs = activeStartMs,
+                        segmentDurationMs = activeDurationMs
                     )
-                }
+                )
                 cumulativeMs += segDurationMs
+
                 withContext(Dispatchers.Main.immediate) {
                     _state.update {
-                        it.copy(downloadProgress = ((idx + 1).toFloat() / segments.size.coerceAtLeast(1)))
+                        it.copy(
+                            downloadProgress = ((idx + 1).toFloat() / segments.size.coerceAtLeast(1))
+                        )
                     }
                 }
             }
@@ -1371,12 +1430,13 @@ class TtsAudiobookManager(context: Context) {
                     it.copy(
                         isDownloadingAudio = false,
                         downloadProgress = 1f,
-                        statusMessage = "Audiolivro salvo para reprodução offline."
+                        statusMessage = "Audiolivro com destaque salvo para reprodução offline."
                     )
                 }
             }
             Result.success(finalWav.absolutePath to timingsJson)
         } catch (e: Exception) {
+            tempFiles.forEach { runCatching { it.delete() } }
             Log.e(TAG, "Failed to synthesize offline audiobook", e)
             withContext(Dispatchers.Main.immediate) {
                 _state.update {
@@ -1800,55 +1860,6 @@ class TtsAudiobookManager(context: Context) {
             syncNotificationState()
             if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
         }
-    }
-
-    private fun mapMsBoundariesToWordTimings(
-        segment: SegmentRange,
-        mapping: SpokenTextMapping,
-        boundaries: List<MsWordBoundary>,
-        baseOffsetMs: Long
-    ): List<WordTiming> {
-        val spoken = mapping.spokenText
-        if (spoken.isBlank() || boundaries.isEmpty()) return emptyList()
-        val out = mutableListOf<WordTiming>()
-        var searchFrom = 0
-        for (b in boundaries) {
-            val w = b.word.trim()
-            if (w.isEmpty()) continue
-            var foundIdx = spoken.indexOf(w, startIndex = searchFrom, ignoreCase = true)
-            if (foundIdx < 0) {
-                val cleanW = w.trim { !it.isLetterOrDigit() }
-                if (cleanW.isNotEmpty()) {
-                    foundIdx = spoken.indexOf(cleanW, startIndex = searchFrom, ignoreCase = true)
-                }
-            }
-            val (origStart, origEnd) = if (foundIdx >= 0 && mapping.mapToOriginalStart.isNotEmpty()) {
-                val endIdx = (foundIdx + w.length - 1).coerceIn(foundIdx, mapping.mapToOriginalEnd.lastIndex)
-                val sIdx = foundIdx.coerceIn(0, mapping.mapToOriginalStart.lastIndex)
-                val snapped = snapRangeToFullWord(
-                    text = currentText.ifEmpty { segment.text },
-                    segment = if (currentText.isEmpty()) SegmentRange(segment.index, 0, segment.text.length, segment.text) else segment,
-                    rawRelStart = mapping.mapToOriginalStart[sIdx],
-                    rawRelEnd = mapping.mapToOriginalEnd[endIdx]
-                )
-                searchFrom = (foundIdx + w.length).coerceAtMost(spoken.length)
-                if (snapped != null) snapped.first to (snapped.last + 1)
-                else (segment.startChar + mapping.mapToOriginalStart[sIdx]) to (segment.startChar + mapping.mapToOriginalEnd[endIdx])
-            } else {
-                continue
-            }
-            out.add(
-                WordTiming(
-                    startChar = origStart,
-                    endChar = origEnd,
-                    segmentStartChar = segment.startChar,
-                    segmentEndChar = segment.endChar,
-                    startMs = baseOffsetMs + b.startMs,
-                    endMs = baseOffsetMs + b.endMs
-                )
-            )
-        }
-        return out
     }
 
     private fun playBilingualSegment(chapterId: String, segmentIndex: Int, phase: String) {
