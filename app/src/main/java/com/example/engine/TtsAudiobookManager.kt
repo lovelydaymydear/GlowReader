@@ -330,9 +330,7 @@ class TtsAudiobookManager(context: Context) {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (!EdgeTtsNative.isAvailable()) {
             return@withContext Result.failure(
-                IllegalStateException(
-                    EdgeTtsNative.loadErrorMessage() ?: "Biblioteca nativa Rust indisponível."
-                )
+                IllegalStateException(NATIVE_LIBRARY_UNAVAILABLE_MSG)
             )
         }
         val requestId = "glowtts_dl_${segment.index}_${UUID.randomUUID()}"
@@ -1321,7 +1319,7 @@ class TtsAudiobookManager(context: Context) {
         if (usingRustNative && !EdgeTtsNative.isAvailable() && engine == null) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    EdgeTtsNative.loadErrorMessage() ?: "Motor Rust Native indisponível e TTS local não inicializado."
+                    "$NATIVE_LIBRARY_UNAVAILABLE_MSG e TTS local não inicializado."
                 )
             )
         }
@@ -1675,11 +1673,10 @@ class TtsAudiobookManager(context: Context) {
         syncNotificationState()
 
         if (!EdgeTtsNative.isAvailable()) {
-            val detail = EdgeTtsNative.loadErrorMessage() ?: "Biblioteca nativa Rust indisponível."
             fallbackFromNativeRust(
                 chapterId = chapterId,
                 segmentIndex = segmentIndex,
-                reason = detail
+                reason = NATIVE_LIBRARY_UNAVAILABLE_MSG
             )
             return
         }
@@ -2763,6 +2760,7 @@ class TtsAudiobookManager(context: Context) {
         private const val TAG = "TtsAudiobookManager"
         private const val NATIVE_PCM_SAMPLE_RATE = 48000
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
+        private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
 
         fun splitSegmentsWithDialogue(
             segments: List<SegmentRange>,
