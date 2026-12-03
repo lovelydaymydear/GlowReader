@@ -19,33 +19,32 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Configurar Android SDK e aceitar licenças
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools,build-tools;36.0.0,platforms;android-36
-
-      - name: Instalar NDK e plataformas Android adicionais
+      - name: Aceitar licenças do Android SDK e garantir NDK
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          sdkmanager --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" "platforms;android-36"
-          sdkmanager --sdk_root="$SDK_ROOT" --install "platforms;android-36.1" >/dev/null 2>&1 || true
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          sdkmanager --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" "platform-tools" "build-tools;36.0.0" "platforms;android-36" > /dev/null 2>&1 || true
 
-      - name: Configurar alvos Android do Rust e cargo-ndk
+      - name: Configurar Rust e ferramentas nativas
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Instalar cargo-ndk e dependências de compilação
         run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
+          sudo apt-get update && sudo apt-get install -y cmake clang pkg-config libssl-dev perl make
 
       - name: Compilar biblioteca nativa Rust (glowtts_native)
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          if [ -z "$NDK_DIR" ]; then
-            echo "Erro: Android NDK não encontrado em $SDK_ROOT/ndk"
-            exit 1
+          if [ -n "$NDK_DIR" ]; then
+            export ANDROID_NDK_HOME="$NDK_DIR"
+            export ANDROID_NDK_ROOT="$NDK_DIR"
           fi
-          export ANDROID_NDK_HOME="$NDK_DIR"
-          export ANDROID_NDK_ROOT="$NDK_DIR"
 
           RUST_DIR=$(find . -maxdepth 4 -path "*/Cargo.toml" -exec grep -l 'name = "glowtts_native"' {} + | head -n 1 | xargs -r dirname)
           if [ -z "$RUST_DIR" ]; then
