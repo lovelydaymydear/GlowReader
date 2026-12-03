@@ -28,6 +28,8 @@ object EdgeTtsNative {
 
     fun isAvailable(): Boolean = isLoaded
 
+    fun loadErrorSummary(): String? = loadError?.message
+
     external fun nativeListVoices(): String
 
     external fun nativeBeginSynthesis(
