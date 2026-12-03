@@ -81,6 +81,7 @@ import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.resolveHighlightInk
+import com.example.ui.theme.scaledIconSize
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -170,7 +171,14 @@ fun NotesAndBookmarksScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = { Text("Filtrar por texto, nota ou livro...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = theme.primary) },
+            leadingIcon = {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = theme.primary,
+                    modifier = Modifier.size(scaledIconSize(20.dp))
+                )
+            },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -309,7 +317,7 @@ fun NotesAndBookmarksScreen(
                                                     Icons.Rounded.VolumeUp,
                                                     contentDescription = "Ouvir nota em voz alta",
                                                     tint = theme.primary,
-                                                    modifier = Modifier.size(20.dp)
+                                                    modifier = Modifier.size(scaledIconSize(20.dp))
                                                 )
                                             }
                                             IconButton(
@@ -319,7 +327,7 @@ fun NotesAndBookmarksScreen(
                                                 Icon(
                                                     Icons.Rounded.EditNote,
                                                     contentDescription = "Editar nota",
-                                                    modifier = Modifier.size(20.dp)
+                                                    modifier = Modifier.size(scaledIconSize(20.dp))
                                                 )
                                             }
                                             IconButton(
@@ -329,7 +337,7 @@ fun NotesAndBookmarksScreen(
                                                 Icon(
                                                     Icons.Rounded.DeleteOutline,
                                                     contentDescription = "Excluir destaque",
-                                                    modifier = Modifier.size(20.dp)
+                                                    modifier = Modifier.size(scaledIconSize(20.dp))
                                                 )
                                             }
                                         }
@@ -406,7 +414,9 @@ fun NotesAndBookmarksScreen(
                                         imageVector = if (bm.smart) Icons.Rounded.AutoAwesome else Icons.Rounded.Bookmark,
                                         contentDescription = null,
                                         tint = if (bm.smart) theme.onPrimaryContainer else theme.onSurfaceVariant,
-                                        modifier = Modifier.padding(10.dp)
+                                        modifier = Modifier
+                                            .padding(10.dp)
+                                            .size(scaledIconSize(22.dp))
                                     )
                                 }
                                 Column(
@@ -444,12 +454,17 @@ fun NotesAndBookmarksScreen(
                                             Icon(
                                                 Icons.Rounded.VolumeUp,
                                                 contentDescription = "Ouvir marcação",
-                                                tint = theme.primary
+                                                tint = theme.primary,
+                                                modifier = Modifier.size(scaledIconSize(20.dp))
                                             )
                                         }
                                     }
                                     IconButton(onClick = { onDeleteBookmark(bm.id) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover marcação")
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Remover marcação",
+                                            modifier = Modifier.size(scaledIconSize(20.dp))
+                                        )
                                     }
                                 }
                             }
@@ -577,7 +592,7 @@ private fun EmptyNotesBanner(title: String, subtitle: String) {
                 imageVector = Icons.Rounded.EditNote,
                 contentDescription = null,
                 tint = theme.primary,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(scaledIconSize(40.dp))
             )
             Text(text = title, style = MaterialTheme.typography.titleMedium)
             Text(

@@ -51,6 +51,7 @@ import com.example.ui.theme.HighlightMarkStyle
 import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
+import com.example.ui.theme.UiFontOption
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -346,6 +347,9 @@ class LuminaViewModel(
                 ttsManager.updatePronunciationRules(prefs.pronunciationRules)
                 ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
                 ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
+                ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
+                ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
                 geminiService.userAiSettings = prefs.aiSettings
             }
         }
@@ -382,9 +386,14 @@ class LuminaViewModel(
                 ttsManager.updatePronunciationRules(prefs.pronunciationRules)
                 ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
                 ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
+                ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
+                ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
                 geminiService.userAiSettings = prefs.aiSettings
                 if (!prefs.ttsEnginePackage.isNullOrBlank()) {
                     ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
+                } else if (!prefs.ttsVoiceName.isNullOrBlank()) {
+                    ttsManager.selectVoice(prefs.ttsVoiceName)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -2057,6 +2066,78 @@ class LuminaViewModel(
         viewModelScope.launch {
             prefsStore.setAutoCheckFicsOnStartup(enabled)
         }
+    }
+
+    fun setUiFontOption(option: UiFontOption) {
+        viewModelScope.launch { prefsStore.setUiFontOption(option) }
+    }
+
+    fun setUiFontScale(scale: Float) {
+        viewModelScope.launch { prefsStore.setUiFontScale(scale) }
+    }
+
+    fun setUiIconScale(scale: Float) {
+        viewModelScope.launch { prefsStore.setUiIconScale(scale) }
+    }
+
+    fun setTtsUseMicrosoftOnline(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsUseMicrosoftOnline(enabled)
+            ttsManager.setEngineSource(enabled)
+        }
+    }
+
+    fun setMsNarrationVoice(shortName: String) {
+        viewModelScope.launch {
+            prefsStore.setMsNarrationVoice(shortName)
+            ttsManager.setMicrosoftVoices(shortName, preferences.value.msDialogueVoiceShortName)
+        }
+    }
+
+    fun setMsDialogueVoice(shortName: String) {
+        viewModelScope.launch {
+            prefsStore.setMsDialogueVoice(shortName)
+            ttsManager.setMicrosoftVoices(preferences.value.msNarrationVoiceShortName, shortName)
+        }
+    }
+
+    fun setTtsDialogueVoiceEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsDialogueVoiceEnabled(enabled)
+            ttsManager.setDialogueVoiceConfig(enabled, preferences.value.androidDialogueVoiceName)
+        }
+    }
+
+    fun setAndroidDialogueVoice(voiceName: String?) {
+        viewModelScope.launch {
+            prefsStore.setAndroidDialogueVoice(voiceName)
+            ttsManager.setDialogueVoiceConfig(preferences.value.ttsDialogueVoiceEnabled, voiceName)
+        }
+    }
+
+    fun refreshMicrosoftVoices() {
+        ttsManager.refreshMicrosoftVoices(silent = false)
+    }
+
+    fun previewTtsVoice(isDialogue: Boolean) {
+        val prefs = preferences.value
+        val sample = if (isDialogue) {
+            "Olá! Esta é a voz escolhida para os diálogos dos personagens."
+        } else {
+            "Esta é a voz principal que fará a narração da história."
+        }
+        if (prefs.ttsUseMicrosoftOnline) {
+            val msVoice = if (isDialogue) prefs.msDialogueVoiceShortName else prefs.msNarrationVoiceShortName
+            ttsManager.speakPreviewText(sample, overrideMsVoice = msVoice)
+        } else {
+            val androidVoice = if (isDialogue) prefs.androidDialogueVoiceName else prefs.ttsVoiceName
+            ttsManager.speakPreviewText(sample, overrideAndroidVoice = androidVoice)
+        }
+    }
+
+    fun previewMsVoice(shortName: String, displayName: String) {
+        val sample = "Olá, eu sou $displayName. Assim soará a minha voz na leitura do livro."
+        ttsManager.speakPreviewText(sample, overrideMsVoice = shortName)
     }
 
     fun setFontOption(font: ReaderFontOption) {

@@ -18,6 +18,7 @@ import com.example.ui.theme.HighlightMarkStyle
 import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
+import com.example.ui.theme.UiFontOption
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -55,7 +56,11 @@ enum class ReaderLayoutStyle(val labelPt: String, val descriptionPt: String) {
     TOP_COMMAND("Abas no Topo", "Barra de navegação no topo, ícones sólidos e player cyber"),
     SIDE_DOCK("Barra Lateral", "Abas verticais na esquerda liberando altura total da tela"),
     ZEN_TOP_TABS("Zen Minimalista", "Abas leves no topo com pontos de brilho e traço leve"),
-    RETRO_BOOKSHOP("Livraria & Áudio", "Marcadores clássicos, ícones literários e player circular")
+    RETRO_BOOKSHOP("Livraria & Áudio", "Marcadores clássicos, ícones literários e player circular"),
+    BENTO_MODULAR("Bento Modular", "Grade geométrica nítida com pílula inferior e glow suave"),
+    MAGAZINE_FOLIO("Revista Editorial", "Cabeçalho de revista com abas superiores e cantos limpos"),
+    NEON_DECK("Deck Futurista", "Barra lateral tech com ícones geométricos e equalizer"),
+    STUDIO_MINIMAL("Estúdio Aéreo", "Visual limpo espaçado com cápsula minimalista e contornos")
 }
 
 enum class LibraryLayoutMode(val labelPt: String) {
@@ -114,7 +119,7 @@ enum class AiProviderOption(
     OPENROUTER(
         labelPt = "OpenRouter (Multi-Modelos)",
         shortLabel = "OpenRouter",
-        defaultModel = "google/gemini-2.5-flash",
+        defaultModel = "openrouter/auto",
         defaultBaseUrl = "https://openrouter.ai/api/v1",
         requiresApiKey = true,
         keyHint = "sk-or-..."
@@ -188,6 +193,14 @@ data class ReaderPreferences(
     val customHighlightColors: List<CustomHighlightColor> = emptyList(),
     val ttsEnginePackage: String? = null,
     val ttsVoiceName: String? = null,
+    val ttsUseMicrosoftOnline: Boolean = false,
+    val msNarrationVoiceShortName: String = "pt-BR-FranciscaNeural",
+    val msDialogueVoiceShortName: String = "pt-BR-AntonioNeural",
+    val ttsDialogueVoiceEnabled: Boolean = false,
+    val androidDialogueVoiceName: String? = null,
+    val uiFontOption: UiFontOption = UiFontOption.SYSTEM_DEFAULT,
+    val uiFontScale: Float = 1.0f,
+    val uiIconScale: Float = 1.0f,
     val ttsSpeechRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
     val ttsReadFiguresAndTables: Boolean = true,
@@ -235,6 +248,14 @@ class ReaderPreferencesStore(private val context: Context) {
         val CUSTOM_HIGHLIGHT_COLORS = stringPreferencesKey("custom_highlight_colors_json")
         val TTS_ENGINE = stringPreferencesKey("tts_engine_pkg")
         val TTS_VOICE = stringPreferencesKey("tts_voice_name")
+        val TTS_USE_MICROSOFT_ONLINE = booleanPreferencesKey("tts_use_microsoft_online")
+        val MS_NARRATION_VOICE = stringPreferencesKey("ms_narration_voice_short_name")
+        val MS_DIALOGUE_VOICE = stringPreferencesKey("ms_dialogue_voice_short_name")
+        val TTS_DIALOGUE_VOICE_ENABLED = booleanPreferencesKey("tts_dialogue_voice_enabled")
+        val ANDROID_DIALOGUE_VOICE = stringPreferencesKey("android_dialogue_voice_name")
+        val UI_FONT_OPTION = stringPreferencesKey("ui_font_option")
+        val UI_FONT_SCALE = floatPreferencesKey("ui_font_scale")
+        val UI_ICON_SCALE = floatPreferencesKey("ui_icon_scale")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val TTS_READ_FIGURES_TABLES = booleanPreferencesKey("tts_read_figures_tables")
@@ -310,6 +331,10 @@ class ReaderPreferencesStore(private val context: Context) {
             customBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL].orEmpty()
         )
 
+        val uiFontOption = UiFontOption.entries.firstOrNull {
+            it.name == prefs[Keys.UI_FONT_OPTION]
+        } ?: UiFontOption.SYSTEM_DEFAULT
+
         ReaderPreferences(
             themeMode = theme,
             accentColor = accent,
@@ -341,6 +366,16 @@ class ReaderPreferencesStore(private val context: Context) {
             customHighlightColors = customColors,
             ttsEnginePackage = prefs[Keys.TTS_ENGINE]?.takeIf { it.isNotBlank() },
             ttsVoiceName = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() },
+            ttsUseMicrosoftOnline = prefs[Keys.TTS_USE_MICROSOFT_ONLINE] ?: false,
+            msNarrationVoiceShortName = prefs[Keys.MS_NARRATION_VOICE]?.takeIf { it.isNotBlank() }
+                ?: "pt-BR-FranciscaNeural",
+            msDialogueVoiceShortName = prefs[Keys.MS_DIALOGUE_VOICE]?.takeIf { it.isNotBlank() }
+                ?: "pt-BR-AntonioNeural",
+            ttsDialogueVoiceEnabled = prefs[Keys.TTS_DIALOGUE_VOICE_ENABLED] ?: false,
+            androidDialogueVoiceName = prefs[Keys.ANDROID_DIALOGUE_VOICE]?.takeIf { it.isNotBlank() },
+            uiFontOption = uiFontOption,
+            uiFontScale = (prefs[Keys.UI_FONT_SCALE] ?: 1.0f).coerceIn(0.80f, 1.40f),
+            uiIconScale = (prefs[Keys.UI_ICON_SCALE] ?: 1.0f).coerceIn(0.75f, 1.45f),
             ttsSpeechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
             ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
@@ -377,7 +412,7 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setParagraphSpacing(spacingDp: Float) {
-        context.readerDataStore.edit { it[Keys.PARAGRAPH_SPACING] = spacingDp.coerceIn(4f, 36f) }
+        context.readerDataStore.edit { it[Keys.PARAGRAPH_SPACING] = spacingDp.coerceIn(2f, 48f) }
     }
 
     suspend fun setHorizontalPadding(paddingDp: Float) {
@@ -509,6 +544,41 @@ class ReaderPreferencesStore(private val context: Context) {
             if (voiceName.isNullOrBlank()) it.remove(Keys.TTS_VOICE)
             else it[Keys.TTS_VOICE] = voiceName
         }
+    }
+
+    suspend fun setTtsUseMicrosoftOnline(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_USE_MICROSOFT_ONLINE] = enabled }
+    }
+
+    suspend fun setMsNarrationVoice(shortName: String) {
+        context.readerDataStore.edit { it[Keys.MS_NARRATION_VOICE] = shortName.trim() }
+    }
+
+    suspend fun setMsDialogueVoice(shortName: String) {
+        context.readerDataStore.edit { it[Keys.MS_DIALOGUE_VOICE] = shortName.trim() }
+    }
+
+    suspend fun setTtsDialogueVoiceEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_DIALOGUE_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setAndroidDialogueVoice(voiceName: String?) {
+        context.readerDataStore.edit {
+            if (voiceName.isNullOrBlank()) it.remove(Keys.ANDROID_DIALOGUE_VOICE)
+            else it[Keys.ANDROID_DIALOGUE_VOICE] = voiceName
+        }
+    }
+
+    suspend fun setUiFontOption(option: UiFontOption) {
+        context.readerDataStore.edit { it[Keys.UI_FONT_OPTION] = option.name }
+    }
+
+    suspend fun setUiFontScale(scale: Float) {
+        context.readerDataStore.edit { it[Keys.UI_FONT_SCALE] = scale.coerceIn(0.80f, 1.40f) }
+    }
+
+    suspend fun setUiIconScale(scale: Float) {
+        context.readerDataStore.edit { it[Keys.UI_ICON_SCALE] = scale.coerceIn(0.75f, 1.45f) }
     }
 
     suspend fun setTtsRate(rate: Float) {

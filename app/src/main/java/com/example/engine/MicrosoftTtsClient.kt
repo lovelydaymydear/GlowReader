@@ -1,0 +1,646 @@
+package com.example.engine
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.math.roundToInt
+
+data class MsNeuralVoice(
+    val shortName: String,
+    val displayName: String,
+    val locale: String,
+    val languageLabelPt: String,
+    val gender: String
+)
+
+data class MsWordBoundary(
+    val word: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+data class MsSynthesisResult(
+    val mp3File: File,
+    val wordBoundaries: List<MsWordBoundary>
+)
+
+class MicrosoftTtsClient(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(14, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val mp3CacheDir: File
+        get() = File(appContext.cacheDir, "ms_tts_cache").apply { mkdirs() }
+
+    private val voicesCacheFile: File
+        get() = File(appContext.filesDir, "ms_voices_cache.json")
+
+    fun loadCachedOrDefaultVoices(): List<MsNeuralVoice> {
+        if (voicesCacheFile.exists()) {
+            val cached = runCatching { parseVoicesJson(voicesCacheFile.readText()) }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) return sortVoicesPtFirst(cached)
+        }
+        return sortVoicesPtFirst(DEFAULT_NEURAL_VOICES)
+    }
+
+    suspend fun fetchAllVoices(): Result<List<MsNeuralVoice>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(VOICES_LIST_URL)
+                .header("User-Agent", EDGE_USER_AGENT)
+                .header("Origin", EDGE_ORIGIN)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("HTTP ${resp.code} ao listar vozes Microsoft.")
+                }
+                val body = resp.body?.string().orEmpty()
+                val parsed = parseVoicesJson(body)
+                if (parsed.isEmpty()) error("Lista de vozes Microsoft vazia.")
+                runCatching { voicesCacheFile.writeText(body) }
+                sortVoicesPtFirst(parsed)
+            }
+        }
+    }
+
+    suspend fun synthesizeSpeechToMp3WithBoundaries(
+        text: String,
+        voiceShortName: String,
+        speechRate: Float,
+        pitch: Float
+    ): Result<MsSynthesisResult> = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Texto vazio"))
+        }
+
+        val safeVoice = voiceShortName.trim().ifBlank { "pt-BR-FranciscaNeural" }
+        val safeRate = speechRate.coerceIn(0.5f, 2.5f)
+        val safePitch = pitch.coerceIn(0.6f, 1.6f)
+
+        val cacheKey = sha256Hex("$safeVoice|$safeRate|$safePitch|$cleanText").take(32)
+        val outMp3 = File(mp3CacheDir, "$cacheKey.mp3")
+        val outMeta = File(mp3CacheDir, "$cacheKey.meta.json")
+        if (outMp3.exists() && outMp3.length() > 128 && outMeta.exists()) {
+            val cachedBounds = runCatching { decodeBoundariesJson(outMeta.readText()) }.getOrNull()
+            if (cachedBounds != null) {
+                return@withContext Result.success(MsSynthesisResult(outMp3, cachedBounds))
+            }
+        }
+
+        // Trim oldest cache files occasionally so cache stays lean
+        runCatching { pruneCacheIfLarge() }
+
+        val res = withTimeoutOrNull(26_000L) {
+            executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
+        } ?: return@withContext Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
+
+        res.onSuccess { (bytes, boundaries) ->
+            if (bytes.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Áudio Microsoft retornou vazio."))
+            }
+            outMp3.writeBytes(bytes)
+            runCatching { outMeta.writeText(encodeBoundariesJson(boundaries)) }
+            return@withContext Result.success(MsSynthesisResult(outMp3, boundaries))
+        }.onFailure { err ->
+            return@withContext Result.failure(err)
+        }
+        Result.failure(IllegalStateException("Falha desconhecida no Microsoft TTS."))
+    }
+
+    private suspend fun executeWebSocketSynthesis(
+        text: String,
+        voiceShortName: String,
+        speechRate: Float,
+        pitch: Float
+    ): Result<Pair<ByteArray, List<MsWordBoundary>>> = suspendCancellableCoroutine { cont ->
+        val connId = UUID.randomUUID().toString().replace("-", "")
+        val secMsGec = computeSecMsGecToken()
+        val wsUrl = "$WSS_BASE?TrustedClientToken=$TRUSTED_CLIENT_TOKEN" +
+            "&Sec-MS-GEC=$secMsGec&Sec-MS-GEC-Version=$SEC_MS_GEC_VERSION&ConnectionId=$connId"
+
+        val request = Request.Builder()
+            .url(wsUrl)
+            .header("Pragma", "no-cache")
+            .header("Cache-Control", "no-cache")
+            .header("Origin", EDGE_ORIGIN)
+            .header("User-Agent", EDGE_USER_AGENT)
+            .header("Accept-Encoding", "gzip, deflate, br")
+            .build()
+
+        val audioBuffer = ByteArrayOutputStream()
+        val boundaries = mutableListOf<MsWordBoundary>()
+        var finished = false
+
+        fun completeWith(result: Result<Pair<ByteArray, List<MsWordBoundary>>>) {
+            if (finished) return
+            finished = true
+            if (cont.isActive) cont.resume(result)
+        }
+
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val ts = edgeTimestamp()
+                val configMsg = buildString {
+                    append("X-Timestamp:").append(ts).append("\r\n")
+                    append("Content-Type:application/json; charset=utf-8\r\n")
+                    append("Path:speech.config\r\n\r\n")
+                    append("""{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}""")
+                }
+                webSocket.send(configMsg)
+
+                val reqId = UUID.randomUUID().toString().replace("-", "")
+                val ssml = buildSsml(text, voiceShortName, speechRate, pitch)
+                val ssmlMsg = buildString {
+                    append("X-RequestId:").append(reqId).append("\r\n")
+                    append("Content-Type:application/ssml+xml\r\n")
+                    append("X-Timestamp:").append(ts).append("Z\r\n")
+                    append("Path:ssml\r\n\r\n")
+                    append(ssml)
+                }
+                webSocket.send(ssmlMsg)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val sepIdx = text.indexOf("\r\n\r\n")
+                val header = if (sepIdx >= 0) text.substring(0, sepIdx) else text
+                val body = if (sepIdx >= 0) text.substring(sepIdx + 4) else ""
+
+                when {
+                    header.contains("Path:audio.metadata", ignoreCase = true) -> {
+                        runCatching {
+                            val obj = JSONObject(body)
+                            val arr = obj.optJSONArray("Metadata") ?: return@runCatching
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                if (item.optString("Type") == "WordBoundary") {
+                                    val data = item.optJSONObject("Data") ?: continue
+                                    val startMs = (data.optLong("Offset") / 10_000L).coerceAtLeast(0L)
+                                    val durMs = (data.optLong("Duration") / 10_000L).coerceAtLeast(40L)
+                                    val textObj = data.optJSONObject("text")
+                                    val wordStr = textObj?.optString("Text").orEmpty()
+                                    if (wordStr.isNotBlank()) {
+                                        boundaries.add(
+                                            MsWordBoundary(
+                                                word = wordStr,
+                                                startMs = startMs,
+                                                endMs = startMs + durMs
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    header.contains("Path:turn.end", ignoreCase = true) -> {
+                        val bytes = audioBuffer.toByteArray()
+                        runCatching { webSocket.close(1000, "done") }
+                        completeWith(Result.success(bytes to boundaries.toList()))
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (bytes.size <= 2) return
+                val raw = bytes.toByteArray()
+                val headerLen = ((raw[0].toInt() and 0xFF) shl 8) or (raw[1].toInt() and 0xFF)
+                val dataStart = 2 + headerLen
+                if (dataStart < raw.size) {
+                    val header = String(raw, 2, headerLen.coerceAtMost(raw.size - 2), Charsets.UTF_8)
+                    if (header.contains("Path:audio", ignoreCase = true)) {
+                        audioBuffer.write(raw, dataStart, raw.size - dataStart)
+                    }
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                val bytes = audioBuffer.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    completeWith(Result.success(bytes to boundaries.toList()))
+                } else {
+                    completeWith(Result.failure(IllegalStateException("Conexão Microsoft encerrada ($code): $reason")))
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w(TAG, "MS TTS WebSocket failure: ${t.message}")
+                val bytes = audioBuffer.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    completeWith(Result.success(bytes to boundaries.toList()))
+                } else {
+                    completeWith(
+                        Result.failure(
+                            IllegalStateException(
+                                t.localizedMessage ?: "Sem conexão com o serviço de voz Microsoft."
+                            )
+                        )
+                    )
+                }
+            }
+        })
+
+        cont.invokeOnCancellation {
+            runCatching { ws.cancel() }
+        }
+    }
+
+    private fun pruneCacheIfLarge() {
+        val files = mp3CacheDir.listFiles()?.toList() ?: return
+        if (files.size > 160) {
+            files.sortedBy { it.lastModified() }
+                .take(files.size - 100)
+                .forEach { it.delete() }
+        }
+    }
+
+    companion object {
+        private const val TAG = "MicrosoftTtsClient"
+        const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
+        private const val SEC_MS_GEC_VERSION = "1-130.0.2849.68"
+        private const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmghianbfold"
+        private const val EDGE_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
+        private const val VOICES_LIST_URL =
+            "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=$TRUSTED_CLIENT_TOKEN"
+        private const val WSS_BASE =
+            "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+
+        fun computeSecMsGecToken(unixSeconds: Long = System.currentTimeMillis() / 1000L): String {
+            val winEpochOffset = 11_644_473_600L
+            val roundedSec = ((unixSeconds + winEpochOffset) / 300L) * 300L
+            val ticks = roundedSec * 10_000_000L
+            val payload = "$ticks$TRUSTED_CLIENT_TOKEN"
+            val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.US_ASCII))
+            return digest.joinToString("") { "%02X".format(it) }
+        }
+
+        private fun sha256Hex(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun edgeTimestamp(): String {
+            val sdf = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
+            sdf.timeZone = TimeZone.getTimeZone("UTC")
+            return sdf.format(Date())
+        }
+
+        fun buildSsml(
+            text: String,
+            voiceShortName: String,
+            speechRate: Float,
+            pitch: Float
+        ): String {
+            val localeMatch = Regex("^([a-zA-Z]{2,3}-[a-zA-Z]{2,4})").find(voiceShortName)?.groupValues?.getOrNull(1)
+                ?: "pt-BR"
+            val rateDeltaPct = ((speechRate - 1.0f) * 100f).roundToInt().coerceIn(-50, 150)
+            val rateStr = if (rateDeltaPct >= 0) "+$rateDeltaPct%" else "$rateDeltaPct%"
+            val pitchDeltaPct = ((pitch - 1.0f) * 50f).roundToInt().coerceIn(-40, 50)
+            val pitchStr = if (pitchDeltaPct >= 0) "+$pitchDeltaPct%" else "$pitchDeltaPct%"
+            val escaped = text
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;")
+            return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$localeMatch'>" +
+                "<voice name='$voiceShortName'>" +
+                "<prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escaped</prosody>" +
+                "</voice></speak>"
+        }
+
+        fun formatLanguageLabelPt(localeTag: String): String {
+            val parts = localeTag.split("-")
+            val lang = parts.getOrNull(0)?.lowercase().orEmpty()
+            val region = parts.getOrNull(1)?.uppercase().orEmpty()
+            val ptLocale = Locale("pt", "BR")
+            val langName = when (lang) {
+                "pt" -> "Português"
+                "en" -> "Inglês"
+                "es" -> "Espanhol"
+                "fr" -> "Francês"
+                "de" -> "Alemão"
+                "it" -> "Italiano"
+                "ja" -> "Japonês"
+                "ko" -> "Coreano"
+                "zh" -> "Chinês"
+                "ru" -> "Russo"
+                "ar" -> "Árabe"
+                "nl" -> "Holandês"
+                "pl" -> "Polonês"
+                "tr" -> "Turco"
+                "hi" -> "Hindi"
+                "sv" -> "Sueco"
+                "nb", "no" -> "Norueguês"
+                "da" -> "Dinamarquês"
+                "fi" -> "Finlandês"
+                "el" -> "Grego"
+                "he" -> "Hebraico"
+                "uk" -> "Ucraniano"
+                else -> Locale(lang).getDisplayLanguage(ptLocale)
+                    .replaceFirstChar { it.uppercaseChar() }
+                    .ifBlank { localeTag }
+            }
+            val countryName = if (region.isNotBlank()) {
+                when (region) {
+                    "BR" -> "Brasil"
+                    "PT" -> "Portugal"
+                    "US" -> "EUA"
+                    "GB" -> "Reino Unido"
+                    "ES" -> "Espanha"
+                    "MX" -> "México"
+                    "AR" -> "Argentina"
+                    "FR" -> "França"
+                    "DE" -> "Alemanha"
+                    "IT" -> "Itália"
+                    "JP" -> "Japão"
+                    "KR" -> "Coreia"
+                    "CN" -> "China"
+                    "TW" -> "Taiwan"
+                    else -> region
+                }
+            } else ""
+            return if (countryName.isNotBlank()) "$langName ($countryName)" else langName
+        }
+
+        private fun cleanVoiceDisplayName(shortName: String): String {
+            val raw = shortName.substringAfterLast('-').removeSuffix("Neural").removeSuffix("Multilingual")
+            val isMulti = shortName.contains("Multilingual", ignoreCase = true)
+            return if (isMulti) "$raw (Multilíngue)" else raw
+        }
+
+        fun parseVoicesJson(jsonStr: String): List<MsNeuralVoice> {
+            val arr = JSONArray(jsonStr)
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val shortName = obj.optString("ShortName").trim()
+                    val locale = obj.optString("Locale").trim()
+                    val gender = obj.optString("Gender").trim()
+                    if (shortName.isBlank() || locale.isBlank()) continue
+                    add(
+                        MsNeuralVoice(
+                            shortName = shortName,
+                            displayName = cleanVoiceDisplayName(shortName),
+                            locale = locale,
+                            languageLabelPt = formatLanguageLabelPt(locale),
+                            gender = when (gender.lowercase()) {
+                                "female" -> "Feminina"
+                                "male" -> "Masculina"
+                                else -> gender
+                            }
+                        )
+                    )
+                }
+            }
+        }
+
+        private fun sortVoicesPtFirst(list: List<MsNeuralVoice>): List<MsNeuralVoice> {
+            return list.sortedWith(
+                compareBy<MsNeuralVoice>(
+                    {
+                        when {
+                            it.locale.equals("pt-BR", ignoreCase = true) -> 0
+                            it.locale.startsWith("pt", ignoreCase = true) -> 1
+                            it.locale.startsWith("en", ignoreCase = true) -> 2
+                            it.locale.startsWith("es", ignoreCase = true) -> 3
+                            else -> 4
+                        }
+                    },
+                    { it.languageLabelPt },
+                    { it.displayName }
+                )
+            )
+        }
+
+        private fun encodeBoundariesJson(list: List<MsWordBoundary>): String {
+            val arr = JSONArray()
+            for (b in list) {
+                arr.put(
+                    JSONObject().apply {
+                        put("w", b.word)
+                        put("s", b.startMs)
+                        put("e", b.endMs)
+                    }
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeBoundariesJson(json: String): List<MsWordBoundary> {
+            val arr = JSONArray(json)
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        MsWordBoundary(
+                            word = obj.optString("w"),
+                            startMs = obj.optLong("s"),
+                            endMs = obj.optLong("e")
+                        )
+                    )
+                }
+            }
+        }
+
+        fun decodeMp3ToWavFile(mp3File: File, wavOutFile: File): Boolean {
+            if (!mp3File.exists() || mp3File.length() == 0L) return false
+            val extractor = MediaExtractor()
+            var codec: MediaCodec? = null
+            return try {
+                extractor.setDataSource(mp3File.absolutePath)
+                var audioTrackIdx = -1
+                var format: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val f = extractor.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/")) {
+                        audioTrackIdx = i
+                        format = f
+                        break
+                    }
+                }
+                if (audioTrackIdx < 0 || format == null) return false
+                extractor.selectTrack(audioTrackIdx)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 24000
+                var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+
+                codec = MediaCodec.createDecoderByType(mime)
+                codec.configure(format, null, null, 0)
+                codec.start()
+
+                val pcmOut = ByteArrayOutputStream()
+                val bufInfo = MediaCodec.BufferInfo()
+                var sawInputEos = false
+                var sawOutputEos = false
+
+                while (!sawOutputEos) {
+                    if (!sawInputEos) {
+                        val inIdx = codec.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEos = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+
+                    val outIdx = codec.dequeueOutputBuffer(bufInfo, 10_000L)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFmt = codec.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufInfo.size > 0) {
+                                outBuf.position(bufInfo.offset)
+                                outBuf.limit(bufInfo.offset + bufInfo.size)
+                                val chunk = ByteArray(bufInfo.size)
+                                outBuf.get(chunk)
+                                pcmOut.write(chunk)
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                sawOutputEos = true
+                            }
+                        }
+                    }
+                }
+
+                val pcmBytes = pcmOut.toByteArray()
+                if (pcmBytes.isEmpty()) return false
+                writeWavFile(wavOutFile, pcmBytes, sampleRate, channels)
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to decode MP3 to WAV", e)
+                false
+            } finally {
+                runCatching { codec?.stop(); codec?.release() }
+                runCatching { extractor.release() }
+            }
+        }
+
+        private fun writeWavFile(dest: File, pcmBytes: ByteArray, sampleRate: Int, channels: Int) {
+            val dataLen = pcmBytes.size
+            val ch = channels.coerceIn(1, 2)
+            val byteRate = sampleRate * ch * 2
+            val blockAlign = ch * 2
+            val header = ByteArray(44)
+            val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+            bb.putInt(4, 36 + dataLen)
+            header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+            header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+            bb.putInt(16, 16)
+            bb.putShort(20, 1)
+            bb.putShort(22, ch.toShort())
+            bb.putInt(24, sampleRate)
+            bb.putInt(28, byteRate)
+            bb.putShort(32, blockAlign.toShort())
+            bb.putShort(34, 16)
+            header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+            bb.putInt(40, dataLen)
+            FileOutputStream(dest).use { out ->
+                out.write(header)
+                out.write(pcmBytes)
+            }
+        }
+
+        val DEFAULT_NEURAL_VOICES = listOf(
+            // Português (Brasil & Portugal)
+            MsNeuralVoice("pt-BR-FranciscaNeural", "Francisca", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-AntonioNeural", "Antonio", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-ThalitaMultilingualNeural", "Thalita (Multilíngue)", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-BrendaNeural", "Brenda", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-DonatoNeural", "Donato", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-ElzaNeural", "Elza", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-FabioNeural", "Fabio", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-GiovannaNeural", "Giovanna", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-HumbertoNeural", "Humberto", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-JulioNeural", "Julio", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-LeilaNeural", "Leila", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-LeticiaNeural", "Leticia", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-ManuelaNeural", "Manuela", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-BR-NicolauNeural", "Nicolau", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-ValerioNeural", "Valerio", "pt-BR", "Português (Brasil)", "Masculina"),
+            MsNeuralVoice("pt-BR-YaraNeural", "Yara", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("pt-PT-RaquelNeural", "Raquel", "pt-PT", "Português (Portugal)", "Feminina"),
+            MsNeuralVoice("pt-PT-DuarteNeural", "Duarte", "pt-PT", "Português (Portugal)", "Masculina"),
+            MsNeuralVoice("pt-PT-FernandaNeural", "Fernanda", "pt-PT", "Português (Portugal)", "Feminina"),
+            // Inglês
+            MsNeuralVoice("en-US-AvaMultilingualNeural", "Ava (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
+            MsNeuralVoice("en-US-AndrewMultilingualNeural", "Andrew (Multilíngue)", "en-US", "Inglês (EUA)", "Masculina"),
+            MsNeuralVoice("en-US-EmmaMultilingualNeural", "Emma (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
+            MsNeuralVoice("en-US-BrianMultilingualNeural", "Brian (Multilíngue)", "en-US", "Inglês (EUA)", "Masculina"),
+            MsNeuralVoice("en-US-AriaNeural", "Aria", "en-US", "Inglês (EUA)", "Feminina"),
+            MsNeuralVoice("en-US-GuyNeural", "Guy", "en-US", "Inglês (EUA)", "Masculina"),
+            MsNeuralVoice("en-US-JennyNeural", "Jenny", "en-US", "Inglês (EUA)", "Feminina"),
+            MsNeuralVoice("en-GB-SoniaNeural", "Sonia", "en-GB", "Inglês (Reino Unido)", "Feminina"),
+            MsNeuralVoice("en-GB-RyanNeural", "Ryan", "en-GB", "Inglês (Reino Unido)", "Masculina"),
+            // Espanhol
+            MsNeuralVoice("es-ES-ElviraNeural", "Elvira", "es-ES", "Espanhol (Espanha)", "Feminina"),
+            MsNeuralVoice("es-ES-AlvaroNeural", "Alvaro", "es-ES", "Espanhol (Espanha)", "Masculina"),
+            MsNeuralVoice("es-MX-DaliaNeural", "Dalia", "es-MX", "Espanhol (México)", "Feminina"),
+            MsNeuralVoice("es-MX-JorgeNeural", "Jorge", "es-MX", "Espanhol (México)", "Masculina"),
+            MsNeuralVoice("es-AR-ElenaNeural", "Elena", "es-AR", "Espanhol (Argentina)", "Feminina"),
+            MsNeuralVoice("es-AR-TomasNeural", "Tomas", "es-AR", "Espanhol (Argentina)", "Masculina"),
+            // Francês, Alemão, Italiano, Japonês, Coreano, Chinês
+            MsNeuralVoice("fr-FR-DeniseNeural", "Denise", "fr-FR", "Francês (França)", "Feminina"),
+            MsNeuralVoice("fr-FR-HenriNeural", "Henri", "fr-FR", "Francês (França)", "Masculina"),
+            MsNeuralVoice("de-DE-KatjaNeural", "Katja", "de-DE", "Alemão (Alemanha)", "Feminina"),
+            MsNeuralVoice("de-DE-ConradNeural", "Conrad", "de-DE", "Alemão (Alemanha)", "Masculina"),
+            MsNeuralVoice("it-IT-ElsaNeural", "Elsa", "it-IT", "Italiano (Itália)", "Feminina"),
+            MsNeuralVoice("it-IT-DiegoNeural", "Diego", "it-IT", "Italiano (Itália)", "Masculina"),
+            MsNeuralVoice("ja-JP-NanamiNeural", "Nanami", "ja-JP", "Japonês (Japão)", "Feminina"),
+            MsNeuralVoice("ja-JP-KeitaNeural", "Keita", "ja-JP", "Japonês (Japão)", "Masculina"),
+            MsNeuralVoice("ko-KR-SunHiNeural", "SunHi", "ko-KR", "Coreano (Coreia)", "Feminina"),
+            MsNeuralVoice("ko-KR-InJoonNeural", "InJoon", "ko-KR", "Coreano (Coreia)", "Masculina"),
+            MsNeuralVoice("zh-CN-XiaoxiaoNeural", "Xiaoxiao", "zh-CN", "Chinês (China)", "Feminina"),
+            MsNeuralVoice("zh-CN-YunxiNeural", "Yunxi", "zh-CN", "Chinês (China)", "Masculina")
+        )
+    }
+}

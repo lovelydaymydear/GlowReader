@@ -42,15 +42,22 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.Visibility
@@ -105,6 +112,8 @@ import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
 import com.example.ui.components.HighlightColorAndMixerCard
 import com.example.ui.components.LayoutThemePickerSection
+import com.example.ui.sheets.AndroidVoicePickerBottomSheet
+import com.example.ui.sheets.MsVoicePickerBottomSheet
 import com.example.ui.sheets.PronunciationRulesEditorDialog
 import com.example.ui.sheets.SleepTimerSheet
 import com.example.ui.theme.AccentColorOption
@@ -118,8 +127,10 @@ import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
+import com.example.ui.theme.UiFontOption
 import com.example.ui.theme.deriveBookCoverAccents
 import com.example.ui.theme.deriveBookCoverPalette
+import com.example.ui.theme.scaledIconSize
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -147,6 +158,9 @@ fun SettingsScreen(
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
     onSelectFont: (ReaderFontOption) -> Unit,
+    onUiFontOptionChange: (UiFontOption) -> Unit = {},
+    onUiFontScaleChange: (Float) -> Unit = {},
+    onUiIconScaleChange: (Float) -> Unit = {},
     onTextAlignChange: (ReaderTextAlign) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onLineHeightChange: (Float) -> Unit,
@@ -168,6 +182,14 @@ fun SettingsScreen(
     onAutoCheckFicsChange: (Boolean) -> Unit = {},
     onSwitchTtsEngine: (String) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
+    onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
+    onSelectMsNarrationVoice: (String) -> Unit = {},
+    onSelectMsDialogueVoice: (String) -> Unit = {},
+    onTtsDialogueVoiceEnabledChange: (Boolean) -> Unit = {},
+    onSelectAndroidDialogueVoice: (String?) -> Unit = {},
+    onRefreshMsVoices: () -> Unit = {},
+    onPreviewVoice: (Boolean) -> Unit = {},
+    onPreviewMsVoice: (String, String) -> Unit = { _, _ -> },
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
@@ -190,6 +212,10 @@ fun SettingsScreen(
     val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
     var showPronunciationDialog by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showMsNarrationPicker by remember { mutableStateOf(false) }
+    var showMsDialoguePicker by remember { mutableStateOf(false) }
+    var showAndroidNarrationPicker by remember { mutableStateOf(false) }
+    var showAndroidDialoguePicker by remember { mutableStateOf(false) }
     var showApiKey by remember { mutableStateOf(false) }
 
     val selectedProvider = preferences.aiSettings.provider
@@ -272,7 +298,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.ViewStream, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.ViewStream,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
                             Text("Fluxo de Leitura & Interface", style = MaterialTheme.typography.titleLarge)
                         }
 
@@ -358,7 +389,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.TextFields, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.TextFields,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
                             Column {
                                 Text("Edição & Formatação do Texto", style = MaterialTheme.typography.titleLarge)
                                 Text(
@@ -483,7 +519,7 @@ fun SettingsScreen(
                         Slider(
                             value = preferences.paragraphSpacingDp,
                             onValueChange = onParagraphSpacingChange,
-                            valueRange = 4f..36f,
+                            valueRange = 2f..48f,
                             modifier = Modifier.testTag("settings_slider_paragraph_spacing")
                         )
 
@@ -523,7 +559,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.KeyboardDoubleArrowDown, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.KeyboardDoubleArrowDown,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
                             Column {
                                 Text("Rolagem Automática (Autoscroll)", style = MaterialTheme.typography.titleMedium)
                                 Text(
@@ -562,11 +603,16 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = theme.primary)
-                            Text("Temas, Cores Glow & Fontes", style = MaterialTheme.typography.titleLarge)
+                            Icon(
+                                Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
+                            Text("Temas, Fontes & Escala Global", style = MaterialTheme.typography.titleLarge)
                         }
 
-                        Text("Temas (${ReaderThemeMode.entries.size} estilos)", style = MaterialTheme.typography.labelLarge)
+                        Text("Temas do App (${ReaderThemeMode.entries.size} paletas)", style = MaterialTheme.typography.labelLarge)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -671,7 +717,10 @@ fun SettingsScreen(
                             }
                         }
 
-                        Text("Família tipográfica (${ReaderFontOption.entries.size} fontes)", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Fonte do Texto do Leitor (${ReaderFontOption.entries.size} fontes • somente livro)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -718,6 +767,130 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.22f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.FormatSize,
+                                    contentDescription = null,
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(scaledIconSize(20.dp))
+                                )
+                                Column {
+                                    Text(
+                                        text = "Fonte, Letras & Ícones do App (Global)",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = "Altera menus, botões e biblioteca sem mexer no texto do livro",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = theme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (preferences.uiFontOption != UiFontOption.SYSTEM_DEFAULT ||
+                                preferences.uiFontScale != 1.0f ||
+                                preferences.uiIconScale != 1.0f
+                            ) {
+                                AssistChip(
+                                    onClick = {
+                                        onUiFontOptionChange(UiFontOption.SYSTEM_DEFAULT)
+                                        onUiFontScaleChange(1.0f)
+                                        onUiIconScaleChange(1.0f)
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.RestartAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text("100%") }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            UiFontOption.entries.forEach { uiFont ->
+                                val isSelected = preferences.uiFontOption == uiFont
+                                Surface(
+                                    color = if (isSelected) theme.primaryContainer else theme.background,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) theme.primary else theme.outline.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier
+                                        .width(154.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onUiFontOptionChange(uiFont) }
+                                        .testTag("ui_font_card_${uiFont.name}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "Aa Bb • Botão",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = uiFont.fontFamily,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = if (isSelected) theme.onPrimaryContainer else theme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = uiFont.displayName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isSelected) theme.onPrimaryContainer else theme.onSurface
+                                        )
+                                        Text(
+                                            text = uiFont.styleTag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Tamanho das letras do App: ${(preferences.uiFontScale * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.uiFontScale,
+                            onValueChange = onUiFontScaleChange,
+                            valueRange = 0.80f..1.40f,
+                            modifier = Modifier.testTag("settings_slider_ui_font_scale")
+                        )
+
+                        Text(
+                            text = "Tamanho dos ícones do App: ${(preferences.uiIconScale * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = preferences.uiIconScale,
+                            onValueChange = onUiIconScaleChange,
+                            valueRange = 0.75f..1.45f,
+                            modifier = Modifier.testTag("settings_slider_ui_icon_scale")
+                        )
                     }
                 }
             }
@@ -751,11 +924,16 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
                             Column {
                                 Text("Narração, Tradução & TTS", style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Escolha o que narrar, idioma de tradução e motor de voz nativo ou externo",
+                                    "Escolha motor Nativo ou Microsoft Neural Online e vozes de narração e diálogo",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = theme.onSurfaceVariant
                                 )
@@ -793,38 +971,325 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
-                        if (audioState.availableEngines.isEmpty()) {
-                            Text(
-                                text = "Motor ativo: ${audioState.activeEngineLabel}",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        } else {
-                            audioState.availableEngines.forEach { engine ->
-                                val selected = engine.packageName == audioState.activeEnginePackage
+                        Text("Fonte de voz TTS", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(
+                                selected = !preferences.ttsUseMicrosoftOnline,
+                                onClick = { onTtsUseMicrosoftOnlineChange(false) },
+                                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                modifier = Modifier.testTag("tts_source_android")
+                            ) {
+                                Text("Nativo Android", maxLines = 1)
+                            }
+                            SegmentedButton(
+                                selected = preferences.ttsUseMicrosoftOnline,
+                                onClick = { onTtsUseMicrosoftOnlineChange(true) },
+                                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                modifier = Modifier.testTag("tts_source_microsoft")
+                            ) {
+                                Text("Microsoft Neural", maxLines = 1)
+                            }
+                        }
+
+                        if (preferences.ttsUseMicrosoftOnline) {
+                            val selectedNarrationMs = audioState.availableMsVoices.firstOrNull {
+                                it.shortName == preferences.msNarrationVoiceShortName
+                            }
+                            val selectedDialogueMs = audioState.availableMsVoices.firstOrNull {
+                                it.shortName == preferences.msDialogueVoiceShortName
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onSwitchTtsEngine(engine.packageName) }
-                                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                                        .testTag("tts_engine_${engine.packageName}"),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    RadioButton(
-                                        selected = selected,
-                                        onClick = { onSwitchTtsEngine(engine.packageName) }
+                                    Icon(
+                                        Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(scaledIconSize(18.dp))
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = engine.label,
-                                            style = MaterialTheme.typography.titleMedium
+                                    Text(
+                                        text = "Catálogo Microsoft (${audioState.availableMsVoices.size} vozes • Todos os idiomas)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = theme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRefreshMsVoices,
+                                    enabled = !audioState.isMsVoicesLoading
+                                ) {
+                                    if (audioState.isMsVoicesLoading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            Icons.Rounded.Refresh,
+                                            contentDescription = "Atualizar catálogo Microsoft",
+                                            tint = theme.primary,
+                                            modifier = Modifier.size(scaledIconSize(18.dp))
                                         )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = theme.background.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, theme.glassBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Voz de Narração (Microsoft)", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = selectedNarrationMs?.let {
+                                            "${it.displayName} (${it.gender}) • ${it.languageLabelPt}"
+                                        } ?: preferences.msNarrationVoiceShortName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = theme.onSurface
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { showMsNarrationPicker = true },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("ms_narration_voice_picker_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Tune,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(scaledIconSize(16.dp))
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Escolher Voz...", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onPreviewVoice(false) },
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(scaledIconSize(16.dp))
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Testar")
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsSwitchRow(
+                                title = "Voz separada para Diálogos",
+                                subtitle = "Alterna automaticamente para uma 2ª voz nas falas entre aspas ou travessão",
+                                checked = preferences.ttsDialogueVoiceEnabled,
+                                onCheckedChange = onTtsDialogueVoiceEnabledChange,
+                                tag = "settings_switch_tts_dialogue_voice"
+                            )
+
+                            if (preferences.ttsDialogueVoiceEnabled) {
+                                Surface(
+                                    color = theme.background.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Forum,
+                                                contentDescription = null,
+                                                tint = theme.primary,
+                                                modifier = Modifier.size(scaledIconSize(18.dp))
+                                            )
+                                            Text("Voz de Diálogo (Microsoft)", style = MaterialTheme.typography.labelLarge)
+                                        }
                                         Text(
-                                            text = if (engine.isSystemDefault) "Motor Nativo do Sistema (${engine.packageName})"
-                                            else "Motor Externo (${engine.packageName})",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = selectedDialogueMs?.let {
+                                                "${it.displayName} (${it.gender}) • ${it.languageLabelPt}"
+                                            } ?: preferences.msDialogueVoiceShortName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = theme.onSurface
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = { showMsDialoguePicker = true },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("ms_dialogue_voice_picker_btn")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Tune,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(scaledIconSize(16.dp))
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Escolher Voz...", maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onPreviewVoice(true) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(scaledIconSize(16.dp))
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Testar")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            if (audioState.availableEngines.isEmpty()) {
+                                Text(
+                                    text = "Motor ativo: ${audioState.activeEngineLabel}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            } else {
+                                audioState.availableEngines.forEach { engine ->
+                                    val selected = engine.packageName == audioState.activeEnginePackage
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onSwitchTtsEngine(engine.packageName) }
+                                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            .testTag("tts_engine_${engine.packageName}"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = selected,
+                                            onClick = { onSwitchTtsEngine(engine.packageName) }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = engine.label,
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                            Text(
+                                                text = if (engine.isSystemDefault) "Motor Nativo do Sistema (${engine.packageName})"
+                                                else "Motor Externo (${engine.packageName})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = theme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (audioState.availableVoices.isNotEmpty()) {
+                                val currentNarrationAndroid = audioState.availableVoices.firstOrNull {
+                                    it.name == (preferences.ttsVoiceName ?: audioState.activeVoiceName)
+                                }
+                                Surface(
+                                    color = theme.background.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, theme.glassBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Voz de Narração (Android)", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = currentNarrationAndroid?.let {
+                                                "${it.localeLabel} • ${it.name}"
+                                            } ?: (audioState.activeVoiceName ?: "Padrão do sistema"),
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = theme.onSurfaceVariant
                                         )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = { showAndroidNarrationPicker = true },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("android_narration_voice_picker_btn")
+                                            ) {
+                                                Text("Escolher Voz (${audioState.availableVoices.size})", maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onPreviewVoice(false) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Testar")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsSwitchRow(
+                                    title = "Voz separada para Diálogos",
+                                    subtitle = "Usa uma voz diferente para falas entre aspas ou travessão",
+                                    checked = preferences.ttsDialogueVoiceEnabled,
+                                    onCheckedChange = onTtsDialogueVoiceEnabledChange,
+                                    tag = "settings_switch_android_dialogue_voice"
+                                )
+
+                                if (preferences.ttsDialogueVoiceEnabled) {
+                                    val currentDialogueAndroid = audioState.availableVoices.firstOrNull {
+                                        it.name == preferences.androidDialogueVoiceName
+                                    }
+                                    Surface(
+                                        color = theme.background.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text("Voz de Diálogo (Android)", style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                text = currentDialogueAndroid?.let {
+                                                    "${it.localeLabel} • ${it.name}"
+                                                } ?: "Selecione uma voz secundária para diálogos",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = theme.onSurfaceVariant
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { showAndroidDialoguePicker = true },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("android_dialogue_voice_picker_btn")
+                                                ) {
+                                                    Text("Escolher Voz...", maxLines = 1)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onPreviewVoice(true) },
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Testar")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -834,7 +1299,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.Speed, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.Speed,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(20.dp))
+                            )
                             Text(
                                 text = "Velocidade da narração: ${String.format("%.2fx", preferences.ttsSpeechRate)}",
                                 style = MaterialTheme.typography.labelLarge
@@ -850,7 +1320,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(20.dp))
+                            )
                             Text(
                                 text = "Tom da voz (Pitch): ${String.format("%.2fx", preferences.ttsPitch)}",
                                 style = MaterialTheme.typography.labelLarge
@@ -861,29 +1336,6 @@ fun SettingsScreen(
                             onValueChange = onPitchChange,
                             valueRange = 0.7f..1.5f
                         )
-
-                        if (audioState.availableVoices.isNotEmpty()) {
-                            Text("Vozes disponíveis neste motor", style = MaterialTheme.typography.labelLarge)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                audioState.availableVoices.take(12).forEach { voice ->
-                                    FilterChip(
-                                        selected = audioState.activeVoiceName == voice.name,
-                                        onClick = { onSelectTtsVoice(voice.name) },
-                                        label = {
-                                            Text(
-                                                text = "${voice.localeLabel} • ${voice.name.takeLast(8)}",
-                                                maxLines = 1
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
 
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
@@ -971,7 +1423,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
                             Column {
                                 Text("Inteligência Artificial & Chaves API", style = MaterialTheme.typography.titleLarge)
                                 Text(
@@ -1043,6 +1500,37 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .testTag("ai_model_input")
                         )
+
+                        if (selectedProvider == AiProviderOption.OPENROUTER) {
+                            Text(
+                                text = "O OpenRouter é um roteador multi-modelos (GPT, Claude, Gemini, Llama, DeepSeek). Em \"openrouter/auto\", ele escolhe o melhor modelo automaticamente; para imagens/tabelas, use modelos com visão como Gemini ou GPT-4o.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                            val openRouterPresets = listOf(
+                                "openrouter/auto" to "Auto (Multi)",
+                                "google/gemini-2.5-flash" to "Gemini 2.5 Flash",
+                                "openai/gpt-4o-mini" to "GPT-4o mini",
+                                "anthropic/claude-3.5-sonnet" to "Claude 3.5",
+                                "meta-llama/llama-3.3-70b-instruct" to "Llama 3.3",
+                                "deepseek/deepseek-chat" to "DeepSeek V3"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                openRouterPresets.forEach { (modelId, chipLabel) ->
+                                    FilterChip(
+                                        selected = currentModel.equals(modelId, ignoreCase = true),
+                                        onClick = { onAiModelChange(AiProviderOption.OPENROUTER, modelId) },
+                                        label = { Text(chipLabel, maxLines = 1) },
+                                        modifier = Modifier.testTag("openrouter_preset_${chipLabel.replace(" ", "_")}")
+                                    )
+                                }
+                            }
+                        }
 
                         if (selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
                             OutlinedTextField(
@@ -1126,7 +1614,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null, tint = theme.primary)
+                            Icon(
+                                Icons.Rounded.CollectionsBookmark,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(22.dp))
+                            )
                             Text("Biblioteca & Página Inicial", style = MaterialTheme.typography.titleLarge)
                         }
 
@@ -1263,6 +1756,52 @@ fun SettingsScreen(
             onStartChapters = onStartSleepChapters,
             onCancelTimer = onCancelSleepTimer,
             onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+
+    if (showMsNarrationPicker) {
+        MsVoicePickerBottomSheet(
+            title = "Voz de Narração (Microsoft)",
+            voices = audioState.availableMsVoices,
+            selectedShortName = preferences.msNarrationVoiceShortName,
+            isLoading = audioState.isMsVoicesLoading,
+            onRefreshVoices = onRefreshMsVoices,
+            onPreviewVoice = { voice -> onPreviewMsVoice(voice.shortName, voice.displayName) },
+            onSelectVoice = { voice -> onSelectMsNarrationVoice(voice.shortName) },
+            onDismiss = { showMsNarrationPicker = false }
+        )
+    }
+
+    if (showMsDialoguePicker) {
+        MsVoicePickerBottomSheet(
+            title = "Voz de Diálogo (Microsoft)",
+            voices = audioState.availableMsVoices,
+            selectedShortName = preferences.msDialogueVoiceShortName,
+            isLoading = audioState.isMsVoicesLoading,
+            onRefreshVoices = onRefreshMsVoices,
+            onPreviewVoice = { voice -> onPreviewMsVoice(voice.shortName, voice.displayName) },
+            onSelectVoice = { voice -> onSelectMsDialogueVoice(voice.shortName) },
+            onDismiss = { showMsDialoguePicker = false }
+        )
+    }
+
+    if (showAndroidNarrationPicker) {
+        AndroidVoicePickerBottomSheet(
+            title = "Voz de Narração (Android)",
+            voices = audioState.availableVoices,
+            selectedVoiceName = preferences.ttsVoiceName ?: audioState.activeVoiceName,
+            onSelectVoice = { voice -> onSelectTtsVoice(voice.name) },
+            onDismiss = { showAndroidNarrationPicker = false }
+        )
+    }
+
+    if (showAndroidDialoguePicker) {
+        AndroidVoicePickerBottomSheet(
+            title = "Voz de Diálogo (Android)",
+            voices = audioState.availableVoices,
+            selectedVoiceName = preferences.androidDialogueVoiceName,
+            onSelectVoice = { voice -> onSelectAndroidDialogueVoice(voice.name) },
+            onDismiss = { showAndroidDialoguePicker = false }
         )
     }
 }

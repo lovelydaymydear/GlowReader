@@ -110,6 +110,7 @@ import com.example.ui.theme.AmbientGlowBackdrop
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.scaledIconSize
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -188,7 +189,13 @@ fun LibraryScreen(
             floatingActionButton = {
                 ExtendedFloatingActionButton(
                     onClick = { showImportSheet = true },
-                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                    icon = {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(scaledIconSize(22.dp))
+                        )
+                    },
                     text = { Text("Importar", fontWeight = FontWeight.Bold) },
                     containerColor = theme.primary,
                     contentColor = theme.onPrimary,
@@ -235,9 +242,9 @@ fun LibraryScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(46.dp)
-                                            .shadow(12.dp, RoundedCornerShape(15.dp), spotColor = theme.glowPrimary)
-                                            .clip(RoundedCornerShape(15.dp))
+                                            .size(scaledIconSize(44.dp).coerceIn(38.dp, 58.dp))
+                                            .shadow(12.dp, RoundedCornerShape(14.dp), spotColor = theme.glowPrimary)
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(
                                                 Brush.linearGradient(
                                                     listOf(theme.glowPrimary, theme.glowSecondary)
@@ -250,28 +257,32 @@ fun LibraryScreen(
                                             contentDescription = null,
                                             tint = Color.White,
                                             modifier = Modifier
-                                                .size(23.dp)
-                                                .offset(y = 5.dp)
+                                                .size(scaledIconSize(22.dp))
+                                                .offset(y = 4.dp)
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.Headphones,
                                             contentDescription = null,
                                             tint = Color.White,
                                             modifier = Modifier
-                                                .size(19.dp)
-                                                .offset(y = (-7).dp)
+                                                .size(scaledIconSize(17.dp))
+                                                .offset(y = (-6).dp)
                                         )
                                     }
                                     Column {
                                         Text(
                                             text = "GlowReader",
                                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = theme.onBackground
+                                            color = theme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "${books.size} ${if (books.size == 1) "título" else "títulos"} • ${preferences.libraryLayoutMode.labelPt}",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = theme.onSurfaceVariant
+                                            color = theme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -305,7 +316,7 @@ fun LibraryScreen(
                                             tint = theme.primary,
                                             modifier = Modifier
                                                 .padding(9.dp)
-                                                .size(20.dp)
+                                                .size(scaledIconSize(20.dp))
                                         )
                                     }
 
@@ -318,7 +329,7 @@ fun LibraryScreen(
                                         modifier = Modifier.testTag("home_edit_mode_button")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
@@ -326,7 +337,7 @@ fun LibraryScreen(
                                                 imageVector = if (isEditMode) Icons.Rounded.Done else Icons.Rounded.Edit,
                                                 contentDescription = "Editar página inicial",
                                                 tint = if (isEditMode) theme.onPrimary else theme.onSurface,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(scaledIconSize(16.dp))
                                             )
                                             Text(
                                                 text = if (isEditMode) "OK" else "Editar",
@@ -348,7 +359,7 @@ fun LibraryScreen(
                                                 CircularProgressIndicator(
                                                     modifier = Modifier
                                                         .padding(9.dp)
-                                                        .size(18.dp),
+                                                        .size(scaledIconSize(18.dp)),
                                                     strokeWidth = 2.dp
                                                 )
                                             } else {
@@ -358,7 +369,7 @@ fun LibraryScreen(
                                                     tint = theme.primary,
                                                     modifier = Modifier
                                                         .padding(9.dp)
-                                                        .size(20.dp)
+                                                        .size(scaledIconSize(20.dp))
                                                 )
                                             }
                                         }
@@ -378,7 +389,7 @@ fun LibraryScreen(
                                             tint = if (isSignedIn) theme.onPrimaryContainer else theme.primary,
                                             modifier = Modifier
                                                 .padding(9.dp)
-                                                .size(20.dp)
+                                                .size(scaledIconSize(20.dp))
                                         )
                                     }
                                 }
@@ -479,9 +490,20 @@ fun LibraryScreen(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Buscar títulos, autores ou formato (EPUB, PDF)...") },
+                                placeholder = {
+                                    Text(
+                                        text = "Buscar livros, autores ou formatos...",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = theme.primary)
+                                    Icon(
+                                        Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(scaledIconSize(20.dp))
+                                    )
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(18.dp),
@@ -888,6 +910,31 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun SleekBookProgressBar(
+    progress: Float,
+    color: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(trackColor)
+    ) {
+        if (clamped > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(clamped.coerceAtLeast(0.03f))
+                    .clip(CircleShape)
+                    .background(color)
+            )
+        }
+    }
+}
+
+@Composable
 private fun ContinueReadingHeroCard(
     book: BookEntity,
     onResume: () -> Unit
@@ -907,7 +954,7 @@ private fun ContinueReadingHeroCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(178.dp)
+                .height(172.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_library_hero),
@@ -915,16 +962,15 @@ private fun ContinueReadingHeroCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            // High-contrast directional scrim keeping illustration visible on the right
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        Brush.linearGradient(
-                            listOf(
-                                theme.background.copy(alpha = 0.88f),
-                                theme.surface.copy(alpha = 0.72f),
-                                theme.glowSecondary.copy(alpha = 0.25f)
-                            )
+                        Brush.horizontalGradient(
+                            0.0f to theme.background.copy(alpha = 0.96f),
+                            0.55f to theme.surface.copy(alpha = 0.86f),
+                            1.0f to theme.surface.copy(alpha = 0.32f)
                         )
                     )
             )
@@ -951,20 +997,20 @@ private fun ContinueReadingHeroCard(
                         )
                     }
                     Surface(
-                        color = Color.Black.copy(alpha = 0.35f),
+                        color = theme.background.copy(alpha = 0.72f),
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.5f))
+                        border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = "$pct%",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
+                            color = theme.onBackground,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = book.title,
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
@@ -975,7 +1021,7 @@ private fun ContinueReadingHeroCard(
                     Text(
                         text = "${book.author} • Cap. ${book.currentChapterIndex + 1} de ${book.totalChapters}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = theme.onSurfaceVariant,
+                        color = theme.onSurface.copy(alpha = 0.86f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -986,21 +1032,21 @@ private fun ContinueReadingHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    LinearProgressIndicator(
-                        progress = { book.progressPercent.toFloat().coerceIn(0f, 1f) },
+                    SleekBookProgressBar(
+                        progress = book.progressPercent.toFloat(),
+                        color = theme.primary,
+                        trackColor = theme.onBackground.copy(alpha = 0.22f),
                         modifier = Modifier
                             .weight(1f)
                             .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = theme.primary,
-                        trackColor = theme.onBackground.copy(alpha = 0.18f)
                     )
                     Surface(
                         color = theme.primary,
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        shadowElevation = 4.dp
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1008,7 +1054,7 @@ private fun ContinueReadingHeroCard(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Retomar leitura",
                                 tint = theme.onPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(scaledIconSize(18.dp))
                             )
                             Text(
                                 text = "Ler",
@@ -1027,7 +1073,10 @@ private fun ContinueReadingHeroCard(
 private fun BookCoverArt(
     book: BookEntity,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    showTitleOverlay: Boolean = true,
+    showBorder: Boolean = true,
+    cornerRadiusDp: Int = if (compact) 12 else 16
 ) {
     val theme = LocalReaderTheme.current
     val baseColor = remember(book.coverColorHex) {
@@ -1047,23 +1096,39 @@ private fun BookCoverArt(
         "WEB" -> Color(0xFF10B981)
         else -> Color(0xFFA855F7)
     }
+    val initials = remember(book.title) {
+        book.title.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .joinToString("")
+            .ifBlank { "G" }
+    }
+    val shape = RoundedCornerShape(cornerRadiusDp.dp)
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(if (compact) 12.dp else 16.dp))
+            .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(
+                    colors = listOf(
                         baseColor,
-                        baseColor.copy(alpha = 0.85f),
+                        baseColor.copy(alpha = 0.88f),
                         Color(0xFF0B0F1A)
-                    )
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(600f, 900f)
                 )
             )
-            .border(
-                width = 1.dp,
-                color = theme.glowPrimary.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
+            .then(
+                if (showBorder) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = theme.glowPrimary.copy(alpha = 0.30f),
+                        shape = shape
+                    )
+                } else Modifier
             )
     ) {
         if (coverBitmap != null) {
@@ -1079,45 +1144,74 @@ private fun BookCoverArt(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.35f),
+                                Color.Black.copy(alpha = 0.28f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f)
+                                Color.Black.copy(alpha = if (showTitleOverlay) 0.72f else 0.18f)
                             )
                         )
                     )
             )
         } else {
-            // Luminous decorative cover artwork
+            // Refined book cover ambient sheen + layered spine + delicate emblem instead of flat grey circle
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(formatTint.copy(alpha = 0.36f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.2f),
-                        radius = size.width * 0.65f
+                        colors = listOf(formatTint.copy(alpha = 0.34f), Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.16f),
+                        radius = size.width * 0.75f
                     ),
-                    radius = size.width * 0.65f,
-                    center = Offset(size.width * 0.85f, size.height * 0.2f)
+                    radius = size.width * 0.75f,
+                    center = Offset(size.width * 0.88f, size.height * 0.16f)
                 )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.08f),
-                    radius = size.width * 0.32f,
-                    center = Offset(size.width * 0.52f, size.height * 0.56f)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.14f),
+                    start = Offset(size.width * 0.11f, size.height * 0.08f),
+                    end = Offset(size.width * 0.11f, size.height * 0.92f),
+                    strokeWidth = 1.5f
                 )
             }
-            // Book spine highlight
+            // Soft layered book spine crease on the left
             Box(
                 modifier = Modifier
-                    .width(if (compact) 5.dp else 8.dp)
+                    .width(if (compact) 4.dp else 7.dp)
                     .fillMaxHeight()
-                    .background(Color.White.copy(alpha = 0.2f))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.24f),
+                                Color.Black.copy(alpha = 0.22f)
+                            )
+                        )
+                    )
             )
+            // Centered typographic bookplate monogram when title overlay is disabled (avoids duplicating title)
+            if (!compact && !showTitleOverlay) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.09f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initials,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif
+                        ),
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
+            }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = if (compact) 9.dp else 14.dp,
+                    start = if (compact) 8.dp else 12.dp,
                     end = if (compact) 6.dp else 10.dp,
                     top = if (compact) 6.dp else 10.dp,
                     bottom = if (compact) 6.dp else 10.dp
@@ -1131,7 +1225,7 @@ private fun BookCoverArt(
             ) {
                 Surface(
                     color = formatTint,
-                    shape = RoundedCornerShape(6.dp)
+                    shape = RoundedCornerShape(7.dp)
                 ) {
                     Text(
                         text = book.format.uppercase(),
@@ -1162,44 +1256,52 @@ private fun BookCoverArt(
                                 imageVector = Icons.Rounded.Sync,
                                 contentDescription = "Atualização automática ativa",
                                 tint = Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(scaledIconSize(15.dp))
                             )
                         }
-                        Icon(
-                            imageVector = if (book.isOfflineAvailable) Icons.Rounded.OfflinePin else Icons.Rounded.CloudDownload,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.28f),
+                            shape = CircleShape
+                        ) {
+                            Icon(
+                                imageVector = if (book.isOfflineAvailable) Icons.Rounded.OfflinePin else Icons.Rounded.CloudDownload,
+                                contentDescription = if (book.isOfflineAvailable) "Disponível offline" else "Disponível na nuvem",
+                                tint = Color.White.copy(alpha = 0.94f),
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .size(scaledIconSize(14.dp))
+                            )
+                        }
                     }
                 }
             }
 
-            if (!compact) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (showTitleOverlay) {
+                if (!compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = book.title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = book.author,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.80f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (coverBitmap == null) {
                     Text(
-                        text = book.title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.78f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = initials,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White.copy(alpha = 0.90f),
+                        maxLines = 1
                     )
                 }
-            } else if (coverBitmap == null) {
-                Text(
-                    text = book.title.take(14),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.88f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
@@ -1224,9 +1326,9 @@ private fun BookGridCoverCard(
 
     Card(
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+        colors = CardDefaults.cardColors(containerColor = theme.glassSurfaceStrong),
         border = BorderStroke(
-            width = if (isEditMode) 1.5.dp else 1.dp,
+            width = if (isEditMode) 1.6.dp else 1.dp,
             color = if (isEditMode) theme.primary else theme.glassBorder
         ),
         modifier = Modifier
@@ -1234,17 +1336,17 @@ private fun BookGridCoverCard(
             .clickable(onClick = onClick)
             .testTag("book_card_${book.id}")
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(166.dp)
+                    .height(152.dp)
             ) {
                 BookCoverArt(
                     book = book,
+                    showTitleOverlay = false,
+                    showBorder = false,
+                    cornerRadiusDp = 0,
                     modifier = Modifier.fillMaxSize()
                 )
                 if (isEditMode) {
@@ -1255,86 +1357,111 @@ private fun BookGridCoverCard(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
-                            .size(32.dp)
+                            .size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Rounded.Edit,
                                 contentDescription = "Editar capa e título",
                                 tint = theme.onPrimary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(scaledIconSize(16.dp))
                             )
                         }
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = book.title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = theme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${book.collectionTag} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(30.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.MoreVert,
-                            contentDescription = "Mais opções",
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = book.title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${book.author} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    BookActionsDropdown(
-                        book = book,
-                        expanded = menuExpanded,
-                        onDismiss = { menuExpanded = false },
-                        onEdit = onEdit,
-                        onChangeTag = onChangeTag,
-                        onCheckUpdates = onCheckUpdates,
-                        onToggleAutoUpdate = onToggleAutoUpdate,
-                        onExport = onExport,
-                        onDelete = onDelete
-                    )
-                }
-            }
 
-            if (showProgress) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = "Mais opções",
+                                tint = theme.onSurfaceVariant,
+                                modifier = Modifier.size(scaledIconSize(18.dp))
+                            )
+                        }
+                        BookActionsDropdown(
+                            book = book,
+                            expanded = menuExpanded,
+                            onDismiss = { menuExpanded = false },
+                            onEdit = onEdit,
+                            onChangeTag = onChangeTag,
+                            onCheckUpdates = onCheckUpdates,
+                            onToggleAutoUpdate = onToggleAutoUpdate,
+                            onExport = onExport,
+                            onDelete = onDelete
+                        )
+                    }
+                }
+
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    LinearProgressIndicator(
-                        progress = { book.progressPercent.toFloat().coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = theme.primary,
-                        trackColor = theme.outline.copy(alpha = 0.25f)
-                    )
-                    Text(
-                        text = "$pct%",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = theme.primary
-                    )
+                    Surface(
+                        color = theme.primary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.clickable(onClick = onChangeTag)
+                    ) {
+                        Text(
+                            text = book.collectionTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (showProgress) {
+                        SleekBookProgressBar(
+                            progress = book.progressPercent.toFloat(),
+                            color = theme.primary,
+                            trackColor = theme.outline.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(5.dp)
+                        )
+                        Text(
+                            text = "$pct%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.primary
+                        )
+                    }
                 }
             }
         }
@@ -1424,7 +1551,7 @@ private fun BookListGlassCard(
                         imageVector = if (book.isOfflineAvailable) Icons.Rounded.OfflinePin else Icons.Rounded.CloudDownload,
                         contentDescription = null,
                         tint = theme.primary,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(scaledIconSize(15.dp))
                     )
                     Text(
                         text = if (book.isOfflineAvailable) "Offline" else "Nuvem",
@@ -1439,13 +1566,13 @@ private fun BookListGlassCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 2.dp)
                     ) {
-                        LinearProgressIndicator(
-                            progress = { book.progressPercent.toFloat().coerceIn(0f, 1f) },
+                        SleekBookProgressBar(
+                            progress = book.progressPercent.toFloat(),
+                            color = theme.primary,
+                            trackColor = theme.outline.copy(alpha = 0.22f),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = theme.primary
                         )
                         Text(
                             text = "$pct%",
@@ -1458,12 +1585,21 @@ private fun BookListGlassCard(
 
             if (isEditMode) {
                 IconButton(onClick = onEdit) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Editar livro", tint = theme.primary)
+                    Icon(
+                        Icons.Rounded.Edit,
+                        contentDescription = "Editar livro",
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
                 }
             } else {
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Mais opções")
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Mais opções",
+                            modifier = Modifier.size(scaledIconSize(20.dp))
+                        )
                     }
                     BookActionsDropdown(
                         book = book,
@@ -1533,23 +1669,33 @@ private fun BookCompactShelfCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (showProgress) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { book.progressPercent.toFloat().coerceIn(0f, 1f) },
+                    Spacer(modifier = Modifier.height(5.dp))
+                    SleekBookProgressBar(
+                        progress = book.progressPercent.toFloat(),
+                        color = theme.primary,
+                        trackColor = theme.outline.copy(alpha = 0.22f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = theme.primary
                     )
                 }
             }
             if (isEditMode) {
                 IconButton(onClick = onEdit) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Editar", tint = theme.primary)
+                    Icon(
+                        Icons.Rounded.Edit,
+                        contentDescription = "Editar",
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
                 }
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover", tint = MaterialTheme.colorScheme.error)
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Remover",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
                 }
             } else {
                 Text(

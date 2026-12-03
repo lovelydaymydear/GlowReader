@@ -120,6 +120,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -220,6 +221,7 @@ import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderInnerTabVisualStyle
 import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.resolveHighlightInk
+import com.example.ui.theme.scaledIconSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -756,14 +758,19 @@ fun ReaderScreen(
     val layoutStyle = preferences.readerLayoutStyle
     val layoutProfile = LocalLayoutProfile.current
     val outerInsets = LocalOuterChromeInsets.current
-    val isGlassStyle = layoutStyle == ReaderLayoutStyle.GLOW_GLASS || layoutStyle == ReaderLayoutStyle.FLOATING_CAPSULE
-    val isCompactFocus = layoutStyle == ReaderLayoutStyle.COMPACT_FOCUS || layoutStyle == ReaderLayoutStyle.ZEN_TOP_TABS
+    val isGlassStyle = layoutStyle == ReaderLayoutStyle.GLOW_GLASS ||
+        layoutStyle == ReaderLayoutStyle.FLOATING_CAPSULE ||
+        layoutStyle == ReaderLayoutStyle.BENTO_MODULAR ||
+        layoutStyle == ReaderLayoutStyle.NEON_DECK
+    val isCompactFocus = layoutStyle == ReaderLayoutStyle.COMPACT_FOCUS ||
+        layoutStyle == ReaderLayoutStyle.ZEN_TOP_TABS ||
+        layoutStyle == ReaderLayoutStyle.STUDIO_MINIMAL
 
     val topBarColor = when (layoutStyle) {
-        ReaderLayoutStyle.GLOW_GLASS, ReaderLayoutStyle.FLOATING_CAPSULE, ReaderLayoutStyle.SIDE_DOCK -> theme.glassSurface
-        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.RETRO_BOOKSHOP -> theme.surface
-        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.ZEN_TOP_TABS -> theme.background.copy(alpha = 0.88f)
-        ReaderLayoutStyle.TOP_COMMAND -> theme.glassSurfaceStrong
+        ReaderLayoutStyle.GLOW_GLASS, ReaderLayoutStyle.FLOATING_CAPSULE, ReaderLayoutStyle.SIDE_DOCK, ReaderLayoutStyle.BENTO_MODULAR -> theme.glassSurface
+        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.RETRO_BOOKSHOP, ReaderLayoutStyle.MAGAZINE_FOLIO -> theme.surface
+        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.ZEN_TOP_TABS, ReaderLayoutStyle.STUDIO_MINIMAL -> theme.background.copy(alpha = 0.88f)
+        ReaderLayoutStyle.TOP_COMMAND, ReaderLayoutStyle.NEON_DECK -> theme.glassSurfaceStrong
     }
 
     fun selectionFromFloatingMenu(openDictionary: Boolean): ActiveTextSelection? {
@@ -841,7 +848,8 @@ fun ReaderScreen(
                                         Icon(
                                             Icons.AutoMirrored.Rounded.ArrowBack,
                                             contentDescription = "Voltar à Biblioteca",
-                                            tint = theme.onSurface
+                                            tint = theme.onSurface,
+                                            modifier = Modifier.size(scaledIconSize(22.dp))
                                         )
                                     }
                                 }
@@ -879,7 +887,7 @@ fun ReaderScreen(
                                                 Icon(
                                                     if (book.pdfReflowEnabled) Icons.Rounded.ViewStream else Icons.Rounded.PictureAsPdf,
                                                     contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
+                                                    modifier = Modifier.size(scaledIconSize(16.dp))
                                                 )
                                             },
                                             modifier = Modifier.testTag("pdf_mode_toggle")
@@ -887,14 +895,22 @@ fun ReaderScreen(
                                     }
 
                                     IconButton(onClick = { showChaptersSheet = true }) {
-                                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = "Índice e capítulos")
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                            contentDescription = "Índice e capítulos",
+                                            modifier = Modifier.size(scaledIconSize(22.dp))
+                                        )
                                     }
 
                                     IconButton(
                                         onClick = { showAppearanceSheet = true },
                                         modifier = Modifier.testTag("quick_appearance_button")
                                     ) {
-                                        Icon(Icons.Rounded.Palette, contentDescription = "Fontes, temas e player")
+                                        Icon(
+                                            Icons.Rounded.Palette,
+                                            contentDescription = "Fontes, temas e player",
+                                            modifier = Modifier.size(scaledIconSize(22.dp))
+                                        )
                                     }
 
                                     Box {
@@ -905,7 +921,11 @@ fun ReaderScreen(
                                             if (isRepairingReflow) {
                                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                             } else {
-                                                Icon(Icons.Rounded.MoreVert, contentDescription = "Mais opções do leitor")
+                                                Icon(
+                                                    Icons.Rounded.MoreVert,
+                                                    contentDescription = "Mais opções do leitor",
+                                                    modifier = Modifier.size(scaledIconSize(22.dp))
+                                                )
                                             }
                                         }
                                         DropdownMenu(
@@ -1215,6 +1235,7 @@ fun ReaderScreen(
                                                             totalChapters = chapters.size,
                                                             title = chapterItem.title,
                                                             fontFamily = preferences.fontOption.fontFamily,
+                                                            fontSizeSp = preferences.fontSizeSp,
                                                             isRepairingReflow = false,
                                                             showRepairChip = false,
                                                             onRepairWithAi = {},
@@ -1381,6 +1402,7 @@ fun ReaderScreen(
                                                         totalChapters = chapters.size,
                                                         title = currentChapter.title,
                                                         fontFamily = preferences.fontOption.fontFamily,
+                                                        fontSizeSp = preferences.fontSizeSp,
                                                         isRepairingReflow = isRepairingReflow,
                                                         showRepairChip = true,
                                                         onRepairWithAi = onRepairReflowWithAi,
@@ -2096,7 +2118,7 @@ private fun ReaderInnerTabsRow(
                         selected = activeInnerTab == tab,
                         onClick = { onSelectTab(tab) },
                         text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        icon = { Icon(tabIcon(tab), contentDescription = tab.label, modifier = Modifier.size(18.dp)) },
+                        icon = { Icon(tabIcon(tab), contentDescription = tab.label, modifier = Modifier.size(scaledIconSize(18.dp))) },
                         modifier = Modifier.testTag(tab.tag)
                     )
                 }
@@ -2133,7 +2155,7 @@ private fun ReaderInnerTabsRow(
                                 imageVector = tabIcon(tab),
                                 contentDescription = tab.label,
                                 tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(scaledIconSize(16.dp))
                             )
                             Text(
                                 text = tab.label,
@@ -2177,7 +2199,7 @@ private fun ReaderInnerTabsRow(
                                 imageVector = tabIcon(tab),
                                 contentDescription = tab.label,
                                 tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(scaledIconSize(17.dp))
                             )
                             Text(
                                 text = tab.label,
@@ -2217,7 +2239,7 @@ private fun ReaderInnerTabsRow(
                             imageVector = tabIcon(tab),
                             contentDescription = tab.label,
                             tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(scaledIconSize(19.dp))
                         )
                         Box(
                             modifier = Modifier
@@ -2265,7 +2287,7 @@ private fun ReaderInnerTabsRow(
                                 imageVector = tabIcon(tab),
                                 contentDescription = tab.label,
                                 tint = if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(scaledIconSize(16.dp))
                             )
                             Text(
                                 text = tab.label,
@@ -2308,7 +2330,7 @@ private fun ReaderLayoutChapterFrame(
                 content()
             }
         }
-        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.ZEN_TOP_TABS -> {
+        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.ZEN_TOP_TABS, ReaderLayoutStyle.MAGAZINE_FOLIO -> {
             Surface(
                 color = theme.background.copy(alpha = 0.95f),
                 shape = RoundedCornerShape(layoutProfile.frameCornerDp),
@@ -2318,7 +2340,7 @@ private fun ReaderLayoutChapterFrame(
                 content()
             }
         }
-        ReaderLayoutStyle.TOP_COMMAND -> {
+        ReaderLayoutStyle.TOP_COMMAND, ReaderLayoutStyle.NEON_DECK -> {
             Surface(
                 color = theme.glassSurfaceStrong.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(topStart = 6.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp),
@@ -2328,17 +2350,17 @@ private fun ReaderLayoutChapterFrame(
                 content()
             }
         }
-        ReaderLayoutStyle.RETRO_BOOKSHOP -> {
+        ReaderLayoutStyle.RETRO_BOOKSHOP, ReaderLayoutStyle.BENTO_MODULAR -> {
             Surface(
                 color = theme.surface.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 6.dp, bottomStart = 6.dp, bottomEnd = 22.dp),
+                shape = RoundedCornerShape(layoutProfile.frameCornerDp),
                 border = BorderStroke(1.4.dp, theme.secondary.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 content()
             }
         }
-        ReaderLayoutStyle.COMPACT_FOCUS -> {
+        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.STUDIO_MINIMAL -> {
             Box(modifier = Modifier.fillMaxWidth()) {
                 content()
             }
@@ -2352,6 +2374,7 @@ private fun ReaderChapterDistinctHeader(
     totalChapters: Int,
     title: String,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
+    fontSizeSp: Float = 18f,
     isRepairingReflow: Boolean,
     showRepairChip: Boolean,
     onRepairWithAi: () -> Unit,
@@ -2422,10 +2445,13 @@ private fun ReaderChapterDistinctHeader(
             }
         }
 
+        val titleFontSp = (fontSizeSp * 1.32f).coerceIn(20f, 34f).sp
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall.copy(
                 fontFamily = fontFamily,
+                fontSize = titleFontSp,
+                lineHeight = titleFontSp * 1.24f,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Start
             ),
@@ -2500,7 +2526,7 @@ private fun ChapterBodyWithMedia(
             onClearSelection = onClearSelection,
             onWordTapped = onWordTapped,
             onTtsTextLayoutUpdate = if (onTtsTextLayoutUpdate != null) {
-                { layout, coords -> onTtsTextLayoutUpdate(layout, coords, 0) }
+                { layout, coords, localDelta -> onTtsTextLayoutUpdate(layout, coords, localDelta) }
             } else null
         )
         return
@@ -2554,9 +2580,9 @@ private fun ChapterBodyWithMedia(
                                 onWordTapped(localOffset + part.start)
                             },
                             onTtsTextLayoutUpdate = if (isSliceAudioActive) {
-                                { layout, coords ->
+                                { layout, coords, localDelta ->
                                     onTtsMediaCoordsUpdate?.invoke(null)
-                                    onTtsTextLayoutUpdate.invoke(layout, coords, part.start)
+                                    onTtsTextLayoutUpdate.invoke(layout, coords, part.start + localDelta)
                                 }
                             } else null
                         )
@@ -3327,15 +3353,12 @@ private fun ChapterSelectableTextBlock(
     onShowCustomMenu: (Rect, Int, Int) -> Unit,
     onClearSelection: () -> Unit,
     onWordTapped: (Int) -> Unit,
-    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?) -> Unit)? = null
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
-    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var layoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var dragAnchorStart by remember(chapterIndex, globalCharOffset, text) { mutableIntStateOf(0) }
     var dragAnchorEnd by remember(chapterIndex, globalCharOffset, text) { mutableIntStateOf(0) }
     var liveDragRange by remember(chapterIndex, globalCharOffset, text) { mutableStateOf<IntRange?>(null) }
-    val currentTtsUpdate by rememberUpdatedState(onTtsTextLayoutUpdate)
 
     val sliceEnd = globalCharOffset + text.length
     val localHighlights = remember(highlights, globalCharOffset, text.length) {
@@ -3365,34 +3388,6 @@ private fun ChapterSelectableTextBlock(
     val localSegmentRange = remapRange(activeSegmentRange)
     val localWordRange = remapRange(activeWordRange)
 
-    LaunchedEffect(onTtsTextLayoutUpdate != null, textLayoutResult, layoutCoords) {
-        val cb = currentTtsUpdate
-        if (cb != null && textLayoutResult != null && layoutCoords != null) {
-            cb(textLayoutResult, layoutCoords)
-        }
-    }
-
-    fun computeSelectionRect(start: Int, end: Int): Rect {
-        val layout = textLayoutResult
-        val coords = layoutCoords
-        if (layout == null || coords == null || !coords.isAttached || text.isEmpty() || start >= end) {
-            return Rect(0f, 0f, 100f, 100f)
-        }
-        val safeStart = start.coerceIn(0, text.lastIndex)
-        val safeEnd = (end - 1).coerceIn(safeStart, text.lastIndex)
-        val startBox = layout.getBoundingBox(safeStart)
-        val endBox = layout.getBoundingBox(safeEnd)
-        val localTopLeft = Offset(
-            x = minOf(startBox.left, endBox.left),
-            y = minOf(startBox.top, endBox.top)
-        )
-        val localBottomRight = Offset(
-            x = maxOf(startBox.right, endBox.right),
-            y = maxOf(startBox.bottom, endBox.bottom)
-        )
-        return Rect(coords.localToRoot(localTopLeft), coords.localToRoot(localBottomRight))
-    }
-
     HighlightedChapterText(
         text = text,
         highlights = localHighlights,
@@ -3402,29 +3397,18 @@ private fun ChapterSelectableTextBlock(
         activeWordRange = localWordRange,
         preferences = preferences,
         hasOpenSelection = hasOpenSelection,
-        onLayoutReady = {
-            textLayoutResult = it
-            onTtsTextLayoutUpdate?.invoke(it, layoutCoords)
-        },
-        onCoordinatesReady = {
-            layoutCoords = it
-            onTtsTextLayoutUpdate?.invoke(textLayoutResult, it)
-        },
-        onLongPressDragStart = { pos ->
-            val layout = textLayoutResult ?: return@HighlightedChapterText
+        onTtsParagraphLayoutUpdate = onTtsTextLayoutUpdate,
+        onDragStartOffset = { charOff ->
             if (text.isEmpty()) return@HighlightedChapterText
             onClearSelection()
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            val charOff = layout.getOffsetForPosition(pos).coerceIn(0, text.lastIndex)
             val (wStart, wEnd) = wordBoundsAt(text, charOff)
             dragAnchorStart = wStart
             dragAnchorEnd = wEnd
             liveDragRange = wStart until wEnd
         },
-        onLongPressDragUpdate = { pos ->
-            val layout = textLayoutResult ?: return@HighlightedChapterText
+        onDragUpdateOffset = { charOff ->
             if (text.isEmpty()) return@HighlightedChapterText
-            val charOff = layout.getOffsetForPosition(pos).coerceIn(0, text.lastIndex)
             val (cStart, cEnd) = wordBoundsAt(text, charOff)
             val combinedStart = minOf(dragAnchorStart, cStart)
             val combinedEnd = maxOf(dragAnchorEnd, cEnd)
@@ -3432,14 +3416,14 @@ private fun ChapterSelectableTextBlock(
                 liveDragRange = combinedStart until combinedEnd
             }
         },
-        onLongPressDragEnd = {
+        onDragEndComputeRect = { resolveRect ->
             val range = liveDragRange
             liveDragRange = null
             if (range != null && range.last >= range.first) {
                 val start = range.first.coerceIn(0, text.length)
                 val end = (range.last + 1).coerceIn(start, text.length)
                 if (end > start) {
-                    onShowCustomMenu(computeSelectionRect(start, end), start, end)
+                    onShowCustomMenu(resolveRect(start, end), start, end)
                 }
             }
         },
@@ -3768,6 +3752,75 @@ private fun FloatingActionPill(
     }
 }
 
+private data class TextParagraphSlice(
+    val start: Int,
+    val end: Int
+)
+
+private fun splitChapterTextIntoParagraphSlices(
+    text: String,
+    headings: List<ChapterHeading>
+): List<TextParagraphSlice> {
+    if (text.isEmpty()) return emptyList()
+    val hasBlankLineSeparator = Regex("\\r?\\n[ \\t]*\\r?\\n").containsMatchIn(text)
+    val separatorRegex = if (hasBlankLineSeparator) {
+        Regex("\\r?\\n[ \\t]*\\r?\\n+")
+    } else {
+        Regex("\\r?\\n+")
+    }
+    val headingSet = headings.map { it.charOffset }.toSet()
+
+    val rawSlices = mutableListOf<TextParagraphSlice>()
+    var cursor = 0
+    for (match in separatorRegex.findAll(text)) {
+        if (match.range.first > cursor) {
+            rawSlices.add(TextParagraphSlice(cursor, match.range.first))
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < text.length) {
+        rawSlices.add(TextParagraphSlice(cursor, text.length))
+    }
+
+    val result = mutableListOf<TextParagraphSlice>()
+    for (slice in rawSlices) {
+        // If a heading sits inside a chunk after a single '\n', split right at that '\n' too
+        val subText = text.substring(slice.start, slice.end)
+        val internalBreaks = mutableListOf<Int>()
+        for (i in subText.indices) {
+            if (subText[i] == '\n') {
+                val nextGlobal = slice.start + i + 1
+                if (nextGlobal in headingSet) {
+                    internalBreaks.add(i)
+                }
+            }
+        }
+        if (internalBreaks.isEmpty()) {
+            var s = slice.start
+            var e = slice.end
+            while (s < e && text[s].isWhitespace()) s++
+            while (e > s && text[e - 1].isWhitespace()) e--
+            if (e > s) result.add(TextParagraphSlice(s, e))
+        } else {
+            var subStart = 0
+            for (brk in internalBreaks) {
+                var s = slice.start + subStart
+                var e = slice.start + brk
+                while (s < e && text[s].isWhitespace()) s++
+                while (e > s && text[e - 1].isWhitespace()) e--
+                if (e > s) result.add(TextParagraphSlice(s, e))
+                subStart = brk + 1
+            }
+            var s = slice.start + subStart
+            var e = slice.end
+            while (s < e && text[s].isWhitespace()) s++
+            while (e > s && text[e - 1].isWhitespace()) e--
+            if (e > s) result.add(TextParagraphSlice(s, e))
+        }
+    }
+    return result.ifEmpty { listOf(TextParagraphSlice(0, text.length)) }
+}
+
 @Composable
 private fun HighlightedChapterText(
     text: String,
@@ -3778,254 +3831,369 @@ private fun HighlightedChapterText(
     activeWordRange: IntRange?,
     preferences: ReaderPreferences,
     hasOpenSelection: Boolean,
-    onLayoutReady: (TextLayoutResult) -> Unit,
-    onCoordinatesReady: (LayoutCoordinates) -> Unit,
-    onLongPressDragStart: (Offset) -> Unit,
-    onLongPressDragUpdate: (Offset) -> Unit,
-    onLongPressDragEnd: () -> Unit,
+    onTtsParagraphLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
+    onDragStartOffset: (Int) -> Unit,
+    onDragUpdateOffset: (Int) -> Unit,
+    onDragEndComputeRect: ((Int, Int) -> Rect) -> Unit,
     onClearSelection: () -> Unit,
     onOffsetTapped: (Int) -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val paragraphs = remember(text, headings) {
+        splitChapterTextIntoParagraphSlices(text, headings)
+    }
+    val paraLayouts = remember(paragraphs) {
+        mutableStateMapOf<Int, Pair<TextLayoutResult, LayoutCoordinates>>()
+    }
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentTtsCallback by rememberUpdatedState(onTtsParagraphLayoutUpdate)
 
-    val annotatedText = remember(
-        text,
-        headings,
-        preferences.fontSizeSp,
-        preferences.paragraphSpacingDp,
-        activeSelectionRange,
-        activeSegmentRange,
-        activeWordRange,
-        theme
-    ) {
-        buildAnnotatedString {
-            append(text)
-            val len = text.length
+    val activeAudioChar = (activeWordRange ?: activeSegmentRange)?.first
+    val activeParaIndex = remember(paragraphs, activeAudioChar) {
+        if (activeAudioChar == null) -1
+        else paragraphs.indexOfFirst { activeAudioChar in it.start until it.end }
+    }
 
-            // 0A. Paragraph spacing via zero-offset ParagraphStyle on double-newline gap characters
-            val gapLineHeight = preferences.paragraphSpacingDp.coerceIn(4f, 40f).sp
-            var searchFrom = 0
-            while (searchFrom < len - 1) {
-                val nlIdx = text.indexOf("\n\n", searchFrom)
-                if (nlIdx < 0) break
-                val gapCharIdx = nlIdx + 1
-                if (gapCharIdx < len) {
-                    addStyle(
-                        style = ParagraphStyle(lineHeight = gapLineHeight),
-                        start = gapCharIdx,
-                        end = gapCharIdx + 1
-                    )
-                }
-                searchFrom = nlIdx + 2
-            }
-
-            // 0B. Differentiate subchapters and section headings clearly from justified body prose
-            headings.forEach { h ->
-                val hStart = h.charOffset.coerceIn(0, len)
-                if (hStart < len) {
-                    val lineEnd = text.indexOf('\n', hStart).let { if (it < 0) len else it }.coerceIn(hStart, len)
-                    if (lineEnd > hStart) {
-                        val sizeScale = if (h.level <= 1) 1.24f else if (h.level == 2) 1.14f else 1.07f
-                        addStyle(
-                            style = SpanStyle(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = (preferences.fontSizeSp * sizeScale).sp,
-                                color = theme.primary,
-                                letterSpacing = 0.2.sp
-                            ),
-                            start = hStart,
-                            end = lineEnd
-                        )
-                        addStyle(
-                            style = ParagraphStyle(textAlign = TextAlign.Start),
-                            start = hStart,
-                            end = lineEnd
-                        )
-                    }
-                }
-            }
-
-            // 1. Active user text selection highlight preview
-            if (activeSelectionRange != null) {
-                val sStart = activeSelectionRange.first.coerceIn(0, len)
-                val sEnd = (activeSelectionRange.last + 1).coerceIn(sStart, len)
-                if (sEnd > sStart) {
-                    addStyle(
-                        style = SpanStyle(
-                            background = theme.primary.copy(alpha = 0.28f),
-                            textDecoration = TextDecoration.Underline
-                        ),
-                        start = sStart,
-                        end = sEnd
-                    )
-                }
-            }
-
-            // 2 & 3. Active TTS word emphasis (soft rounded pill + halo drawn cleanly in drawWithContent)
-            if (activeWordRange != null) {
-                val wordStart = activeWordRange.first.coerceIn(0, len)
-                val wordEnd = (activeWordRange.last + 1).coerceIn(wordStart, len)
-                if (wordEnd > wordStart) {
-                    addStyle(
-                        style = SpanStyle(
-                            color = if (theme.isDark) Color.White else theme.onBackground,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        start = wordStart,
-                        end = wordEnd
-                    )
-                }
+    LaunchedEffect(onTtsParagraphLayoutUpdate != null, activeParaIndex, paraLayouts.size) {
+        val cb = currentTtsCallback ?: return@LaunchedEffect
+        if (activeParaIndex in paragraphs.indices) {
+            val pair = paraLayouts[activeParaIndex]
+            if (pair != null && pair.second.isAttached) {
+                cb(pair.first, pair.second, paragraphs[activeParaIndex].start)
             }
         }
     }
 
-    Text(
-        text = annotatedText,
-        style = MaterialTheme.typography.bodyLarge.copy(
-            fontFamily = preferences.fontOption.fontFamily,
-            fontSize = preferences.fontSizeSp.sp,
-            lineHeight = (preferences.fontSizeSp * preferences.lineHeightMultiplier).sp,
-            letterSpacing = preferences.letterSpacingSp.sp,
-            fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
-            textAlign = preferences.textAlign.composeAlign,
-            lineBreak = LineBreak.Paragraph,
-            hyphens = Hyphens.Auto,
-            color = theme.onBackground
-        ),
-        onTextLayout = {
-            textLayoutResult = it
-            onLayoutReady(it)
-        },
+    fun resolveGlobalOffsetFromLocalPos(localPos: Offset): Int {
+        if (text.isEmpty() || paragraphs.isEmpty()) return 0
+        val colCoords = containerCoords
+        val rootPos = if (colCoords != null && colCoords.isAttached) {
+            colCoords.localToRoot(localPos)
+        } else {
+            return 0
+        }
+        var bestIdx = -1
+        var bestDist = Float.MAX_VALUE
+        for (i in paragraphs.indices) {
+            val (_, pCoords) = paraLayouts[i] ?: continue
+            if (!pCoords.isAttached) continue
+            val topY = pCoords.localToRoot(Offset.Zero).y
+            val bottomY = topY + pCoords.size.height.toFloat()
+            if (rootPos.y in topY..bottomY) {
+                bestIdx = i
+                break
+            }
+            val dist = if (rootPos.y < topY) topY - rootPos.y else rootPos.y - bottomY
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = i
+            }
+        }
+        if (bestIdx < 0) return 0
+        val slice = paragraphs[bestIdx]
+        val (pLayout, pCoords) = paraLayouts[bestIdx] ?: return slice.start
+        val pLocal = pCoords.localPositionOf(colCoords, localPos)
+        val localChar = pLayout.getOffsetForPosition(pLocal)
+            .coerceIn(0, (slice.end - slice.start - 1).coerceAtLeast(0))
+        return (slice.start + localChar).coerceIn(0, text.lastIndex)
+    }
+
+    fun computeSelectionRect(start: Int, end: Int): Rect {
+        if (text.isEmpty() || start >= end || paragraphs.isEmpty()) {
+            return Rect(0f, 0f, 100f, 100f)
+        }
+        val safeStart = start.coerceIn(0, text.lastIndex)
+        val safeEnd = (end - 1).coerceIn(safeStart, text.lastIndex)
+        val startIdx = paragraphs.indexOfFirst { safeStart in it.start until it.end }
+            .takeIf { it >= 0 } ?: 0
+        val endIdx = paragraphs.indexOfLast { safeEnd in it.start until it.end }
+            .takeIf { it >= 0 } ?: startIdx
+
+        val sPair = paraLayouts[startIdx]
+        val ePair = paraLayouts[endIdx]
+        if (sPair == null || ePair == null || !sPair.second.isAttached || !ePair.second.isAttached) {
+            return Rect(0f, 0f, 100f, 100f)
+        }
+        val sSlice = paragraphs[startIdx]
+        val eSlice = paragraphs[endIdx]
+        val sLocal = (safeStart - sSlice.start).coerceIn(0, (sSlice.end - sSlice.start - 1).coerceAtLeast(0))
+        val eLocal = (safeEnd - eSlice.start).coerceIn(0, (eSlice.end - eSlice.start - 1).coerceAtLeast(0))
+
+        val sBox = sPair.first.getBoundingBox(sLocal)
+        val eBox = ePair.first.getBoundingBox(eLocal)
+        val sRootTopLeft = sPair.second.localToRoot(Offset(sBox.left, sBox.top))
+        val eRootBottomRight = ePair.second.localToRoot(Offset(eBox.right, eBox.bottom))
+        return Rect(
+            left = minOf(sRootTopLeft.x, eRootBottomRight.x),
+            top = minOf(sRootTopLeft.y, eRootBottomRight.y),
+            right = maxOf(sRootTopLeft.x, eRootBottomRight.x),
+            bottom = maxOf(sRootTopLeft.y, eRootBottomRight.y)
+        )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(preferences.paragraphSpacingDp.coerceIn(2f, 48f).dp),
         modifier = Modifier
             .fillMaxWidth()
-            .drawWithContent {
-                val tl = textLayoutResult
-                val renderedList = if (tl != null && highlights.isNotEmpty() && text.isNotEmpty()) {
-                    highlights.mapNotNull { hl ->
-                        val bounds = computeSpanLineBounds(tl, text.length, hl.startOffset, hl.endOffset)
-                        if (bounds.isEmpty()) null
-                        else {
-                            val ink = resolveHighlightInk(hl.colorKey, preferences.customHighlightColors)
-                            val markStyle = preferences.markStyleFor(hl.id)
-                            Triple(bounds, markStyle, ink)
-                        }
-                    }
-                } else emptyList()
-
-                renderedList.forEach { (bounds, markStyle, ink) ->
-                    drawHighlightBackgroundOrUnderline(
-                        boundsList = bounds,
-                        style = markStyle,
-                        swatchColor = ink.swatch,
-                        fillBgColor = ink.colorFor(theme.isDark),
-                        isDark = theme.isDark,
-                        opacityScale = preferences.highlightOpacity
-                    )
-                }
-
-                // Soft feather wash for active TTS sentence
-                if (tl != null && activeSegmentRange != null && text.isNotEmpty()) {
-                    val segBounds = computeSpanLineBounds(
-                        layout = tl,
-                        textLength = text.length,
-                        startOffset = activeSegmentRange.first.coerceIn(0, text.length - 1),
-                        endOffset = (activeSegmentRange.last + 1).coerceIn(1, text.length)
-                    )
-                    val segPadX = 3.dp.toPx()
-                    val segCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                    val segColor = theme.primary.copy(alpha = if (theme.isDark) 0.11f else 0.08f)
-                    segBounds.forEach { b ->
-                        drawRoundRect(
-                            color = segColor,
-                            topLeft = Offset(b.left - segPadX, b.top + 1.dp.toPx()),
-                            size = Size(
-                                (b.right - b.left).coerceAtLeast(1f) + segPadX * 2f,
-                                (b.bottom - b.top - 2.dp.toPx()).coerceAtLeast(4f)
-                            ),
-                            cornerRadius = segCorner
-                        )
-                    }
-                }
-
-                // Soft luminous pill for active TTS spoken word
-                if (tl != null && activeWordRange != null && text.isNotEmpty()) {
-                    val wordBounds = computeSpanLineBounds(
-                        layout = tl,
-                        textLength = text.length,
-                        startOffset = activeWordRange.first.coerceIn(0, text.length - 1),
-                        endOffset = (activeWordRange.last + 1).coerceIn(1, text.length)
-                    )
-                    val haloPadX = 5.dp.toPx()
-                    val pillPadX = 3.dp.toPx()
-                    val haloCorner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
-                    val pillCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                    wordBounds.forEach { b ->
-                        val w = (b.right - b.left).coerceAtLeast(1f)
-                        val h = (b.bottom - b.top).coerceAtLeast(4f)
-                        drawRoundRect(
-                            color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.24f else 0.18f),
-                            topLeft = Offset(b.left - haloPadX, b.top),
-                            size = Size(w + haloPadX * 2f, h),
-                            cornerRadius = haloCorner
-                        )
-                        drawRoundRect(
-                            color = theme.primary.copy(alpha = if (theme.isDark) 0.30f else 0.22f),
-                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
-                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
-                            cornerRadius = pillCorner
-                        )
-                        drawRoundRect(
-                            color = theme.glowPrimary.copy(alpha = 0.78f),
-                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
-                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
-                            cornerRadius = pillCorner,
-                            style = Stroke(width = 1.1.dp.toPx())
-                        )
-                    }
-                }
-
-                drawContent()
-
-                renderedList.forEach { (bounds, markStyle, ink) ->
-                    drawHighlightForegroundOverlay(
-                        boundsList = bounds,
-                        style = markStyle,
-                        swatchColor = ink.swatch
-                    )
-                }
-            }
-            .onGloballyPositioned { coords -> onCoordinatesReady(coords) }
-            .pointerInput(text, hasOpenSelection) {
+            .onGloballyPositioned { coords -> containerCoords = coords }
+            .pointerInput(text, hasOpenSelection, paragraphs) {
                 detectTapGestures { pos ->
                     if (hasOpenSelection) {
                         onClearSelection()
                         return@detectTapGestures
                     }
-                    val layout = textLayoutResult ?: return@detectTapGestures
-                    val offset = layout.getOffsetForPosition(pos).coerceIn(0, (text.length - 1).coerceAtLeast(0))
-                    onOffsetTapped(offset)
+                    onOffsetTapped(resolveGlobalOffsetFromLocalPos(pos))
                 }
             }
-            .pointerInput(text) {
+            .pointerInput(text, paragraphs) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { startOffset ->
-                        onLongPressDragStart(startOffset)
+                        onDragStartOffset(resolveGlobalOffsetFromLocalPos(startOffset))
                     },
                     onDrag = { change, _ ->
                         change.consume()
-                        onLongPressDragUpdate(change.position)
+                        onDragUpdateOffset(resolveGlobalOffsetFromLocalPos(change.position))
                     },
                     onDragEnd = {
-                        onLongPressDragEnd()
+                        onDragEndComputeRect { s, e -> computeSelectionRect(s, e) }
                     },
                     onDragCancel = {
-                        onLongPressDragEnd()
+                        onDragEndComputeRect { s, e -> computeSelectionRect(s, e) }
                     }
                 )
             }
             .testTag("reader_chapter_text")
-    )
+    ) {
+        paragraphs.forEachIndexed { idx, slice ->
+            val pText = text.substring(slice.start, slice.end)
+            val pLen = pText.length
+            val pHighlights = remember(highlights, slice.start, slice.end) {
+                highlights.mapNotNull { hl ->
+                    if (hl.endOffset <= slice.start || hl.startOffset >= slice.end) null
+                    else hl.copy(
+                        startOffset = (hl.startOffset - slice.start).coerceIn(0, pLen),
+                        endOffset = (hl.endOffset - slice.start).coerceIn(0, pLen)
+                    )
+                }
+            }
+            val pHeadings = remember(headings, slice.start, slice.end) {
+                headings.mapNotNull { h ->
+                    if (h.charOffset !in slice.start until slice.end) null
+                    else h.copy(charOffset = (h.charOffset - slice.start).coerceIn(0, (pLen - 1).coerceAtLeast(0)))
+                }
+            }
+            fun remapParaRange(r: IntRange?): IntRange? {
+                if (r == null) return null
+                val rEnd = r.last + 1
+                if (rEnd <= slice.start || r.first >= slice.end) return null
+                val s = (r.first - slice.start).coerceIn(0, (pLen - 1).coerceAtLeast(0))
+                val e = (r.last - slice.start).coerceIn(s, (pLen - 1).coerceAtLeast(0))
+                return s..e
+            }
+            val pSelRange = remapParaRange(activeSelectionRange)
+            val pSegRange = remapParaRange(activeSegmentRange)
+            val pWordRange = remapParaRange(activeWordRange)
+            var pLayoutResult by remember(slice.start, slice.end, pText) { mutableStateOf<TextLayoutResult?>(null) }
+
+            val annotatedParagraph = remember(
+                pText,
+                pHeadings,
+                preferences.fontSizeSp,
+                pSelRange,
+                pSegRange,
+                pWordRange,
+                theme
+            ) {
+                buildAnnotatedString {
+                    append(pText)
+                    pHeadings.forEach { h ->
+                        val hStart = h.charOffset.coerceIn(0, pLen)
+                        if (hStart < pLen) {
+                            val lineEnd = pText.indexOf('\n', hStart).let { if (it < 0) pLen else it }.coerceIn(hStart, pLen)
+                            if (lineEnd > hStart) {
+                                val sizeScale = if (h.level <= 1) 1.24f else if (h.level == 2) 1.14f else 1.07f
+                                addStyle(
+                                    style = SpanStyle(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = (preferences.fontSizeSp * sizeScale).sp,
+                                        color = theme.primary,
+                                        letterSpacing = 0.2.sp
+                                    ),
+                                    start = hStart,
+                                    end = lineEnd
+                                )
+                                addStyle(
+                                    style = ParagraphStyle(textAlign = TextAlign.Start),
+                                    start = hStart,
+                                    end = lineEnd
+                                )
+                            }
+                        }
+                    }
+
+                    if (pSelRange != null) {
+                        val sStart = pSelRange.first.coerceIn(0, pLen)
+                        val sEnd = (pSelRange.last + 1).coerceIn(sStart, pLen)
+                        if (sEnd > sStart) {
+                            addStyle(
+                                style = SpanStyle(
+                                    background = theme.primary.copy(alpha = 0.28f),
+                                    textDecoration = TextDecoration.Underline
+                                ),
+                                start = sStart,
+                                end = sEnd
+                            )
+                        }
+                    }
+
+                    if (pWordRange != null) {
+                        val wordStart = pWordRange.first.coerceIn(0, pLen)
+                        val wordEnd = (pWordRange.last + 1).coerceIn(wordStart, pLen)
+                        if (wordEnd > wordStart) {
+                            addStyle(
+                                style = SpanStyle(
+                                    color = if (theme.isDark) Color.White else theme.onBackground,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                start = wordStart,
+                                end = wordEnd
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = annotatedParagraph,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = preferences.fontOption.fontFamily,
+                    fontSize = preferences.fontSizeSp.sp,
+                    lineHeight = (preferences.fontSizeSp * preferences.lineHeightMultiplier).sp,
+                    letterSpacing = preferences.letterSpacingSp.sp,
+                    fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
+                    textAlign = preferences.textAlign.composeAlign,
+                    lineBreak = LineBreak.Paragraph,
+                    hyphens = Hyphens.Auto,
+                    color = theme.onBackground
+                ),
+                onTextLayout = { layout ->
+                    pLayoutResult = layout
+                    val existingCoords = paraLayouts[idx]?.second
+                    if (existingCoords != null) {
+                        paraLayouts[idx] = layout to existingCoords
+                        if (idx == activeParaIndex && existingCoords.isAttached) {
+                            currentTtsCallback?.invoke(layout, existingCoords, slice.start)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        val tl = pLayoutResult
+                        val renderedList = if (tl != null && pHighlights.isNotEmpty() && pText.isNotEmpty()) {
+                            pHighlights.mapNotNull { hl ->
+                                val bounds = computeSpanLineBounds(tl, pText.length, hl.startOffset, hl.endOffset)
+                                if (bounds.isEmpty()) null
+                                else {
+                                    val ink = resolveHighlightInk(hl.colorKey, preferences.customHighlightColors)
+                                    val markStyle = preferences.markStyleFor(hl.id)
+                                    Triple(bounds, markStyle, ink)
+                                }
+                            }
+                        } else emptyList()
+
+                        renderedList.forEach { (bounds, markStyle, ink) ->
+                            drawHighlightBackgroundOrUnderline(
+                                boundsList = bounds,
+                                style = markStyle,
+                                swatchColor = ink.swatch,
+                                fillBgColor = ink.colorFor(theme.isDark),
+                                isDark = theme.isDark,
+                                opacityScale = preferences.highlightOpacity
+                            )
+                        }
+
+                        if (tl != null && pSegRange != null && pText.isNotEmpty()) {
+                            val segBounds = computeSpanLineBounds(
+                                layout = tl,
+                                textLength = pText.length,
+                                startOffset = pSegRange.first.coerceIn(0, pText.length - 1),
+                                endOffset = (pSegRange.last + 1).coerceIn(1, pText.length)
+                            )
+                            val segPadX = 3.dp.toPx()
+                            val segCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                            val segColor = theme.primary.copy(alpha = if (theme.isDark) 0.11f else 0.08f)
+                            segBounds.forEach { b ->
+                                drawRoundRect(
+                                    color = segColor,
+                                    topLeft = Offset(b.left - segPadX, b.top + 1.dp.toPx()),
+                                    size = Size(
+                                        (b.right - b.left).coerceAtLeast(1f) + segPadX * 2f,
+                                        (b.bottom - b.top - 2.dp.toPx()).coerceAtLeast(4f)
+                                    ),
+                                    cornerRadius = segCorner
+                                )
+                            }
+                        }
+
+                        if (tl != null && pWordRange != null && pText.isNotEmpty()) {
+                            val wordBounds = computeSpanLineBounds(
+                                layout = tl,
+                                textLength = pText.length,
+                                startOffset = pWordRange.first.coerceIn(0, pText.length - 1),
+                                endOffset = (pWordRange.last + 1).coerceIn(1, pText.length)
+                            )
+                            val haloPadX = 5.dp.toPx()
+                            val pillPadX = 3.dp.toPx()
+                            val haloCorner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                            val pillCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                            wordBounds.forEach { b ->
+                                val w = (b.right - b.left).coerceAtLeast(1f)
+                                val h = (b.bottom - b.top).coerceAtLeast(4f)
+                                drawRoundRect(
+                                    color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.24f else 0.18f),
+                                    topLeft = Offset(b.left - haloPadX, b.top),
+                                    size = Size(w + haloPadX * 2f, h),
+                                    cornerRadius = haloCorner
+                                )
+                                drawRoundRect(
+                                    color = theme.primary.copy(alpha = if (theme.isDark) 0.30f else 0.22f),
+                                    topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
+                                    size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
+                                    cornerRadius = pillCorner
+                                )
+                                drawRoundRect(
+                                    color = theme.glowPrimary.copy(alpha = 0.78f),
+                                    topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
+                                    size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
+                                    cornerRadius = pillCorner,
+                                    style = Stroke(width = 1.1.dp.toPx())
+                                )
+                            }
+                        }
+
+                        drawContent()
+
+                        renderedList.forEach { (bounds, markStyle, ink) ->
+                            drawHighlightForegroundOverlay(
+                                boundsList = bounds,
+                                style = markStyle,
+                                swatchColor = ink.swatch
+                            )
+                        }
+                    }
+                    .onGloballyPositioned { coords ->
+                        val layout = pLayoutResult
+                        if (layout != null) {
+                            paraLayouts[idx] = layout to coords
+                            if (idx == activeParaIndex && coords.isAttached) {
+                                currentTtsCallback?.invoke(layout, coords, slice.start)
+                            }
+                        }
+                    }
+            )
+        }
+    }
 }
 
 private fun wordBoundsAt(text: String, offset: Int): Pair<Int, Int> {
@@ -4315,9 +4483,12 @@ private fun PdfNormalViewer(
         allBookHighlights.filter { it.chapterIndex == chIdx }
     }
 
+    val rendererLock = remember(pdfPath) { Any() }
+    val isRendererClosed = remember(pdfPath) { java.util.concurrent.atomic.AtomicBoolean(false) }
     val rendererHolder = remember(pdfPath) {
         runCatching {
             val file = File(pdfPath)
+            if (!file.exists()) return@runCatching null
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             val renderer = PdfRenderer(pfd)
             pageCount = renderer.pageCount
@@ -4327,37 +4498,48 @@ private fun PdfNormalViewer(
 
     DisposableEffect(rendererHolder) {
         onDispose {
-            runCatching {
-                rendererHolder?.second?.close()
-                rendererHolder?.first?.close()
+            isRendererClosed.set(true)
+            synchronized(rendererLock) {
+                runCatching {
+                    rendererHolder?.second?.close()
+                    rendererHolder?.first?.close()
+                }
             }
         }
     }
 
     LaunchedEffect(rendererHolder, currentPageIndex) {
         val renderer = rendererHolder?.second ?: return@LaunchedEffect
-        if (currentPageIndex in 0 until renderer.pageCount) {
+        val totalPages = synchronized(rendererLock) {
+            if (isRendererClosed.get()) 0 else runCatching { renderer.pageCount }.getOrDefault(0)
+        }
+        if (currentPageIndex in 0 until totalPages) {
             val bmp = withContext(Dispatchers.IO) {
-                runCatching {
-                    renderer.openPage(currentPageIndex).use { page ->
-                        val rawW = (page.width * 2f).coerceAtLeast(1f)
-                        val rawH = (page.height * 2f).coerceAtLeast(1f)
-                        val maxSide = 1800f
-                        val capScale = minOf(1f, maxSide / maxOf(rawW, rawH))
-                        val targetW = (rawW * capScale).toInt().coerceIn(200, 1800)
-                        val targetH = (rawH * capScale).toInt().coerceIn(200, 1800)
-                        val bitmap = Bitmap.createBitmap(
-                            targetW,
-                            targetH,
-                            Bitmap.Config.ARGB_8888
-                        )
-                        bitmap.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bitmap
-                    }
-                }.getOrNull()
+                synchronized(rendererLock) {
+                    if (isRendererClosed.get()) return@synchronized null
+                    runCatching {
+                        renderer.openPage(currentPageIndex).use { page ->
+                            val rawW = (page.width * 2f).coerceAtLeast(1f)
+                            val rawH = (page.height * 2f).coerceAtLeast(1f)
+                            val maxSide = 1800f
+                            val capScale = minOf(1f, maxSide / maxOf(rawW, rawH))
+                            val targetW = (rawW * capScale).toInt().coerceIn(200, 1800)
+                            val targetH = (rawH * capScale).toInt().coerceIn(200, 1800)
+                            val bitmap = Bitmap.createBitmap(
+                                targetW,
+                                targetH,
+                                Bitmap.Config.ARGB_8888
+                            )
+                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmap
+                        }
+                    }.getOrNull()
+                }
             }
-            renderedBitmap = bmp
+            if (!isRendererClosed.get() && bmp != null) {
+                renderedBitmap = bmp
+            }
         }
     }
 

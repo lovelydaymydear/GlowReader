@@ -57,8 +57,18 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.outlined.SpaceDashboard
+import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.rounded.Interests
+import androidx.compose.material.icons.outlined.Interests
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material.icons.outlined.RateReview
+import androidx.compose.material.icons.rounded.SettingsSuggest
+import androidx.compose.material.icons.outlined.SettingsSuggest
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -85,7 +95,10 @@ enum class AppIconPack(
     ROUNDED_GLOW("Neon Suave", "Ícones modernos com destaque brilhante"),
     OUTLINED_CLEAN("Contorno Fino", "Traço leve editorial com controles circulares"),
     BOLD_FILLED("Sólido Forte", "Ícones compactos e player com salto de 10s"),
-    CLASSIC_AUDIO("Literário", "Ícones clássicos de estante, pena e toca-discos")
+    CLASSIC_AUDIO("Literário", "Ícones clássicos de estante, pena e toca-discos"),
+    MATERIAL_EXPRESSIVE("Expressivo M3", "Formas vivas expressivas de nova geração"),
+    MINIMAL_LINE("Traço Minimal", "Linhas super limpas e geométricas sem excessos"),
+    TECH_CYBER("Tech Futurista", "Grade modular, equalizador e saltos rápidos")
 }
 
 enum class ReaderInnerTabVisualStyle {
@@ -198,17 +211,25 @@ fun defaultTabPositionFor(style: ReaderLayoutStyle): AppTabPosition = when (styl
     ReaderLayoutStyle.SIDE_DOCK -> AppTabPosition.SIDE_RAIL
     ReaderLayoutStyle.ZEN_TOP_TABS -> AppTabPosition.TOP_BAR
     ReaderLayoutStyle.RETRO_BOOKSHOP -> AppTabPosition.BOTTOM_FLOATING_PILL
+    ReaderLayoutStyle.BENTO_MODULAR -> AppTabPosition.BOTTOM_FLOATING_PILL
+    ReaderLayoutStyle.MAGAZINE_FOLIO -> AppTabPosition.TOP_BAR
+    ReaderLayoutStyle.NEON_DECK -> AppTabPosition.SIDE_RAIL
+    ReaderLayoutStyle.STUDIO_MINIMAL -> AppTabPosition.BOTTOM_FLOATING_PILL
 }
 
 fun defaultIconPackFor(style: ReaderLayoutStyle): AppIconPack = when (style) {
     ReaderLayoutStyle.GLOW_GLASS -> AppIconPack.ROUNDED_GLOW
     ReaderLayoutStyle.EDITORIAL -> AppIconPack.OUTLINED_CLEAN
     ReaderLayoutStyle.COMPACT_FOCUS -> AppIconPack.BOLD_FILLED
-    ReaderLayoutStyle.FLOATING_CAPSULE -> AppIconPack.ROUNDED_GLOW
-    ReaderLayoutStyle.TOP_COMMAND -> AppIconPack.BOLD_FILLED
+    ReaderLayoutStyle.FLOATING_CAPSULE -> AppIconPack.MATERIAL_EXPRESSIVE
+    ReaderLayoutStyle.TOP_COMMAND -> AppIconPack.TECH_CYBER
     ReaderLayoutStyle.SIDE_DOCK -> AppIconPack.ROUNDED_GLOW
-    ReaderLayoutStyle.ZEN_TOP_TABS -> AppIconPack.OUTLINED_CLEAN
+    ReaderLayoutStyle.ZEN_TOP_TABS -> AppIconPack.MINIMAL_LINE
     ReaderLayoutStyle.RETRO_BOOKSHOP -> AppIconPack.CLASSIC_AUDIO
+    ReaderLayoutStyle.BENTO_MODULAR -> AppIconPack.MATERIAL_EXPRESSIVE
+    ReaderLayoutStyle.MAGAZINE_FOLIO -> AppIconPack.OUTLINED_CLEAN
+    ReaderLayoutStyle.NEON_DECK -> AppIconPack.TECH_CYBER
+    ReaderLayoutStyle.STUDIO_MINIMAL -> AppIconPack.MINIMAL_LINE
 }
 
 fun defaultPlayerStyleFor(style: ReaderLayoutStyle): PlayerVisualStyle = when (style) {
@@ -220,6 +241,10 @@ fun defaultPlayerStyleFor(style: ReaderLayoutStyle): PlayerVisualStyle = when (s
     ReaderLayoutStyle.SIDE_DOCK -> PlayerVisualStyle.SPLIT_MORPH
     ReaderLayoutStyle.ZEN_TOP_TABS -> PlayerVisualStyle.DYNAMIC_ISLAND
     ReaderLayoutStyle.RETRO_BOOKSHOP -> PlayerVisualStyle.VINYL_DISC
+    ReaderLayoutStyle.BENTO_MODULAR -> PlayerVisualStyle.AUDIBLE_DECK
+    ReaderLayoutStyle.MAGAZINE_FOLIO -> PlayerVisualStyle.WAVEFORM_PULSE
+    ReaderLayoutStyle.NEON_DECK -> PlayerVisualStyle.NEON_EQUALIZER
+    ReaderLayoutStyle.STUDIO_MINIMAL -> PlayerVisualStyle.SPLIT_MORPH
 }
 
 private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIconSet, AudioPlayerIconSet> {
@@ -294,6 +319,78 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 downloadIdle = Icons.Rounded.CloudDownload,
                 downloadReady = Icons.Rounded.OfflinePin,
                 audioBadge = Icons.Rounded.RecordVoiceOver
+            )
+        )
+        AppIconPack.MATERIAL_EXPRESSIVE -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.Interests, Icons.Outlined.Interests),
+                reader = TabIconPair(Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
+                notes = TabIconPair(Icons.Rounded.RateReview, Icons.Outlined.RateReview),
+                settings = TabIconPair(Icons.Rounded.SettingsSuggest, Icons.Outlined.SettingsSuggest)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Rounded.AutoStories,
+                search = Icons.Rounded.ManageSearch,
+                gemini = Icons.Rounded.AutoAwesome,
+                definitions = Icons.Rounded.SettingsSuggest
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Rounded.PlayCircle,
+                pause = Icons.Rounded.PauseCircle,
+                prev = Icons.Rounded.Replay10,
+                next = Icons.Rounded.Forward10,
+                autoScroll = Icons.Rounded.KeyboardDoubleArrowDown,
+                downloadIdle = Icons.Rounded.CloudDownload,
+                downloadReady = Icons.Rounded.OfflinePin,
+                audioBadge = Icons.Rounded.Headphones
+            )
+        )
+        AppIconPack.MINIMAL_LINE -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.Book, Icons.Outlined.Book),
+                reader = TabIconPair(Icons.Outlined.ChromeReaderMode, Icons.Outlined.ChromeReaderMode),
+                notes = TabIconPair(Icons.Outlined.BookmarkBorder, Icons.Outlined.BookmarkBorder),
+                settings = TabIconPair(Icons.Outlined.Tune, Icons.Outlined.Tune)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Outlined.ChromeReaderMode,
+                search = Icons.Outlined.Search,
+                gemini = Icons.Outlined.AutoAwesome,
+                definitions = Icons.Outlined.Tune
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Outlined.PlayCircle,
+                pause = Icons.Outlined.PauseCircle,
+                prev = Icons.Rounded.SkipPrevious,
+                next = Icons.Rounded.SkipNext,
+                autoScroll = Icons.Rounded.ArrowDownward,
+                downloadIdle = Icons.Outlined.CloudDownload,
+                downloadReady = Icons.Outlined.OfflinePin,
+                audioBadge = Icons.Outlined.Headphones
+            )
+        )
+        AppIconPack.TECH_CYBER -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.SpaceDashboard, Icons.Outlined.SpaceDashboard),
+                reader = TabIconPair(Icons.Rounded.ChromeReaderMode, Icons.Outlined.ChromeReaderMode),
+                notes = TabIconPair(Icons.Rounded.StickyNote2, Icons.Outlined.EditNote),
+                settings = TabIconPair(Icons.Rounded.DisplaySettings, Icons.Outlined.Settings)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Rounded.ChromeReaderMode,
+                search = Icons.Rounded.FindInPage,
+                gemini = Icons.Rounded.Flare,
+                definitions = Icons.Rounded.DisplaySettings
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Rounded.PlayArrow,
+                pause = Icons.Rounded.Pause,
+                prev = Icons.Rounded.FastRewind,
+                next = Icons.Rounded.FastForward,
+                autoScroll = Icons.Rounded.KeyboardDoubleArrowDown,
+                downloadIdle = Icons.Rounded.Download,
+                downloadReady = Icons.Rounded.CheckCircle,
+                audioBadge = Icons.Rounded.GraphicEq
             )
         )
         AppIconPack.ROUNDED_GLOW, AppIconPack.AUTO_BY_LAYOUT -> Triple(
@@ -463,6 +560,66 @@ fun resolveLayoutProfile(
             frameCornerDp = 18.dp,
             glowIntensity = 0.90f,
             useSquircleIconContainers = true,
+            useCirclePlayButton = true,
+            appIcons = appIcons,
+            readerIcons = readerIcons,
+            playerIcons = playerIcons
+        )
+        ReaderLayoutStyle.BENTO_MODULAR -> ResolvedLayoutProfile(
+            style = style,
+            effectiveTabPosition = effectivePos,
+            effectiveIconPack = effectivePack,
+            innerTabStyle = ReaderInnerTabVisualStyle.SEGMENTED_CARDS,
+            playerStyle = effectivePlayerStyle,
+            cardCornerDp = 24.dp,
+            frameCornerDp = 22.dp,
+            glowIntensity = 0.95f,
+            useSquircleIconContainers = true,
+            useCirclePlayButton = true,
+            appIcons = appIcons,
+            readerIcons = readerIcons,
+            playerIcons = playerIcons
+        )
+        ReaderLayoutStyle.MAGAZINE_FOLIO -> ResolvedLayoutProfile(
+            style = style,
+            effectiveTabPosition = effectivePos,
+            effectiveIconPack = effectivePack,
+            innerTabStyle = ReaderInnerTabVisualStyle.UNDERLINE,
+            playerStyle = effectivePlayerStyle,
+            cardCornerDp = 10.dp,
+            frameCornerDp = 6.dp,
+            glowIntensity = 0.50f,
+            useSquircleIconContainers = false,
+            useCirclePlayButton = true,
+            appIcons = appIcons,
+            readerIcons = readerIcons,
+            playerIcons = playerIcons
+        )
+        ReaderLayoutStyle.NEON_DECK -> ResolvedLayoutProfile(
+            style = style,
+            effectiveTabPosition = effectivePos,
+            effectiveIconPack = effectivePack,
+            innerTabStyle = ReaderInnerTabVisualStyle.PILL_CHIPS,
+            playerStyle = effectivePlayerStyle,
+            cardCornerDp = 16.dp,
+            frameCornerDp = 18.dp,
+            glowIntensity = 1.35f,
+            useSquircleIconContainers = true,
+            useCirclePlayButton = false,
+            appIcons = appIcons,
+            readerIcons = readerIcons,
+            playerIcons = playerIcons
+        )
+        ReaderLayoutStyle.STUDIO_MINIMAL -> ResolvedLayoutProfile(
+            style = style,
+            effectiveTabPosition = effectivePos,
+            effectiveIconPack = effectivePack,
+            innerTabStyle = ReaderInnerTabVisualStyle.MINIMAL_DOTS,
+            playerStyle = effectivePlayerStyle,
+            cardCornerDp = 20.dp,
+            frameCornerDp = 16.dp,
+            glowIntensity = 0.45f,
+            useSquircleIconContainers = false,
             useCirclePlayButton = true,
             appIcons = appIcons,
             readerIcons = readerIcons,

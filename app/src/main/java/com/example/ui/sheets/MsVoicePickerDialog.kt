@@ -1,0 +1,347 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.engine.MsNeuralVoice
+import com.example.engine.TtsVoiceOption
+import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.scaledIconSize
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MsVoicePickerBottomSheet(
+    title: String,
+    voices: List<MsNeuralVoice>,
+    selectedShortName: String,
+    isLoading: Boolean,
+    onRefreshVoices: () -> Unit,
+    onPreviewVoice: (MsNeuralVoice) -> Unit,
+    onSelectVoice: (MsNeuralVoice) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var search by remember { mutableStateOf("") }
+    var selectedLangFilter by remember { mutableStateOf("Todos") }
+
+    val languageGroups = remember(voices) {
+        val primary = listOf("Todos", "Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano", "Japonês")
+        val others = voices.map { it.languageLabelPt.substringBefore(" (") }
+            .distinct()
+            .filter { it !in primary }
+            .sorted()
+        primary + others
+    }
+
+    val filtered = remember(voices, search, selectedLangFilter) {
+        voices.filter { v ->
+            val matchesLang = selectedLangFilter == "Todos" ||
+                v.languageLabelPt.startsWith(selectedLangFilter, ignoreCase = true)
+            val q = search.trim()
+            val matchesSearch = q.isBlank() ||
+                v.displayName.contains(q, ignoreCase = true) ||
+                v.shortName.contains(q, ignoreCase = true) ||
+                v.languageLabelPt.contains(q, ignoreCase = true) ||
+                v.locale.contains(q, ignoreCase = true) ||
+                v.gender.contains(q, ignoreCase = true)
+            matchesLang && matchesSearch
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "${filtered.size} de ${voices.size} vozes neurais disponíveis",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onRefreshVoices, enabled = !isLoading) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Atualizar catálogo Microsoft",
+                            tint = theme.primary,
+                            modifier = Modifier.size(scaledIconSize(20.dp))
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar", modifier = Modifier.size(scaledIconSize(20.dp)))
+                }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Buscar idioma, país ou nome (ex.: Francisca, pt-PT, Ava)...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(scaledIconSize(20.dp))) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                languageGroups.forEach { lang ->
+                    FilterChip(
+                        selected = selectedLangFilter == lang,
+                        onClick = { selectedLangFilter = lang },
+                        label = { Text(lang, maxLines = 1) }
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered, key = { it.shortName }) { voice ->
+                    val isSelected = voice.shortName == selectedShortName
+                    Surface(
+                        color = if (isSelected) theme.primaryContainer.copy(alpha = 0.85f) else theme.glassSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.8.dp else 1.dp,
+                            color = if (isSelected) theme.primary else theme.glassBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                onSelectVoice(voice)
+                                onDismiss()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = voice.displayName,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isSelected) theme.onPrimaryContainer else theme.onSurface
+                                    )
+                                    Surface(
+                                        color = theme.primary.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = voice.gender,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.primary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${voice.languageLabelPt} • ${voice.shortName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onPreviewVoice(voice) }) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "Testar voz ${voice.displayName}",
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(scaledIconSize(20.dp))
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selecionada",
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(scaledIconSize(20.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(14.dp)) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AndroidVoicePickerBottomSheet(
+    title: String,
+    voices: List<TtsVoiceOption>,
+    selectedVoiceName: String?,
+    onSelectVoice: (TtsVoiceOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(voices, search) {
+        val q = search.trim()
+        if (q.isBlank()) voices
+        else voices.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.localeLabel.contains(q, ignoreCase = true)
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.76f)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onDismiss) { Text("Fechar") }
+            }
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Filtrar idioma ou voz Android...", maxLines = 1) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered, key = { it.name }) { voice ->
+                    val isSelected = voice.name == selectedVoiceName
+                    Surface(
+                        color = if (isSelected) theme.primaryContainer.copy(alpha = 0.85f) else theme.glassSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.8.dp else 1.dp,
+                            color = if (isSelected) theme.primary else theme.glassBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onSelectVoice(voice)
+                                onDismiss()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = voice.localeLabel.ifBlank { "Idioma padrão" },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isSelected) theme.onPrimaryContainer else theme.onSurface
+                                )
+                                Text(
+                                    text = voice.name + if (voice.isNetworkRequired) " • Online" else " • Local",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selecionada",
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(scaledIconSize(20.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(14.dp)) }
+            }
+        }
+    }
+}

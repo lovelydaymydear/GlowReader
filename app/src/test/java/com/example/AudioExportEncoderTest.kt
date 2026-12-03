@@ -1,8 +1,10 @@
 package com.example
 
 import com.example.engine.AudioExportEngine
+import com.example.engine.MicrosoftTtsClient
 import com.example.engine.Mp3Encoder
 import com.example.engine.PdfLayoutExtractor
+import com.example.engine.SegmentRange
 import com.example.engine.TtsAudiobookManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -221,5 +223,59 @@ class AudioExportEncoderTest {
         } finally {
             tmpFile.delete()
         }
+    }
+
+    @Test
+    fun ttsDialogueSplit_separatesQuotedAndEmDashDialogueWithExactOffsets() {
+        val fullText = "Maria entrou na sala. \"Onde estão todos?\" perguntou ela. — Aqui perto — respondeu João."
+        val seg1End = "Maria entrou na sala.".length
+        val seg2Start = fullText.indexOf("\"Onde")
+        val seg2End = fullText.indexOf("ela.") + 4
+        val seg3Start = fullText.indexOf("— Aqui")
+        val seg3End = fullText.length
+
+        val rawSegments = listOf(
+            SegmentRange(0, 0, seg1End, fullText.substring(0, seg1End)),
+            SegmentRange(1, seg2Start, seg2End, fullText.substring(seg2Start, seg2End)),
+            SegmentRange(2, seg3Start, seg3End, fullText.substring(seg3Start, seg3End))
+        )
+
+        val split = TtsAudiobookManager.splitSegmentsWithDialogue(rawSegments, fullText)
+        assertEquals(5, split.size)
+        assertEquals(false, split[0].isDialogue)
+        assertEquals("Maria entrou na sala.", split[0].text)
+        assertEquals(true, split[1].isDialogue)
+        assertEquals("\"Onde estão todos?\"", split[1].text)
+        assertEquals(false, split[2].isDialogue)
+        assertEquals("perguntou ela.", split[2].text)
+        assertEquals(true, split[3].isDialogue)
+        assertEquals("— Aqui perto", split[3].text)
+        assertEquals(false, split[4].isDialogue)
+        assertEquals("respondeu João.", split[4].text)
+
+        split.forEach { s ->
+            assertEquals(s.text, fullText.substring(s.startChar, s.endChar))
+        }
+    }
+
+    @Test
+    fun microsoftTtsClient_generatesValidSecMsGecTokenAndEscapedSsml() {
+        val token1 = MicrosoftTtsClient.computeSecMsGecToken(1_700_000_000L)
+        val token2 = MicrosoftTtsClient.computeSecMsGecToken(1_700_000_010L)
+        assertEquals(64, token1.length)
+        assertTrue(token1.all { it in '0'..'9' || it in 'A'..'F' })
+        // Within same 5-minute (300s) window, token stays identical
+        assertEquals(token1, token2)
+
+        val ssml = MicrosoftTtsClient.buildSsml(
+            text = "João & Maria <capítulo 1>",
+            voiceShortName = "pt-BR-FranciscaNeural",
+            speechRate = 1.25f,
+            pitch = 1.0f
+        )
+        assertTrue(ssml.contains("xml:lang='pt-BR'"))
+        assertTrue(ssml.contains("<voice name='pt-BR-FranciscaNeural'>"))
+        assertTrue(ssml.contains("rate='+25%'"))
+        assertTrue(ssml.contains("João &amp; Maria &lt;capítulo 1&gt;"))
     }
 }

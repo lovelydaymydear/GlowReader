@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ReaderLayoutStyle
 
@@ -167,6 +168,11 @@ val LocalReaderTheme = staticCompositionLocalOf {
     resolveReaderTheme(ReaderThemeMode.AURORA_GLOW)
 }
 
+val LocalUiIconScale = staticCompositionLocalOf { 1.0f }
+
+@Composable
+fun scaledIconSize(base: Dp): Dp = base * LocalUiIconScale.current
+
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),
@@ -183,6 +189,9 @@ fun LuminaLeitorTheme(
     tabPositionOverride: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
     iconPackOverride: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
     playerStyleOverride: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
+    uiFontOption: UiFontOption = UiFontOption.SYSTEM_DEFAULT,
+    uiFontScale: Float = 1.0f,
+    uiIconScale: Float = 1.0f,
     activeBookCoverHex: String? = null,
     content: @Composable () -> Unit
 ) {
@@ -192,6 +201,10 @@ fun LuminaLeitorTheme(
     val layoutProfile = remember(layoutStyle, tabPositionOverride, iconPackOverride, playerStyleOverride) {
         resolveLayoutProfile(layoutStyle, tabPositionOverride, iconPackOverride, playerStyleOverride)
     }
+    val dynamicTypography = remember(uiFontOption, uiFontScale) {
+        buildAppTypography(uiFontOption, uiFontScale)
+    }
+    val clampedIconScale = uiIconScale.coerceIn(0.75f, 1.45f)
 
     val colorScheme = if (resolved.isDark) {
         darkColorScheme(
@@ -227,11 +240,12 @@ fun LuminaLeitorTheme(
 
     CompositionLocalProvider(
         LocalReaderTheme provides resolved,
-        LocalLayoutProfile provides layoutProfile
+        LocalLayoutProfile provides layoutProfile,
+        LocalUiIconScale provides clampedIconScale
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = AppTypography,
+            typography = dynamicTypography,
             shapes = AppShapes,
             content = content
         )

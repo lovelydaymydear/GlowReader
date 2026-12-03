@@ -69,15 +69,15 @@ fun LayoutThemePickerSection(
                 Icons.Rounded.Layers,
                 contentDescription = null,
                 tint = theme.primary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(com.example.ui.theme.scaledIconSize(18.dp))
             )
             Text(
-                text = "Temas de Layout (${ReaderLayoutStyle.entries.size} estilos visuais)",
+                text = "Estruturas & Layouts do App (${ReaderLayoutStyle.entries.size} modelos)",
                 style = MaterialTheme.typography.labelLarge
             )
         }
 
-        // 8 visual layout theme cards with miniature screen schematics
+        // Visual layout theme cards with miniature screen schematics
         Row(
             modifier = Modifier
                 .fillMaxWidth()

@@ -874,9 +874,38 @@ fun ReaderDefinitionsTab(
                     Slider(
                         value = preferences.paragraphSpacingDp,
                         onValueChange = onParagraphSpacingChange,
-                        valueRange = 4f..36f,
+                        valueRange = 2f..48f,
                         modifier = Modifier.testTag("def_slider_paragraph_spacing")
                     )
+
+                    Surface(
+                        color = theme.background.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.6.dp, theme.outline.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(preferences.paragraphSpacingDp.coerceIn(2f, 48f).dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "Prévia rápida: o espaçamento entre parágrafos ajusta em tempo real.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = preferences.fontOption.fontFamily,
+                                    textAlign = preferences.textAlign.composeAlign
+                                ),
+                                color = theme.onBackground
+                            )
+                            Text(
+                                text = "Segundo parágrafo de demonstração no leitor.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = preferences.fontOption.fontFamily,
+                                    textAlign = preferences.textAlign.composeAlign
+                                ),
+                                color = theme.onBackground.copy(alpha = 0.82f)
+                            )
+                        }
+                    }
 
                     Text(
                         text = "Margens laterais: ${preferences.horizontalPaddingDp.roundToInt()} dp",

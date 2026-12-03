@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
@@ -52,21 +54,36 @@ object TtsNotificationBridge {
 
         if (playing) {
             if (!enabled && !isServiceRunning) return
+            val canPostNotifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    appCtx,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
             hasShownSessionNotification = true
-            val fgsIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
-                action = TtsPlaybackService.ACTION_UPDATE
-                putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, true)
-            }
-            val startedFgs = runCatching {
-                ContextCompat.startForegroundService(appCtx, fgsIntent)
-                true
-            }.getOrDefault(false)
-            if (!startedFgs) {
-                val fallbackIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
+            if (enabled && canPostNotifications) {
+                val fgsIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
+                    action = TtsPlaybackService.ACTION_UPDATE
+                    putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, true)
+                }
+                val startedFgs = runCatching {
+                    ContextCompat.startForegroundService(appCtx, fgsIntent)
+                    true
+                }.getOrDefault(false)
+                if (!startedFgs) {
+                    val fallbackIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
+                        action = TtsPlaybackService.ACTION_UPDATE
+                        putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, false)
+                    }
+                    runCatching { appCtx.startService(fallbackIntent) }
+                }
+            } else {
+                // Without POST_NOTIFICATIONS granted yet (Android 13+), use a regular bound-style
+                // service start while in-app so MediaSession/WakeLock work without FGS crashes.
+                val regularIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
                     action = TtsPlaybackService.ACTION_UPDATE
                     putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, false)
                 }
-                runCatching { appCtx.startService(fallbackIntent) }
+                runCatching { appCtx.startService(regularIntent) }
             }
         } else if (!enabled) {
             dismiss(appCtx)
@@ -124,8 +141,11 @@ class TtsPlaybackService : Service() {
         if (startedAsForeground && !isInForeground) {
             val initialNotification = buildNotificationSafely()
             if (!promoteToForeground(initialNotification)) {
-                stopForegroundAndSelf()
-                return START_NOT_STICKY
+                val bareNotification = buildMinimalNotification()
+                if (!promoteToForeground(bareNotification)) {
+                    runCatching { stopSelf() }
+                    return START_NOT_STICKY
+                }
             }
         }
 
@@ -260,7 +280,7 @@ class TtsPlaybackService : Service() {
     }
 
     private fun promoteToForeground(notification: Notification): Boolean {
-        return try {
+        val primaryAttempt = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
                     this,
@@ -271,6 +291,18 @@ class TtsPlaybackService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isInForeground = true
+            true
+        } catch (_: Throwable) {
+            isInForeground = false
+            false
+        }
+        if (primaryAttempt) return true
+
+        // Last-resort plain startForeground without typed flag on devices with restricted mediaPlayback FGS state
+        return try {
+            @Suppress("DEPRECATION")
+            startForeground(NOTIFICATION_ID, notification)
             isInForeground = true
             true
         } catch (_: Throwable) {
@@ -340,20 +372,22 @@ class TtsPlaybackService : Service() {
     }
 
     private fun buildNotificationSafely(): Notification {
-        return runCatching { buildNotification() }.getOrElse {
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(this)
-            }
-            builder
-                .setSmallIcon(R.drawable.ic_notification_audio)
-                .setContentTitle(TtsNotificationBridge.bookTitle.ifBlank { "GlowReader" })
-                .setContentText(TtsNotificationBridge.chapterTitle.ifBlank { "Leitura em voz alta" })
-                .setOnlyAlertOnce(true)
-                .build()
+        return runCatching { buildNotification() }.getOrElse { buildMinimalNotification() }
+    }
+
+    private fun buildMinimalNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
         }
+        return builder
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(TtsNotificationBridge.bookTitle.ifBlank { "GlowReader" })
+            .setContentText(TtsNotificationBridge.chapterTitle.ifBlank { "Leitura em voz alta" })
+            .setOnlyAlertOnce(true)
+            .build()
     }
 
     private fun buildNotification(): Notification {

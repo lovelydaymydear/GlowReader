@@ -114,6 +114,7 @@ import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.LuminaLeitorTheme
 import com.example.ui.theme.OuterChromeInsetsState
+import com.example.ui.theme.scaledIconSize
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -166,6 +167,9 @@ class MainActivity : ComponentActivity() {
                 tabPositionOverride = prefs.appTabPosition,
                 iconPackOverride = prefs.appIconPack,
                 playerStyleOverride = prefs.playerVisualStyle,
+                uiFontOption = prefs.uiFontOption,
+                uiFontScale = prefs.uiFontScale,
+                uiIconScale = prefs.uiIconScale,
                 activeBookCoverHex = activeBookCoverHex
             ) {
                 AppContent(
@@ -568,7 +572,8 @@ private fun LuminaMainShell(
                                             icon = {
                                                 Icon(
                                                     imageVector = iconVec,
-                                                    contentDescription = tab.label
+                                                    contentDescription = tab.label,
+                                                    modifier = Modifier.size(scaledIconSize(24.dp))
                                                 )
                                             },
                                             label = if (layoutProfile.style == ReaderLayoutStyle.COMPACT_FOCUS) null else ({
@@ -610,7 +615,8 @@ private fun LuminaMainShell(
                                         icon = {
                                             Icon(
                                                 imageVector = tab.icon(selected, layoutProfile.appIcons),
-                                                contentDescription = tab.label
+                                                contentDescription = tab.label,
+                                                modifier = Modifier.size(scaledIconSize(24.dp))
                                             )
                                         },
                                         label = { Text(tab.label) },
@@ -855,6 +861,9 @@ private fun LuminaMainShell(
                                 onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
                                 onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
                                 onSelectFont = { font -> viewModel.setFontOption(font) },
+                                onUiFontOptionChange = { font -> viewModel.setUiFontOption(font) },
+                                onUiFontScaleChange = { scale -> viewModel.setUiFontScale(scale) },
+                                onUiIconScaleChange = { scale -> viewModel.setUiIconScale(scale) },
                                 onTextAlignChange = { align -> viewModel.setTextAlign(align) },
                                 onFontSizeChange = { size -> viewModel.setFontSize(size) },
                                 onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
@@ -876,6 +885,14 @@ private fun LuminaMainShell(
                                 onAutoCheckFicsChange = { enabled -> viewModel.setAutoCheckFicsOnStartup(enabled) },
                                 onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
                                 onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
+                                onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },
+                                onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
+                                onSelectMsDialogueVoice = { shortName -> viewModel.setMsDialogueVoice(shortName) },
+                                onTtsDialogueVoiceEnabledChange = { enabled -> viewModel.setTtsDialogueVoiceEnabled(enabled) },
+                                onSelectAndroidDialogueVoice = { voiceName -> viewModel.setAndroidDialogueVoice(voiceName) },
+                                onRefreshMsVoices = { viewModel.refreshMicrosoftVoices() },
+                                onPreviewVoice = { isDialogue -> viewModel.previewTtsVoice(isDialogue) },
+                                onPreviewMsVoice = { shortName, displayName -> viewModel.previewMsVoice(shortName, displayName) },
                                 onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
                                 onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
                                 onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
@@ -988,7 +1005,7 @@ private fun FloatingCapsuleAppBar(
                                 imageVector = iconVec,
                                 contentDescription = tab.label,
                                 tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(scaledIconSize(21.dp))
                             )
                             Text(
                                 text = tab.label,
@@ -1068,7 +1085,7 @@ private fun TopAppTabNavigationBar(
                                     !isZen && selected -> theme.onPrimary
                                     else -> theme.onSurfaceVariant
                                 },
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(scaledIconSize(18.dp))
                             )
                             Text(
                                 text = tab.label,
@@ -1144,7 +1161,7 @@ private fun CompactSideAppRail(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(scaledIconSize(34.dp))
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) theme.primary else theme.surfaceVariant.copy(alpha = 0.55f)),
                             contentAlignment = Alignment.Center
@@ -1153,7 +1170,7 @@ private fun CompactSideAppRail(
                                 imageVector = iconVec,
                                 contentDescription = tab.label,
                                 tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(scaledIconSize(19.dp))
                             )
                         }
                         Text(

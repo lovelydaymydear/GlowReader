@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
@@ -289,13 +290,13 @@ class GeminiReaderService {
 
         val settings = userAiSettings
         return if (shouldUseFirebaseDefault(settings)) {
-            generalModel.generateContentStream(prompt)
-                .mapNotNull { chunk -> chunk.text }
-                .catch { error ->
-                    if (error is CancellationException) throw error
-                    Log.e(TAG, "Chapter translation stream failed", error)
-                    throw error
-                }
+            flow {
+                emitAll(generalModel.generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                Log.e(TAG, "Chapter translation stream failed", error)
+                throw error
+            }
         } else {
             streamCustomProviderText(settings, prompt)
         }
@@ -378,13 +379,13 @@ class GeminiReaderService {
 
         val settings = userAiSettings
         return if (shouldUseFirebaseDefault(settings)) {
-            generalModel.generateContentStream(prompt)
-                .mapNotNull { chunk -> chunk.text }
-                .catch { error ->
-                    if (error is CancellationException) throw error
-                    Log.e(TAG, "Reader Gemini Q&A failed", error)
-                    throw error
-                }
+            flow {
+                emitAll(generalModel.generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                Log.e(TAG, "Reader Gemini Q&A failed", error)
+                throw error
+            }
         } else {
             streamCustomProviderText(settings, prompt)
         }
@@ -777,6 +778,7 @@ class GeminiReaderService {
                 }
                 if (provider == AiProviderOption.OPENROUTER) {
                     reqBuilder.header("X-Title", "GlowReader")
+                    reqBuilder.header("HTTP-Referer", "https://glowreader.app")
                 }
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
@@ -902,6 +904,10 @@ class GeminiReaderService {
                 if (apiKey.isNotBlank()) {
                     reqBuilder.header("Authorization", "Bearer $apiKey")
                 }
+                if (provider == AiProviderOption.OPENROUTER) {
+                    reqBuilder.header("X-Title", "GlowReader")
+                    reqBuilder.header("HTTP-Referer", "https://glowreader.app")
+                }
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(raw)}")
@@ -999,7 +1005,10 @@ class GeminiReaderService {
                     .url(url)
                     .post(bodyObj.toString().toRequestBody(jsonMedia))
                 if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
-                if (provider == AiProviderOption.OPENROUTER) builder.header("X-Title", "GlowReader")
+                if (provider == AiProviderOption.OPENROUTER) {
+                    builder.header("X-Title", "GlowReader")
+                    builder.header("HTTP-Referer", "https://glowreader.app")
+                }
                 builder.build()
             }
         }
