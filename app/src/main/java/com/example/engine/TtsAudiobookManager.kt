@@ -85,7 +85,7 @@ data class AudioPlaybackUiState(
     val totalSegments: Int = 0,
     val currentProgressFraction: Float = 0f,
     val remainingDurationSec: Int = 0,
-    val activeBilingualPhase: String? = null, // null, "ORIGINAL", or "TRANSLATION"
+    val activeBilingualPhase: String? = null,
     val activeTranslatedSnippet: String? = null,
     val activeEnginePackage: String? = null,
     val activeEngineLabel: String = "Motor Nativo Android",
@@ -292,7 +292,7 @@ class TtsAudiobookManager(context: Context) {
         val encoding = AudioFormat.ENCODING_PCM_16BIT
         val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding)
         if (minBuf <= 0) return null
-        val bufferSize = (minBuf * 2).coerceAtLeast(sampleRate * 2) // ~1s max buffer headroom
+        val bufferSize = (minBuf * 2).coerceAtLeast(sampleRate * 2)
         return runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(speechAudioAttributes)
@@ -477,7 +477,7 @@ class TtsAudiobookManager(context: Context) {
     fun setReadFiguresAndTables(enabled: Boolean) {
         readFiguresAndTables = enabled
         if (currentText.isNotBlank()) {
-            val chId = _state.value.activeChapterId ?: return
+            _state.value.activeChapterId ?: return
             currentSegments = segmentText(
                 currentText,
                 if (enabled) emptyList() else currentExcludedMediaRanges,
@@ -1615,10 +1615,11 @@ class TtsAudiobookManager(context: Context) {
         syncNotificationState()
 
         if (!EdgeTtsNative.isAvailable()) {
+            val detail = EdgeTtsNative.loadErrorMessage() ?: "Biblioteca nativa Rust indisponível."
             fallbackFromNativeRust(
                 chapterId = chapterId,
                 segmentIndex = segmentIndex,
-                reason = "Biblioteca nativa Rust indisponível."
+                reason = detail
             )
             return
         }
@@ -1691,7 +1692,6 @@ class TtsAudiobookManager(context: Context) {
                     }
                 }
                 if (!hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
-                    // Wait until buffered PCM finishes playing out
                     val totalBytes = writtenPcmBytes.get()
                     val bytesPerSec = (NATIVE_PCM_SAMPLE_RATE * 2).coerceAtLeast(1)
                     val expectedDurationMs = ((totalBytes * 1000L) / bytesPerSec).coerceAtLeast(150L)
@@ -1713,7 +1713,8 @@ class TtsAudiobookManager(context: Context) {
             if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
 
             if (!streamCompletedOk) {
-                fallbackFromNativeRust(chapterId, segmentIndex, "Falha no stream nativo Rust.")
+                val nativeErr = EdgeTtsNative.nativeGetLastError(requestId) ?: "Falha no stream nativo Rust."
+                fallbackFromNativeRust(chapterId, segmentIndex, nativeErr)
                 return@launch
             }
 
