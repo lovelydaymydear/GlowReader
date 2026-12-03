@@ -21,12 +21,14 @@ jobs:
 
       - name: Configurar Android SDK e aceitar licenças
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools,build-tools;36.0.0,platforms;android-36
 
-      - name: Instalar plataforma Android SDK 36
+      - name: Instalar plataforma Android SDK 36.1 (se disponível)
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platforms;android-36.1" >/dev/null 2>&1 || true
 
       - name: Configurar Gradle no ambiente
         uses: gradle/actions/setup-gradle@v4
