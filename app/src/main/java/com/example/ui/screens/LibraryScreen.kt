@@ -105,11 +105,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.BookEntity
+import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.ReaderPreferences
+import com.example.ui.components.FullHomeEditPanel
+import com.example.ui.components.LibraryFilterChipsForMode
+import com.example.ui.components.LibraryHeroForMode
+import com.example.ui.components.LibraryHomeHeaderBar
 import com.example.ui.components.LibraryLayoutPickerSheet
+import com.example.ui.components.LibrarySearchForMode
+import com.example.ui.components.LibraryStatsForMode
 import com.example.ui.components.gridColumnCount
-import com.example.ui.components.libraryLayoutIcon
 import com.example.ui.components.renderBooksForLayoutMode
 import com.example.ui.theme.AmbientGlowBackdrop
 import com.example.ui.theme.LocalLayoutProfile
@@ -151,7 +157,14 @@ fun LibraryScreen(
     onUpdateCollectionTag: (String, String) -> Unit,
     onUpdateBookDetails: (bookId: String, title: String, author: String, collectionTag: String, coverColorHex: String) -> Unit,
     onLibraryLayoutChange: (LibraryLayoutMode) -> Unit,
+    onLibraryGridColumnsChange: (Int) -> Unit = {},
+    onHomeTitleChange: (String) -> Unit = {},
     onToggleShowHeroOnHome: (Boolean) -> Unit,
+    onToggleShowHomeStatsBar: (Boolean) -> Unit = {},
+    onToggleShowHomeSearchBar: (Boolean) -> Unit = {},
+    onToggleShowHomeFilterChips: (Boolean) -> Unit = {},
+    onMoveHomeSection: (HomeSectionType, Int) -> Unit = { _, _ -> },
+    onResetHomeCustomization: () -> Unit = {},
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
     onGenerateSmartCover: (String) -> Unit = {},
     onDeleteBook: (String) -> Unit,
@@ -221,7 +234,11 @@ fun LibraryScreen(
                     .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
             ) {
                 val isWide = maxWidth >= 640.dp
-                val columns = preferences.libraryLayoutMode.gridColumnCount(isWide)
+                val columns = preferences.libraryLayoutMode.gridColumnCount(
+                    isWide = isWide,
+                    customColumns = preferences.libraryGridColumns
+                )
+                val orderedSections = preferences.homeSectionOrder.ifEmpty { HomeSectionType.entries }
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
@@ -232,231 +249,34 @@ fun LibraryScreen(
                 ) {
                     item(span = { GridItemSpan(columns) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            // Modern Glowing Header + Edit + Layout Mode Switcher
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(scaledIconSize(44.dp).coerceIn(38.dp, 58.dp))
-                                            .shadow(12.dp, RoundedCornerShape(14.dp), spotColor = theme.glowPrimary)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(theme.glowPrimary, theme.glowSecondary)
-                                                )
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoStories,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier
-                                                .size(scaledIconSize(22.dp))
-                                                .offset(y = 4.dp)
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.Headphones,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier
-                                                .size(scaledIconSize(17.dp))
-                                                .offset(y = (-6).dp)
-                                        )
-                                    }
-                                    Column {
-                                        Text(
-                                            text = "GlowReader",
-                                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = theme.onBackground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${books.size} ${if (books.size == 1) "título" else "títulos"} • ${preferences.libraryLayoutMode.labelPt}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = theme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
+                            LibraryHomeHeaderBar(
+                                preferences = preferences,
+                                booksCount = books.size,
+                                activeColumns = columns,
+                                isEditMode = isEditMode,
+                                hasWebOrFicBooks = hasWebOrFicBooks,
+                                isCheckingUpdates = isCheckingUpdates,
+                                isSignedIn = isSignedIn,
+                                onOpenLayoutPicker = { showLayoutPickerSheet = true },
+                                onToggleEditMode = { isEditMode = !isEditMode },
+                                onCheckAllFicsUpdates = onCheckAllFicsUpdates,
+                                onRequestSignIn = onRequestSignIn
+                            )
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    // Open 10-layout Visual Picker Sheet
-                                    Surface(
-                                        onClick = { showLayoutPickerSheet = true },
-                                        color = theme.glassSurface,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.dp, theme.glassBorder),
-                                        modifier = Modifier.testTag("home_layout_cycle_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = libraryLayoutIcon(preferences.libraryLayoutMode),
-                                            contentDescription = "Escolher layout da biblioteca (${LibraryLayoutMode.entries.size} opções)",
-                                            tint = theme.primary,
-                                            modifier = Modifier
-                                                .padding(9.dp)
-                                                .size(scaledIconSize(20.dp))
-                                        )
-                                    }
-
-                                    // Edit Home Mode Toggle
-                                    Surface(
-                                        onClick = { isEditMode = !isEditMode },
-                                        color = if (isEditMode) theme.primary else theme.glassSurface,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.dp, if (isEditMode) theme.primary else theme.glassBorder),
-                                        modifier = Modifier.testTag("home_edit_mode_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isEditMode) Icons.Rounded.Done else Icons.Rounded.Edit,
-                                                contentDescription = "Editar página inicial",
-                                                tint = if (isEditMode) theme.onPrimary else theme.onSurface,
-                                                modifier = Modifier.size(scaledIconSize(16.dp))
-                                            )
-                                            Text(
-                                                text = if (isEditMode) "OK" else "Editar",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (isEditMode) theme.onPrimary else theme.onSurface
-                                            )
-                                        }
-                                    }
-
-                                    if (hasWebOrFicBooks) {
-                                        Surface(
-                                            onClick = { if (!isCheckingUpdates) onCheckAllFicsUpdates() },
-                                            color = theme.glassSurface,
-                                            shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(1.dp, theme.glassBorder),
-                                            modifier = Modifier.testTag("check_all_fics_updates_btn")
-                                        ) {
-                                            if (isCheckingUpdates) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier
-                                                        .padding(9.dp)
-                                                        .size(scaledIconSize(18.dp)),
-                                                    strokeWidth = 2.dp
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Refresh,
-                                                    contentDescription = "Verificar novos capítulos das fanfics",
-                                                    tint = theme.primary,
-                                                    modifier = Modifier
-                                                        .padding(9.dp)
-                                                        .size(scaledIconSize(20.dp))
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // Optional Cloud / Google Pill
-                                    Surface(
-                                        onClick = { if (!isSignedIn) onRequestSignIn() },
-                                        color = if (isSignedIn) theme.primaryContainer.copy(alpha = 0.85f) else theme.glassSurface,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.dp, theme.glassBorder),
-                                        modifier = Modifier.testTag("connect_google_pill")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
-                                            contentDescription = if (isSignedIn) "Nuvem conectada" else "Conectar Google",
-                                            tint = if (isSignedIn) theme.onPrimaryContainer else theme.primary,
-                                            modifier = Modifier
-                                                .padding(9.dp)
-                                                .size(scaledIconSize(20.dp))
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Edit / Customize Home Bar
                             AnimatedVisibility(visible = isEditMode) {
-                                Surface(
-                                    color = theme.glassSurfaceStrong,
-                                    shape = RoundedCornerShape(22.dp),
-                                    border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.48f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("home_edit_panel")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text(
-                                            text = "Personalizar Página Inicial (${LibraryLayoutMode.entries.size} layouts)",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = theme.primary
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            LibraryLayoutMode.entries.forEach { mode ->
-                                                FilterChip(
-                                                    selected = preferences.libraryLayoutMode == mode,
-                                                    onClick = { onLibraryLayoutChange(mode) },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = libraryLayoutIcon(mode),
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                    },
-                                                    label = { Text(mode.labelPt, maxLines = 1) },
-                                                    modifier = Modifier.testTag("library_mode_${mode.name}")
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = preferences.libraryLayoutMode.descriptionPt,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = theme.onSurfaceVariant
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            FilterChip(
-                                                selected = preferences.showHeroOnHome,
-                                                onClick = { onToggleShowHeroOnHome(!preferences.showHeroOnHome) },
-                                                label = { Text("Card Continuar Lendo") }
-                                            )
-                                            FilterChip(
-                                                selected = preferences.showProgressOnCovers,
-                                                onClick = { onToggleShowProgressOnCovers(!preferences.showProgressOnCovers) },
-                                                label = { Text("Progresso nas Capas") }
-                                            )
-                                        }
-                                        Text(
-                                            text = "Toque em qualquer livro abaixo para editar capa, cor, título ou coleção.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = theme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                                FullHomeEditPanel(
+                                    preferences = preferences,
+                                    onHomeTitleChange = onHomeTitleChange,
+                                    onLibraryLayoutChange = onLibraryLayoutChange,
+                                    onLibraryGridColumnsChange = onLibraryGridColumnsChange,
+                                    onToggleShowHeroOnHome = onToggleShowHeroOnHome,
+                                    onToggleShowHomeStatsBar = onToggleShowHomeStatsBar,
+                                    onToggleShowHomeSearchBar = onToggleShowHomeSearchBar,
+                                    onToggleShowHomeFilterChips = onToggleShowHomeFilterChips,
+                                    onToggleShowProgressOnCovers = onToggleShowProgressOnCovers,
+                                    onMoveHomeSection = onMoveHomeSection,
+                                    onResetHome = onResetHomeCustomization
+                                )
                             }
 
                             if (isImporting) {
@@ -477,103 +297,106 @@ fun LibraryScreen(
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            if (preferences.showHeroOnHome && recentBook != null) {
-                                ContinueReadingHeroCard(
-                                    book = recentBook,
-                                    onResume = {
-                                        if (isEditMode) editDialogBook = recentBook
-                                        else onOpenBook(recentBook.id)
+                    orderedSections.forEach { section ->
+                        when (section) {
+                            HomeSectionType.HERO -> {
+                                if (preferences.showHeroOnHome && recentBook != null) {
+                                    item(
+                                        key = "home_sec_hero",
+                                        span = { GridItemSpan(columns) }
+                                    ) {
+                                        LibraryHeroForMode(
+                                            mode = preferences.libraryLayoutMode,
+                                            book = recentBook,
+                                            onResume = {
+                                                if (isEditMode) editDialogBook = recentBook
+                                                else onOpenBook(recentBook.id)
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             }
 
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                placeholder = {
-                                    Text(
-                                        text = "Buscar livros, autores ou formatos...",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = theme.primary,
-                                        modifier = Modifier.size(scaledIconSize(20.dp))
-                                    )
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(18.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = theme.glassSurfaceStrong,
-                                    unfocusedContainerColor = theme.glassSurface,
-                                    focusedBorderColor = theme.primary,
-                                    unfocusedBorderColor = theme.glassBorder
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("library_search_input")
-                            )
+                            HomeSectionType.STATS -> {
+                                if (preferences.showHomeStatsBar && books.isNotEmpty()) {
+                                    item(
+                                        key = "home_sec_stats",
+                                        span = { GridItemSpan(columns) }
+                                    ) {
+                                        LibraryStatsForMode(
+                                            mode = preferences.libraryLayoutMode,
+                                            books = books
+                                        )
+                                    }
+                                }
+                            }
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                collectionTags.forEach { tag ->
-                                    val sel = selectedCollection == tag
-                                    FilterChip(
-                                        selected = sel,
-                                        onClick = { selectedCollection = tag },
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = theme.glassSurface,
-                                            selectedContainerColor = theme.primary.copy(alpha = 0.24f),
-                                            selectedLabelColor = theme.primary
-                                        ),
-                                        border = FilterChipDefaults.filterChipBorder(
-                                            enabled = true,
-                                            selected = sel,
-                                            borderColor = theme.glassBorder,
-                                            selectedBorderColor = theme.primary
-                                        ),
-                                        label = { Text(tag) }
+                            HomeSectionType.SEARCH -> {
+                                if (preferences.showHomeSearchBar) {
+                                    item(
+                                        key = "home_sec_search",
+                                        span = { GridItemSpan(columns) }
+                                    ) {
+                                        LibrarySearchForMode(
+                                            mode = preferences.libraryLayoutMode,
+                                            searchQuery = searchQuery,
+                                            onSearchChange = { searchQuery = it }
+                                        )
+                                    }
+                                }
+                            }
+
+                            HomeSectionType.FILTERS -> {
+                                if (preferences.showHomeFilterChips) {
+                                    item(
+                                        key = "home_sec_filters",
+                                        span = { GridItemSpan(columns) }
+                                    ) {
+                                        LibraryFilterChipsForMode(
+                                            mode = preferences.libraryLayoutMode,
+                                            collectionTags = collectionTags,
+                                            selectedCollection = selectedCollection,
+                                            onSelectCollection = { selectedCollection = it }
+                                        )
+                                    }
+                                }
+                            }
+
+                            HomeSectionType.BOOKS -> {
+                                if (filteredBooks.isEmpty()) {
+                                    item(
+                                        key = "home_sec_empty",
+                                        span = { GridItemSpan(columns) }
+                                    ) {
+                                        EmptyLibraryCard(
+                                            onImportFile = { showImportSheet = true }
+                                        )
+                                    }
+                                } else {
+                                    renderBooksForLayoutMode(
+                                        mode = preferences.libraryLayoutMode,
+                                        columns = columns,
+                                        books = filteredBooks,
+                                        isEditMode = isEditMode,
+                                        showProgress = preferences.showProgressOnCovers,
+                                        onBookClick = { book ->
+                                            if (isEditMode) editDialogBook = book
+                                            else onOpenBook(book.id)
+                                        },
+                                        onEdit = { editDialogBook = it },
+                                        onChangeTag = { tagDialogBook = it },
+                                        onCheckUpdates = { onCheckUpdatesForBook(it.id) },
+                                        onToggleAutoUpdate = { book, enabled -> onToggleAutoUpdate(book.id, enabled) },
+                                        onGenerateSmartCover = { onGenerateSmartCover(it.id) },
+                                        onExport = { onOpenExportSheet(it) },
+                                        onDelete = { onDeleteBook(it.id) }
                                     )
                                 }
                             }
                         }
-                    }
-
-                    if (filteredBooks.isEmpty()) {
-                        item(span = { GridItemSpan(columns) }) {
-                            EmptyLibraryCard(
-                                onImportFile = { showImportSheet = true }
-                            )
-                        }
-                    } else {
-                        renderBooksForLayoutMode(
-                            mode = preferences.libraryLayoutMode,
-                            columns = columns,
-                            books = filteredBooks,
-                            isEditMode = isEditMode,
-                            showProgress = preferences.showProgressOnCovers,
-                            onBookClick = { book ->
-                                if (isEditMode) editDialogBook = book
-                                else onOpenBook(book.id)
-                            },
-                            onEdit = { editDialogBook = it },
-                            onChangeTag = { tagDialogBook = it },
-                            onCheckUpdates = { onCheckUpdatesForBook(it.id) },
-                            onToggleAutoUpdate = { book, enabled -> onToggleAutoUpdate(book.id, enabled) },
-                            onGenerateSmartCover = { onGenerateSmartCover(it.id) },
-                            onExport = { onOpenExportSheet(it) },
-                            onDelete = { onDeleteBook(it.id) }
-                        )
                     }
                 }
             }
@@ -899,7 +722,9 @@ fun LibraryScreen(
     if (showLayoutPickerSheet) {
         LibraryLayoutPickerSheet(
             currentMode = preferences.libraryLayoutMode,
+            currentColumns = preferences.libraryGridColumns,
             onSelectMode = { mode -> onLibraryLayoutChange(mode) },
+            onSelectColumns = onLibraryGridColumnsChange,
             onDismiss = { showLayoutPickerSheet = false }
         )
     }

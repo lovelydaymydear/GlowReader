@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,29 +33,41 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Reorder
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material.icons.rounded.ViewQuilt
+import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,19 +119,49 @@ fun libraryLayoutIcon(mode: LibraryLayoutMode): ImageVector = when (mode) {
     LibraryLayoutMode.POSTER_GALLERY -> Icons.Rounded.PhotoLibrary
     LibraryLayoutMode.ARCHIVAL_LEDGER -> Icons.Rounded.FormatListNumbered
     LibraryLayoutMode.SPINE_SHELF -> Icons.Rounded.ViewColumn
+    LibraryLayoutMode.MINI_GRID -> Icons.Rounded.Apps
+    LibraryLayoutMode.TIMELINE_FEED -> Icons.Rounded.Timeline
+    LibraryLayoutMode.WATERFALL_STAGGERED -> Icons.Rounded.Dashboard
+    LibraryLayoutMode.MEDIA_CARDS -> Icons.Rounded.Headphones
+    LibraryLayoutMode.NEON_CYBER -> Icons.Rounded.Bolt
+    LibraryLayoutMode.STACKED_DECK -> Icons.Rounded.Layers
+    LibraryLayoutMode.SPLIT_FEATURE -> Icons.Rounded.ViewSidebar
+    LibraryLayoutMode.MINIMAL_INDEX -> Icons.Rounded.Reorder
+    LibraryLayoutMode.TAG_SHELVES -> Icons.Rounded.Bookmarks
+    LibraryLayoutMode.ZEN_PAPER -> Icons.Rounded.MenuBook
 }
 
-fun LibraryLayoutMode.gridColumnCount(isWide: Boolean): Int = when (this) {
-    LibraryLayoutMode.GRID -> if (isWide) 3 else 2
-    LibraryLayoutMode.LIST -> if (isWide) 2 else 1
-    LibraryLayoutMode.COMPACT -> if (isWide) 2 else 1
-    LibraryLayoutMode.BOOKSHELF_3D -> if (isWide) 4 else 3
-    LibraryLayoutMode.EDITORIAL_MAGAZINE -> if (isWide) 2 else 1
-    LibraryLayoutMode.BENTO_MOSAIC -> if (isWide) 4 else 2
-    LibraryLayoutMode.CAROUSEL_SHOWCASE -> 1
-    LibraryLayoutMode.POSTER_GALLERY -> if (isWide) 3 else 2
-    LibraryLayoutMode.ARCHIVAL_LEDGER -> if (isWide) 2 else 1
-    LibraryLayoutMode.SPINE_SHELF -> 1
+fun LibraryLayoutMode.gridColumnCount(isWide: Boolean, customColumns: Int = 0): Int {
+    if (customColumns in 1..5 &&
+        this != LibraryLayoutMode.CAROUSEL_SHOWCASE &&
+        this != LibraryLayoutMode.SPINE_SHELF &&
+        this != LibraryLayoutMode.STACKED_DECK &&
+        this != LibraryLayoutMode.TAG_SHELVES
+    ) {
+        return customColumns
+    }
+    return when (this) {
+        LibraryLayoutMode.GRID -> if (isWide) 3 else 2
+        LibraryLayoutMode.LIST -> if (isWide) 2 else 1
+        LibraryLayoutMode.COMPACT -> if (isWide) 2 else 1
+        LibraryLayoutMode.BOOKSHELF_3D -> if (isWide) 4 else 3
+        LibraryLayoutMode.EDITORIAL_MAGAZINE -> if (isWide) 2 else 1
+        LibraryLayoutMode.BENTO_MOSAIC -> if (isWide) 4 else 2
+        LibraryLayoutMode.CAROUSEL_SHOWCASE -> 1
+        LibraryLayoutMode.POSTER_GALLERY -> if (isWide) 3 else 2
+        LibraryLayoutMode.ARCHIVAL_LEDGER -> if (isWide) 2 else 1
+        LibraryLayoutMode.SPINE_SHELF -> 1
+        LibraryLayoutMode.MINI_GRID -> if (isWide) 5 else 3
+        LibraryLayoutMode.TIMELINE_FEED -> if (isWide) 2 else 1
+        LibraryLayoutMode.WATERFALL_STAGGERED -> if (isWide) 3 else 2
+        LibraryLayoutMode.MEDIA_CARDS -> if (isWide) 2 else 1
+        LibraryLayoutMode.NEON_CYBER -> if (isWide) 3 else 2
+        LibraryLayoutMode.STACKED_DECK -> 1
+        LibraryLayoutMode.SPLIT_FEATURE -> if (isWide) 3 else 2
+        LibraryLayoutMode.MINIMAL_INDEX -> if (isWide) 2 else 1
+        LibraryLayoutMode.TAG_SHELVES -> 1
+        LibraryLayoutMode.ZEN_PAPER -> if (isWide) 2 else 1
+    }
 }
 
 fun LazyGridScope.renderBooksForLayoutMode(
@@ -187,7 +230,8 @@ fun LazyGridScope.renderBooksForLayoutMode(
         }
 
         LibraryLayoutMode.BOOKSHELF_3D -> {
-            val shelfRows = books.chunked(columns.coerceAtLeast(3))
+            val slots = columns.coerceAtLeast(1)
+            val shelfRows = books.chunked(slots)
             itemsIndexed(
                 items = shelfRows,
                 key = { rowIdx, row -> "shelf_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}" },
@@ -195,7 +239,7 @@ fun LazyGridScope.renderBooksForLayoutMode(
             ) { _, rowBooks ->
                 Bookshelf3DRow(
                     books = rowBooks,
-                    slotsPerShelf = columns.coerceAtLeast(3),
+                    slotsPerShelf = slots,
                     isEditMode = isEditMode,
                     showProgress = showProgress,
                     onBookClick = onBookClick,
@@ -345,6 +389,188 @@ fun LazyGridScope.renderBooksForLayoutMode(
                     onGenerateSmartCover = onGenerateSmartCover,
                     onExport = onExport,
                     onDelete = onDelete
+                )
+            }
+        }
+
+        LibraryLayoutMode.MINI_GRID -> {
+            items(books, key = { "mini_${it.id}" }) { book ->
+                MiniGridBookTile(
+                    book = book,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) }
+                )
+            }
+        }
+
+        LibraryLayoutMode.TIMELINE_FEED -> {
+            itemsIndexed(books, key = { _, b -> "tl_${b.id}" }) { idx, book ->
+                TimelineFeedBookCard(
+                    index = idx + 1,
+                    isLast = idx == books.lastIndex,
+                    book = book,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) },
+                    onChangeTag = { onChangeTag(book) },
+                    onCheckUpdates = { onCheckUpdates(book) },
+                    onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book, enabled) },
+                    onGenerateSmartCover = { onGenerateSmartCover(book) },
+                    onExport = { onExport(book) },
+                    onDelete = { onDelete(book) }
+                )
+            }
+        }
+
+        LibraryLayoutMode.WATERFALL_STAGGERED -> {
+            itemsIndexed(books, key = { _, b -> "wf_${b.id}" }) { idx, book ->
+                WaterfallBookCard(
+                    tall = idx % 2 == 1,
+                    book = book,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) },
+                    onChangeTag = { onChangeTag(book) },
+                    onCheckUpdates = { onCheckUpdates(book) },
+                    onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book, enabled) },
+                    onGenerateSmartCover = { onGenerateSmartCover(book) },
+                    onExport = { onExport(book) },
+                    onDelete = { onDelete(book) }
+                )
+            }
+        }
+
+        LibraryLayoutMode.MEDIA_CARDS -> {
+            items(books, key = { "med_${it.id}" }) { book ->
+                MediaAudioStyleBookCard(
+                    book = book,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) },
+                    onChangeTag = { onChangeTag(book) },
+                    onCheckUpdates = { onCheckUpdates(book) },
+                    onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book, enabled) },
+                    onGenerateSmartCover = { onGenerateSmartCover(book) },
+                    onExport = { onExport(book) },
+                    onDelete = { onDelete(book) }
+                )
+            }
+        }
+
+        LibraryLayoutMode.NEON_CYBER -> {
+            itemsIndexed(books, key = { _, b -> "cyber_${b.id}" }) { idx, book ->
+                NeonCyberBookCard(
+                    index = idx + 1,
+                    book = book,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) },
+                    onChangeTag = { onChangeTag(book) },
+                    onCheckUpdates = { onCheckUpdates(book) },
+                    onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book, enabled) },
+                    onGenerateSmartCover = { onGenerateSmartCover(book) },
+                    onExport = { onExport(book) },
+                    onDelete = { onDelete(book) }
+                )
+            }
+        }
+
+        LibraryLayoutMode.STACKED_DECK -> {
+            item(span = { GridItemSpan(columns) }) {
+                StackedDeckShowcaseSection(
+                    books = books,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onBookClick = onBookClick,
+                    onEdit = onEdit,
+                    onDelete = onDelete
+                )
+            }
+        }
+
+        LibraryLayoutMode.SPLIT_FEATURE -> {
+            itemsIndexed(
+                items = books,
+                key = { _, b -> "split_${b.id}" },
+                span = { idx, _ -> if (idx == 0) GridItemSpan(columns) else GridItemSpan(1) }
+            ) { idx, book ->
+                if (idx == 0) {
+                    EditorialHeroIssueCard(
+                        book = book,
+                        isEditMode = isEditMode,
+                        showProgress = showProgress,
+                        onClick = { onBookClick(book) },
+                        onEdit = { onEdit(book) },
+                        onChangeTag = { onChangeTag(book) },
+                        onCheckUpdates = { onCheckUpdates(book) },
+                        onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book, enabled) },
+                        onGenerateSmartCover = { onGenerateSmartCover(book) },
+                        onExport = { onExport(book) },
+                        onDelete = { onDelete(book) }
+                    )
+                } else {
+                    BookGridCoverCard(
+                        book = book,
+                        isEditMode = isEditMode,
+                        showProgress = showProgress,
+                        onClick = { onBookClick(book) },
+                        onEdit = { onEdit(book) },
+                        onChangeTag = { onChangeTag(book) },
+                        onCheckUpdates = { onCheckUpdates(book) },
+                        onToggleAutoUpdate = { enabled -> onToggleAutoUpdate(book, enabled) },
+                        onGenerateSmartCover = { onGenerateSmartCover(book) },
+                        onExport = { onExport(book) },
+                        onDelete = { onDelete(book) }
+                    )
+                }
+            }
+        }
+
+        LibraryLayoutMode.MINIMAL_INDEX -> {
+            itemsIndexed(books, key = { _, b -> "minidx_${b.id}" }) { idx, book ->
+                MinimalIndexRow(
+                    index = idx + 1,
+                    book = book,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) },
+                    isEditMode = isEditMode
+                )
+            }
+        }
+
+        LibraryLayoutMode.TAG_SHELVES -> {
+            val grouped = books.groupBy { it.collectionTag.ifBlank { "Geral" } }.entries.toList()
+            itemsIndexed(
+                items = grouped,
+                key = { _, entry -> "tagshelf_${entry.key}" },
+                span = { _, _ -> GridItemSpan(columns) }
+            ) { _, (tagName, tagBooks) ->
+                TagShelfRowSection(
+                    tagName = tagName,
+                    books = tagBooks,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onBookClick = onBookClick,
+                    onEdit = onEdit
+                )
+            }
+        }
+
+        LibraryLayoutMode.ZEN_PAPER -> {
+            items(books, key = { "zen_${it.id}" }) { book ->
+                ZenPaperBookCard(
+                    book = book,
+                    isEditMode = isEditMode,
+                    showProgress = showProgress,
+                    onClick = { onBookClick(book) },
+                    onEdit = { onEdit(book) }
                 )
             }
         }
@@ -1493,11 +1719,770 @@ private fun SpineShelfShowcaseSection(
     }
 }
 
+@Composable
+private fun MiniGridBookTile(
+    book: BookEntity,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { if (isEditMode) onEdit() else onClick() }
+            .testTag("book_card_${book.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+        ) {
+            BookCoverArt(
+                book = book,
+                compact = true,
+                showTitleOverlay = book.coverImagePath.isNullOrBlank(),
+                cornerRadiusDp = 12,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isEditMode) {
+                Surface(
+                    color = theme.primary,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(24.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Editar", tint = theme.onPrimary, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        }
+        if (showProgress) {
+            SleekBookProgressBar(
+                progress = book.progressPercent.toFloat(),
+                color = theme.primary,
+                trackColor = theme.outline.copy(alpha = 0.22f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+            )
+        }
+        Text(
+            text = "${book.title}${if (showProgress && pct > 0) " • $pct%" else ""}",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = theme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TimelineFeedBookCard(
+    index: Int,
+    isLast: Boolean,
+    book: BookEntity,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onChangeTag: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var menuExpanded by remember(book.id) { mutableStateOf(false) }
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("book_card_${book.id}"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(top = 6.dp)
+        ) {
+            Surface(
+                color = theme.primary,
+                shape = CircleShape,
+                modifier = Modifier.size(22.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "$index",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = theme.onPrimary
+                    )
+                }
+            }
+            if (!isLast) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(74.dp)
+                        .background(theme.primary.copy(alpha = 0.35f))
+                )
+            }
+        }
+        Card(
+            onClick = onClick,
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+            border = BorderStroke(1.dp, if (isEditMode) theme.primary else theme.glassBorder),
+            modifier = Modifier.weight(1f)
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BookCoverArt(
+                    book = book,
+                    compact = true,
+                    showTitleOverlay = false,
+                    cornerRadiusDp = 10,
+                    modifier = Modifier
+                        .width(50.dp)
+                        .height(72.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${book.author} • ${book.collectionTag} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (showProgress) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SleekBookProgressBar(
+                                progress = book.progressPercent.toFloat(),
+                                color = theme.primary,
+                                trackColor = theme.outline.copy(alpha = 0.25f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                            )
+                            Text("$pct%", style = MaterialTheme.typography.labelSmall, color = theme.primary)
+                        }
+                    }
+                }
+                Box {
+                    IconButton(onClick = { if (isEditMode) onEdit() else menuExpanded = true }) {
+                        Icon(if (isEditMode) Icons.Rounded.Edit else Icons.Rounded.MoreVert, contentDescription = "Ações")
+                    }
+                    BookActionsDropdown(
+                        book = book,
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onEdit = onEdit,
+                        onChangeTag = onChangeTag,
+                        onCheckUpdates = onCheckUpdates,
+                        onToggleAutoUpdate = onToggleAutoUpdate,
+                        onGenerateSmartCover = onGenerateSmartCover,
+                        onExport = onExport,
+                        onDelete = onDelete
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaterfallBookCard(
+    tall: Boolean,
+    book: BookEntity,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onChangeTag: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var menuExpanded by remember(book.id) { mutableStateOf(false) }
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = theme.glassSurfaceStrong),
+        border = BorderStroke(1.dp, if (isEditMode) theme.primary else theme.glassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("book_card_${book.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (tall) 196.dp else 142.dp)
+            ) {
+                BookCoverArt(
+                    book = book,
+                    showTitleOverlay = false,
+                    showBorder = false,
+                    cornerRadiusDp = 0,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                ) {
+                    Surface(
+                        onClick = { if (isEditMode) onEdit() else menuExpanded = true },
+                        color = Color.Black.copy(alpha = 0.45f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isEditMode) Icons.Rounded.Edit else Icons.Rounded.MoreVert,
+                                contentDescription = "Ações",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    BookActionsDropdown(
+                        book = book,
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onEdit = onEdit,
+                        onChangeTag = onChangeTag,
+                        onCheckUpdates = onCheckUpdates,
+                        onToggleAutoUpdate = onToggleAutoUpdate,
+                        onGenerateSmartCover = onGenerateSmartCover,
+                        onExport = onExport,
+                        onDelete = onDelete
+                    )
+                }
+            }
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = book.author,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (showProgress) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SleekBookProgressBar(
+                            progress = book.progressPercent.toFloat(),
+                            color = theme.primary,
+                            trackColor = theme.outline.copy(alpha = 0.25f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                        )
+                        Text("$pct%", style = MaterialTheme.typography.labelSmall, color = theme.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaAudioStyleBookCard(
+    book: BookEntity,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onChangeTag: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var menuExpanded by remember(book.id) { mutableStateOf(false) }
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = theme.glassSurfaceStrong),
+        border = BorderStroke(1.dp, if (isEditMode) theme.primary else theme.glowPrimary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("book_card_${book.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.size(78.dp)) {
+                BookCoverArt(
+                    book = book,
+                    compact = true,
+                    showTitleOverlay = false,
+                    cornerRadiusDp = 14,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    color = theme.primary.copy(alpha = 0.90f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = theme.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${book.author} • ${book.totalChapters} faixas/caps",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (showProgress) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SleekBookProgressBar(
+                            progress = book.progressPercent.toFloat(),
+                            color = theme.primary,
+                            trackColor = theme.outline.copy(alpha = 0.25f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(5.dp)
+                        )
+                        Text("$pct%", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = theme.primary)
+                    }
+                }
+            }
+            Box {
+                IconButton(onClick = { if (isEditMode) onEdit() else menuExpanded = true }) {
+                    Icon(if (isEditMode) Icons.Rounded.Edit else Icons.Rounded.MoreVert, contentDescription = "Ações")
+                }
+                BookActionsDropdown(
+                    book = book,
+                    expanded = menuExpanded,
+                    onDismiss = { menuExpanded = false },
+                    onEdit = onEdit,
+                    onChangeTag = onChangeTag,
+                    onCheckUpdates = onCheckUpdates,
+                    onToggleAutoUpdate = onToggleAutoUpdate,
+                    onGenerateSmartCover = onGenerateSmartCover,
+                    onExport = onExport,
+                    onDelete = onDelete
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeonCyberBookCard(
+    index: Int,
+    book: BookEntity,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onChangeTag: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onGenerateSmartCover: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var menuExpanded by remember(book.id) { mutableStateOf(false) }
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = theme.surface.copy(alpha = 0.92f)),
+        border = BorderStroke(1.5.dp, theme.primary.copy(alpha = if (isEditMode) 1f else 0.72f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(10.dp, RoundedCornerShape(14.dp), spotColor = theme.glowPrimary)
+            .testTag("book_card_${book.id}")
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ID#${String.format("%02d", index)} [${book.format}]",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold),
+                    color = theme.primary
+                )
+                Box {
+                    IconButton(onClick = { if (isEditMode) onEdit() else menuExpanded = true }, modifier = Modifier.size(26.dp)) {
+                        Icon(if (isEditMode) Icons.Rounded.Edit else Icons.Rounded.MoreVert, contentDescription = "Ações", modifier = Modifier.size(16.dp))
+                    }
+                    BookActionsDropdown(
+                        book = book,
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onEdit = onEdit,
+                        onChangeTag = onChangeTag,
+                        onCheckUpdates = onCheckUpdates,
+                        onToggleAutoUpdate = onToggleAutoUpdate,
+                        onGenerateSmartCover = onGenerateSmartCover,
+                        onExport = onExport,
+                        onDelete = onDelete
+                    )
+                }
+            }
+            BookCoverArt(
+                book = book,
+                showTitleOverlay = false,
+                cornerRadiusDp = 8,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(126.dp)
+            )
+            Text(
+                text = book.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (showProgress) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SleekBookProgressBar(
+                        progress = book.progressPercent.toFloat(),
+                        color = theme.primary,
+                        trackColor = theme.outline.copy(alpha = 0.30f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                    )
+                    Text("$pct%", style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = theme.primary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StackedDeckShowcaseSection(
+    books: List<BookEntity>,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onBookClick: (BookEntity) -> Unit,
+    onEdit: (BookEntity) -> Unit,
+    onDelete: (BookEntity) -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var deckIndex by remember(books) { mutableStateOf(0) }
+    val safeIdx = deckIndex.coerceIn(0, (books.size - 1).coerceAtLeast(0))
+    val currentBook = books.getOrNull(safeIdx) ?: return
+    val pct = (currentBook.progressPercent * 100).roundToInt().coerceIn(0, 100)
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(
+            onClick = { if (isEditMode) onEdit(currentBook) else onBookClick(currentBook) },
+            shape = RoundedCornerShape(26.dp),
+            colors = CardDefaults.cardColors(containerColor = theme.glassSurfaceStrong),
+            border = BorderStroke(1.4.dp, theme.primary.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(16.dp, RoundedCornerShape(26.dp), spotColor = theme.glowPrimary)
+                .testTag("book_card_${currentBook.id}")
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Carta ${safeIdx + 1} de ${books.size} • ${currentBook.collectionTag}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = theme.primary
+                    )
+                    Row {
+                        IconButton(onClick = { if (safeIdx > 0) deckIndex-- else deckIndex = books.lastIndex }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Anterior")
+                        }
+                        IconButton(onClick = { deckIndex = (safeIdx + 1) % books.size }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Próximo")
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BookCoverArt(
+                        book = currentBook,
+                        showTitleOverlay = false,
+                        cornerRadiusDp = 16,
+                        modifier = Modifier
+                            .width(102.dp)
+                            .height(148.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = currentBook.title,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(currentBook.author, style = MaterialTheme.typography.bodyMedium, color = theme.onSurfaceVariant)
+                        if (showProgress) {
+                            SleekBookProgressBar(
+                                progress = currentBook.progressPercent.toFloat(),
+                                color = theme.primary,
+                                trackColor = theme.outline.copy(alpha = 0.25f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                            )
+                            Text("$pct% lido", style = MaterialTheme.typography.labelSmall, color = theme.primary)
+                        }
+                    }
+                }
+            }
+        }
+        books.forEachIndexed { i, b ->
+            BookCompactShelfCard(
+                book = b,
+                isEditMode = isEditMode,
+                showProgress = showProgress,
+                onClick = { deckIndex = i; onBookClick(b) },
+                onEdit = { onEdit(b) },
+                onDelete = { onDelete(b) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MinimalIndexRow(
+    index: Int,
+    book: BookEntity,
+    showProgress: Boolean,
+    isEditMode: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { if (isEditMode) onEdit() else onClick() }
+            .padding(vertical = 8.dp)
+            .testTag("book_card_${book.id}")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = String.format("%02d.", index),
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold),
+                color = theme.primary
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${book.author} • ${book.format} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (showProgress) {
+                Text("$pct%", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = theme.primary)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        HorizontalDivider(color = theme.outline.copy(alpha = 0.2f))
+    }
+}
+
+@Composable
+private fun TagShelfRowSection(
+    tagName: String,
+    books: List<BookEntity>,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onBookClick: (BookEntity) -> Unit,
+    onEdit: (BookEntity) -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(color = theme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
+                Text(
+                    text = "$tagName (${books.size})",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = theme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            HorizontalDivider(modifier = Modifier.weight(1f), color = theme.outline.copy(alpha = 0.25f))
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(books, key = { "ts_${tagName}_${it.id}" }) { book ->
+                val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+                Column(
+                    modifier = Modifier
+                        .width(114.dp)
+                        .clickable { if (isEditMode) onEdit(book) else onBookClick(book) }
+                        .testTag("book_card_${book.id}"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    BookCoverArt(
+                        book = book,
+                        compact = true,
+                        showTitleOverlay = book.coverImagePath.isNullOrBlank(),
+                        cornerRadiusDp = 12,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                    )
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (showProgress) {
+                        Text("$pct% • Cap. ${book.currentChapterIndex + 1}", style = MaterialTheme.typography.labelSmall, color = theme.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZenPaperBookCard(
+    book: BookEntity,
+    isEditMode: Boolean,
+    showProgress: Boolean,
+    onClick: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    Surface(
+        onClick = { if (isEditMode) onEdit() else onClick() },
+        color = theme.surface.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("book_card_${book.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            BookCoverArt(
+                book = book,
+                compact = true,
+                showTitleOverlay = false,
+                cornerRadiusDp = 10,
+                modifier = Modifier
+                    .width(56.dp)
+                    .height(80.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = book.author,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (showProgress) {
+                    SleekBookProgressBar(
+                        progress = book.progressPercent.toFloat(),
+                        color = theme.primary.copy(alpha = 0.8f),
+                        trackColor = theme.outline.copy(alpha = 0.2f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                    )
+                    Text("Capítulo ${book.currentChapterIndex + 1} de ${book.totalChapters} ($pct%)", style = MaterialTheme.typography.labelSmall, color = theme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryLayoutPickerSheet(
     currentMode: LibraryLayoutMode,
+    currentColumns: Int = 0,
     onSelectMode: (LibraryLayoutMode) -> Unit,
+    onSelectColumns: (Int) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
@@ -1522,12 +2507,36 @@ fun LibraryLayoutPickerSheet(
                 Column {
                     Text("Layouts da Biblioteca (${LibraryLayoutMode.entries.size})", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        "Escolha o estilo visual ideal para sua estante de livros",
+                        "Escolha o estilo visual ideal e quantos livros aparecem por coluna",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant
                     )
                 }
             }
+
+            Text(
+                text = "Livros por coluna (Modo Grade / Estante)",
+                style = MaterialTheme.typography.labelLarge,
+                color = theme.primary
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(0, 1, 2, 3, 4, 5).forEach { cols ->
+                    val label = if (cols == 0) "Auto" else "$cols col"
+                    FilterChip(
+                        selected = currentColumns == cols,
+                        onClick = { onSelectColumns(cols) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("picker_columns_chip_$cols")
+                    )
+                }
+            }
+
+            HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
             LibraryLayoutMode.entries.forEach { mode ->
                 val selected = mode == currentMode
@@ -1595,3 +2604,4 @@ fun LibraryLayoutPickerSheet(
         }
     }
 }
+

@@ -1380,6 +1380,8 @@ fun BatchAudioDownloadSheet(
     onDownloadEntireBook: () -> Unit,
     onExportM4a: (List<Int>) -> Unit = {},
     onExportMp3: (List<Int>) -> Unit = {},
+    onExportM4aPerChapterFolder: (List<Int>) -> Unit = {},
+    onExportMp3PerChapterFolder: (List<Int>) -> Unit = {},
     onCancelDownload: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1396,7 +1398,7 @@ fun BatchAudioDownloadSheet(
         ) {
             Text("Baixar Audiolivro Offline", style = MaterialTheme.typography.headlineSmall)
             Text(
-                text = "Baixe apenas o capítulo atual, escolha múltiplos capítulos ou o livro inteiro \"$bookTitle\" com destaque palavra por palavra offline.",
+                text = "Baixe apenas o capítulo atual, escolha múltiplos capítulos ou o livro inteiro \"$bookTitle\". Exportações em MP3/M4A preservam o título de cada capítulo.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1520,6 +1522,47 @@ fun BatchAudioDownloadSheet(
             }
 
             val exportTargets = selectedIndices.ifEmpty { setOf(currentChapterIndex) }.toList()
+            if (exportTargets.size > 1) {
+                Text(
+                    text = "Exportar 1 arquivo por capítulo (com título no nome):",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onExportMp3PerChapterFolder(exportTargets)
+                        },
+                        enabled = !batchDownloadState.isDownloading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("batch_export_mp3_folder_btn")
+                    ) {
+                        Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("MP3/Cap. (${exportTargets.size})", maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onExportM4aPerChapterFolder(exportTargets)
+                        },
+                        enabled = !batchDownloadState.isDownloading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("batch_export_m4a_folder_btn")
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("M4A/Cap. (${exportTargets.size})", maxLines = 1)
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1536,7 +1579,10 @@ fun BatchAudioDownloadSheet(
                 ) {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Exportar M4A (${exportTargets.size})", maxLines = 1)
+                    Text(
+                        text = if (exportTargets.size == 1) "Baixar M4A" else "M4A Único (${exportTargets.size})",
+                        maxLines = 1
+                    )
                 }
                 OutlinedButton(
                     onClick = {
@@ -1550,7 +1596,10 @@ fun BatchAudioDownloadSheet(
                 ) {
                     Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Exportar MP3 (${exportTargets.size})", maxLines = 1)
+                    Text(
+                        text = if (exportTargets.size == 1) "Baixar MP3" else "MP3 Único (${exportTargets.size})",
+                        maxLines = 1
+                    )
                 }
             }
 

@@ -101,6 +101,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
+import com.example.data.local.AudiobookPlayerLayout
+import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
@@ -178,8 +180,19 @@ fun SettingsScreen(
     onAiCustomBaseUrlChange: (String) -> Unit = {},
     onTestAiConnection: () -> Unit = {},
     onLibraryLayoutChange: (LibraryLayoutMode) -> Unit,
+    onLibraryGridColumnsChange: (Int) -> Unit = {},
+    onHomeTitleChange: (String) -> Unit = {},
     onToggleShowHeroOnHome: (Boolean) -> Unit,
+    onToggleShowHomeStatsBar: (Boolean) -> Unit = {},
+    onToggleShowHomeSearchBar: (Boolean) -> Unit = {},
+    onToggleShowHomeFilterChips: (Boolean) -> Unit = {},
+    onMoveHomeSection: (HomeSectionType, Int) -> Unit = { _, _ -> },
+    onResetHomeCustomization: () -> Unit = {},
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
+    onAudiobookPlayerModeChange: (Boolean) -> Unit = {},
+    onAudiobookPlayerLayoutChange: (AudiobookPlayerLayout) -> Unit = {},
+    onAudiobookPlayerShowTextChange: (Boolean) -> Unit = {},
+    onShowMiniPlayerOutsideReaderChange: (Boolean) -> Unit = {},
     onAutoCheckFicsChange: (Boolean) -> Unit = {},
     onAutoOrganizeChange: (Boolean) -> Unit = {},
     onSwitchTtsEngine: (String) -> Unit,
@@ -1718,12 +1731,68 @@ fun SettingsScreen(
                             )
                         }
 
+                        Text(
+                            text = "Livros por coluna (Modo Grade / Estante)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(0, 1, 2, 3, 4, 5).forEach { cols ->
+                                val label = if (cols == 0) "Auto" else "$cols col"
+                                FilterChip(
+                                    selected = preferences.libraryGridColumns == cols,
+                                    onClick = { onLibraryGridColumnsChange(cols) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("settings_columns_$cols")
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = preferences.homeTitle,
+                            onValueChange = onHomeTitleChange,
+                            label = { Text("Título da Página Inicial") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_home_title_input")
+                        )
+
                         SettingsSwitchRow(
                             title = "Painel destaque na página inicial",
-                            subtitle = "Exibe o cartão de boas-vindas e resumo no topo da biblioteca",
+                            subtitle = "Exibe o cartão Continuar Lendo no topo da biblioteca",
                             checked = preferences.showHeroOnHome,
                             onCheckedChange = onToggleShowHeroOnHome,
                             tag = "settings_switch_hero_home"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Painel de estatísticas na página inicial",
+                            subtitle = "Mostra resumo de títulos em andamento, links e concluídos",
+                            checked = preferences.showHomeStatsBar,
+                            onCheckedChange = onToggleShowHomeStatsBar,
+                            tag = "settings_switch_home_stats"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Barra de busca na página inicial",
+                            subtitle = "Exibe ou oculta o campo de pesquisa na tela inicial",
+                            checked = preferences.showHomeSearchBar,
+                            onCheckedChange = onToggleShowHomeSearchBar,
+                            tag = "settings_switch_home_search"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Chips de coleções na página inicial",
+                            subtitle = "Permite filtrar rapidamente por Fanfics, Clássicos, eBooks e PDFs",
+                            checked = preferences.showHomeFilterChips,
+                            onCheckedChange = onToggleShowHomeFilterChips,
+                            tag = "settings_switch_home_filters"
                         )
 
                         SettingsSwitchRow(
@@ -1741,6 +1810,58 @@ fun SettingsScreen(
                             onCheckedChange = onAutoCheckFicsChange,
                             tag = "settings_switch_auto_check_fics"
                         )
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        Text(
+                            text = "Player de Audiolivro & Mini-Player",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = theme.primary
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Mini-player flutuante fora do leitor",
+                            subtitle = "Mantém controles compactos visíveis na Biblioteca, Notas e Definições enquanto o áudio estiver tocando",
+                            checked = preferences.showMiniPlayerOutsideReader,
+                            onCheckedChange = onShowMiniPlayerOutsideReaderChange,
+                            tag = "settings_switch_mini_player"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Modo Player de Música no leitor",
+                            subtitle = "Substitui o texto do leitor por um player de audiolivro imersivo",
+                            checked = preferences.audiobookPlayerMode,
+                            onCheckedChange = onAudiobookPlayerModeChange,
+                            tag = "settings_switch_audiobook_player_mode"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Mostrar texto sincronizado no Player de Audiolivro",
+                            subtitle = "Alterna entre tela apenas com capa/onda ou letras acompanhando a voz",
+                            checked = preferences.audiobookPlayerShowText,
+                            onCheckedChange = onAudiobookPlayerShowTextChange,
+                            tag = "settings_switch_audiobook_show_text"
+                        )
+
+                        Text(
+                            text = "Estilo do Player de Audiolivro (${AudiobookPlayerLayout.entries.size} layouts)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AudiobookPlayerLayout.entries.forEach { layout ->
+                                FilterChip(
+                                    selected = preferences.audiobookPlayerLayout == layout,
+                                    onClick = { onAudiobookPlayerLayoutChange(layout) },
+                                    label = { Text(layout.labelPt, maxLines = 1) },
+                                    modifier = Modifier.testTag("settings_player_layout_${layout.name}")
+                                )
+                            }
+                        }
                     }
                 }
             }

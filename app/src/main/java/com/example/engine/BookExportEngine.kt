@@ -12,6 +12,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import com.example.data.local.BookEntity
+import com.example.data.local.BookmarkEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.HighlightEntity
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +20,198 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+enum class NotesExportFormat(
+    val extension: String,
+    val mimeType: String,
+    val labelPt: String
+) {
+    PDF("pdf", "application/pdf", "PDF (Documento Visual)"),
+    EPUB("epub", "application/epub+zip", "EPUB (Livro Digital)"),
+    MARKDOWN("md", "text/markdown", "Markdown (.md)"),
+    TXT("txt", "text/plain", "Texto Simples (.txt)")
+}
+
 class BookExportEngine(private val context: Context) {
+
+    suspend fun exportNotesBundleToUri(
+        highlights: List<HighlightEntity>,
+        bookmarks: List<BookmarkEntity>,
+        bookTitlesById: Map<String, String>,
+        format: NotesExportFormat,
+        targetUri: Uri
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (highlights.isEmpty() && bookmarks.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Nenhuma nota ou marcação selecionada."))
+            }
+            when (format) {
+                NotesExportFormat.MARKDOWN -> {
+                    val md = buildNotesMarkdown(highlights, bookmarks, bookTitlesById)
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        out.write(md.toByteArray(Charsets.UTF_8))
+                    } ?: return@withContext Result.failure(IllegalStateException("Não foi possível gravar o Markdown."))
+                }
+                NotesExportFormat.TXT -> {
+                    val txt = buildNotesPlainText(highlights, bookmarks, bookTitlesById)
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        out.write(txt.toByteArray(Charsets.UTF_8))
+                    } ?: return@withContext Result.failure(IllegalStateException("Não foi possível gravar o TXT."))
+                }
+                NotesExportFormat.EPUB -> {
+                    val groupedBooks = (highlights.map { it.bookId } + bookmarks.map { it.bookId }).distinct()
+                    val syntheticChapters = groupedBooks.mapIndexed { idx, bookId ->
+                        val title = bookTitlesById[bookId]
+                            ?: highlights.firstOrNull { it.bookId == bookId }?.bookTitle
+                            ?: "Caderno de Notas"
+                        val bHls = highlights.filter { it.bookId == bookId }
+                        val bBms = bookmarks.filter { it.bookId == bookId }
+                        val body = buildNotesPlainText(bHls, bBms, bookTitlesById)
+                        ChapterEntity(
+                            id = "notes_ep_$idx",
+                            bookId = "notes_export",
+                            chapterIndex = idx,
+                            title = title,
+                            contentText = body
+                        )
+                    }
+                    val syntheticBook = BookEntity(
+                        id = "notes_export",
+                        title = if (groupedBooks.size == 1) {
+                            "Notas — ${syntheticChapters.first().title}"
+                        } else {
+                            "Notas e Marcações (${highlights.size + bookmarks.size})"
+                        },
+                        author = "GlowReader",
+                        format = "EPUB",
+                        totalChapters = syntheticChapters.size
+                    )
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        writeEpubStream(syntheticBook, syntheticChapters, out)
+                    } ?: return@withContext Result.failure(IllegalStateException("Não foi possível gravar o EPUB."))
+                }
+                NotesExportFormat.PDF -> {
+                    val txt = buildNotesPlainText(highlights, bookmarks, bookTitlesById)
+                    val title = if (bookTitlesById.size == 1) {
+                        "Notas — ${bookTitlesById.values.first()}"
+                    } else {
+                        "Caderno de Notas e Marcações"
+                    }
+                    val syntheticBook = BookEntity(
+                        id = "notes_pdf",
+                        title = title,
+                        author = "GlowReader • ${highlights.size} destaques, ${bookmarks.size} marcadores",
+                        format = "PDF",
+                        totalChapters = 1
+                    )
+                    val syntheticChapter = ChapterEntity(
+                        id = "notes_pdf_ch",
+                        bookId = "notes_pdf",
+                        chapterIndex = 0,
+                        title = "Notas e Marcações Selecionadas",
+                        contentText = txt
+                    )
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        writePdfStream(syntheticBook, listOf(syntheticChapter), emptyList(), out)
+                    } ?: return@withContext Result.failure(IllegalStateException("Não foi possível gravar o PDF."))
+                }
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun buildNotesMarkdown(
+            highlights: List<HighlightEntity>,
+            bookmarks: List<BookmarkEntity>,
+            bookTitlesById: Map<String, String> = emptyMap()
+        ): String = buildString {
+            val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+            appendLine("# Notas e Marcações — GlowReader")
+            appendLine("_Exportado em ${dateStr}_")
+            appendLine()
+
+            val allBookIds = (highlights.map { it.bookId } + bookmarks.map { it.bookId }).distinct()
+            for (bookId in allBookIds) {
+                val bookTitle = bookTitlesById[bookId]
+                    ?: highlights.firstOrNull { it.bookId == bookId }?.bookTitle
+                    ?: "Livro"
+                appendLine("## $bookTitle")
+                appendLine()
+                val bookHls = highlights.filter { it.bookId == bookId }
+                if (bookHls.isNotEmpty()) {
+                    appendLine("### Destaques e Anotações")
+                    bookHls.forEach { hl ->
+                        appendLine("- **${hl.chapterTitle}**")
+                        appendLine("  > ${hl.selectedText.replace("\n", " ")}")
+                        if (hl.noteText.isNotBlank()) {
+                            appendLine("  - **Nota:** ${hl.noteText.trim()}")
+                        }
+                    }
+                    appendLine()
+                }
+                val bookBms = bookmarks.filter { it.bookId == bookId }
+                if (bookBms.isNotEmpty()) {
+                    appendLine("### Marcadores de Página")
+                    bookBms.forEach { bm ->
+                        val tag = if (bm.smart) " [IA]" else ""
+                        appendLine("- **${bm.title}**$tag (Cap. ${bm.chapterIndex + 1})")
+                        if (bm.snippet.isNotBlank()) {
+                            appendLine("  > ${bm.snippet.replace("\n", " ")}")
+                        }
+                    }
+                    appendLine()
+                }
+            }
+        }.trim()
+
+        fun buildNotesPlainText(
+            highlights: List<HighlightEntity>,
+            bookmarks: List<BookmarkEntity>,
+            bookTitlesById: Map<String, String> = emptyMap()
+        ): String = buildString {
+            val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+            appendLine("NOTAS E MARCAÇÕES — GLOWREADER")
+            appendLine("Exportado em $dateStr")
+            appendLine("==================================================")
+            appendLine()
+
+            val allBookIds = (highlights.map { it.bookId } + bookmarks.map { it.bookId }).distinct()
+            for (bookId in allBookIds) {
+                val bookTitle = bookTitlesById[bookId]
+                    ?: highlights.firstOrNull { it.bookId == bookId }?.bookTitle
+                    ?: "Livro"
+                appendLine("LIVRO: $bookTitle")
+                appendLine("--------------------------------------------------")
+                val bookHls = highlights.filter { it.bookId == bookId }
+                bookHls.forEachIndexed { i, hl ->
+                    appendLine("[${i + 1}] ${hl.chapterTitle}")
+                    appendLine("\"${hl.selectedText.trim()}\"")
+                    if (hl.noteText.isNotBlank()) {
+                        appendLine("Nota: ${hl.noteText.trim()}")
+                    }
+                    appendLine()
+                }
+                val bookBms = bookmarks.filter { it.bookId == bookId }
+                bookBms.forEach { bm ->
+                    appendLine("[Marcador Cap. ${bm.chapterIndex + 1}] ${bm.title}")
+                    if (bm.snippet.isNotBlank()) {
+                        appendLine(bm.snippet.trim())
+                    }
+                    appendLine()
+                }
+            }
+        }.trim()
+    }
 
     private val exportsDir: File
         get() = File(context.filesDir, "exports").apply { mkdirs() }

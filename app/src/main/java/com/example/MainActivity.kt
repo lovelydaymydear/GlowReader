@@ -85,6 +85,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.local.BookEntity
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.HighlightEntity
 import com.example.data.local.LuminaDatabase
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
@@ -96,11 +98,13 @@ import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
+import com.example.engine.NotesExportFormat
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.AppEvent
 import com.example.ui.LuminaViewModel
 import com.example.ui.OptionalGoogleSignInSheet
 import com.example.ui.attemptAutoSignIn
+import com.example.ui.components.PersistentAudioMiniPlayer
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NotesAndBookmarksScreen
 import com.example.ui.screens.ReaderScreen
@@ -447,18 +451,127 @@ private fun LuminaMainShell(
         pendingAudioExportIndices = emptyList()
     }
 
+    val exportM4aTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null && pendingAudioExportIndices.isNotEmpty()) {
+            viewModel.exportAudioChaptersToTreeUri(
+                chapterIndices = pendingAudioExportIndices,
+                format = AudioExportFormat.M4A,
+                treeUri = treeUri
+            )
+        }
+        pendingAudioExportIndices = emptyList()
+    }
+
+    val exportMp3TreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null && pendingAudioExportIndices.isNotEmpty()) {
+            viewModel.exportAudioChaptersToTreeUri(
+                chapterIndices = pendingAudioExportIndices,
+                format = AudioExportFormat.MP3,
+                treeUri = treeUri
+            )
+        }
+        pendingAudioExportIndices = emptyList()
+    }
+
+    var pendingNotesExport by remember {
+        mutableStateOf<Triple<List<HighlightEntity>, List<BookmarkEntity>, NotesExportFormat>?>(null)
+    }
+
+    val handleNotesExportUri: (Uri?) -> Unit = { uri ->
+        val pending = pendingNotesExport
+        pendingNotesExport = null
+        if (uri != null && pending != null) {
+            viewModel.exportNotesAndBookmarks(
+                highlights = pending.first,
+                bookmarks = pending.second,
+                format = pending.third,
+                destinationUri = uri
+            )
+        }
+    }
+
+    val exportNotesPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+        onResult = handleNotesExportUri
+    )
+    val exportNotesEpubLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/epub+zip"),
+        onResult = handleNotesExportUri
+    )
+    val exportNotesMarkdownLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown"),
+        onResult = handleNotesExportUri
+    )
+    val exportNotesTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+        onResult = handleNotesExportUri
+    )
+
+    val triggerNotesExport: (List<HighlightEntity>, List<BookmarkEntity>, NotesExportFormat) -> Unit =
+        { hls, bms, fmt ->
+            if (hls.isNotEmpty() || bms.isNotEmpty()) {
+                pendingNotesExport = Triple(hls, bms, fmt)
+                val baseName = when {
+                    hls.size == 1 && bms.isEmpty() -> {
+                        val bookPart = hls.first().bookTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(32).trim()
+                        val chPart = hls.first().chapterTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(28).trim()
+                        "${bookPart}_${chPart}_nota".trim('_').ifBlank { "nota_glowreader" }
+                    }
+                    bms.size == 1 && hls.isEmpty() -> {
+                        val tPart = bms.first().title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(40).trim()
+                        "${tPart}_marcacao".trim('_').ifBlank { "marcacao_glowreader" }
+                    }
+                    else -> "notas_e_marcacoes_glowreader"
+                }
+                val fileName = "$baseName.${fmt.extension}"
+                when (fmt) {
+                    NotesExportFormat.PDF -> exportNotesPdfLauncher.launch(fileName)
+                    NotesExportFormat.EPUB -> exportNotesEpubLauncher.launch(fileName)
+                    NotesExportFormat.MARKDOWN -> exportNotesMarkdownLauncher.launch(fileName)
+                    NotesExportFormat.TXT -> exportNotesTxtLauncher.launch(fileName)
+                }
+            }
+        }
+
     val triggerAudioExport: (List<Int>, AudioExportFormat, String?) -> Unit = { indices, format, bookTitle ->
         val safeIndices = indices.ifEmpty { activeChapters.map { it.chapterIndex } }
         if (safeIndices.isNotEmpty()) {
             pendingAudioExportIndices = safeIndices
-            val safeTitle = (bookTitle ?: "livro")
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .trim('_')
+            val cleanBook = (bookTitle ?: "livro")
+                .replace(Regex("[\\\\/:*?\"<>|]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(45)
                 .ifBlank { "livro" }
-            val filename = "${safeTitle}_audio.${format.extension}"
+            val filename = if (safeIndices.size == 1) {
+                val chTitle = activeChapters.firstOrNull { it.chapterIndex == safeIndices.first() }?.title
+                    ?.replace(Regex("[\\\\/:*?\"<>|]"), " ")
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.trim()
+                    ?.take(60)
+                    ?: "Capítulo ${safeIndices.first() + 1}"
+                "$cleanBook - $chTitle.${format.extension}"
+            } else {
+                "${cleanBook}_audio.${format.extension}"
+            }
             when (format) {
                 AudioExportFormat.M4A -> exportM4aLauncher.launch(filename)
                 AudioExportFormat.MP3 -> exportMp3Launcher.launch(filename)
+            }
+        }
+    }
+
+    val triggerAudioExportToFolder: (List<Int>, AudioExportFormat) -> Unit = { indices, format ->
+        val safeIndices = indices.ifEmpty { activeChapters.map { it.chapterIndex } }
+        if (safeIndices.isNotEmpty()) {
+            pendingAudioExportIndices = safeIndices
+            when (format) {
+                AudioExportFormat.M4A -> exportM4aTreeLauncher.launch(null)
+                AudioExportFormat.MP3 -> exportMp3TreeLauncher.launch(null)
             }
         }
     }
@@ -632,286 +745,365 @@ private fun LuminaMainShell(
                         }
                     }
 
-                    when (currentTab) {
-                        AppTab.LIBRARY -> {
-                            LibraryScreen(
-                                books = books,
-                                preferences = preferences,
-                                isImporting = isImporting,
-                                isCheckingUpdates = isCheckingUpdates,
-                                isSignedIn = isSignedIn,
-                                cloudSyncError = cloudSyncError,
-                                onRequestSignIn = onRequestSignIn,
-                                onOpenBook = { id -> viewModel.openBook(id) },
-                                onImportFileClick = {
-                                    openDocumentLauncher.launch(
-                                        arrayOf(
-                                            "application/epub+zip",
-                                            "application/pdf",
-                                            "application/x-mobipocket-ebook",
-                                            "text/plain",
-                                            "application/octet-stream"
-                                        )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            when (currentTab) {
+                                AppTab.LIBRARY -> {
+                                    LibraryScreen(
+                                        books = books,
+                                        preferences = preferences,
+                                        isImporting = isImporting,
+                                        isCheckingUpdates = isCheckingUpdates,
+                                        isSignedIn = isSignedIn,
+                                        cloudSyncError = cloudSyncError,
+                                        onRequestSignIn = onRequestSignIn,
+                                        onOpenBook = { id -> viewModel.openBook(id) },
+                                        onImportFileClick = {
+                                            openDocumentLauncher.launch(
+                                                arrayOf(
+                                                    "application/epub+zip",
+                                                    "application/pdf",
+                                                    "application/x-mobipocket-ebook",
+                                                    "text/plain",
+                                                    "application/octet-stream"
+                                                )
+                                            )
+                                        },
+                                        onImportWebUrl = { url, autoUpdate -> viewModel.importWebUrl(url, autoUpdate) },
+                                        onCheckUpdatesForBook = { id -> viewModel.checkUpdatesForBook(id, silentIfNone = false) },
+                                        onCheckAllFicsUpdates = { viewModel.checkAllAutoUpdateFics(silentIfNone = false) },
+                                        onToggleAutoUpdate = { id, enabled -> viewModel.toggleAutoUpdateChapters(id, enabled) },
+                                        onUpdateCollectionTag = { id, tag -> viewModel.updateBookCollection(id, tag) },
+                                        onUpdateBookDetails = { id, title, author, tag, hex ->
+                                            viewModel.updateBookDetails(id, title, author, tag, hex)
+                                        },
+                                        onLibraryLayoutChange = { mode -> viewModel.setLibraryLayoutMode(mode) },
+                                        onLibraryGridColumnsChange = { cols -> viewModel.setLibraryGridColumns(cols) },
+                                        onHomeTitleChange = { title -> viewModel.setHomeTitle(title) },
+                                        onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
+                                        onToggleShowHomeStatsBar = { show -> viewModel.setShowHomeStatsBar(show) },
+                                        onToggleShowHomeSearchBar = { show -> viewModel.setShowHomeSearchBar(show) },
+                                        onToggleShowHomeFilterChips = { show -> viewModel.setShowHomeFilterChips(show) },
+                                        onMoveHomeSection = { sec, delta -> viewModel.moveHomeSection(sec, delta) },
+                                        onResetHomeCustomization = { viewModel.resetHomeCustomization() },
+                                        onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
+                                        onGenerateSmartCover = { id -> viewModel.generateSmartCover(id) },
+                                        onDeleteBook = { id -> viewModel.deleteBook(id) },
+                                        onOpenExportSheet = { book ->
+                                            viewModel.openBook(book.id)
+                                            exportSheetBook = book
+                                        }
                                     )
-                                },
-                                onImportWebUrl = { url, autoUpdate -> viewModel.importWebUrl(url, autoUpdate) },
-                                onCheckUpdatesForBook = { id -> viewModel.checkUpdatesForBook(id, silentIfNone = false) },
-                                onCheckAllFicsUpdates = { viewModel.checkAllAutoUpdateFics(silentIfNone = false) },
-                                onToggleAutoUpdate = { id, enabled -> viewModel.toggleAutoUpdateChapters(id, enabled) },
-                                onUpdateCollectionTag = { id, tag -> viewModel.updateBookCollection(id, tag) },
-                                onUpdateBookDetails = { id, title, author, tag, hex ->
-                                    viewModel.updateBookDetails(id, title, author, tag, hex)
-                                },
-                                onLibraryLayoutChange = { mode -> viewModel.setLibraryLayoutMode(mode) },
-                                onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
-                                onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
-                                onGenerateSmartCover = { id -> viewModel.generateSmartCover(id) },
-                                onDeleteBook = { id -> viewModel.deleteBook(id) },
-                                onOpenExportSheet = { book ->
-                                    viewModel.openBook(book.id)
-                                    exportSheetBook = book
                                 }
-                            )
+
+                                AppTab.READER -> {
+                                    ReaderScreen(
+                                        book = activeBook,
+                                        chapters = activeChapters,
+                                        highlights = activeHighlights,
+                                        allBookHighlights = activeBookHighlights,
+                                        preferences = preferences,
+                                        audioState = audioState,
+                                        sleepTimerState = sleepTimerState,
+                                        notesAudioState = notesAudioState,
+                                        sleepTimerExpiredEvent = viewModel.sleepTimerExpiredEvent,
+                                        batchDownloadState = batchDownloadState,
+                                        smartInsightState = smartInsightState,
+                                        smartIndexState = smartIndexState,
+                                        translationState = translationState,
+                                        dictionaryState = dictionaryState,
+                                        showTranslatedChapter = showTranslatedChapter,
+                                        isImporting = isImporting,
+                                        isCheckingUpdates = isCheckingUpdates,
+                                        isConvertingPdfToEpub = isConvertingPdfToEpub,
+                                        isRepairingReflow = isRepairingReflow,
+                                        describingMediaId = describingMediaId,
+                                        bookSearchQuery = bookSearchQuery,
+                                        bookSearchResults = bookSearchResults,
+                                        pendingScrollRatio = pendingScrollRatio,
+                                        geminiChatMessages = geminiChatMessages,
+                                        onSelectChapter = { idx -> viewModel.selectChapter(idx) },
+                                        onContinuousVisibleChapter = { idx -> viewModel.updateContinuousVisibleChapter(idx) },
+                                        onSaveReadingPosition = { chIdx, charOff -> viewModel.saveReadingPosition(chIdx, charOff) },
+                                        onJumpToLocation = { chIdx, charOff -> viewModel.jumpToLocation(chIdx, charOff) },
+                                        onTogglePdfReflow = { enabled -> viewModel.togglePdfReflow(enabled) },
+                                        onExtractPdfPageWithGemini = { bmp, pageIdx ->
+                                            viewModel.extractPdfPageWithGemini(bmp, pageIdx)
+                                        },
+                                        onConvertPdfToEpub = { viewModel.convertActivePdfToEpub() },
+                                        onRepairReflowWithAi = { viewModel.repairCurrentChapterWithAi() },
+                                        onDescribeChapterMedia = { chId, mediaId ->
+                                            viewModel.describeChapterMediaWithAi(chId, mediaId)
+                                        },
+                                        onListenChapterMedia = { chId, mediaId ->
+                                            viewModel.speakChapterMediaBlock(chId, mediaId)
+                                        },
+                                        onTogglePlayPause = { offset, chIdx -> viewModel.togglePlayCurrentChapter(offset, chIdx) },
+                                        onSeekAudioFraction = { frac -> viewModel.seekAudioToFraction(frac) },
+                                        onSkipSegment = { delta -> viewModel.skipAudioSegment(delta) },
+                                        onDownloadCurrentChapterAudio = { viewModel.downloadCurrentChapterAudio() },
+                                        onDownloadChaptersAudio = { indices -> viewModel.downloadChaptersAudio(indices) },
+                                        onDownloadEntireBookAudio = { viewModel.downloadEntireBookAudio() },
+                                        onExportChaptersAudio = { indices, format ->
+                                            triggerAudioExport(indices, format, activeBook?.title)
+                                        },
+                                        onExportChaptersAudioToFolder = { indices, format ->
+                                            triggerAudioExportToFolder(indices, format)
+                                        },
+                                        onCancelBatchDownload = { viewModel.cancelBatchAudioDownload() },
+                                        onCycleSpeechRate = {
+                                            val nextRate = when {
+                                                preferences.ttsSpeechRate < 1.0f -> 1.0f
+                                                preferences.ttsSpeechRate < 1.25f -> 1.25f
+                                                preferences.ttsSpeechRate < 1.5f -> 1.5f
+                                                preferences.ttsSpeechRate < 1.8f -> 1.8f
+                                                else -> 0.85f
+                                            }
+                                            viewModel.setTtsRate(nextRate)
+                                        },
+                                        onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
+                                        onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
+                                        onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
+                                        onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
+                                        onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
+                                        onUpsertPronunciationRule = { orig, repl, mc, editId ->
+                                            viewModel.upsertPronunciationRule(orig, repl, mc, editId)
+                                        },
+                                        onRemovePronunciationRule = { id -> viewModel.removePronunciationRule(id) },
+                                        onPreviewPronunciation = { sample -> viewModel.previewPronunciation(sample) },
+                                        onStartSleepMinutes = { mins -> viewModel.startSleepTimerMinutes(mins) },
+                                        onStartSleepChapters = { chs -> viewModel.startSleepTimerChapters(chs) },
+                                        onCancelSleepTimer = { viewModel.cancelSleepTimer() },
+                                        onListenBookNotes = { viewModel.listenHighlightNotes(startHighlightId = null, chapterOnly = false) },
+                                        onListenNoteText = { title, text -> viewModel.listenNoteText(title, text) },
+                                        onToggleNotesAudioPlayPause = { viewModel.toggleNotesAudioPlayPause() },
+                                        onSkipNoteAudio = { delta -> viewModel.skipNoteAudio(delta) },
+                                        onStopNotesAudio = { viewModel.stopNotesAudio() },
+                                        onReadingModeChange = { mode -> viewModel.setReadingMode(mode) },
+                                        onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
+                                        onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
+                                        onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
+                                        onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
+                                        onAudiobookPlayerModeChange = { enabled -> viewModel.setAudiobookPlayerMode(enabled) },
+                                        onAudiobookPlayerShowTextChange = { show -> viewModel.setAudiobookPlayerShowText(show) },
+                                        onAudiobookPlayerLayoutChange = { layout -> viewModel.setAudiobookPlayerLayout(layout) },
+                                        onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
+                                        onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
+                                        onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
+                                        hasOuterBottomBar = showOuterBottomBar,
+                                        onSelectTheme = { mode -> viewModel.setThemeMode(mode) },
+                                        onSelectAccentColor = { accent -> viewModel.setAccentColor(accent) },
+                                        onDefaultHighlightStyleChange = { style -> viewModel.setDefaultHighlightStyle(style) },
+                                        onHighlightOpacityChange = { op -> viewModel.setHighlightOpacity(op) },
+                                        onAddCustomHighlightColor = { name, hex -> viewModel.addCustomHighlightColor(name, hex) },
+                                        onRemoveCustomHighlightColor = { id -> viewModel.removeCustomHighlightColor(id) },
+                                        onSelectFont = { font -> viewModel.setFontOption(font) },
+                                        onFontSizeChange = { size -> viewModel.setFontSize(size) },
+                                        onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
+                                        onLetterSpacingChange = { sp -> viewModel.setLetterSpacing(sp) },
+                                        onParagraphSpacingChange = { dp -> viewModel.setParagraphSpacing(dp) },
+                                        onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
+                                        onTextAlignChange = { align -> viewModel.setTextAlign(align) },
+                                        onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
+                                        onAutoScrollSpeedChange = { speed -> viewModel.setAutoScrollSpeed(speed) },
+                                        onAudioNarrationModeChange = { mode -> viewModel.setAudioNarrationMode(mode) },
+                                        onTranslationLangChange = { lang -> viewModel.setTranslationLanguage(lang) },
+                                        onAnalyzeChapter = { viewModel.analyzeCurrentChapterSmart() },
+                                        onGenerateSmartIndex = { viewModel.generateSmartIndexForActiveBook() },
+                                        onCheckBookUpdates = {
+                                            activeBook?.id?.let { viewModel.checkUpdatesForBook(it, silentIfNone = false) }
+                                        },
+                                        onSaveSmartBookmark = { suggestion -> viewModel.saveSmartBookmarkSuggestion(suggestion) },
+                                        onTranslateChapter = { lang -> viewModel.translateCurrentChapter(lang) },
+                                        onToggleTranslatedView = { show -> viewModel.toggleTranslationView(show) },
+                                        onLookupDictionary = { term, sentence -> viewModel.lookupWordOrPhrase(term, sentence) },
+                                        onBookSearchQueryChange = { q -> viewModel.updateBookSearchQuery(q) },
+                                        onSelectSearchMatch = { match -> viewModel.jumpToSearchMatch(match) },
+                                        onConsumePendingScrollRatio = { viewModel.consumePendingScrollRatio() },
+                                        onSendGeminiMessage = { q -> viewModel.sendGeminiReaderMessage(q) },
+                                        onClearGeminiChat = { viewModel.clearGeminiChat() },
+                                        onSelectAiProvider = { provider -> viewModel.setAiProvider(provider) },
+                                        onOpenAiSettings = { currentTab = AppTab.SETTINGS },
+                                        onSaveHighlight = { s, e, txt, note, color, markStyle, chIdx ->
+                                            viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)
+                                        },
+                                        onRemoveHighlightsInRange = { chIdx, s, e ->
+                                            viewModel.deleteHighlightsInRange(chIdx, s, e)
+                                        },
+                                        onAddBookmark = { title, snippet, offset, chIdx ->
+                                            viewModel.addManualBookmark(title, snippet, offset, chIdx)
+                                        },
+                                        onExportEpub = {
+                                            val title = (activeBook?.title ?: "livro").replace(" ", "_")
+                                            exportEpubLauncher.launch("$title.epub")
+                                        },
+                                        onExportPdf = {
+                                            val title = (activeBook?.title ?: "livro").replace(" ", "_")
+                                            exportPdfLauncher.launch("$title.pdf")
+                                        },
+                                        onOpenExternalReader = { preferPdf ->
+                                            viewModel.openInExternalReader(preferPdf)
+                                        },
+                                        onGoToLibrary = { currentTab = AppTab.LIBRARY }
+                                    )
+                                }
+
+                                AppTab.NOTES -> {
+                                    NotesAndBookmarksScreen(
+                                        books = books,
+                                        highlights = allHighlights,
+                                        bookmarks = allBookmarks,
+                                        preferences = preferences,
+                                        onJumpToBookChapter = { bookId, chIdx ->
+                                            viewModel.openBook(bookId, chIdx)
+                                        },
+                                        onListenNote = { title, text ->
+                                            viewModel.listenNoteText(title, text)
+                                        },
+                                        onUpdateHighlight = { id, note, color, markStyle ->
+                                            viewModel.updateHighlight(id, note, color, markStyle)
+                                        },
+                                        onDeleteHighlight = { id -> viewModel.deleteHighlight(id) },
+                                        onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
+                                        onExportNotes = triggerNotesExport
+                                    )
+                                }
+
+                                AppTab.SETTINGS -> {
+                                    SettingsScreen(
+                                        isSignedIn = isSignedIn,
+                                        userEmail = userEmail,
+                                        preferences = preferences,
+                                        audioState = audioState,
+                                        activeBookCoverHex = resolvedCoverHex,
+                                        sleepTimerState = sleepTimerState,
+                                        aiTestState = aiTestState,
+                                        onSelectTheme = { mode -> viewModel.setThemeMode(mode) },
+                                        onSelectAccentColor = { accent -> viewModel.setAccentColor(accent) },
+                                        onDefaultHighlightStyleChange = { style -> viewModel.setDefaultHighlightStyle(style) },
+                                        onHighlightOpacityChange = { op -> viewModel.setHighlightOpacity(op) },
+                                        onAddCustomHighlightColor = { name, hex -> viewModel.addCustomHighlightColor(name, hex) },
+                                        onRemoveCustomHighlightColor = { id -> viewModel.removeCustomHighlightColor(id) },
+                                        onReadingModeChange = { mode -> viewModel.setReadingMode(mode) },
+                                        onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
+                                        onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
+                                        onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
+                                        onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
+                                        onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
+                                        onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
+                                        onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
+                                        onSelectFont = { font -> viewModel.setFontOption(font) },
+                                        onUiFontOptionChange = { font -> viewModel.setUiFontOption(font) },
+                                        onUiFontScaleChange = { scale -> viewModel.setUiFontScale(scale) },
+                                        onUiIconScaleChange = { scale -> viewModel.setUiIconScale(scale) },
+                                        onTextAlignChange = { align -> viewModel.setTextAlign(align) },
+                                        onFontSizeChange = { size -> viewModel.setFontSize(size) },
+                                        onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
+                                        onLetterSpacingChange = { sp -> viewModel.setLetterSpacing(sp) },
+                                        onParagraphSpacingChange = { dp -> viewModel.setParagraphSpacing(dp) },
+                                        onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
+                                        onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
+                                        onAutoScrollSpeedChange = { speed -> viewModel.setAutoScrollSpeed(speed) },
+                                        onAudioNarrationModeChange = { mode -> viewModel.setAudioNarrationMode(mode) },
+                                        onTranslationLangChange = { lang -> viewModel.setTranslationLanguage(lang) },
+                                        onAiProviderChange = { provider -> viewModel.setAiProvider(provider) },
+                                        onAiApiKeyChange = { provider, key -> viewModel.setAiApiKey(provider, key) },
+                                        onAiModelChange = { provider, model -> viewModel.setAiModelOverride(provider, model) },
+                                        onAiCustomBaseUrlChange = { url -> viewModel.setAiCustomBaseUrl(url) },
+                                        onTestAiConnection = { viewModel.testAiConnection() },
+                                        onLibraryLayoutChange = { mode -> viewModel.setLibraryLayoutMode(mode) },
+                                        onLibraryGridColumnsChange = { cols -> viewModel.setLibraryGridColumns(cols) },
+                                        onHomeTitleChange = { title -> viewModel.setHomeTitle(title) },
+                                        onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
+                                        onToggleShowHomeStatsBar = { show -> viewModel.setShowHomeStatsBar(show) },
+                                        onToggleShowHomeSearchBar = { show -> viewModel.setShowHomeSearchBar(show) },
+                                        onToggleShowHomeFilterChips = { show -> viewModel.setShowHomeFilterChips(show) },
+                                        onMoveHomeSection = { sec, delta -> viewModel.moveHomeSection(sec, delta) },
+                                        onResetHomeCustomization = { viewModel.resetHomeCustomization() },
+                                        onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
+                                        onAudiobookPlayerModeChange = { enabled -> viewModel.setAudiobookPlayerMode(enabled) },
+                                        onAudiobookPlayerLayoutChange = { layout -> viewModel.setAudiobookPlayerLayout(layout) },
+                                        onAudiobookPlayerShowTextChange = { show -> viewModel.setAudiobookPlayerShowText(show) },
+                                        onShowMiniPlayerOutsideReaderChange = { show -> viewModel.setShowMiniPlayerOutsideReader(show) },
+                                        onAutoCheckFicsChange = { enabled -> viewModel.setAutoCheckFicsOnStartup(enabled) },
+                                        onAutoOrganizeChange = { enabled -> viewModel.setAutoOrganizeOnImport(enabled) },
+                                        onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
+                                        onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
+                                        onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },
+                                        onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
+                                        onSelectMsDialogueVoice = { shortName -> viewModel.setMsDialogueVoice(shortName) },
+                                        onTtsDialogueVoiceEnabledChange = { enabled -> viewModel.setTtsDialogueVoiceEnabled(enabled) },
+                                        onSelectAndroidDialogueVoice = { voiceName -> viewModel.setAndroidDialogueVoice(voiceName) },
+                                        onRefreshMsVoices = { viewModel.refreshMicrosoftVoices() },
+                                        onPreviewVoice = { isDialogue -> viewModel.previewTtsVoice(isDialogue) },
+                                        onPreviewMsVoice = { shortName, displayName -> viewModel.previewMsVoice(shortName, displayName) },
+                                        onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
+                                        onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
+                                        onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
+                                        onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
+                                        onUpsertPronunciationRule = { orig, repl, mc, editId ->
+                                            viewModel.upsertPronunciationRule(orig, repl, mc, editId)
+                                        },
+                                        onRemovePronunciationRule = { id -> viewModel.removePronunciationRule(id) },
+                                        onPreviewPronunciation = { sample -> viewModel.previewPronunciation(sample) },
+                                        onStartSleepMinutes = { mins -> viewModel.startSleepTimerMinutes(mins) },
+                                        onStartSleepChapters = { chs -> viewModel.startSleepTimerChapters(chs) },
+                                        onCancelSleepTimer = { viewModel.cancelSleepTimer() },
+                                        onSignInClick = onRequestSignIn,
+                                        onSignOut = {
+                                            signOutUser(credentialManager, scope)
+                                        }
+                                    )
+                                }
+                            }
                         }
 
-                        AppTab.READER -> {
-                            ReaderScreen(
-                                book = activeBook,
+                        AnimatedVisibility(
+                            visible = currentTab != AppTab.READER && preferences.showMiniPlayerOutsideReader,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            PersistentAudioMiniPlayer(
+                                activeBook = activeBook,
                                 chapters = activeChapters,
-                                highlights = activeHighlights,
-                                allBookHighlights = activeBookHighlights,
-                                preferences = preferences,
                                 audioState = audioState,
-                                sleepTimerState = sleepTimerState,
                                 notesAudioState = notesAudioState,
-                                sleepTimerExpiredEvent = viewModel.sleepTimerExpiredEvent,
-                                batchDownloadState = batchDownloadState,
-                                smartInsightState = smartInsightState,
-                                smartIndexState = smartIndexState,
-                                translationState = translationState,
-                                dictionaryState = dictionaryState,
-                                showTranslatedChapter = showTranslatedChapter,
-                                isImporting = isImporting,
-                                isCheckingUpdates = isCheckingUpdates,
-                                isConvertingPdfToEpub = isConvertingPdfToEpub,
-                                isRepairingReflow = isRepairingReflow,
-                                describingMediaId = describingMediaId,
-                                bookSearchQuery = bookSearchQuery,
-                                bookSearchResults = bookSearchResults,
-                                pendingScrollRatio = pendingScrollRatio,
-                                geminiChatMessages = geminiChatMessages,
-                                onSelectChapter = { idx -> viewModel.selectChapter(idx) },
-                                onContinuousVisibleChapter = { idx -> viewModel.updateContinuousVisibleChapter(idx) },
-                                onSaveReadingPosition = { chIdx, charOff -> viewModel.saveReadingPosition(chIdx, charOff) },
-                                onJumpToLocation = { chIdx, charOff -> viewModel.jumpToLocation(chIdx, charOff) },
-                                onTogglePdfReflow = { enabled -> viewModel.togglePdfReflow(enabled) },
-                                onExtractPdfPageWithGemini = { bmp, pageIdx ->
-                                    viewModel.extractPdfPageWithGemini(bmp, pageIdx)
-                                },
-                                onConvertPdfToEpub = { viewModel.convertActivePdfToEpub() },
-                                onRepairReflowWithAi = { viewModel.repairCurrentChapterWithAi() },
-                                onDescribeChapterMedia = { chId, mediaId ->
-                                    viewModel.describeChapterMediaWithAi(chId, mediaId)
-                                },
-                                onListenChapterMedia = { chId, mediaId ->
-                                    viewModel.speakChapterMediaBlock(chId, mediaId)
-                                },
-                                onTogglePlayPause = { offset, chIdx -> viewModel.togglePlayCurrentChapter(offset, chIdx) },
-                                onSeekAudioFraction = { frac -> viewModel.seekAudioToFraction(frac) },
-                                onSkipSegment = { delta -> viewModel.skipAudioSegment(delta) },
-                                onDownloadCurrentChapterAudio = { viewModel.downloadCurrentChapterAudio() },
-                                onDownloadChaptersAudio = { indices -> viewModel.downloadChaptersAudio(indices) },
-                                onDownloadEntireBookAudio = { viewModel.downloadEntireBookAudio() },
-                                onExportChaptersAudio = { indices, format ->
-                                    triggerAudioExport(indices, format, activeBook?.title)
-                                },
-                                onCancelBatchDownload = { viewModel.cancelBatchAudioDownload() },
-                                onCycleSpeechRate = {
-                                    val nextRate = when {
-                                        preferences.ttsSpeechRate < 1.0f -> 1.0f
-                                        preferences.ttsSpeechRate < 1.25f -> 1.25f
-                                        preferences.ttsSpeechRate < 1.5f -> 1.5f
-                                        preferences.ttsSpeechRate < 1.8f -> 1.8f
-                                        else -> 0.85f
+                                onOpenReader = { currentTab = AppTab.READER },
+                                onTogglePlayPause = {
+                                    if (notesAudioState.isActive && !audioState.isPlaying) {
+                                        viewModel.toggleNotesAudioPlayPause()
+                                    } else {
+                                        viewModel.togglePlayCurrentChapter()
                                     }
-                                    viewModel.setTtsRate(nextRate)
                                 },
-                                onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
-                                onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
-                                onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
-                                onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
-                                onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
-                                onUpsertPronunciationRule = { orig, repl, mc, editId ->
-                                    viewModel.upsertPronunciationRule(orig, repl, mc, editId)
+                                onSkipPrev = {
+                                    if (notesAudioState.isActive && !audioState.isPlaying) {
+                                        viewModel.skipNoteAudio(-1)
+                                    } else {
+                                        viewModel.skipAudioSegment(-1)
+                                    }
                                 },
-                                onRemovePronunciationRule = { id -> viewModel.removePronunciationRule(id) },
-                                onPreviewPronunciation = { sample -> viewModel.previewPronunciation(sample) },
-                                onStartSleepMinutes = { mins -> viewModel.startSleepTimerMinutes(mins) },
-                                onStartSleepChapters = { chs -> viewModel.startSleepTimerChapters(chs) },
-                                onCancelSleepTimer = { viewModel.cancelSleepTimer() },
-                                onListenBookNotes = { viewModel.listenHighlightNotes(startHighlightId = null, chapterOnly = false) },
-                                onListenNoteText = { title, text -> viewModel.listenNoteText(title, text) },
-                                onToggleNotesAudioPlayPause = { viewModel.toggleNotesAudioPlayPause() },
-                                onSkipNoteAudio = { delta -> viewModel.skipNoteAudio(delta) },
-                                onStopNotesAudio = { viewModel.stopNotesAudio() },
-                                onReadingModeChange = { mode -> viewModel.setReadingMode(mode) },
-                                onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
-                                onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
-                                onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
-                                onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
-                                onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
-                                onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
-                                onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
-                                hasOuterBottomBar = showOuterBottomBar,
-                                onSelectTheme = { mode -> viewModel.setThemeMode(mode) },
-                                onSelectAccentColor = { accent -> viewModel.setAccentColor(accent) },
-                                onDefaultHighlightStyleChange = { style -> viewModel.setDefaultHighlightStyle(style) },
-                                onHighlightOpacityChange = { op -> viewModel.setHighlightOpacity(op) },
-                                onAddCustomHighlightColor = { name, hex -> viewModel.addCustomHighlightColor(name, hex) },
-                                onRemoveCustomHighlightColor = { id -> viewModel.removeCustomHighlightColor(id) },
-                                onSelectFont = { font -> viewModel.setFontOption(font) },
-                                onFontSizeChange = { size -> viewModel.setFontSize(size) },
-                                onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
-                                onLetterSpacingChange = { sp -> viewModel.setLetterSpacing(sp) },
-                                onParagraphSpacingChange = { dp -> viewModel.setParagraphSpacing(dp) },
-                                onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
-                                onTextAlignChange = { align -> viewModel.setTextAlign(align) },
-                                onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
-                                onAutoScrollSpeedChange = { speed -> viewModel.setAutoScrollSpeed(speed) },
-                                onAudioNarrationModeChange = { mode -> viewModel.setAudioNarrationMode(mode) },
-                                onTranslationLangChange = { lang -> viewModel.setTranslationLanguage(lang) },
-                                onAnalyzeChapter = { viewModel.analyzeCurrentChapterSmart() },
-                                onGenerateSmartIndex = { viewModel.generateSmartIndexForActiveBook() },
-                                onCheckBookUpdates = {
-                                    activeBook?.id?.let { viewModel.checkUpdatesForBook(it, silentIfNone = false) }
+                                onSkipNext = {
+                                    if (notesAudioState.isActive && !audioState.isPlaying) {
+                                        viewModel.skipNoteAudio(1)
+                                    } else {
+                                        viewModel.skipAudioSegment(1)
+                                    }
                                 },
-                                onSaveSmartBookmark = { suggestion -> viewModel.saveSmartBookmarkSuggestion(suggestion) },
-                                onTranslateChapter = { lang -> viewModel.translateCurrentChapter(lang) },
-                                onToggleTranslatedView = { show -> viewModel.toggleTranslationView(show) },
-                                onLookupDictionary = { term, sentence -> viewModel.lookupWordOrPhrase(term, sentence) },
-                                onBookSearchQueryChange = { q -> viewModel.updateBookSearchQuery(q) },
-                                onSelectSearchMatch = { match -> viewModel.jumpToSearchMatch(match) },
-                                onConsumePendingScrollRatio = { viewModel.consumePendingScrollRatio() },
-                                onSendGeminiMessage = { q -> viewModel.sendGeminiReaderMessage(q) },
-                                onClearGeminiChat = { viewModel.clearGeminiChat() },
-                                onSelectAiProvider = { provider -> viewModel.setAiProvider(provider) },
-                                onOpenAiSettings = { currentTab = AppTab.SETTINGS },
-                                onSaveHighlight = { s, e, txt, note, color, markStyle, chIdx ->
-                                    viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)
-                                },
-                                onRemoveHighlightsInRange = { chIdx, s, e ->
-                                    viewModel.deleteHighlightsInRange(chIdx, s, e)
-                                },
-                                onAddBookmark = { title, snippet, offset, chIdx ->
-                                    viewModel.addManualBookmark(title, snippet, offset, chIdx)
-                                },
-                                onExportEpub = {
-                                    val title = (activeBook?.title ?: "livro").replace(" ", "_")
-                                    exportEpubLauncher.launch("$title.epub")
-                                },
-                                onExportPdf = {
-                                    val title = (activeBook?.title ?: "livro").replace(" ", "_")
-                                    exportPdfLauncher.launch("$title.pdf")
-                                },
-                                onOpenExternalReader = { preferPdf ->
-                                    viewModel.openInExternalReader(preferPdf)
-                                },
-                                onGoToLibrary = { currentTab = AppTab.LIBRARY }
-                            )
-                        }
-
-                        AppTab.NOTES -> {
-                            NotesAndBookmarksScreen(
-                                books = books,
-                                highlights = allHighlights,
-                                bookmarks = allBookmarks,
-                                preferences = preferences,
-                                onJumpToBookChapter = { bookId, chIdx ->
-                                    viewModel.openBook(bookId, chIdx)
-                                },
-                                onListenNote = { title, text ->
-                                    viewModel.listenNoteText(title, text)
-                                },
-                                onUpdateHighlight = { id, note, color, markStyle ->
-                                    viewModel.updateHighlight(id, note, color, markStyle)
-                                },
-                                onDeleteHighlight = { id -> viewModel.deleteHighlight(id) },
-                                onDeleteBookmark = { id -> viewModel.deleteBookmark(id) }
-                            )
-                        }
-
-                        AppTab.SETTINGS -> {
-                            SettingsScreen(
-                                isSignedIn = isSignedIn,
-                                userEmail = userEmail,
-                                preferences = preferences,
-                                audioState = audioState,
-                                activeBookCoverHex = resolvedCoverHex,
-                                sleepTimerState = sleepTimerState,
-                                aiTestState = aiTestState,
-                                onSelectTheme = { mode -> viewModel.setThemeMode(mode) },
-                                onSelectAccentColor = { accent -> viewModel.setAccentColor(accent) },
-                                onDefaultHighlightStyleChange = { style -> viewModel.setDefaultHighlightStyle(style) },
-                                onHighlightOpacityChange = { op -> viewModel.setHighlightOpacity(op) },
-                                onAddCustomHighlightColor = { name, hex -> viewModel.addCustomHighlightColor(name, hex) },
-                                onRemoveCustomHighlightColor = { id -> viewModel.removeCustomHighlightColor(id) },
-                                onReadingModeChange = { mode -> viewModel.setReadingMode(mode) },
-                                onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
-                                onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
-                                onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
-                                onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
-                                onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
-                                onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
-                                onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
-                                onSelectFont = { font -> viewModel.setFontOption(font) },
-                                onUiFontOptionChange = { font -> viewModel.setUiFontOption(font) },
-                                onUiFontScaleChange = { scale -> viewModel.setUiFontScale(scale) },
-                                onUiIconScaleChange = { scale -> viewModel.setUiIconScale(scale) },
-                                onTextAlignChange = { align -> viewModel.setTextAlign(align) },
-                                onFontSizeChange = { size -> viewModel.setFontSize(size) },
-                                onLineHeightChange = { lh -> viewModel.setLineHeight(lh) },
-                                onLetterSpacingChange = { sp -> viewModel.setLetterSpacing(sp) },
-                                onParagraphSpacingChange = { dp -> viewModel.setParagraphSpacing(dp) },
-                                onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
-                                onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
-                                onAutoScrollSpeedChange = { speed -> viewModel.setAutoScrollSpeed(speed) },
-                                onAudioNarrationModeChange = { mode -> viewModel.setAudioNarrationMode(mode) },
-                                onTranslationLangChange = { lang -> viewModel.setTranslationLanguage(lang) },
-                                onAiProviderChange = { provider -> viewModel.setAiProvider(provider) },
-                                onAiApiKeyChange = { provider, key -> viewModel.setAiApiKey(provider, key) },
-                                onAiModelChange = { provider, model -> viewModel.setAiModelOverride(provider, model) },
-                                onAiCustomBaseUrlChange = { url -> viewModel.setAiCustomBaseUrl(url) },
-                                onTestAiConnection = { viewModel.testAiConnection() },
-                                onLibraryLayoutChange = { mode -> viewModel.setLibraryLayoutMode(mode) },
-                                onToggleShowHeroOnHome = { show -> viewModel.setShowHeroOnHome(show) },
-                                onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
-                                onAutoCheckFicsChange = { enabled -> viewModel.setAutoCheckFicsOnStartup(enabled) },
-                                onAutoOrganizeChange = { enabled -> viewModel.setAutoOrganizeOnImport(enabled) },
-                                onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
-                                onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
-                                onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },
-                                onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
-                                onSelectMsDialogueVoice = { shortName -> viewModel.setMsDialogueVoice(shortName) },
-                                onTtsDialogueVoiceEnabledChange = { enabled -> viewModel.setTtsDialogueVoiceEnabled(enabled) },
-                                onSelectAndroidDialogueVoice = { voiceName -> viewModel.setAndroidDialogueVoice(voiceName) },
-                                onRefreshMsVoices = { viewModel.refreshMicrosoftVoices() },
-                                onPreviewVoice = { isDialogue -> viewModel.previewTtsVoice(isDialogue) },
-                                onPreviewMsVoice = { shortName, displayName -> viewModel.previewMsVoice(shortName, displayName) },
-                                onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
-                                onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
-                                onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
-                                onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
-                                onUpsertPronunciationRule = { orig, repl, mc, editId ->
-                                    viewModel.upsertPronunciationRule(orig, repl, mc, editId)
-                                },
-                                onRemovePronunciationRule = { id -> viewModel.removePronunciationRule(id) },
-                                onPreviewPronunciation = { sample -> viewModel.previewPronunciation(sample) },
-                                onStartSleepMinutes = { mins -> viewModel.startSleepTimerMinutes(mins) },
-                                onStartSleepChapters = { chs -> viewModel.startSleepTimerChapters(chs) },
-                                onCancelSleepTimer = { viewModel.cancelSleepTimer() },
-                                onSignInClick = onRequestSignIn,
-                                onSignOut = {
-                                    signOutUser(credentialManager, scope)
+                                onStopPlayback = {
+                                    if (notesAudioState.isActive && !audioState.isPlaying) {
+                                        viewModel.stopNotesAudio()
+                                    } else {
+                                        viewModel.stopAudioPlayback()
+                                    }
                                 }
                             )
                         }
@@ -935,10 +1127,20 @@ private fun LuminaMainShell(
                 exportPdfLauncher.launch("$safeTitle.pdf")
             },
             onExportM4a = {
-                triggerAudioExport(activeChapters.map { it.chapterIndex }, AudioExportFormat.M4A, book.title)
+                val allIdx = activeChapters.map { it.chapterIndex }
+                if (allIdx.size > 1) {
+                    triggerAudioExportToFolder(allIdx, AudioExportFormat.M4A)
+                } else {
+                    triggerAudioExport(allIdx, AudioExportFormat.M4A, book.title)
+                }
             },
             onExportMp3 = {
-                triggerAudioExport(activeChapters.map { it.chapterIndex }, AudioExportFormat.MP3, book.title)
+                val allIdx = activeChapters.map { it.chapterIndex }
+                if (allIdx.size > 1) {
+                    triggerAudioExportToFolder(allIdx, AudioExportFormat.MP3)
+                } else {
+                    triggerAudioExport(allIdx, AudioExportFormat.MP3, book.title)
+                }
             },
             onConvertPdfToEpub = {
                 viewModel.convertActivePdfToEpub()

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -64,16 +65,42 @@ enum class ReaderLayoutStyle(val labelPt: String, val descriptionPt: String) {
 }
 
 enum class LibraryLayoutMode(val labelPt: String, val descriptionPt: String = "") {
-    GRID("Grelha Clássica", "Capas organizadas em grade 2 colunas"),
+    GRID("Grelha Clássica", "Capas organizadas em grade equilibrada"),
     LIST("Cartões Vítreos", "Lista detalhada com progresso e ações rápidas"),
     COMPACT("Lista Enxuta", "Linhas densas ideais para grandes coleções"),
-    BOOKSHELF_3D("Estante 3D", "Prateleiras com apoio visual para 3 livros por fileira"),
+    BOOKSHELF_3D("Estante 3D", "Prateleiras com apoio visual para vários livros por fileira"),
     EDITORIAL_MAGAZINE("Revista Editorial", "Capa principal em destaque e resumos literários"),
     BENTO_MOSAIC("Mosaico Bento", "Blocos assimétricos alternando destaque e pares"),
     CAROUSEL_SHOWCASE("Vitrine Carrossel", "Capas grandes deslizantes com foco central"),
     POSTER_GALLERY("Galeria Pôsteres", "Cartazes verticais de capa cheia e bordas limpas"),
     ARCHIVAL_LEDGER("Catálogo Arquivo", "Fichas técnicas com código, formato e progresso"),
-    SPINE_SHELF("Estante Lombadas", "Lombadas verticais lado a lado como livraria real")
+    SPINE_SHELF("Estante Lombadas", "Lombadas verticais lado a lado como livraria real"),
+    MINI_GRID("Grade Compacta", "Capas pequenas em múltiplas colunas para coleções grandes"),
+    TIMELINE_FEED("Linha do Tempo", "Fluxo cronológico elegante com marcadores laterais"),
+    WATERFALL_STAGGERED("Cascata Dinâmica", "Capas com alturas alternadas e ritmo visual"),
+    MEDIA_CARDS("Cartões Áudio", "Cartões horizontais com foco em capa e escuta direta"),
+    NEON_CYBER("Grade Neon Cyber", "Bordas luminosas vibrantes e insígnias digitais"),
+    STACKED_DECK("Baralho Empilhado", "Cartões amplos com profundidade e leitura direta"),
+    SPLIT_FEATURE("Destaque Dividido", "Livro principal em destaque dividido e sequência"),
+    MINIMAL_INDEX("Índice Minimalista", "Lista tipográfica limpa focada em título e progresso"),
+    TAG_SHELVES("Prateleiras Coleção", "Agrupamento visual com faixas por categoria"),
+    ZEN_PAPER("Papel Zen", "Cartões foscos suaves sem excesso de ruído visual")
+}
+
+enum class HomeSectionType(val labelPt: String) {
+    HERO("Cartão Destaque"),
+    STATS("Painel Resumo"),
+    SEARCH("Barra de Busca"),
+    FILTERS("Filtros Coleção"),
+    BOOKS("Estante de Livros")
+}
+
+enum class AudiobookPlayerLayout(val labelPt: String, val descriptionPt: String) {
+    VINYL_STUDIO("Vinil & Capa", "Disco giratório com capa iluminada e controles de estúdio"),
+    LYRIC_STAGE("Palco Letras", "Destaque grande no texto sincronizado em estilo letras"),
+    WAVE_SPECTRUM("Espectro Neon", "Onda sonora animada com barra de progresso energética"),
+    MINIMAL_ZEN("Zen Minimalista", "Visual limpo e calmo com foco em voz e progresso"),
+    CAR_DRIVE("Modo Direção", "Botões ampliados de toque rápido para ouvir em movimento")
 }
 
 data class PronunciationRule(
@@ -196,8 +223,18 @@ data class ReaderPreferences(
     val appIconPack: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
     val playerVisualStyle: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
     val libraryLayoutMode: LibraryLayoutMode = LibraryLayoutMode.GRID,
+    val libraryGridColumns: Int = 0,
+    val homeTitle: String = "GlowReader",
     val showHeroOnHome: Boolean = true,
+    val showHomeStatsBar: Boolean = true,
+    val showHomeSearchBar: Boolean = true,
+    val showHomeFilterChips: Boolean = true,
+    val homeSectionOrder: List<HomeSectionType> = HomeSectionType.entries,
     val showProgressOnCovers: Boolean = true,
+    val audiobookPlayerMode: Boolean = false,
+    val audiobookPlayerShowText: Boolean = true,
+    val audiobookPlayerLayout: AudiobookPlayerLayout = AudiobookPlayerLayout.VINYL_STUDIO,
+    val showMiniPlayerOutsideReader: Boolean = true,
     val tapWordQuickMenuEnabled: Boolean = false,
     val autoHideTabsOnRead: Boolean = false,
     val showPageFrame: Boolean = false,
@@ -252,8 +289,18 @@ class ReaderPreferencesStore(private val context: Context) {
         val APP_ICON_PACK = stringPreferencesKey("app_icon_pack")
         val PLAYER_VISUAL_STYLE = stringPreferencesKey("player_visual_style")
         val LIBRARY_LAYOUT_MODE = stringPreferencesKey("library_layout_mode")
+        val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
+        val HOME_TITLE = stringPreferencesKey("home_title")
         val SHOW_HERO_ON_HOME = booleanPreferencesKey("show_hero_on_home")
+        val SHOW_HOME_STATS_BAR = booleanPreferencesKey("show_home_stats_bar")
+        val SHOW_HOME_SEARCH_BAR = booleanPreferencesKey("show_home_search_bar")
+        val SHOW_HOME_FILTER_CHIPS = booleanPreferencesKey("show_home_filter_chips")
+        val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
         val SHOW_PROGRESS_ON_COVERS = booleanPreferencesKey("show_progress_on_covers")
+        val AUDIOBOOK_PLAYER_MODE = booleanPreferencesKey("audiobook_player_mode")
+        val AUDIOBOOK_PLAYER_SHOW_TEXT = booleanPreferencesKey("audiobook_player_show_text")
+        val AUDIOBOOK_PLAYER_LAYOUT = stringPreferencesKey("audiobook_player_layout")
+        val SHOW_MINI_PLAYER_OUTSIDE_READER = booleanPreferencesKey("show_mini_player_outside_reader")
         val TAP_WORD_QUICK_MENU = booleanPreferencesKey("tap_word_quick_menu_enabled")
         val AUTO_HIDE_TABS_ON_READ = booleanPreferencesKey("auto_hide_tabs_on_read")
         val SHOW_PAGE_FRAME = booleanPreferencesKey("show_page_frame")
@@ -352,6 +399,16 @@ class ReaderPreferencesStore(private val context: Context) {
             it.name == prefs[Keys.UI_FONT_OPTION]
         } ?: UiFontOption.SYSTEM_DEFAULT
 
+        val audiobookPlayerLayout = AudiobookPlayerLayout.entries.firstOrNull {
+            it.name == prefs[Keys.AUDIOBOOK_PLAYER_LAYOUT]
+        } ?: AudiobookPlayerLayout.VINYL_STUDIO
+        val parsedSectionOrder = prefs[Keys.HOME_SECTION_ORDER]
+            ?.split(',')
+            ?.mapNotNull { token -> HomeSectionType.entries.firstOrNull { it.name == token.trim() } }
+            ?.distinct()
+            .orEmpty()
+        val homeSectionOrder = (parsedSectionOrder + HomeSectionType.entries).distinct()
+
         ReaderPreferences(
             themeMode = theme,
             accentColor = accent,
@@ -371,8 +428,18 @@ class ReaderPreferencesStore(private val context: Context) {
             appIconPack = appIconPack,
             playerVisualStyle = playerVisualStyle,
             libraryLayoutMode = libraryLayoutMode,
+            libraryGridColumns = (prefs[Keys.LIBRARY_GRID_COLUMNS] ?: 0).coerceIn(0, 5),
+            homeTitle = prefs[Keys.HOME_TITLE]?.takeIf { it.isNotBlank() } ?: "GlowReader",
             showHeroOnHome = prefs[Keys.SHOW_HERO_ON_HOME] ?: true,
+            showHomeStatsBar = prefs[Keys.SHOW_HOME_STATS_BAR] ?: true,
+            showHomeSearchBar = prefs[Keys.SHOW_HOME_SEARCH_BAR] ?: true,
+            showHomeFilterChips = prefs[Keys.SHOW_HOME_FILTER_CHIPS] ?: true,
+            homeSectionOrder = homeSectionOrder,
             showProgressOnCovers = prefs[Keys.SHOW_PROGRESS_ON_COVERS] ?: true,
+            audiobookPlayerMode = prefs[Keys.AUDIOBOOK_PLAYER_MODE] ?: false,
+            audiobookPlayerShowText = prefs[Keys.AUDIOBOOK_PLAYER_SHOW_TEXT] ?: true,
+            audiobookPlayerLayout = audiobookPlayerLayout,
+            showMiniPlayerOutsideReader = prefs[Keys.SHOW_MINI_PLAYER_OUTSIDE_READER] ?: true,
             tapWordQuickMenuEnabled = prefs[Keys.TAP_WORD_QUICK_MENU] ?: false,
             autoHideTabsOnRead = prefs[Keys.AUTO_HIDE_TABS_ON_READ] ?: false,
             showPageFrame = prefs[Keys.SHOW_PAGE_FRAME] ?: false,
@@ -482,12 +549,67 @@ class ReaderPreferencesStore(private val context: Context) {
         context.readerDataStore.edit { it[Keys.LIBRARY_LAYOUT_MODE] = mode.name }
     }
 
+    suspend fun setLibraryGridColumns(columns: Int) {
+        context.readerDataStore.edit { it[Keys.LIBRARY_GRID_COLUMNS] = columns.coerceIn(0, 5) }
+    }
+
+    suspend fun setHomeTitle(title: String) {
+        context.readerDataStore.edit { it[Keys.HOME_TITLE] = title.trim().ifBlank { "GlowReader" }.take(32) }
+    }
+
     suspend fun setShowHeroOnHome(show: Boolean) {
         context.readerDataStore.edit { it[Keys.SHOW_HERO_ON_HOME] = show }
     }
 
+    suspend fun setShowHomeStatsBar(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_HOME_STATS_BAR] = show }
+    }
+
+    suspend fun setShowHomeSearchBar(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_HOME_SEARCH_BAR] = show }
+    }
+
+    suspend fun setShowHomeFilterChips(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_HOME_FILTER_CHIPS] = show }
+    }
+
+    suspend fun setHomeSectionOrder(order: List<HomeSectionType>) {
+        val full = (order + HomeSectionType.entries).distinct()
+        context.readerDataStore.edit { it[Keys.HOME_SECTION_ORDER] = full.joinToString(",") { s -> s.name } }
+    }
+
+    suspend fun resetHomeCustomization() {
+        context.readerDataStore.edit {
+            it[Keys.LIBRARY_LAYOUT_MODE] = LibraryLayoutMode.GRID.name
+            it[Keys.LIBRARY_GRID_COLUMNS] = 0
+            it[Keys.HOME_TITLE] = "GlowReader"
+            it[Keys.SHOW_HERO_ON_HOME] = true
+            it[Keys.SHOW_HOME_STATS_BAR] = true
+            it[Keys.SHOW_HOME_SEARCH_BAR] = true
+            it[Keys.SHOW_HOME_FILTER_CHIPS] = true
+            it[Keys.SHOW_PROGRESS_ON_COVERS] = true
+            it[Keys.HOME_SECTION_ORDER] = HomeSectionType.entries.joinToString(",") { s -> s.name }
+        }
+    }
+
     suspend fun setShowProgressOnCovers(show: Boolean) {
         context.readerDataStore.edit { it[Keys.SHOW_PROGRESS_ON_COVERS] = show }
+    }
+
+    suspend fun setAudiobookPlayerMode(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.AUDIOBOOK_PLAYER_MODE] = enabled }
+    }
+
+    suspend fun setAudiobookPlayerShowText(showText: Boolean) {
+        context.readerDataStore.edit { it[Keys.AUDIOBOOK_PLAYER_SHOW_TEXT] = showText }
+    }
+
+    suspend fun setAudiobookPlayerLayout(layout: AudiobookPlayerLayout) {
+        context.readerDataStore.edit { it[Keys.AUDIOBOOK_PLAYER_LAYOUT] = layout.name }
+    }
+
+    suspend fun setShowMiniPlayerOutsideReader(show: Boolean) {
+        context.readerDataStore.edit { it[Keys.SHOW_MINI_PLAYER_OUTSIDE_READER] = show }
     }
 
     suspend fun setTapWordQuickMenuEnabled(enabled: Boolean) {

@@ -1,10 +1,16 @@
 package com.example
 
 import com.example.data.local.AiProviderOption
+import com.example.data.local.AudiobookPlayerLayout
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.HighlightEntity
+import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.UserAiSettings
+import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.MicrosoftTtsClient
+import com.example.engine.NotesExportFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,11 +19,18 @@ import org.junit.Test
 class ReaderEnhancementsTest {
 
     @Test
-    fun libraryLayoutModes_hasTenDistinctLayouts() {
+    fun libraryLayoutModes_hasTwentyDistinctLayouts() {
         val entries = LibraryLayoutMode.entries
-        assertEquals(10, entries.size)
+        assertEquals(20, entries.size)
         assertTrue(entries.all { it.labelPt.isNotBlank() && it.descriptionPt.isNotBlank() })
         assertEquals(entries.size, entries.map { it.labelPt }.toSet().size)
+    }
+
+    @Test
+    fun audiobookPlayerAndHomeSections_haveFiveOptionsEach() {
+        assertEquals(5, AudiobookPlayerLayout.entries.size)
+        assertEquals(5, HomeSectionType.entries.size)
+        assertEquals(4, NotesExportFormat.entries.size)
     }
 
     @Test
@@ -113,6 +126,66 @@ class ReaderEnhancementsTest {
         )
         assertEquals("Estrelas Distantes", title)
         assertEquals("AutorTeste", author)
+    }
+
+    @Test
+    fun webAttributionAndNoiseStripping_buildsCleanSiteAndAuthorHeader() {
+        val html = "<html><head><meta property=\"og:site_name\" content=\"Portal Literário\"></head></html>"
+        val site = DocumentConversionEngine.extractSiteNameFromHtml(html, "https://exemplo.com/artigo")
+        assertEquals("Portal Literário", site)
+
+        val header = DocumentConversionEngine.buildWebAttributionHeader(site, "Marina Costa")
+        assertEquals("Publicado por Portal Literário\nPor Marina Costa", header)
+
+        val noisyBody = """
+            Este é o primeiro parágrafo real da reportagem completa.
+
+            Leia mais sobre este assunto clicando aqui
+
+            Este é o segundo parágrafo importante com conteúdo real.
+
+            Deixe um comentário abaixo
+        """.trimIndent()
+        val stripped = DocumentConversionEngine.stripTrailingArticleNoise(noisyBody)
+        assertTrue(stripped.contains("primeiro parágrafo real"))
+        assertTrue(stripped.contains("segundo parágrafo importante"))
+        assertFalse(stripped.contains("Leia mais"))
+        assertFalse(stripped.contains("Deixe um comentário"))
+    }
+
+    @Test
+    fun notesExportBuilders_formatMarkdownAndPlainTextCorrectly() {
+        val hl = HighlightEntity(
+            id = "h1",
+            bookId = "b1",
+            bookTitle = "Dom Casmurro",
+            chapterIndex = 0,
+            chapterTitle = "Capítulo 1",
+            startOffset = 10,
+            endOffset = 50,
+            selectedText = "Uma noite destas, vindo da cidade",
+            noteText = "Início clássico do romance.",
+            colorKey = "amber"
+        )
+        val bm = BookmarkEntity(
+            id = "bm1",
+            bookId = "b1",
+            chapterIndex = 2,
+            charOffset = 0,
+            title = "Cena da Ópera",
+            snippet = "A vida é uma ópera...",
+            smart = true
+        )
+        val md = BookExportEngine.buildNotesMarkdown(listOf(hl), listOf(bm), mapOf("b1" to "Dom Casmurro"))
+        assertTrue(md.contains("## Dom Casmurro"))
+        assertTrue(md.contains("Uma noite destas, vindo da cidade"))
+        assertTrue(md.contains("Início clássico do romance."))
+        assertTrue(md.contains("**Cena da Ópera** [IA]"))
+
+        val txt = BookExportEngine.buildNotesPlainText(listOf(hl), listOf(bm), mapOf("b1" to "Dom Casmurro"))
+        assertTrue(txt.contains("LIVRO: Dom Casmurro"))
+        assertTrue(txt.contains("Nota: Início clássico do romance."))
+        assertTrue(txt.contains("[Marcador Cap. 3] Cena da Ópera"))
     }
 
     @Test

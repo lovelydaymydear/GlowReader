@@ -109,9 +109,29 @@ class DocumentConversionEngine(private val context: Context) {
         try {
             val normalizedUrl = normalizeInputUrl(rawUrl)
             val effectiveUrl = maybeUpgradeAo3FullWorkUrl(normalizedUrl)
-            val html = fetchHtml(effectiveUrl)
+            val isWattpad = normalizedUrl.contains("wattpad.com", ignoreCase = true)
 
             val bookId = "web_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+            val wattpadBundle = if (isWattpad) {
+                runCatching { tryImportWattpadViaApi(bookId, normalizedUrl) }.getOrNull()
+            } else null
+
+            if (wattpadBundle != null && wattpadBundle.chapters.isNotEmpty()) {
+                val autoUpdate = autoUpdateOverride ?: true
+                val finalBook = wattpadBundle.book.copy(
+                    autoUpdateChapters = autoUpdate,
+                    lastCheckedAtMillis = System.currentTimeMillis()
+                )
+                val epubFile = File(booksDir, "$bookId.epub")
+                BookExportEngine(context).writeEpubToFile(finalBook, wattpadBundle.chapters, epubFile)
+                return@withContext Result.success(
+                    ConvertedBookBundle(finalBook.copy(localFilePath = epubFile.absolutePath), wattpadBundle.chapters)
+                )
+            }
+
+            val html = fetchHtml(effectiveUrl)
+            val siteName = extractSiteNameFromHtml(html, normalizedUrl)
             val rawTitle = extractHtmlTitle(html)
             val rawAuthor = extractHtmlAuthor(html)
             val (cleanTitle, cleanAuthor) = cleanWebTitleAndAuthor(
@@ -119,14 +139,10 @@ class DocumentConversionEngine(private val context: Context) {
                 rawAuthor = rawAuthor,
                 url = normalizedUrl
             )
-            val title = cleanTitle.ifBlank {
-                normalizedUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
-            }
+            val title = cleanTitle.ifBlank { siteName }
 
             val isFic = isFanficOrSerial(normalizedUrl, html)
-            val resolvedAuthorFallback = cleanAuthor.ifBlank {
-                normalizedUrl.substringAfter("://").substringBefore("/").removePrefix("www.")
-            }
+            val resolvedAuthorFallback = cleanAuthor.ifBlank { siteName }
 
             val extractedChapters = extractMultiChaptersIfPresent(
                 bookId = bookId,
@@ -134,6 +150,8 @@ class DocumentConversionEngine(private val context: Context) {
                 initialHtml = html,
                 isFicHint = isFic
             )
+
+            val attributionHeader = buildWebAttributionHeader(siteName, cleanAuthor)
 
             val chapters = if (extractedChapters.isNotEmpty()) {
                 extractedChapters
@@ -144,28 +162,58 @@ class DocumentConversionEngine(private val context: Context) {
                     chapterKey = "article",
                     baseUrl = effectiveUrl
                 )
-                if (parsed.text.isBlank()) {
+                val cleanedArticleText = stripTrailingArticleNoise(parsed.text)
+                if (cleanedArticleText.isBlank()) {
                     return@withContext Result.failure(
                         IllegalStateException("Não foi possível extrair texto legível deste link.")
                     )
                 }
-                splitTextWithHeadingsAndMediaIntoChapters(
-                    text = parsed.text,
-                    headings = parsed.headings,
-                    mediaBlocks = parsed.mediaBlocks,
-                    defaultPrefix = "Seção",
-                    maxCharsPerChapter = 4500
-                ).mapIndexed { idx, slice ->
-                    ChapterEntity(
-                        id = "${bookId}_$idx",
-                        bookId = bookId,
-                        chapterIndex = idx,
-                        title = slice.title,
-                        contentText = slice.content,
-                        sourceUrl = normalizedUrl,
-                        headingsJson = encodeChapterHeadingsJson(slice.headings),
-                        mediaBlocksJson = encodeChapterMediaBlocksJson(slice.mediaBlocks)
+                if (isFic) {
+                    val chTitle = extractHeadingFromHtml(html).ifBlank { title }.ifBlank { "Capítulo 1" }
+                    listOf(
+                        ChapterEntity(
+                            id = "${bookId}_0",
+                            bookId = bookId,
+                            chapterIndex = 0,
+                            title = chTitle.take(140),
+                            contentText = cleanedArticleText,
+                            sourceUrl = normalizedUrl,
+                            headingsJson = encodeChapterHeadingsJson(parsed.headings),
+                            mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
+                        )
                     )
+                } else {
+                    val textWithMeta = if (attributionHeader.isNotBlank()) {
+                        "$attributionHeader\n\n$cleanedArticleText"
+                    } else {
+                        cleanedArticleText
+                    }
+                    val offsetShift = textWithMeta.length - cleanedArticleText.length
+                    val shiftedHeadings = parsed.headings.map { it.copy(charOffset = it.charOffset + offsetShift) }
+                    val shiftedMedia = parsed.mediaBlocks.map {
+                        it.copy(
+                            anchorCharStart = it.anchorCharStart + offsetShift,
+                            anchorCharEnd = it.anchorCharEnd + offsetShift
+                        )
+                    }
+                    splitTextWithHeadingsAndMediaIntoChapters(
+                        text = textWithMeta,
+                        headings = shiftedHeadings,
+                        mediaBlocks = shiftedMedia,
+                        defaultPrefix = "Parte",
+                        maxCharsPerChapter = 36_000
+                    ).mapIndexed { idx, slice ->
+                        ChapterEntity(
+                            id = "${bookId}_$idx",
+                            bookId = bookId,
+                            chapterIndex = idx,
+                            title = if (idx == 0) title.take(140) else slice.title,
+                            contentText = slice.content,
+                            sourceUrl = normalizedUrl,
+                            headingsJson = encodeChapterHeadingsJson(slice.headings),
+                            mediaBlocksJson = encodeChapterMediaBlocksJson(slice.mediaBlocks)
+                        )
+                    }
                 }
             }
 
@@ -258,6 +306,33 @@ class DocumentConversionEngine(private val context: Context) {
             val existingTitles = existingChapters.map { it.title.trim().lowercase() }.toSet()
             val discovered = mutableListOf<ChapterEntity>()
 
+            if (baseUrl.contains("wattpad.com", ignoreCase = true)) {
+                val wattpadNew = runCatching {
+                    fetchNewWattpadChaptersViaApi(book.id, baseUrl, existingChapters, existingUrls, existingTitles)
+                }.getOrNull().orEmpty()
+                if (wattpadNew.isNotEmpty()) {
+                    val combined = existingChapters + wattpadNew
+                    val epubFile = File(booksDir, "${book.id}.epub")
+                    BookExportEngine(context).writeEpubToFile(
+                        book.copy(
+                            totalChapters = combined.size,
+                            coverImagePath = updatedCoverPath,
+                            coverColorHex = updatedCoverHex ?: book.coverColorHex
+                        ),
+                        combined,
+                        epubFile
+                    )
+                    return@withContext Result.success(
+                        BookUpdateCheckResult(
+                            newChapters = wattpadNew,
+                            updatedCoverImagePath = updatedCoverPath,
+                            updatedCoverColorHex = updatedCoverHex,
+                            checkedAtMillis = checkedAt
+                        )
+                    )
+                }
+            }
+
             val inlineFicChapters = extractInlineFicChapters(book.id, html, effectiveUrl)
             if (inlineFicChapters.size > existingChapters.size) {
                 inlineFicChapters.drop(existingChapters.size).forEachIndexed { offset, ch ->
@@ -270,7 +345,7 @@ class DocumentConversionEngine(private val context: Context) {
                     )
                 }
             } else {
-                val tocLinks = collectAllTocLinksWithAo3Navigate(html, effectiveUrl)
+                val tocLinks = collectAllTocLinksWithPlatformSupport(html, effectiveUrl)
                 if (tocLinks.isNotEmpty()) {
                     val unseenLinks = tocLinks.filterNot { canonicalUrlForDedup(it) in existingUrls }
                     val candidateLinks = if (existingUrls.isEmpty() && tocLinks.size > existingChapters.size) {
@@ -278,7 +353,7 @@ class DocumentConversionEngine(private val context: Context) {
                     } else {
                         unseenLinks
                     }
-                    candidateLinks.take(120).forEach { chUrl ->
+                    candidateLinks.take(150).forEach { chUrl ->
                         runCatching {
                             val chHtml = fetchHtml(chUrl)
                             val nextIdx = existingChapters.size + discovered.size
@@ -1090,37 +1165,73 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun fetchHtml(url: String): String {
-        val request = Request.Builder()
-            .url(url)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36"
-            )
-            .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
-            .build()
-
-        return httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                error("Falha ao acessar o link (HTTP ${response.code}).")
+        val normalized = normalizeInputUrl(url)
+        val candidates = buildList {
+            add(normalized)
+            if (normalized.contains("www.fanfiction.net/s/", ignoreCase = true)) {
+                add(normalized.replace("www.fanfiction.net", "m.fanfiction.net", ignoreCase = true))
             }
-            response.body?.string() ?: error("A página retornou conteúdo vazio.")
         }
+        var lastError: Throwable? = null
+        for (candidateUrl in candidates) {
+            val res = runCatching {
+                val reqBuilder = Request.Builder()
+                    .url(candidateUrl)
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                    )
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
+                if (candidateUrl.contains("archiveofourown.org", ignoreCase = true)) {
+                    reqBuilder.header("Cookie", "view_adult=true")
+                }
+                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        error("Falha ao acessar o link (HTTP ${response.code}).")
+                    }
+                    response.body?.string() ?: error("A página retornou conteúdo vazio.")
+                }
+            }
+            if (res.isSuccess) return res.getOrThrow()
+            lastError = res.exceptionOrNull()
+        }
+        throw lastError ?: IllegalStateException("Falha ao acessar o link.")
+    }
+
+    private fun fetchRawJson(url: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                )
+                .header("Accept", "application/json,text/html,*/*")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
     }
 
     private fun isFanficOrSerial(url: String, html: String): Boolean {
         val lowUrl = url.lowercase()
         if (lowUrl.contains("archiveofourown.org") ||
             lowUrl.contains("fanfiction.net") ||
+            lowUrl.contains("fictionpress.com") ||
             lowUrl.contains("spiritfanfiction.com") ||
+            lowUrl.contains("spiritfanfics.com") ||
             lowUrl.contains("wattpad.com") ||
             lowUrl.contains("royalroad.com") ||
             lowUrl.contains("scribblehub.com")
         ) return true
 
-        return html.contains("id=\"selected_id\"", ignoreCase = true) ||
-            html.contains("id=\"chap_select\"", ignoreCase = true) ||
+        return html.contains("selected_id", ignoreCase = true) ||
+            html.contains("chap_select", ignoreCase = true) ||
+            html.contains("listagem-capitulos", ignoreCase = true) ||
             html.contains("id=\"chapters\"", ignoreCase = true) ||
-            Regex("<a[^>]*rel=[\"']next[\"']", RegexOption.IGNORE_CASE).containsMatchIn(html)
+            Regex("<a[^>]*rel=[\"']?next[\"']?", RegexOption.IGNORE_CASE).containsMatchIn(html)
     }
 
     private fun extractCoverUrl(html: String, baseUrl: String): String? {
@@ -1253,9 +1364,165 @@ class DocumentConversionEngine(private val context: Context) {
         )
     }
 
-    private fun collectAllTocLinksWithAo3Navigate(initialHtml: String, baseUrl: String): List<String> {
+    private fun resolveWattpadStoryId(normalizedUrl: String): String? {
+        Regex("wattpad\\.com/story/(\\d+)").find(normalizedUrl)?.groupValues?.getOrNull(1)?.let { return it }
+        val partId = Regex("wattpad\\.com/(\\d+)(?:-|$|\\?)").find(normalizedUrl)?.groupValues?.getOrNull(1)
+        if (partId != null) {
+            val partJson = fetchRawJson("https://www.wattpad.com/api/v3/parts/$partId?fields=id,title,story(id)")
+            if (!partJson.isNullOrBlank()) {
+                val sid = runCatching {
+                    org.json.JSONObject(partJson).optJSONObject("story")?.optString("id")
+                }.getOrNull()
+                if (!sid.isNullOrBlank()) return sid
+            }
+            val html = runCatching { fetchHtml(normalizedUrl) }.getOrNull().orEmpty()
+            Regex("wattpad\\.com/story/(\\d+)").find(html)?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun tryImportWattpadViaApi(bookId: String, normalizedUrl: String): ConvertedBookBundle? {
+        val storyId = resolveWattpadStoryId(normalizedUrl) ?: return null
+        val jsonRaw = fetchRawJson(
+            "https://www.wattpad.com/api/v3/stories/$storyId?fields=id,title,cover,url,user(name,username),parts(id,title,url)"
+        ) ?: return null
+        val storyObj = runCatching { org.json.JSONObject(jsonRaw) }.getOrNull() ?: return null
+        val storyTitle = storyObj.optString("title").trim().ifBlank { "Fanfic Wattpad" }
+        val userObj = storyObj.optJSONObject("user")
+        val author = userObj?.optString("name")?.takeIf { it.isNotBlank() }
+            ?: userObj?.optString("username")?.takeIf { it.isNotBlank() }
+            ?: "Autor Wattpad"
+        val coverUrl = storyObj.optString("cover").takeIf { it.isNotBlank() }
+        val partsArr = storyObj.optJSONArray("parts") ?: return null
+        if (partsArr.length() == 0) return null
+
+        val chapters = mutableListOf<ChapterEntity>()
+        for (i in 0 until minOf(partsArr.length(), 150)) {
+            val part = partsArr.optJSONObject(i) ?: continue
+            val partId = part.optString("id").ifBlank { part.optLong("id").takeIf { it > 0 }?.toString() } ?: continue
+            val partTitle = part.optString("title").trim().ifBlank { "Capítulo ${i + 1}" }
+            val partUrl = part.optString("url").ifBlank { "https://www.wattpad.com/$partId" }
+
+            val partHtml = fetchRawJson("https://www.wattpad.com/apiv2/storytext?id=$partId")
+                ?: runCatching { fetchHtml(partUrl) }.getOrNull()
+                ?: continue
+            val parsed = htmlToReadableTextHeadingsAndMedia(
+                html = partHtml,
+                bookId = bookId,
+                chapterKey = "wp_$i",
+                zipEntryLookup = null,
+                zipHtmlDir = "",
+                baseUrl = partUrl
+            )
+            if (parsed.text.length > 20) {
+                val idx = chapters.size
+                chapters.add(
+                    ChapterEntity(
+                        id = "${bookId}_$idx",
+                        bookId = bookId,
+                        chapterIndex = idx,
+                        title = partTitle.take(140),
+                        contentText = parsed.text,
+                        sourceUrl = partUrl,
+                        headingsJson = encodeChapterHeadingsJson(parsed.headings),
+                        mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
+                    )
+                )
+            }
+        }
+        if (chapters.isEmpty()) return null
+
+        var (coverPath, sampledHex) = if (!coverUrl.isNullOrBlank()) {
+            downloadCoverAndSampleColor(bookId, coverUrl)
+        } else null to null
+        if (coverPath == null) {
+            val (smartPath, smartHex) = SmartCoverGenerator(context).generateCover(
+                bookId = bookId,
+                title = storyTitle,
+                author = author,
+                format = "WEB",
+                collectionTag = "Fanfics"
+            )
+            coverPath = smartPath
+            sampledHex = sampledHex ?: smartHex
+        }
+
+        val book = BookEntity(
+            id = bookId,
+            title = storyTitle.take(200),
+            author = author.take(120),
+            format = "WEB",
+            localFilePath = null,
+            coverColorHex = sampledHex ?: pickCoverColor(storyTitle),
+            coverImagePath = coverPath,
+            sourceUrl = normalizedUrl,
+            collectionTag = "Fanfics",
+            totalChapters = chapters.size,
+            pdfReflowEnabled = true,
+            isOfflineAvailable = true,
+            autoUpdateChapters = true,
+            lastCheckedAtMillis = System.currentTimeMillis(),
+            lastReadAtMillis = System.currentTimeMillis()
+        )
+        return ConvertedBookBundle(book, chapters)
+    }
+
+    private fun fetchNewWattpadChaptersViaApi(
+        bookId: String,
+        baseUrl: String,
+        existingChapters: List<ChapterEntity>,
+        existingUrls: Set<String>,
+        existingTitles: Set<String>
+    ): List<ChapterEntity> {
+        val storyId = resolveWattpadStoryId(baseUrl) ?: return emptyList()
+        val jsonRaw = fetchRawJson(
+            "https://www.wattpad.com/api/v3/stories/$storyId?fields=id,parts(id,title,url)"
+        ) ?: return emptyList()
+        val partsArr = runCatching { org.json.JSONObject(jsonRaw).optJSONArray("parts") }.getOrNull() ?: return emptyList()
+        val discovered = mutableListOf<ChapterEntity>()
+        for (i in 0 until minOf(partsArr.length(), 150)) {
+            val part = partsArr.optJSONObject(i) ?: continue
+            val partId = part.optString("id").ifBlank { part.optLong("id").takeIf { it > 0 }?.toString() } ?: continue
+            val partTitle = part.optString("title").trim().ifBlank { "Capítulo ${i + 1}" }
+            val partUrl = part.optString("url").ifBlank { "https://www.wattpad.com/$partId" }
+            val canon = canonicalUrlForDedup(partUrl)
+            if (canon in existingUrls || partTitle.lowercase() in existingTitles) continue
+            if (existingUrls.isEmpty() && i < existingChapters.size) continue
+
+            val partHtml = fetchRawJson("https://www.wattpad.com/apiv2/storytext?id=$partId")
+                ?: runCatching { fetchHtml(partUrl) }.getOrNull()
+                ?: continue
+            val nextIdx = existingChapters.size + discovered.size
+            val parsed = htmlToReadableTextHeadingsAndMedia(
+                html = partHtml,
+                bookId = bookId,
+                chapterKey = "wp_upd_$nextIdx",
+                zipEntryLookup = null,
+                zipHtmlDir = "",
+                baseUrl = partUrl
+            )
+            if (parsed.text.length > 20) {
+                discovered.add(
+                    ChapterEntity(
+                        id = "${bookId}_$nextIdx",
+                        bookId = bookId,
+                        chapterIndex = nextIdx,
+                        title = partTitle.take(140),
+                        contentText = parsed.text,
+                        sourceUrl = partUrl,
+                        headingsJson = encodeChapterHeadingsJson(parsed.headings),
+                        mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
+                    )
+                )
+            }
+        }
+        return discovered
+    }
+
+    private fun collectAllTocLinksWithPlatformSupport(initialHtml: String, baseUrl: String): List<String> {
         val urls = linkedSetOf<String>()
         urls.addAll(extractTocChapterUrls(initialHtml, baseUrl))
+
         if (urls.size < 2 && baseUrl.contains("archiveofourown.org/works/", ignoreCase = true)) {
             val workId = Regex("/works/(\\d+)").find(baseUrl)?.groupValues?.getOrNull(1)
             if (workId != null) {
@@ -1267,6 +1534,17 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             }
         }
+
+        if (baseUrl.contains("scribblehub.com/series/", ignoreCase = true)) {
+            val seriesBase = baseUrl.substringBefore('?')
+            for (page in 1..4) {
+                val tocHtml = runCatching { fetchHtml("$seriesBase?toc=$page") }.getOrNull() ?: break
+                val beforeSize = urls.size
+                urls.addAll(extractTocChapterUrls(tocHtml, seriesBase))
+                if (urls.size == beforeSize) break
+            }
+        }
+
         return urls.toList()
     }
 
@@ -1277,7 +1555,7 @@ class DocumentConversionEngine(private val context: Context) {
         isFicHint: Boolean
     ): List<ChapterEntity> {
         val inline = extractInlineFicChapters(bookId, initialHtml, baseUrl)
-        val tocUrls = collectAllTocLinksWithAo3Navigate(initialHtml, baseUrl)
+        val tocUrls = collectAllTocLinksWithPlatformSupport(initialHtml, baseUrl)
 
         if (inline.size >= 2 && inline.size >= tocUrls.size) {
             return inline
@@ -1287,7 +1565,7 @@ class DocumentConversionEngine(private val context: Context) {
             val collected = mutableListOf<ChapterEntity>()
             val seenCanonUrls = mutableSetOf<String>()
             val baseCanon = canonicalUrlForDedup(baseUrl)
-            tocUrls.take(120).forEach { rawChUrl ->
+            tocUrls.take(150).forEach { rawChUrl ->
                 val chUrl = if (rawChUrl.contains("archiveofourown.org/works/", true) && !rawChUrl.contains("view_adult=")) {
                     rawChUrl + (if ('?' in rawChUrl) "&" else "?") + "view_adult=true"
                 } else {
@@ -2119,11 +2397,11 @@ class DocumentConversionEngine(private val context: Context) {
                 .replace(Regex("<!--([\\s\\S]*?)-->"), " ")
 
             val junkClassOrIdRegex = Regex(
-                "<(div|section|ul|ol)\\b[^>]*(?:id|class)=[\"'][^\"']*(?:sidebar|navbar|nav-links|breadcrumb|share|social|comment|comments|kudos|feedback|cookie|popup|modal|advert|related-posts|recommend|subscribe|pagination|pager|chapter-nav|chapter_nav|actions|landmark)[^\"']*[\"'][^>]*>",
+                "<(div|section|ul|ol)\\b[^>]*(?:(?:id|class)=[\"'][^\"']*(?:sidebar|navbar|nav-links|breadcrumb|share|sharing|social|comment|comments|disqus|kudos|feedback|cookie|consent|gdpr|popup|modal|advert|adsense|ad-slot|ad-container|sponsor|related-posts|related|recommend|trending|read-more|leia-mais|veja-tambem|mais-lidas|subscribe|newsletter|paywall|author-bio|bio-box|tags-list|topics|taboola|outbrain|pagination|pager|chapter-nav|chapter_nav|actions|landmark|promo|banner|toolbar|copyright)[^\"']*[\"']|role=[\"'](?:navigation|banner|complementary|contentinfo)[\"'])[^>]*>",
                 RegexOption.IGNORE_CASE
             )
             var guard = 0
-            while (guard < 25) {
+            while (guard < 45) {
                 guard++
                 val m = junkClassOrIdRegex.find(out) ?: break
                 val tag = m.groupValues[1].lowercase()
@@ -2131,6 +2409,65 @@ class DocumentConversionEngine(private val context: Context) {
                 out = out.removeRange(m.range.first, endIdx.coerceAtMost(out.length))
             }
             return out
+        }
+
+        fun stripTrailingArticleNoise(text: String): String {
+            val noiseLineRegex = Regex(
+                "^(?:leia\\s+mais|veja\\s+tamb[ée]m|saiba\\s+mais|mais\\s+lidas|compartilhe|siga-?nos|assine\\s+(?:nossa|a)\\s+newsletter|publicidade|continua\\s+depois\\s+da\\s+publicidade|todos\\s+os\\s+direitos\\s+reservados|curta\\s+e\\s+compartilhe|ver\\s+coment[áa]rios|deixe\\s+(?:um|seu)\\s+coment[áa]rio).*$",
+                RegexOption.IGNORE_CASE
+            )
+            val cleanedParas = text.split(Regex("\\n\\s*\\n"))
+                .map { it.trim() }
+                .filter { para ->
+                    para.isNotEmpty() && !noiseLineRegex.matches(para)
+                }
+            return cleanedParas.joinToString("\n\n").trim()
+        }
+
+        fun extractSiteNameFromHtml(html: String, url: String): String {
+            val ogSite = Regex(
+                "<meta[^>]*property=[\"']og:site_name[\"'][^>]*content=[\"']([^\"']+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(
+                    "<meta[^>]*content=[\"']([^\"']+)[\"'][^>]*property=[\"']og:site_name[\"']",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(
+                    "<meta[^>]*name=[\"']application-name[\"'][^>]*content=[\"']([^\"']+)[\"']",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+            if (!ogSite.isNullOrBlank()) return decodeHtmlEntitiesStatic(ogSite).trim()
+
+            val host = url.substringAfter("://", url)
+                .substringBefore("/")
+                .lowercase()
+                .removePrefix("www.")
+                .removePrefix("m.")
+            return when {
+                host.contains("archiveofourown.org") -> "Archive of Our Own"
+                host.contains("fanfiction.net") -> "FanFiction.Net"
+                host.contains("spiritfanfic") -> "Spirit Fanfics"
+                host.contains("wattpad.com") -> "Wattpad"
+                host.contains("royalroad.com") -> "Royal Road"
+                host.contains("scribblehub.com") -> "Scribble Hub"
+                host.contains("wikipedia.org") -> "Wikipédia"
+                host.contains("medium.com") -> "Medium"
+                else -> host.substringBefore('.').replaceFirstChar { it.uppercase() }.ifBlank { host }
+            }
+        }
+
+        fun buildWebAttributionHeader(siteName: String, author: String): String {
+            val cleanSite = siteName.trim()
+            val cleanAuthor = author.trim()
+            if (cleanSite.isBlank() && cleanAuthor.isBlank()) return ""
+            return buildString {
+                if (cleanSite.isNotBlank()) append("Publicado por ").append(cleanSite)
+                if (cleanAuthor.isNotBlank() && !cleanAuthor.equals(cleanSite, ignoreCase = true)) {
+                    if (isNotEmpty()) append('\n')
+                    append("Por ").append(cleanAuthor)
+                }
+            }
         }
 
         private fun findBalancedElementEndIndex(html: String, openTagStartIndex: Int, tagName: String): Int? {
@@ -2172,8 +2509,8 @@ class DocumentConversionEngine(private val context: Context) {
             val preCleaned = stripWebBoilerplate(html)
 
             val containerOpenRegexes = listOf(
-                Regex("<div[^>]*id=[\"'](?:storytext|storytextp|chapter-content|texto-capitulo|fic-content)[\"'][^>]*>", RegexOption.IGNORE_CASE),
-                Regex("<div[^>]*class=[\"'][^\"']*(?:userstuff|chapter-inner|entry-content|post-content|article-content|story-content|reading-content)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<div[^>]*id=[\"']?(?:storytext|storytextp|chapter-content|texto-capitulo|fic-content|chp_raw)[\"']?[^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<div[^>]*class=[\"'][^\"']*(?:userstuff|chapter-inner|texto-hist|texto-capitulo|chp_raw|entry-content|post-content|article-content|article-body|story-content|reading-content|mw-parser-output)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE),
                 Regex("<article[^>]*>", RegexOption.IGNORE_CASE),
                 Regex("<main[^>]*>", RegexOption.IGNORE_CASE)
             )
@@ -2234,15 +2571,21 @@ class DocumentConversionEngine(private val context: Context) {
         }
 
         fun extractAuthorFromHtml(html: String): String {
-            val authorMeta = Regex(
-                "<meta[^>]*name=[\"']author[\"'][^>]*content=[\"']([^\"']+)[\"']",
-                RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.getOrNull(1)
-                ?: Regex(
-                    "<meta[^>]*content=[\"']([^\"']+)[\"'][^>]*name=[\"']author[\"']",
+            val metaNames = listOf("author", "parsely-author", "byl", "dc.creator", "twitter:creator")
+            for (metaName in metaNames) {
+                val m = Regex(
+                    "<meta[^>]*(?:name|property)=[\"']${Regex.escape(metaName)}[\"'][^>]*content=[\"']([^\"']+)[\"']",
                     RegexOption.IGNORE_CASE
                 ).find(html)?.groupValues?.getOrNull(1)
-            if (!authorMeta.isNullOrBlank()) return decodeHtmlEntitiesStatic(authorMeta).trim()
+                    ?: Regex(
+                        "<meta[^>]*content=[\"']([^\"']+)[\"'][^>]*(?:name|property)=[\"']${Regex.escape(metaName)}[\"']",
+                        RegexOption.IGNORE_CASE
+                    ).find(html)?.groupValues?.getOrNull(1)
+                val cleanM = m?.let { decodeHtmlEntitiesStatic(it).trim() }?.takeIf {
+                    it.isNotBlank() && !it.startsWith("http", ignoreCase = true)
+                }
+                if (!cleanM.isNullOrBlank()) return cleanM
+            }
 
             val relAuthor = Regex(
                 "<a[^>]*rel=[\"']author[\"'][^>]*>(.*?)</a>",
@@ -2252,6 +2595,19 @@ class DocumentConversionEngine(private val context: Context) {
                 return decodeHtmlEntitiesStatic(relAuthor.replace(Regex("<[^>]+>"), " "))
                     .replace(Regex("\\s+"), " ")
                     .trim()
+            }
+
+            val classAuthor = Regex(
+                "<(?:span|a|div|p)[^>]*(?:class=[\"'][^\"']*(?:author-name|byline|entry-author|story-author)[^\"']*[\"']|itemprop=[\"']author[\"'])[^>]*>(.*?)</(?:span|a|div|p)>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(html)?.groupValues?.getOrNull(1)
+            if (!classAuthor.isNullOrBlank()) {
+                val cleaned = decodeHtmlEntitiesStatic(classAuthor.replace(Regex("<[^>]+>"), " "))
+                    .replace(Regex("\\s+"), " ")
+                    .removePrefix("Por ")
+                    .removePrefix("By ")
+                    .trim()
+                if (cleaned.length in 2..80) return cleaned
             }
 
             val bylineAuthor = Regex(
@@ -2264,8 +2620,10 @@ class DocumentConversionEngine(private val context: Context) {
                     .trim()
             }
 
-            val jsonLdAuthor = Regex("\"author\"\\s*:\\s*\\{[^}]*\"name\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+            val jsonLdAuthor = Regex("\"author\"\\s*:\\s*\\[?\\s*\\{[^}]*\"name\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("\"author\"\\s*:\\s*\"([^\"]{2,70})\"", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)
             if (!jsonLdAuthor.isNullOrBlank()) return decodeHtmlEntitiesStatic(jsonLdAuthor).trim()
 
             return ""
@@ -2341,13 +2699,28 @@ class DocumentConversionEngine(private val context: Context) {
             }
 
             val baseUri = runCatching { URI(baseUrl) }.getOrNull()
-            val selectMatch = Regex(
-                "<select[^>]*(?:id=[\"'](?:selected_id|chap_select|chapter[-_]select|capitulos)[\"']|(?:name|class)=[\"'][^\"']*(?:chapter|selected_id|chap)[^\"']*[\"'])[^>]*>([\\s\\S]*?)</select>",
+            // 1. RoyalRoad embedded window.chapters JSON array
+            val rrMatch = Regex("window\\.chapters\\s*=\\s*(\\[[\\s\\S]*?\\]);", RegexOption.IGNORE_CASE).find(html)
+            if (rrMatch != null) {
+                runCatching {
+                    val arr = org.json.JSONArray(rrMatch.groupValues[1])
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val u = obj.optString("url")
+                        if (u.isNotBlank()) addUrl(resolveAbsoluteUrlStatic(baseUrl, u))
+                    }
+                }
+                if (urls.size >= 2) return urls.toList()
+            }
+
+            // 2. <select> chapter dropdowns (AO3 #selected_id, FFN #chap_select with or without quotes)
+            val selectMatches = Regex(
+                "<select[^>]*(?:(?:id|name)\\s*=\\s*[\"']?(?:selected_id|chap_select|chapter[-_]select|chapter|capitulos)[\"']?|class\\s*=\\s*[\"'][^\"']*(?:chapter|selected_id|chap)[^\"']*[\"'])[^>]*>([\\s\\S]*?)</select>",
                 RegexOption.IGNORE_CASE
-            ).find(html)
-            if (selectMatch != null) {
+            ).findAll(html).toList()
+            for (selectMatch in selectMatches) {
                 val selectHtml = selectMatch.groupValues[1]
-                val rawValues = Regex("<option[^>]*value=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                val rawValues = Regex("<option[^>]*value\\s*=\\s*[\"']?([^\"'\\s>]+)[\"']?", RegexOption.IGNORE_CASE)
                     .findAll(selectHtml).map { it.groupValues[1].trim() }.toList()
                 for (valStr in rawValues) {
                     if (valStr.startsWith("http") || valStr.startsWith("/")) {
@@ -2359,10 +2732,11 @@ class DocumentConversionEngine(private val context: Context) {
                             if (workId != null) {
                                 addUrl("https://archiveofourown.org/works/$workId/chapters/$valStr?view_adult=true")
                             }
-                        } else if (baseUrl.contains("fanfiction.net", true) && path.contains("/s/")) {
+                        } else if ((baseUrl.contains("fanfiction.net", true) || baseUrl.contains("fictionpress.com", true)) && path.contains("/s/")) {
                             val storyId = Regex("/s/(\\d+)").find(path)?.groupValues?.getOrNull(1)
+                            val host = baseUri.host ?: "www.fanfiction.net"
                             if (storyId != null) {
-                                addUrl("https://www.fanfiction.net/s/$storyId/$valStr")
+                                addUrl("https://$host/s/$storyId/$valStr")
                             }
                         }
                     }
@@ -2370,8 +2744,9 @@ class DocumentConversionEngine(private val context: Context) {
                 if (urls.size >= 2) return urls.toList()
             }
 
+            // 3. Dedicated TOC / chapter list blocks
             val tocBlockRegex = Regex(
-                "<(ul|ol|div|table)[^>]*(?:id|class)=[\"'][^\"']*(?:chapter-list|chapter index|chapters|toc|capitulos|indice|part-list)[^\"']*[\"'][^>]*>",
+                "<(ul|ol|div|table)[^>]*(?:id|class)=[\"'][^\"']*(?:chapter-list|chapter index|chapters|toc|capitulos|listagem-capitulos|indice|part-list|story-parts|table-of-contents)[^\"']*[\"'][^>]*>",
                 RegexOption.IGNORE_CASE
             )
             tocBlockRegex.findAll(html).forEach { m ->
@@ -2383,9 +2758,9 @@ class DocumentConversionEngine(private val context: Context) {
             }
             if (urls.size >= 2) return urls.toList()
 
-            // Site-specific chapter href patterns anywhere on page (AO3 navigate, Spirit, RoyalRoad, ScribbleHub)
+            // 4. Site-specific chapter href patterns anywhere on page (AO3 navigate, Spirit, RoyalRoad, ScribbleHub, Wattpad)
             val patternRegex = Regex(
-                "<a[^>]*href=[\"']([^\"'#]*(?:/works/\\d+/chapters/\\d+|/historia/[^\"']+/capitulo-[^\"']+|/fiction/\\d+/[^\"']+/chapter/\\d+|/chapter-\\d+[^\"']*))[\"']",
+                "<a[^>]*href=[\"']([^\"'#]*(?:/works/\\d+/chapters/\\d+|/historia/[^\"']+/capitulo[^\"']*|/fiction/\\d+/[^\"']+/chapter/\\d+|/read/\\d+/[^\"']*chapter[^\"']*|/chapter-\\d+[^\"']*))[\"']",
                 RegexOption.IGNORE_CASE
             )
             patternRegex.findAll(html).forEach { a ->

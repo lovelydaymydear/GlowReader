@@ -169,6 +169,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
+import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ChapterHeading
@@ -196,6 +197,7 @@ import com.example.ui.AiTaskState
 import com.example.ui.BatchDownloadState
 import com.example.ui.ChapterSearchMatch
 import com.example.ui.GeminiChatMessage
+import com.example.ui.components.AudiobookPlayerScreen
 import com.example.ui.components.ModernAudiobookDock
 import com.example.ui.components.computeSpanLineBounds
 import com.example.ui.components.drawHighlightBackgroundOrUnderline
@@ -309,6 +311,7 @@ fun ReaderScreen(
     onDownloadChaptersAudio: (List<Int>) -> Unit,
     onDownloadEntireBookAudio: () -> Unit,
     onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
+    onExportChaptersAudioToFolder: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
     onCancelBatchDownload: () -> Unit,
     onCycleSpeechRate: () -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
@@ -332,6 +335,9 @@ fun ReaderScreen(
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
     onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
+    onAudiobookPlayerModeChange: (Boolean) -> Unit = {},
+    onAudiobookPlayerShowTextChange: (Boolean) -> Unit = {},
+    onAudiobookPlayerLayoutChange: (AudiobookPlayerLayout) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
@@ -897,6 +903,36 @@ fun ReaderScreen(
                                         )
                                     }
 
+                                    FilterChip(
+                                        selected = preferences.audiobookPlayerMode,
+                                        onClick = {
+                                            activeInnerTab = ReaderInnerTab.READ
+                                            onAudiobookPlayerModeChange(!preferences.audiobookPlayerMode)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (preferences.audiobookPlayerMode) "Texto" else "Ouvir",
+                                                maxLines = 1
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (preferences.audiobookPlayerMode) {
+                                                    Icons.AutoMirrored.Rounded.MenuBook
+                                                } else {
+                                                    Icons.Rounded.Headphones
+                                                },
+                                                contentDescription = if (preferences.audiobookPlayerMode) {
+                                                    "Mudar para leitura em texto"
+                                                } else {
+                                                    "Mudar para modo player de música"
+                                                },
+                                                modifier = Modifier.size(scaledIconSize(16.dp))
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("audiobook_player_mode_toggle")
+                                    )
+
                                     IconButton(onClick = { showChaptersSheet = true }) {
                                         Icon(
                                             Icons.AutoMirrored.Rounded.FormatListBulleted,
@@ -1131,7 +1167,44 @@ fun ReaderScreen(
                                     }
                                 }
 
-                                if (book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()) {
+                                if (preferences.audiobookPlayerMode) {
+                                    AudiobookPlayerScreen(
+                                        book = book,
+                                        chapter = displayChapter,
+                                        allChapters = chapters,
+                                        audioState = audioState,
+                                        preferences = preferences,
+                                        sleepTimerState = sleepTimerState,
+                                        batchDownloadState = batchDownloadState,
+                                        onSwitchToTextReader = { onAudiobookPlayerModeChange(false) },
+                                        onTogglePlayPause = { onTogglePlayPause(0, displayChapter.chapterIndex) },
+                                        onPlayFromOffset = { offset -> onTogglePlayPause(offset, displayChapter.chapterIndex) },
+                                        onSeekFraction = { frac -> onSeekAudioFraction(frac) },
+                                        onSkipSegment = { delta -> onSkipSegment(delta) },
+                                        onPreviousChapter = {
+                                            val curIdx = chapters.indexOfFirst { it.chapterIndex == displayChapter.chapterIndex }
+                                            if (curIdx > 0) {
+                                                val prevCh = chapters[curIdx - 1]
+                                                onSelectChapter(prevCh.chapterIndex)
+                                            }
+                                        },
+                                        onNextChapter = {
+                                            val curIdx = chapters.indexOfFirst { it.chapterIndex == displayChapter.chapterIndex }
+                                            if (curIdx in 0 until chapters.lastIndex) {
+                                                val nextCh = chapters[curIdx + 1]
+                                                onSelectChapter(nextCh.chapterIndex)
+                                            }
+                                        },
+                                        onSelectChapter = { idx -> onSelectChapter(idx) },
+                                        onChangeSpeechRate = onSpeechRateChange,
+                                        onSelectLayout = onAudiobookPlayerLayoutChange,
+                                        onToggleShowText = onAudiobookPlayerShowTextChange,
+                                        onOpenDownloadSheet = { showBatchDownloadSheet = true },
+                                        onOpenSleepTimer = { showSleepTimerSheet = true },
+                                        onOpenChaptersSheet = { showChaptersSheet = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else if (book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()) {
                                     PdfNormalViewer(
                                         pdfPath = book.localFilePath,
                                         chapters = chapters,
@@ -1745,51 +1818,53 @@ fun ReaderScreen(
                         )
                     }
 
-                    AudiobookAndProgressDock(
-                        chapter = displayChapter,
-                        chapterIndex = displayChapter.chapterIndex,
-                        totalChapters = chapters.size,
-                        chapterScrollFraction = chapterScrollFraction,
-                        bookProgressFraction = bookProgressFraction,
-                        remainingChapterSec = remainingChapterSec,
-                        remainingBookSec = remainingBookTtsSec,
-                        layoutStyle = layoutStyle,
-                        audioState = audioState,
-                        sleepTimerState = sleepTimerState,
-                        batchDownloadState = batchDownloadState,
-                        narrationMode = preferences.audioNarrationMode,
-                        speechRate = preferences.ttsSpeechRate,
-                        onCycleNarrationMode = {
-                            val next = when (preferences.audioNarrationMode) {
-                                AudioNarrationMode.ORIGINAL -> AudioNarrationMode.TRANSLATION
-                                AudioNarrationMode.TRANSLATION -> AudioNarrationMode.BOTH
-                                AudioNarrationMode.BOTH -> AudioNarrationMode.ORIGINAL
-                            }
-                            onAudioNarrationModeChange(next)
-                        },
-                        onSeekFraction = { frac ->
-                            val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
-                                (audioState.isPlaying || audioState.totalSegments > 0)
-                            if (isThisChapterAudio) {
-                                onSeekAudioFraction(frac)
-                            } else if (isContinuousMode) {
-                                val targetIdx = (frac * (chapters.size - 1).coerceAtLeast(0)).roundToInt()
-                                scope.launch {
-                                    lazyListState.animateScrollToItem(targetIdx)
+                    if (!preferences.audiobookPlayerMode) {
+                        AudiobookAndProgressDock(
+                            chapter = displayChapter,
+                            chapterIndex = displayChapter.chapterIndex,
+                            totalChapters = chapters.size,
+                            chapterScrollFraction = chapterScrollFraction,
+                            bookProgressFraction = bookProgressFraction,
+                            remainingChapterSec = remainingChapterSec,
+                            remainingBookSec = remainingBookTtsSec,
+                            layoutStyle = layoutStyle,
+                            audioState = audioState,
+                            sleepTimerState = sleepTimerState,
+                            batchDownloadState = batchDownloadState,
+                            narrationMode = preferences.audioNarrationMode,
+                            speechRate = preferences.ttsSpeechRate,
+                            onCycleNarrationMode = {
+                                val next = when (preferences.audioNarrationMode) {
+                                    AudioNarrationMode.ORIGINAL -> AudioNarrationMode.TRANSLATION
+                                    AudioNarrationMode.TRANSLATION -> AudioNarrationMode.BOTH
+                                    AudioNarrationMode.BOTH -> AudioNarrationMode.ORIGINAL
                                 }
-                            } else if (scrollState.maxValue > 0) {
-                                scope.launch {
-                                    scrollState.animateScrollTo((scrollState.maxValue * frac).roundToInt())
+                                onAudioNarrationModeChange(next)
+                            },
+                            onSeekFraction = { frac ->
+                                val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
+                                    (audioState.isPlaying || audioState.totalSegments > 0)
+                                if (isThisChapterAudio) {
+                                    onSeekAudioFraction(frac)
+                                } else if (isContinuousMode) {
+                                    val targetIdx = (frac * (chapters.size - 1).coerceAtLeast(0)).roundToInt()
+                                    scope.launch {
+                                        lazyListState.animateScrollToItem(targetIdx)
+                                    }
+                                } else if (scrollState.maxValue > 0) {
+                                    scope.launch {
+                                        scrollState.animateScrollTo((scrollState.maxValue * frac).roundToInt())
+                                    }
                                 }
-                            }
-                        },
-                        onTogglePlayPause = { onTogglePlayPause(0, displayChapter.chapterIndex) },
-                        onSkipPrev = { onSkipSegment(-1) },
-                        onSkipNext = { onSkipSegment(1) },
-                        onOpenSleepTimer = { showSleepTimerSheet = true },
-                        onOpenDownloadSheet = { showBatchDownloadSheet = true },
-                        onCycleRate = onCycleSpeechRate
-                    )
+                            },
+                            onTogglePlayPause = { onTogglePlayPause(0, displayChapter.chapterIndex) },
+                            onSkipPrev = { onSkipSegment(-1) },
+                            onSkipNext = { onSkipSegment(1) },
+                            onOpenSleepTimer = { showSleepTimerSheet = true },
+                            onOpenDownloadSheet = { showBatchDownloadSheet = true },
+                            onCycleRate = onCycleSpeechRate
+                        )
+                    }
                     }
                 }
             }
@@ -1995,6 +2070,8 @@ fun ReaderScreen(
             onDownloadEntireBook = onDownloadEntireBookAudio,
             onExportM4a = { indices -> onExportChaptersAudio(indices, AudioExportFormat.M4A) },
             onExportMp3 = { indices -> onExportChaptersAudio(indices, AudioExportFormat.MP3) },
+            onExportM4aPerChapterFolder = { indices -> onExportChaptersAudioToFolder(indices, AudioExportFormat.M4A) },
+            onExportMp3PerChapterFolder = { indices -> onExportChaptersAudioToFolder(indices, AudioExportFormat.MP3) },
             onCancelDownload = onCancelBatchDownload,
             onDismiss = { showBatchDownloadSheet = false }
         )

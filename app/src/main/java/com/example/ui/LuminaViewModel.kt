@@ -9,10 +9,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
+import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.HighlightEntity
+import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.PronunciationRule
 import com.example.data.local.ReaderDao
@@ -41,6 +43,7 @@ import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.NoteAudioItem
 import com.example.engine.NotesAudioUiState
+import com.example.engine.NotesExportFormat
 import com.example.engine.SleepTimerUiState
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.theme.AccentColorOption
@@ -2062,6 +2065,10 @@ class LuminaViewModel(
         ttsManager.stopNotesAudio()
     }
 
+    fun stopAudioPlayback() {
+        ttsManager.stopAllPlayback()
+    }
+
     fun upsertPronunciationRule(
         original: String,
         replacement: String,
@@ -2204,11 +2211,16 @@ class LuminaViewModel(
                     currentChapterTitle = "Convertendo para ${format.extension.uppercase()}..."
                 )
 
+                val exportTitle = if (targets.size == 1) {
+                    "${targets.first().title} • ${book.title}"
+                } else {
+                    book.title
+                }
                 val exportRes = audioExportEngine.exportWavFilesToUri(
                     wavFiles = wavFiles,
                     format = format,
                     targetUri = destinationUri,
-                    bookTitle = book.title,
+                    bookTitle = exportTitle,
                     author = book.author
                 )
                 _batchDownloadState.value = BatchDownloadState()
@@ -2216,6 +2228,77 @@ class LuminaViewModel(
                     _events.emit(AppEvent.ShowMessage("Áudio exportado em ${format.extension.uppercase()} com sucesso!"))
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar áudio."))
+                }
+            } catch (e: CancellationException) {
+                _batchDownloadState.value = BatchDownloadState()
+                throw e
+            }
+        }
+    }
+
+    fun exportAudioChaptersToTreeUri(
+        chapterIndices: List<Int>,
+        format: AudioExportFormat,
+        treeUri: Uri
+    ) {
+        val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
+            chapters.firstOrNull { it.chapterIndex == idx }
+        }
+        if (targets.isEmpty()) return
+
+        batchDownloadJob?.cancel()
+        batchDownloadJob = viewModelScope.launch {
+            try {
+                val chapterWavPairs = mutableListOf<Triple<Int, String, java.io.File>>()
+                targets.forEachIndexed { idx, ch ->
+                    val existingFile = ch.audioFilePath?.let { java.io.File(it) }?.takeIf { it.exists() }
+                    if (existingFile != null) {
+                        chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, existingFile))
+                    } else {
+                        _batchDownloadState.value = BatchDownloadState(
+                            isDownloading = true,
+                            completedCount = idx,
+                            totalCount = targets.size,
+                            currentChapterTitle = "Sintetizando: ${ch.title}"
+                        )
+                        val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+                            .map { it.anchorCharStart..it.anchorCharEnd }
+                        val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
+                        res.onSuccess { (audioPath, timingsJson) ->
+                            dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
+                            chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, java.io.File(audioPath)))
+                        }
+                    }
+                }
+
+                if (chapterWavPairs.isEmpty()) {
+                    _batchDownloadState.value = BatchDownloadState()
+                    _events.emit(AppEvent.ShowMessage("Nenhum áudio pôde ser sintetizado."))
+                    return@launch
+                }
+
+                val res = audioExportEngine.exportChaptersIndividuallyToTree(
+                    chapters = chapterWavPairs,
+                    format = format,
+                    treeUri = treeUri,
+                    bookTitle = book.title,
+                    author = book.author,
+                    onProgress = { done, total, chTitle ->
+                        _batchDownloadState.value = BatchDownloadState(
+                            isDownloading = true,
+                            completedCount = done,
+                            totalCount = total,
+                            currentChapterTitle = if (chTitle.isNotBlank()) "Salvando: $chTitle" else "Finalizando..."
+                        )
+                    }
+                )
+                _batchDownloadState.value = BatchDownloadState()
+                res.onSuccess { count ->
+                    _events.emit(AppEvent.ShowMessage("$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!"))
+                }.onFailure { err ->
+                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar capítulos para a pasta."))
                 }
             } catch (e: CancellationException) {
                 _batchDownloadState.value = BatchDownloadState()
@@ -2290,12 +2373,66 @@ class LuminaViewModel(
         viewModelScope.launch { prefsStore.setLibraryLayoutMode(mode) }
     }
 
+    fun setLibraryGridColumns(columns: Int) {
+        viewModelScope.launch { prefsStore.setLibraryGridColumns(columns) }
+    }
+
+    fun setHomeTitle(title: String) {
+        viewModelScope.launch { prefsStore.setHomeTitle(title) }
+    }
+
     fun setShowHeroOnHome(show: Boolean) {
         viewModelScope.launch { prefsStore.setShowHeroOnHome(show) }
     }
 
+    fun setShowHomeStatsBar(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowHomeStatsBar(show) }
+    }
+
+    fun setShowHomeSearchBar(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowHomeSearchBar(show) }
+    }
+
+    fun setShowHomeFilterChips(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowHomeFilterChips(show) }
+    }
+
+    fun moveHomeSection(section: HomeSectionType, delta: Int) {
+        val current = preferences.value.homeSectionOrder.toMutableList()
+        val idx = current.indexOf(section)
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, current.lastIndex)
+        if (target == idx) return
+        current.removeAt(idx)
+        current.add(target, section)
+        viewModelScope.launch { prefsStore.setHomeSectionOrder(current) }
+    }
+
+    fun resetHomeCustomization() {
+        viewModelScope.launch {
+            prefsStore.resetHomeCustomization()
+            _events.emit(AppEvent.ShowMessage("Página inicial restaurada ao padrão."))
+        }
+    }
+
     fun setShowProgressOnCovers(show: Boolean) {
         viewModelScope.launch { prefsStore.setShowProgressOnCovers(show) }
+    }
+
+    fun setAudiobookPlayerMode(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setAudiobookPlayerMode(enabled) }
+    }
+
+    fun setAudiobookPlayerShowText(show: Boolean) {
+        viewModelScope.launch { prefsStore.setAudiobookPlayerShowText(show) }
+    }
+
+    fun setAudiobookPlayerLayout(layout: AudiobookPlayerLayout) {
+        viewModelScope.launch { prefsStore.setAudiobookPlayerLayout(layout) }
+    }
+
+    fun setShowMiniPlayerOutsideReader(show: Boolean) {
+        viewModelScope.launch { prefsStore.setShowMiniPlayerOutsideReader(show) }
     }
 
     fun setTapWordQuickMenuEnabled(enabled: Boolean) {
@@ -2542,6 +2679,29 @@ class LuminaViewModel(
                 _events.emit(AppEvent.ShowMessage("PDF exportado com sucesso!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar PDF."))
+            }
+        }
+    }
+
+    fun exportNotesAndBookmarks(
+        highlights: List<HighlightEntity>,
+        bookmarks: List<BookmarkEntity>,
+        format: NotesExportFormat,
+        destinationUri: Uri
+    ) {
+        val titlesMap = books.value.associate { it.id to it.title }
+        viewModelScope.launch {
+            val res = exportEngine.exportNotesBundleToUri(
+                highlights = highlights,
+                bookmarks = bookmarks,
+                bookTitlesById = titlesMap,
+                format = format,
+                targetUri = destinationUri
+            )
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("Notas exportadas em ${format.extension.uppercase()} com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar notas."))
             }
         }
     }

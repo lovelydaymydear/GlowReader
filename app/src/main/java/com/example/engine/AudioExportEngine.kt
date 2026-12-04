@@ -94,6 +94,69 @@ class AudioExportEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Exports each selected chapter as an individual MP3 or M4A file inside the chosen SAF directory,
+     * naming every file with the chapter's title (e.g., "01 - Prólogo.mp3").
+     */
+    suspend fun exportChaptersIndividuallyToTree(
+        chapters: List<Triple<Int, String, File>>,
+        format: AudioExportFormat,
+        treeUri: Uri,
+        bookTitle: String,
+        author: String,
+        onProgress: (completed: Int, total: Int, currentTitle: String) -> Unit = { _, _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            if (chapters.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Nenhum capítulo disponível para exportar."))
+            }
+            val treeDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+            var exportedCount = 0
+
+            chapters.forEachIndexed { idx, (chapterNum, chapterTitle, wavFile) ->
+                onProgress(idx, chapters.size, chapterTitle)
+                val safeChapTitle = sanitizeAudioFileName(chapterTitle).ifBlank { "Capitulo_${chapterNum + 1}" }
+                val prefix = String.format("%02d - ", idx + 1)
+                val fileName = "$prefix$safeChapTitle.${format.extension}"
+
+                val docUri = android.provider.DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parentDocUri,
+                    format.mimeType,
+                    fileName
+                ) ?: return@withContext Result.failure(
+                    IllegalStateException("Não foi possível criar '$fileName' na pasta selecionada.")
+                )
+
+                val res = exportWavFilesToUri(
+                    wavFiles = listOf(wavFile),
+                    format = format,
+                    targetUri = docUri,
+                    bookTitle = "$chapterTitle • $bookTitle",
+                    author = author
+                )
+                if (res.isFailure) {
+                    return@withContext Result.failure(
+                        res.exceptionOrNull() ?: IllegalStateException("Falha ao exportar '$fileName'.")
+                    )
+                }
+                exportedCount++
+            }
+            onProgress(chapters.size, chapters.size, "")
+            Result.success(exportedCount)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun sanitizeAudioFileName(raw: String): String {
+        return raw.replace(Regex("[\\\\/:*?\"<>|\\n\\r]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+            .take(80)
+    }
+
     private fun mergeAndResampleWavsToMono44100(wavFiles: List<File>, targetRate: Int): ShortArray {
         val allOut = mutableListOf<Short>()
         val silenceGapSamples = (targetRate * 0.35f).toInt()
