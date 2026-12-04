@@ -1548,13 +1548,29 @@ fun SmartIndexAndChaptersSheet(
                             )
                         } else {
                             smartIndexState.data.forEachIndexed { idx, entry ->
-                                val chapter = chapters.firstOrNull { it.chapterIndex == entry.chapterIndex }
+                                val (resolvedChIdx, resolvedChapterTitle, resolvedOffset) = remember(
+                                    chapters,
+                                    entry.chapterIndex,
+                                    entry.title,
+                                    entry.chapterTitle,
+                                    entry.subchapterTitle
+                                ) {
+                                    com.example.data.remote.GeminiReaderService.resolveSmartIndexTarget(
+                                        chapters = chapters,
+                                        rawChapterIndex = entry.chapterIndex,
+                                        entryTitle = entry.title,
+                                        entryChapterTitle = entry.chapterTitle,
+                                        subTitle = entry.subchapterTitle
+                                    )
+                                }
+                                val finalOffset = if (entry.charOffset > 0) entry.charOffset else resolvedOffset
+                                val chapter = chapters.firstOrNull { it.chapterIndex == resolvedChIdx }
                                 val entrySeconds = if (chapter != null) {
                                     val nextInSameChapter = smartIndexState.data
                                         .getOrNull(idx + 1)
-                                        ?.takeIf { it.chapterIndex == entry.chapterIndex }
+                                        ?.takeIf { it.chapterIndex == resolvedChIdx }
                                         ?.charOffset ?: chapter.contentText.length
-                                    val startPos = entry.charOffset.coerceIn(0, chapter.contentText.length)
+                                    val startPos = finalOffset.coerceIn(0, chapter.contentText.length)
                                     val endPos = nextInSameChapter.coerceIn(startPos, chapter.contentText.length)
                                     val slice = if (endPos > startPos + 20) {
                                         chapter.contentText.substring(startPos, endPos)
@@ -1563,17 +1579,16 @@ fun SmartIndexAndChaptersSheet(
                                     }
                                     estimateChapterTtsSeconds(slice, speechRate)
                                 } else {
-                                    chapterDurationsSec[entry.chapterIndex] ?: 60
+                                    chapterDurationsSec[resolvedChIdx] ?: 60
                                 }
                                 val indentDp = ((entry.level - 1).coerceIn(0, 2) * 14).dp
-                                val resolvedChapterTitle = entry.chapterTitle.ifBlank {
-                                    chapter?.title ?: "Capítulo ${entry.chapterIndex + 1}"
-                                }
+                                val displayCapNumber = (chapters.indexOfFirst { it.chapterIndex == resolvedChIdx }
+                                    .takeIf { it >= 0 } ?: resolvedChIdx) + 1
 
                                 Card(
                                     onClick = {
                                         onDismiss()
-                                        onJumpToLocation(entry.chapterIndex, entry.charOffset)
+                                        onJumpToLocation(resolvedChIdx, finalOffset)
                                     },
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (entry.level <= 1) theme.surfaceVariant else theme.surfaceVariant.copy(alpha = 0.72f)
@@ -1598,7 +1613,7 @@ fun SmartIndexAndChaptersSheet(
                                                 modifier = Modifier.weight(1f, fill = false)
                                             ) {
                                                 Text(
-                                                    text = "Cap. ${entry.chapterIndex + 1} • $resolvedChapterTitle",
+                                                    text = "Cap. $displayCapNumber • $resolvedChapterTitle",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                     color = theme.onPrimaryContainer,
                                                     maxLines = 1,

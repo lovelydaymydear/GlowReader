@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoStories
@@ -47,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,7 @@ fun LibraryHomeHeaderBar(
     isSignedIn: Boolean,
     onOpenLayoutPicker: () -> Unit,
     onToggleEditMode: () -> Unit,
+    onImportClick: () -> Unit = {},
     onCheckAllFicsUpdates: () -> Unit,
     onRequestSignIn: () -> Unit
 ) {
@@ -181,21 +184,42 @@ fun LibraryHomeHeaderBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                Surface(
+                    onClick = onImportClick,
+                    color = theme.primary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.48f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("import_book_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Importar livro ou link",
+                        tint = theme.primary,
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .size(scaledIconSize(20.dp))
+                    )
+                }
+
                 Surface(
                     onClick = onOpenLayoutPicker,
                     color = theme.glassSurface,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, if (isCyber) theme.primary else theme.glassBorder),
-                    modifier = Modifier.testTag("home_layout_cycle_button")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_layout_cycle_button")
                 ) {
                     Icon(
                         imageVector = libraryLayoutIcon(mode),
                         contentDescription = "Escolher layout e colunas (${LibraryLayoutMode.entries.size} estilos)",
                         tint = theme.primary,
                         modifier = Modifier
-                            .padding(9.dp)
+                            .padding(8.dp)
                             .size(scaledIconSize(20.dp))
                     )
                 }
@@ -205,10 +229,12 @@ fun LibraryHomeHeaderBar(
                     color = if (isEditMode) theme.primary else theme.glassSurface,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, if (isEditMode) theme.primary else theme.glassBorder),
-                    modifier = Modifier.testTag("home_edit_mode_button")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_edit_mode_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = if (isEditMode || !hasWebOrFicBooks) 9.dp else 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -216,13 +242,15 @@ fun LibraryHomeHeaderBar(
                             imageVector = if (isEditMode) Icons.Rounded.Done else Icons.Rounded.Edit,
                             contentDescription = "Editar página inicial",
                             tint = if (isEditMode) theme.onPrimary else theme.onSurface,
-                            modifier = Modifier.size(scaledIconSize(16.dp))
+                            modifier = Modifier.size(scaledIconSize(17.dp))
                         )
-                        Text(
-                            text = if (isEditMode) "OK" else "Editar",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isEditMode) theme.onPrimary else theme.onSurface
-                        )
+                        if (isEditMode || !hasWebOrFicBooks) {
+                            Text(
+                                text = if (isEditMode) "OK" else "Editar",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isEditMode) theme.onPrimary else theme.onSurface
+                            )
+                        }
                     }
                 }
 
@@ -232,12 +260,14 @@ fun LibraryHomeHeaderBar(
                         color = theme.glassSurface,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, theme.glassBorder),
-                        modifier = Modifier.testTag("check_all_fics_updates_btn")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("check_all_fics_updates_btn")
                     ) {
                         if (isCheckingUpdates) {
                             CircularProgressIndicator(
                                 modifier = Modifier
-                                    .padding(9.dp)
+                                    .padding(8.dp)
                                     .size(scaledIconSize(18.dp)),
                                 strokeWidth = 2.dp
                             )
@@ -247,7 +277,7 @@ fun LibraryHomeHeaderBar(
                                 contentDescription = "Verificar novos capítulos das fanfics",
                                 tint = theme.primary,
                                 modifier = Modifier
-                                    .padding(9.dp)
+                                    .padding(8.dp)
                                     .size(scaledIconSize(20.dp))
                             )
                         }
@@ -259,14 +289,16 @@ fun LibraryHomeHeaderBar(
                     color = if (isSignedIn) theme.primaryContainer.copy(alpha = 0.85f) else theme.glassSurface,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, theme.glassBorder),
-                    modifier = Modifier.testTag("connect_google_pill")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("connect_google_pill")
                 ) {
                     Icon(
                         imageVector = if (isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
                         contentDescription = if (isSignedIn) "Nuvem conectada" else "Conectar Google",
                         tint = if (isSignedIn) theme.onPrimaryContainer else theme.primary,
                         modifier = Modifier
-                            .padding(9.dp)
+                            .padding(8.dp)
                             .size(scaledIconSize(20.dp))
                     )
                 }

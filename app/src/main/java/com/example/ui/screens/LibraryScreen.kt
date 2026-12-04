@@ -206,27 +206,7 @@ fun LibraryScreen(
 
     AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
         Scaffold(
-            containerColor = Color.Transparent,
-            floatingActionButton = {
-                ExtendedFloatingActionButton(
-                    onClick = { showImportSheet = true },
-                    icon = {
-                        Icon(
-                            Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(scaledIconSize(22.dp))
-                        )
-                    },
-                    text = { Text("Importar", fontWeight = FontWeight.Bold) },
-                    containerColor = theme.primary,
-                    contentColor = theme.onPrimary,
-                    shape = RoundedCornerShape(layoutProfile.cardCornerDp.coerceAtMost(22.dp)),
-                    modifier = Modifier
-                        .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
-                        .shadow(12.dp, RoundedCornerShape(20.dp), spotColor = theme.glowPrimary)
-                        .testTag("import_book_fab")
-                )
-            }
+            containerColor = Color.Transparent
         ) { innerPadding ->
             BoxWithConstraints(
                 modifier = Modifier
@@ -243,7 +223,7 @@ fun LibraryScreen(
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -260,6 +240,7 @@ fun LibraryScreen(
                                 isSignedIn = isSignedIn,
                                 onOpenLayoutPicker = { showLayoutPickerSheet = true },
                                 onToggleEditMode = { isEditMode = !isEditMode },
+                                onImportClick = { showImportSheet = true },
                                 onCheckAllFicsUpdates = onCheckAllFicsUpdates,
                                 onRequestSignIn = onRequestSignIn
                             )

@@ -670,29 +670,29 @@ class GeminiReaderService {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        val chIdx = obj.optInt("chapterIndex", 0).coerceIn(0, chapters.lastIndex)
-                        val realChTitle = chapters.getOrNull(chIdx)?.title ?: "Capítulo ${chIdx + 1}"
-                        val chapterTitle = obj.optString("chapterTitle").trim().ifBlank { realChTitle }
+                        val rawChIdx = obj.optInt("chapterIndex", 0)
+                        val rawChapterTitle = obj.optString("chapterTitle").trim()
                         val subTitle = obj.optString("subchapterTitle").trim()
-                        val title = obj.optString("title").trim().ifBlank { subTitle.ifBlank { chapterTitle } }
+                        val rawTitle = obj.optString("title").trim().ifBlank { subTitle.ifBlank { rawChapterTitle } }
                         val level = obj.optInt("level", if (subTitle.isNotBlank()) 2 else 1).coerceIn(1, 3)
                         val summary = obj.optString("topicSummary").trim()
-                        val targetCh = chapters.getOrNull(chIdx)
-                        val matchHeading = targetCh?.let { ch ->
-                            com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
-                                .firstOrNull { h ->
-                                    h.title.equals(subTitle, ignoreCase = true) ||
-                                        h.title.equals(title, ignoreCase = true)
-                                }
-                        }
+
+                        val (resolvedChIdx, resolvedChTitle, resolvedOffset) = resolveSmartIndexTarget(
+                            chapters = chapters,
+                            rawChapterIndex = rawChIdx,
+                            entryTitle = rawTitle,
+                            entryChapterTitle = rawChapterTitle,
+                            subTitle = subTitle
+                        )
+                        val title = rawTitle.ifBlank { resolvedChTitle }
                         if (title.isNotEmpty()) {
                             add(
                                 SmartIndexEntry(
                                     title = title,
-                                    chapterIndex = chIdx,
-                                    charOffset = matchHeading?.charOffset ?: 0,
+                                    chapterIndex = resolvedChIdx,
+                                    charOffset = resolvedOffset,
                                     topicSummary = summary,
-                                    chapterTitle = chapterTitle,
+                                    chapterTitle = resolvedChTitle,
                                     subchapterTitle = subTitle,
                                     level = level
                                 )
@@ -1135,7 +1135,97 @@ class GeminiReaderService {
         }.getOrDefault(raw.take(180))
     }
 
-    private companion object {
-        const val TAG = "GeminiReaderService"
+    companion object {
+        private const val TAG = "GeminiReaderService"
+
+        private fun normalizeForIndexMatch(raw: String): String {
+            if (raw.isBlank()) return ""
+            val nfd = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+            return nfd
+                .replace(Regex("\\p{M}+"), "")
+                .lowercase()
+                .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+                .trim()
+        }
+
+        fun resolveSmartIndexTarget(
+            chapters: List<com.example.data.local.ChapterEntity>,
+            rawChapterIndex: Int,
+            entryTitle: String,
+            entryChapterTitle: String,
+            subTitle: String = ""
+        ): Triple<Int, String, Int> {
+            if (chapters.isEmpty()) return Triple(0, entryChapterTitle.ifBlank { entryTitle }, 0)
+
+            val candidateByIndex = chapters.firstOrNull { it.chapterIndex == rawChapterIndex }
+                ?: chapters.getOrNull(rawChapterIndex.coerceIn(0, chapters.lastIndex))
+                ?: chapters.first()
+
+            val normEntryCh = normalizeForIndexMatch(entryChapterTitle)
+            val normEntryTitle = normalizeForIndexMatch(entryTitle)
+
+            fun findHeadingOffset(ch: com.example.data.local.ChapterEntity): Int? {
+                val headings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                val queries = listOf(subTitle, entryTitle).filter { it.isNotBlank() }
+                for (q in queries) {
+                    val normQ = normalizeForIndexMatch(q)
+                    headings.firstOrNull {
+                        it.title.equals(q, ignoreCase = true) ||
+                            (normQ.length >= 3 && normalizeForIndexMatch(it.title) == normQ)
+                    }?.let { return it.charOffset.coerceIn(0, ch.contentText.length) }
+                }
+                for (q in queries) {
+                    val trimmed = q.trim()
+                    if (trimmed.length >= 4) {
+                        val pos = ch.contentText.indexOf(trimmed, ignoreCase = true)
+                        if (pos >= 0) return pos
+                    }
+                }
+                return null
+            }
+
+            fun matchesChapter(ch: com.example.data.local.ChapterEntity): Boolean {
+                val normCh = normalizeForIndexMatch(ch.title)
+                if (normCh.isEmpty()) return false
+                if (normEntryCh.isNotEmpty() &&
+                    (normCh == normEntryCh ||
+                        (normEntryCh.length >= 4 && (normCh.contains(normEntryCh) || normEntryCh.contains(normCh))))
+                ) {
+                    return true
+                }
+                if (normEntryTitle.length >= 4 &&
+                    (normCh == normEntryTitle || normCh.contains(normEntryTitle) || normEntryTitle.contains(normCh))
+                ) {
+                    return true
+                }
+                return false
+            }
+
+            val resolvedChapter = if (matchesChapter(candidateByIndex)) {
+                candidateByIndex
+            } else {
+                chapters.firstOrNull { matchesChapter(it) }
+                    ?: chapters.firstOrNull { ch ->
+                        val queries = listOf(subTitle, entryTitle).filter { it.trim().length >= 4 }
+                        val headings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                        queries.any { q ->
+                            val nq = normalizeForIndexMatch(q)
+                            headings.any { normalizeForIndexMatch(it.title) == nq }
+                        }
+                    }
+                    ?: chapters.firstOrNull { ch ->
+                        val q = subTitle.ifBlank { entryTitle }.trim()
+                        q.length >= 6 && ch.contentText.indexOf(q, ignoreCase = true) >= 0
+                    }
+                    ?: candidateByIndex
+            }
+
+            val offset = if (subTitle.isNotBlank() || normalizeForIndexMatch(resolvedChapter.title) != normEntryTitle) {
+                findHeadingOffset(resolvedChapter) ?: 0
+            } else {
+                0
+            }
+            return Triple(resolvedChapter.chapterIndex, resolvedChapter.title, offset)
+        }
     }
 }

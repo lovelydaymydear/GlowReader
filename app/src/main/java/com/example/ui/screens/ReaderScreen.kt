@@ -120,6 +120,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -198,6 +199,7 @@ import com.example.ui.AiTaskState
 import com.example.ui.BatchDownloadState
 import com.example.ui.ChapterSearchMatch
 import com.example.ui.GeminiChatMessage
+import com.example.ui.PendingScrollTarget
 import com.example.ui.components.AudiobookPlayerScreen
 import com.example.ui.components.ModernAudiobookDock
 import com.example.ui.components.computeSpanLineBounds
@@ -295,6 +297,7 @@ fun ReaderScreen(
     bookSearchQuery: String,
     bookSearchResults: List<ChapterSearchMatch>,
     pendingScrollRatio: Float?,
+    pendingScrollTarget: PendingScrollTarget? = null,
     geminiChatMessages: List<GeminiChatMessage>,
     onSelectChapter: (Int) -> Unit,
     onContinuousVisibleChapter: (Int) -> Unit,
@@ -419,7 +422,11 @@ fun ReaderScreen(
         return
     }
 
-    val currentChapter = chapters.getOrNull(book.currentChapterIndex) ?: chapters.first()
+    val currentChapter = chapters.firstOrNull { it.chapterIndex == book.currentChapterIndex }
+        ?: chapters.getOrNull(book.currentChapterIndex)
+        ?: chapters.first()
+    val currentChapterListIdx = chapters.indexOfFirst { it.chapterIndex == currentChapter.chapterIndex }
+        .takeIf { it >= 0 } ?: 0
     val theme = LocalReaderTheme.current
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
@@ -489,10 +496,11 @@ fun ReaderScreen(
 
     val scrollState = rememberScrollState()
     val lazyListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = book.currentChapterIndex.coerceIn(0, chapters.lastIndex)
+        initialFirstVisibleItemIndex = currentChapterListIdx.coerceIn(0, chapters.lastIndex)
     )
     val isUserDraggingScroll by scrollState.interactionSource.collectIsDraggedAsState()
     val isUserDraggingLazy by lazyListState.interactionSource.collectIsDraggedAsState()
+    var suppressPositionSyncUntilMs by remember(book.id) { mutableLongStateOf(0L) }
 
     var readingViewportTopInRoot by remember { mutableFloatStateOf(0f) }
     var readingViewportHeightPx by remember { mutableFloatStateOf(0f) }
@@ -518,20 +526,24 @@ fun ReaderScreen(
         }
     }
 
-    val visibleContinuousChapterIdx by remember(isContinuousMode, chapters.size) {
+    val visibleContinuousListIdx by remember(isContinuousMode, chapters.size, currentChapterListIdx) {
         derivedStateOf {
             if (isContinuousMode) {
                 lazyListState.firstVisibleItemIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
             } else {
-                book.currentChapterIndex
+                currentChapterListIdx.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
             }
         }
     }
+    val visibleContinuousChapterIdx = chapters.getOrNull(visibleContinuousListIdx)?.chapterIndex
+        ?: currentChapter.chapterIndex
 
-    LaunchedEffect(isContinuousMode, visibleContinuousChapterIdx) {
-        if (isContinuousMode) {
+    LaunchedEffect(isContinuousMode, visibleContinuousChapterIdx, pendingScrollTarget) {
+        if (isContinuousMode && pendingScrollTarget == null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
             delay(280L)
-            onContinuousVisibleChapter(visibleContinuousChapterIdx)
+            if (pendingScrollTarget == null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
+                onContinuousVisibleChapter(visibleContinuousChapterIdx)
+            }
         }
     }
 
@@ -650,11 +662,56 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(book.id, currentChapter.id, pendingScrollRatio, isContinuousMode) {
-        val ratio = pendingScrollRatio
-        if (isContinuousMode) {
+    LaunchedEffect(book.id, currentChapter.id, pendingScrollRatio, pendingScrollTarget, isContinuousMode) {
+        val target = pendingScrollTarget
+        val ratio = target?.ratio ?: pendingScrollRatio
+        if (target != null) {
+            suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
+            if (isContinuousMode) {
+                val targetListIdx = chapters.indexOfFirst { it.chapterIndex == target.chapterIndex }
+                    .takeIf { it >= 0 } ?: target.chapterIndex.coerceIn(0, chapters.lastIndex)
+                lazyListState.scrollToItem(targetListIdx)
+                val targetItem = chapters.getOrNull(targetListIdx)
+                val charFrac = if (targetItem != null && targetItem.contentText.isNotEmpty() && target.charOffset > 0) {
+                    (target.charOffset.toFloat() / targetItem.contentText.length.toFloat()).coerceIn(0f, 0.99f)
+                } else {
+                    ratio?.coerceIn(0f, 0.99f) ?: 0f
+                }
+                if (charFrac > 0.005f) {
+                    val itemSize = withTimeoutOrNull(450L) {
+                        snapshotFlow {
+                            lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetListIdx }?.size ?: 0
+                        }.first { it > 0 }
+                    } ?: 0
+                    if (itemSize > 0) {
+                        lazyListState.scrollToItem(targetListIdx, (itemSize * charFrac).roundToInt())
+                    }
+                }
+                onConsumePendingScrollRatio()
+            } else if (currentChapter.chapterIndex == target.chapterIndex) {
+                val charFrac = if (currentChapter.contentText.isNotEmpty() && target.charOffset > 0) {
+                    (target.charOffset.toFloat() / currentChapter.contentText.length.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    ratio?.coerceIn(0f, 1f) ?: 0f
+                }
+                if (charFrac > 0.002f) {
+                    val max = if (scrollState.maxValue > 0) scrollState.maxValue else {
+                        withTimeoutOrNull(450L) {
+                            snapshotFlow { scrollState.maxValue }.first { it > 0 }
+                        } ?: 0
+                    }
+                    if (max > 0) {
+                        scrollState.scrollTo((max * charFrac).roundToInt().coerceIn(0, max))
+                    }
+                } else {
+                    scrollState.scrollTo(0)
+                }
+                onConsumePendingScrollRatio()
+            }
+        } else if (isContinuousMode) {
             if (ratio != null) {
-                val targetIdx = book.currentChapterIndex.coerceIn(0, chapters.lastIndex)
+                val targetIdx = chapters.indexOfFirst { it.chapterIndex == book.currentChapterIndex }
+                    .takeIf { it >= 0 } ?: book.currentChapterIndex.coerceIn(0, chapters.lastIndex)
                 lazyListState.scrollToItem(targetIdx)
                 val itemSize = withTimeoutOrNull(450L) {
                     snapshotFlow {
@@ -685,11 +742,11 @@ fun ReaderScreen(
 
     val latestSavePosition by rememberUpdatedState(onSaveReadingPosition)
     val latestChapterIndex by rememberUpdatedState(
-        if (isContinuousMode) visibleContinuousChapterIdx else book.currentChapterIndex
+        if (isContinuousMode) visibleContinuousChapterIdx else currentChapter.chapterIndex
     )
     val latestCharOffset by rememberUpdatedState(
         if (isContinuousMode) {
-            val chIdx = visibleContinuousChapterIdx.coerceIn(0, chapters.lastIndex)
+            val chIdx = visibleContinuousListIdx.coerceIn(0, chapters.lastIndex)
             val ch = chapters.getOrNull(chIdx)
             val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == chIdx }
             val sub = if (itemInfo != null && itemInfo.size > 0) {
@@ -710,6 +767,9 @@ fun ReaderScreen(
         snapshotFlow { latestChapterIndex to latestCharOffset }
             .collectLatest { (chIdx, charOff) ->
                 delay(650L)
+                if (pendingScrollTarget != null || System.currentTimeMillis() < suppressPositionSyncUntilMs) {
+                    return@collectLatest
+                }
                 if (chIdx != lastSavedCh || abs(charOff - lastSavedOff) > 40) {
                     lastSavedCh = chIdx
                     lastSavedOff = charOff
@@ -725,7 +785,7 @@ fun ReaderScreen(
     }
 
     val displayChapter = if (isContinuousMode) {
-        chapters.getOrNull(visibleContinuousChapterIdx) ?: currentChapter
+        chapters.getOrNull(visibleContinuousListIdx) ?: currentChapter
     } else {
         currentChapter
     }
@@ -742,9 +802,9 @@ fun ReaderScreen(
     val chapterWords = remember(displayedText) {
         displayedText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
     }
-    val bookProgressFraction = remember(isContinuousMode, book.currentChapterIndex, chapters.size, chapterScrollFraction) {
+    val bookProgressFraction = remember(isContinuousMode, currentChapterListIdx, chapters.size, chapterScrollFraction) {
         if (isContinuousMode) chapterScrollFraction
-        else ((book.currentChapterIndex + chapterScrollFraction) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+        else ((currentChapterListIdx + chapterScrollFraction) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
     val currentChapterWordCount = chapterWordsMap[displayChapter.chapterIndex] ?: chapterWords
     val currentChapterLocalFraction = if (audioState.activeChapterId == displayChapter.id &&
@@ -1240,6 +1300,7 @@ fun ReaderScreen(
                                 } else if (book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()) {
                                     PdfNormalViewer(
                                         pdfPath = book.localFilePath,
+                                        targetChapterIndex = book.currentChapterIndex,
                                         chapters = chapters,
                                         allBookHighlights = allBookHighlights,
                                         preferences = preferences,
@@ -1248,7 +1309,7 @@ fun ReaderScreen(
                                         isConvertingPdfToEpub = isConvertingPdfToEpub,
                                         onPageChanged = { pageIdx ->
                                             val matchCh = chapters.firstOrNull { it.pdfPageIndex == pageIdx } ?: chapters.getOrNull(pageIdx)
-                                            if (matchCh != null) {
+                                            if (matchCh != null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
                                                 onSaveReadingPosition(matchCh.chapterIndex, 0)
                                             }
                                         },
@@ -1507,7 +1568,7 @@ fun ReaderScreen(
                                                 ) {
                                                     val isTranslatedCurrent = showTranslatedChapter && !currentChapter.translatedText.isNullOrBlank()
                                                     ReaderChapterDistinctHeader(
-                                                        chapterNumber = book.currentChapterIndex + 1,
+                                                        chapterNumber = currentChapterListIdx + 1,
                                                         totalChapters = chapters.size,
                                                         title = currentChapter.title,
                                                         fontFamily = preferences.fontOption.fontFamily,
@@ -1636,13 +1697,15 @@ fun ReaderScreen(
 
                                                     Spacer(modifier = Modifier.height(28.dp))
 
+                                                    val prevChapter = chapters.getOrNull(currentChapterListIdx - 1)
+                                                    val nextChapter = chapters.getOrNull(currentChapterListIdx + 1)
                                                     Row(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.SpaceBetween
                                                     ) {
                                                         OutlinedButton(
-                                                            onClick = { onSelectChapter(book.currentChapterIndex - 1) },
-                                                            enabled = book.currentChapterIndex > 0,
+                                                            onClick = { prevChapter?.let { onSelectChapter(it.chapterIndex) } },
+                                                            enabled = prevChapter != null,
                                                             shape = RoundedCornerShape(14.dp)
                                                         ) {
                                                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
@@ -1650,8 +1713,8 @@ fun ReaderScreen(
                                                             Text("Anterior")
                                                         }
                                                         Button(
-                                                            onClick = { onSelectChapter(book.currentChapterIndex + 1) },
-                                                            enabled = book.currentChapterIndex < chapters.lastIndex,
+                                                            onClick = { nextChapter?.let { onSelectChapter(it.chapterIndex) } },
+                                                            enabled = nextChapter != null,
                                                             shape = RoundedCornerShape(14.dp)
                                                         ) {
                                                             Text("Próximo Capítulo")
@@ -1676,11 +1739,14 @@ fun ReaderScreen(
                                 dictionaryState = dictionaryState,
                                 onSearchQueryChange = onBookSearchQueryChange,
                                 onSelectMatch = { match ->
+                                    suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
                                     onSelectSearchMatch(match)
                                     activeInnerTab = ReaderInnerTab.READ
                                     if (isContinuousMode) {
+                                        val targetListIdx = chapters.indexOfFirst { it.chapterIndex == match.chapterIndex }
+                                            .takeIf { it >= 0 } ?: match.chapterIndex.coerceIn(0, chapters.lastIndex)
                                         scope.launch {
-                                            lazyListState.animateScrollToItem(match.chapterIndex.coerceIn(0, chapters.lastIndex))
+                                            lazyListState.scrollToItem(targetListIdx)
                                         }
                                     }
                                 },
@@ -2125,11 +2191,14 @@ fun ReaderScreen(
             isCheckingUpdates = isCheckingUpdates,
             speechRate = preferences.ttsSpeechRate,
             onJumpToLocation = { targetIdx, targetCharOffset ->
+                suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
                 activeInnerTab = ReaderInnerTab.READ
                 onJumpToLocation(targetIdx, targetCharOffset)
                 if (isContinuousMode) {
+                    val targetListIdx = chapters.indexOfFirst { it.chapterIndex == targetIdx }
+                        .takeIf { it >= 0 } ?: targetIdx.coerceIn(0, chapters.lastIndex)
                     scope.launch {
-                        lazyListState.animateScrollToItem(targetIdx.coerceIn(0, chapters.lastIndex))
+                        lazyListState.scrollToItem(targetListIdx)
                     }
                 }
             },
@@ -4578,6 +4647,7 @@ private fun AudiobookAndProgressDock(
 @Composable
 private fun PdfNormalViewer(
     pdfPath: String,
+    targetChapterIndex: Int,
     chapters: List<ChapterEntity>,
     allBookHighlights: List<HighlightEntity>,
     preferences: ReaderPreferences,
@@ -4597,7 +4667,11 @@ private fun PdfNormalViewer(
 ) {
     val theme = LocalReaderTheme.current
     val haptic = LocalHapticFeedback.current
-    var currentPageIndex by remember(pdfPath) { mutableIntStateOf(0) }
+    val initialPage = remember(pdfPath) {
+        val ch = chapters.firstOrNull { it.chapterIndex == targetChapterIndex } ?: chapters.getOrNull(targetChapterIndex)
+        ((ch?.pdfPageIndex?.takeIf { it >= 0 }) ?: targetChapterIndex).coerceAtLeast(0)
+    }
+    var currentPageIndex by remember(pdfPath) { mutableIntStateOf(initialPage) }
     var pageCount by remember(pdfPath) { mutableIntStateOf(0) }
     var renderedBitmap by remember(pdfPath) { mutableStateOf<Bitmap?>(null) }
 
@@ -4605,6 +4679,18 @@ private fun PdfNormalViewer(
     var selectedPdfStartIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
     var selectedPdfEndIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
     var selectedPdfStyle by remember(preferences.defaultHighlightStyle) { mutableStateOf(preferences.defaultHighlightStyle) }
+
+    // Sync PDF page when jumping via Index / Chapters / Search
+    LaunchedEffect(targetChapterIndex, chapters, pageCount) {
+        if (pageCount <= 0) return@LaunchedEffect
+        val targetCh = chapters.firstOrNull { it.chapterIndex == targetChapterIndex }
+            ?: chapters.getOrNull(targetChapterIndex)
+        val desiredPage = ((targetCh?.pdfPageIndex?.takeIf { it >= 0 }) ?: targetChapterIndex)
+            .coerceIn(0, pageCount - 1)
+        if (desiredPage != currentPageIndex) {
+            currentPageIndex = desiredPage
+        }
+    }
 
     // Auto-follow TTS active page when speaking PDF in normal view
     LaunchedEffect(audioState.activeChapterId, chapters) {
@@ -4616,8 +4702,10 @@ private fun PdfNormalViewer(
         }
     }
 
-    LaunchedEffect(currentPageIndex) {
-        onPageChanged(currentPageIndex)
+    LaunchedEffect(currentPageIndex, pageCount) {
+        if (pageCount > 0) {
+            onPageChanged(currentPageIndex.coerceIn(0, pageCount - 1))
+        }
     }
 
     val pageChapter = remember(chapters, currentPageIndex) {

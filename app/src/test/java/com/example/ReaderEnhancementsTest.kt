@@ -9,13 +9,18 @@ import com.example.data.local.HighlightEntity
 import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.UserAiSettings
+import com.example.data.remote.GeminiReaderService
+import com.example.engine.AudioPlaybackUiState
 import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.EpisodeExportFormat
 import com.example.engine.MicrosoftTtsClient
+import com.example.engine.NotesAudioUiState
 import com.example.engine.NotesExportFormat
+import com.example.ui.PendingScrollTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -253,5 +258,62 @@ class ReaderEnhancementsTest {
         val indexMd = BookExportEngine.buildEpisodesIndexContent(book, chapters, EpisodeExportFormat.MARKDOWN)
         assertTrue(indexMd.contains("**Total:** 2 episódio(s)"))
         assertTrue(indexMd.contains("1. Episódio 1: O Portal"))
+    }
+
+    @Test
+    fun resolveSmartIndexTarget_correctsWrongAiChapterIndexUsingTitleAndContent() {
+        val ch0 = ChapterEntity(
+            id = "c0",
+            bookId = "b1",
+            chapterIndex = 0,
+            title = "Prólogo: A Partida",
+            contentText = "Texto introdutório da viagem inicial pelo vale nevado."
+        )
+        val ch1Text = "Parágrafo de abertura antes da descoberta.\n\nO Salão dos Espelhos\nLúcia entrou devagar no salão iluminado."
+        val expectedOffset = ch1Text.indexOf("O Salão dos Espelhos")
+        val ch1 = ChapterEntity(
+            id = "c1",
+            bookId = "b1",
+            chapterIndex = 1,
+            title = "Capítulo 2: A Torre Antiga",
+            contentText = ch1Text,
+            headingsJson = "[{\"title\":\"O Salão dos Espelhos\",\"charOffset\":$expectedOffset,\"level\":2}]"
+        )
+        val ch2 = ChapterEntity(
+            id = "c2",
+            bookId = "b1",
+            chapterIndex = 2,
+            title = "Capítulo 3: O Retorno",
+            contentText = "Voltando para casa ao amanhecer."
+        )
+
+        // Simula IA retornando chapterIndex errado (0 ou 2) para conteúdo que pertence ao capítulo 1
+        val (resolvedIdx, resolvedTitle, resolvedOffset) = GeminiReaderService.resolveSmartIndexTarget(
+            chapters = listOf(ch0, ch1, ch2),
+            rawChapterIndex = 2,
+            entryTitle = "O Salão dos Espelhos",
+            entryChapterTitle = "Capítulo 2: A Torre Antiga",
+            subTitle = "O Salão dos Espelhos"
+        )
+
+        assertEquals(1, resolvedIdx)
+        assertEquals("Capítulo 2: A Torre Antiga", resolvedTitle)
+        assertEquals(expectedOffset, resolvedOffset)
+    }
+
+    @Test
+    fun stoppedPlaybackStates_andPendingScrollTarget_preserveCleanDefaults() {
+        val stoppedAudio = AudioPlaybackUiState()
+        val stoppedNotes = NotesAudioUiState()
+        assertFalse(stoppedAudio.isPlaying)
+        assertNull(stoppedAudio.activeChapterId)
+        assertEquals(0, stoppedAudio.totalSegments)
+        assertFalse(stoppedAudio.isOfflineAudioMode)
+        assertFalse(stoppedNotes.isActive)
+
+        val target = PendingScrollTarget(chapterIndex = 4, charOffset = 180, ratio = 0.25f)
+        assertEquals(4, target.chapterIndex)
+        assertEquals(180, target.charOffset)
+        assertEquals(0.25f, target.ratio, 0.0001f)
     }
 }

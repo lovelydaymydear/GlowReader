@@ -1068,15 +1068,13 @@ class TtsAudiobookManager(context: Context) {
 
     fun stopNotesAudio() {
         pausedByTransientFocusLoss = false
-        if (_notesAudioState.value.isActive) {
-            if (_notesAudioState.value.isPlaying) {
-                tts?.stop()
-            }
-            notesQueue = emptyList()
-            _notesAudioState.value = NotesAudioUiState()
-            syncNotificationState()
-            if (!_state.value.isPlaying) abandonAudioFocus()
+        if (_notesAudioState.value.isPlaying) {
+            tts?.stop()
         }
+        notesQueue = emptyList()
+        _notesAudioState.value = NotesAudioUiState()
+        syncNotificationState()
+        if (!_state.value.isPlaying) abandonAudioFocus()
     }
 
     fun initEngine(enginePackage: String?, preferredVoiceName: String? = null) {
@@ -1422,6 +1420,11 @@ class TtsAudiobookManager(context: Context) {
             it.copy(
                 isPlaying = false,
                 isOfflineAudioMode = false,
+                activeChapterId = null,
+                currentSegmentIndex = 0,
+                totalSegments = 0,
+                currentProgressFraction = 0f,
+                statusMessage = "",
                 activeBilingualPhase = null,
                 activeTranslatedSnippet = null,
                 activeSegmentRange = null,

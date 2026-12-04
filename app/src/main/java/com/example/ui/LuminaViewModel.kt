@@ -104,6 +104,13 @@ data class ChapterSearchMatch(
     val matchLength: Int
 )
 
+data class PendingScrollTarget(
+    val chapterIndex: Int,
+    val charOffset: Int,
+    val ratio: Float,
+    val nonce: Long = System.nanoTime()
+)
+
 data class GeminiChatMessage(
     val id: String,
     val role: String,
@@ -306,6 +313,9 @@ class LuminaViewModel(
 
     private val _pendingScrollRatio = MutableStateFlow<Float?>(null)
     val pendingScrollRatio: StateFlow<Float?> = _pendingScrollRatio.asStateFlow()
+
+    private val _pendingScrollTarget = MutableStateFlow<PendingScrollTarget?>(null)
+    val pendingScrollTarget: StateFlow<PendingScrollTarget?> = _pendingScrollTarget.asStateFlow()
 
     private val _geminiChatMessages = MutableStateFlow<List<GeminiChatMessage>>(emptyList())
     val geminiChatMessages: StateFlow<List<GeminiChatMessage>> = _geminiChatMessages.asStateFlow()
@@ -616,23 +626,32 @@ class LuminaViewModel(
             val resolvedChapterIdx: Int
             val resolvedOffset: Int
             if (targetChapter != null) {
-                resolvedChapterIdx = targetChapter.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                val matched = chapters.firstOrNull { it.chapterIndex == targetChapter }
+                    ?: chapters.getOrNull(targetChapter.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)))
+                resolvedChapterIdx = matched?.chapterIndex ?: targetChapter.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
                 resolvedOffset = (targetCharOffset ?: 0).coerceAtLeast(0)
-                val progress = if (chapters.isEmpty()) 0.0 else (resolvedChapterIdx + 1).toDouble() / chapters.size
+                val listPos = chapters.indexOfFirst { it.chapterIndex == resolvedChapterIdx }.takeIf { it >= 0 } ?: 0
+                val progress = if (chapters.isEmpty()) 0.0 else (listPos + 1).toDouble() / chapters.size
                 dao.updateProgress(bookId, resolvedChapterIdx, resolvedOffset, progress, System.currentTimeMillis())
                 if (isCloudSyncEnabled) {
                     cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress)
                 }
             } else {
-                resolvedChapterIdx = book.currentChapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                resolvedChapterIdx = book.currentChapterIndex
                 resolvedOffset = book.currentCharOffset.coerceAtLeast(0)
             }
 
-            val targetCh = chapters.getOrNull(resolvedChapterIdx)
+            val targetCh = chapters.firstOrNull { it.chapterIndex == resolvedChapterIdx }
+                ?: chapters.getOrNull(resolvedChapterIdx.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)))
             if (targetCh != null && resolvedOffset > 0 && targetCh.contentText.isNotEmpty()) {
-                _pendingScrollRatio.value = (resolvedOffset.toFloat() / targetCh.contentText.length.toFloat()).coerceIn(0f, 1f)
+                val ratio = (resolvedOffset.toFloat() / targetCh.contentText.length.toFloat()).coerceIn(0f, 1f)
+                _pendingScrollRatio.value = ratio
+                _pendingScrollTarget.value = PendingScrollTarget(targetCh.chapterIndex, resolvedOffset, ratio)
             } else {
                 _pendingScrollRatio.value = null
+                _pendingScrollTarget.value = if (targetChapter != null) {
+                    PendingScrollTarget(targetCh?.chapterIndex ?: resolvedChapterIdx, 0, 0f)
+                } else null
             }
 
             if (_activeBookId.value != bookId) {
@@ -660,17 +679,21 @@ class LuminaViewModel(
     fun jumpToLocation(chapterIndex: Int, charOffset: Int) {
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
-        val targetChapter = chapters.getOrNull(chapterIndex)
+        val targetChapter = chapters.firstOrNull { it.chapterIndex == chapterIndex }
+            ?: chapters.getOrNull(chapterIndex)
+        val resolvedChIdx = targetChapter?.chapterIndex ?: chapterIndex
+        val safeCharOffset = charOffset.coerceAtLeast(0)
         val ratio = if (targetChapter != null && targetChapter.contentText.isNotEmpty()) {
-            (charOffset.toFloat() / targetChapter.contentText.length.toFloat()).coerceIn(0f, 1f)
+            (safeCharOffset.toFloat() / targetChapter.contentText.length.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
         _pendingScrollRatio.value = ratio
-        if (chapterIndex != book.currentChapterIndex) {
-            selectChapter(chapterIndex, charOffset = charOffset)
+        _pendingScrollTarget.value = PendingScrollTarget(resolvedChIdx, safeCharOffset, ratio)
+        if (resolvedChIdx != book.currentChapterIndex) {
+            selectChapter(resolvedChIdx, charOffset = safeCharOffset)
         } else {
-            saveReadingPosition(chapterIndex, charOffset)
+            saveReadingPosition(resolvedChIdx, safeCharOffset)
         }
     }
 
@@ -678,23 +701,27 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         if (chapters.isEmpty()) return
-        val safeIdx = chapterIndex.coerceIn(0, chapters.lastIndex)
-        val chLen = chapters[safeIdx].contentText.length.coerceAtLeast(1)
+        val listIdx = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            .takeIf { it >= 0 }
+            ?: chapterIndex.coerceIn(0, chapters.lastIndex)
+        val targetChapter = chapters[listIdx]
+        val chLen = targetChapter.contentText.length.coerceAtLeast(1)
         val safeOffset = charOffset.coerceIn(0, chLen)
         val withinChFraction = (safeOffset.toDouble() / chLen.toDouble()).coerceIn(0.0, 1.0)
-        val progress = ((safeIdx.toDouble() + withinChFraction.coerceAtLeast(0.05)) / chapters.size.toDouble())
+        val progress = ((listIdx.toDouble() + withinChFraction.coerceAtLeast(0.05)) / chapters.size.toDouble())
             .coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         viewModelScope.launch {
-            dao.updateProgress(book.id, safeIdx, safeOffset, progress, now)
+            dao.updateProgress(book.id, targetChapter.chapterIndex, safeOffset, progress, now)
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, safeIdx, safeOffset, progress)
+                cloudSync.updateReadingProgress(book.id, targetChapter.chapterIndex, safeOffset, progress)
             }
         }
     }
 
     fun consumePendingScrollRatio() {
         _pendingScrollRatio.value = null
+        _pendingScrollTarget.value = null
     }
 
     fun sendGeminiReaderMessage(question: String) {
@@ -1277,9 +1304,13 @@ class LuminaViewModel(
     fun selectChapter(chapterIndex: Int, charOffset: Int = 0) {
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
-        val safeIdx = chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        if (chapters.isEmpty()) return
+        val listIdx = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            .takeIf { it >= 0 }
+            ?: chapterIndex.coerceIn(0, chapters.lastIndex)
+        val resolvedIdx = chapters[listIdx].chapterIndex
         val safeOffset = charOffset.coerceAtLeast(0)
-        val progress = ((safeIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+        val progress = ((listIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         ttsManager.stopAllPlayback()
         _showTranslatedChapter.value = false
@@ -1287,9 +1318,9 @@ class LuminaViewModel(
         _translationState.value = AiTaskState.Idle
 
         viewModelScope.launch {
-            dao.updateProgress(book.id, safeIdx, safeOffset, progress, now)
+            dao.updateProgress(book.id, resolvedIdx, safeOffset, progress, now)
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, safeIdx, safeOffset, progress)
+                cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress)
             }
         }
     }
@@ -1298,14 +1329,17 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         if (chapters.isEmpty()) return
-        val safeIdx = chapterIndex.coerceIn(0, chapters.lastIndex)
-        if (safeIdx == book.currentChapterIndex) return
-        val progress = ((safeIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+        val listIdx = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            .takeIf { it >= 0 }
+            ?: chapterIndex.coerceIn(0, chapters.lastIndex)
+        val resolvedIdx = chapters[listIdx].chapterIndex
+        if (resolvedIdx == book.currentChapterIndex) return
+        val progress = ((listIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         viewModelScope.launch {
-            dao.updateProgress(book.id, safeIdx, 0, progress, now)
+            dao.updateProgress(book.id, resolvedIdx, 0, progress, now)
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, safeIdx, 0, progress)
+                cloudSync.updateReadingProgress(book.id, resolvedIdx, 0, progress)
             }
         }
     }
