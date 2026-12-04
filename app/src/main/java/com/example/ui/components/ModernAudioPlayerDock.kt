@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -59,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.data.local.AudioNarrationMode
 import com.example.data.local.ChapterEntity
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.SleepTimerUiState
@@ -320,9 +320,9 @@ fun ModernAudiobookDock(
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState,
     batchDownloadState: BatchDownloadState,
-    narrationMode: AudioNarrationMode,
+    voiceChipLabel: String = "Voz",
     speechRate: Float,
-    onCycleNarrationMode: () -> Unit,
+    onOpenVoiceSynthesis: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -360,30 +360,6 @@ fun ModernAudiobookDock(
     val etaLabel = "Cap.: ${formatDockDurationHm(remainingChapterSec)} • Livro: ${formatDockDurationHm(remainingBookSec)}"
 
     @Composable
-    fun BilingualBannerIfActive() {
-        val translatedSnippet = audioState.activeTranslatedSnippet
-        if (isPlaying && audioState.activeBilingualPhase != null && !translatedSnippet.isNullOrBlank()) {
-            Surface(
-                color = theme.primaryContainer.copy(alpha = 0.85f),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp)
-            ) {
-                Text(
-                    text = if (audioState.activeBilingualPhase == "TRANSLATION") "Tradução: $translatedSnippet"
-                    else "Original • Tradução: $translatedSnippet",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.onPrimaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-    }
-
-    @Composable
     fun ModeAndRateChips(
         chipBg: Color = theme.surfaceVariant.copy(alpha = 0.65f),
         textColor: Color = theme.onSurface,
@@ -394,18 +370,29 @@ fun ModernAudiobookDock(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Surface(
-                onClick = onCycleNarrationMode,
+                onClick = onOpenVoiceSynthesis,
                 color = chipBg,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.testTag("cycle_narration_mode_chip")
+                modifier = Modifier.testTag("player_voice_synthesis_chip")
             ) {
-                Text(
-                    text = narrationMode.shortLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = textColor,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RecordVoiceOver,
+                        contentDescription = "Síntese de voz",
+                        tint = rateColor,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = voiceChipLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
             }
             Surface(
                 onClick = onCycleRate,
@@ -535,7 +522,6 @@ fun ModernAudiobookDock(
                             )
                             .padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 3.dp)
                     ) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -591,7 +577,6 @@ fun ModernAudiobookDock(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -659,7 +644,6 @@ fun ModernAudiobookDock(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -726,7 +710,6 @@ fun ModernAudiobookDock(
                         .shadow(12.dp, shape, spotColor = theme.glowPrimary)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -803,7 +786,6 @@ fun ModernAudiobookDock(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -879,7 +861,6 @@ fun ModernAudiobookDock(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -961,7 +942,6 @@ fun ModernAudiobookDock(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        BilingualBannerIfActive()
                         ModernAudioScrubber(
                             progress = displayProgress,
                             onSeekFraction = onSeekFraction,
@@ -994,16 +974,27 @@ fun ModernAudiobookDock(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Surface(
-                                    onClick = onCycleNarrationMode,
+                                    onClick = onOpenVoiceSynthesis,
                                     color = theme.surfaceVariant.copy(alpha = 0.5f),
                                     shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.testTag("cycle_narration_mode_chip")
+                                    modifier = Modifier.testTag("player_voice_synthesis_chip")
                                 ) {
-                                    Text(
-                                        text = narrationMode.shortLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RecordVoiceOver,
+                                            contentDescription = "Síntese de voz",
+                                            tint = theme.primary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = voiceChipLabel,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                 }
                                 Surface(
                                     onClick = onCycleRate,
@@ -1049,7 +1040,6 @@ fun ModernAudiobookDock(
                         .shadow(10.dp, shape, spotColor = theme.glowPrimary)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        BilingualBannerIfActive()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1142,8 +1132,7 @@ fun ModernAudiobookDock(
                         modifier = Modifier.weight(1f)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
-                            BilingualBannerIfActive()
-                            Row(
+                                Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -1217,8 +1206,7 @@ fun ModernAudiobookDock(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.28f))
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                            BilingualBannerIfActive()
-                            Row(
+                                Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically

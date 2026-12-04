@@ -205,6 +205,7 @@ import com.example.ui.components.drawHighlightForegroundOverlay
 import com.example.ui.components.icon
 import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.InAppGoogleSearchSheet
+import com.example.ui.sheets.PlayerSpeechSynthesisSheet
 import com.example.ui.sheets.PronunciationRuleEditDialog
 import com.example.ui.sheets.SleepTimerSheet
 import com.example.ui.sheets.SmartChaptersSheet
@@ -315,6 +316,15 @@ fun ReaderScreen(
     onCancelBatchDownload: () -> Unit,
     onCycleSpeechRate: () -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
+    onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
+    onSelectTtsVoice: (String) -> Unit = {},
+    onSelectAndroidDialogueVoice: (String) -> Unit = {},
+    onSelectMsNarrationVoice: (String) -> Unit = {},
+    onSelectMsDialogueVoice: (String) -> Unit = {},
+    onTtsDialogueVoiceEnabledChange: (Boolean) -> Unit = {},
+    onRefreshMsVoices: () -> Unit = {},
+    onPreviewVoice: (Boolean) -> Unit = {},
+    onPreviewMsVoice: (String, String) -> Unit = { _, _ -> },
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
@@ -338,6 +348,8 @@ fun ReaderScreen(
     onAudiobookPlayerModeChange: (Boolean) -> Unit = {},
     onAudiobookPlayerShowTextChange: (Boolean) -> Unit = {},
     onAudiobookPlayerLayoutChange: (AudiobookPlayerLayout) -> Unit = {},
+    isAudiobookFullscreen: Boolean = false,
+    onAudiobookFullscreenChange: (Boolean) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
@@ -415,6 +427,7 @@ fun ReaderScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showBatchDownloadSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showVoiceSynthesisSheet by remember { mutableStateOf(false) }
     var pronunciationTargetWord by remember { mutableStateOf<String?>(null) }
     var googleSearchQuery by remember { mutableStateOf<String?>(null) }
     var activeSelection by remember(book.id) { mutableStateOf<ActiveTextSelection?>(null) }
@@ -437,8 +450,14 @@ fun ReaderScreen(
         }
     }
 
-    BackHandler(enabled = isReaderChromeHidden || activeInnerTab != ReaderInnerTab.READ) {
+    val isAudiobookFullActive = preferences.audiobookPlayerMode &&
+        isAudiobookFullscreen &&
+        activeInnerTab == ReaderInnerTab.READ
+    val isTopChromeHidden = isReaderChromeHidden || isAudiobookFullActive
+
+    BackHandler(enabled = isAudiobookFullActive || isReaderChromeHidden || activeInnerTab != ReaderInnerTab.READ) {
         when {
+            isAudiobookFullActive -> onAudiobookFullscreenChange(false)
             isReaderChromeHidden -> isReaderChromeHidden = false
             activeInnerTab != ReaderInnerTab.READ -> activeInnerTab = ReaderInnerTab.READ
         }
@@ -820,7 +839,7 @@ fun ReaderScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 // Top Header + 4 Tabs (adapts visibly to Layout Style & hides smoothly when reading immersively)
                 AnimatedVisibility(
-                    visible = !isReaderChromeHidden,
+                    visible = !isTopChromeHidden,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
@@ -1111,8 +1130,8 @@ fun ReaderScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(if (isReaderChromeHidden) Modifier.statusBarsPadding() else Modifier)
-                                    .then(if (isReaderChromeHidden && !hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
+                                    .then(if (isTopChromeHidden) Modifier.statusBarsPadding() else Modifier)
+                                    .then(if (isTopChromeHidden && !hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
                                     .pointerInput(floatingMenuState != null, activeSelection != null, preferences.autoHideTabsOnRead) {
                                         detectTapGestures {
                                             when {
@@ -1176,7 +1195,17 @@ fun ReaderScreen(
                                         preferences = preferences,
                                         sleepTimerState = sleepTimerState,
                                         batchDownloadState = batchDownloadState,
-                                        onSwitchToTextReader = { onAudiobookPlayerModeChange(false) },
+                                        isFullscreen = isAudiobookFullscreen,
+                                        onToggleFullscreen = {
+                                            onAudiobookFullscreenChange(!isAudiobookFullscreen)
+                                        },
+                                        onOpenVoiceSynthesis = { showVoiceSynthesisSheet = true },
+                                        onSwitchToTextReader = {
+                                            if (isAudiobookFullscreen) {
+                                                onAudiobookFullscreenChange(false)
+                                            }
+                                            onAudiobookPlayerModeChange(false)
+                                        },
                                         onTogglePlayPause = { onTogglePlayPause(0, displayChapter.chapterIndex) },
                                         onPlayFromOffset = { offset -> onTogglePlayPause(offset, displayChapter.chapterIndex) },
                                         onSeekFraction = { frac -> onSeekAudioFraction(frac) },
@@ -1819,6 +1848,19 @@ fun ReaderScreen(
                     }
 
                     if (!preferences.audiobookPlayerMode) {
+                        val dockVoiceChipLabel = remember(
+                            preferences.ttsUseMicrosoftOnline,
+                            preferences.msNarrationVoiceShortName,
+                            audioState.availableMsVoices
+                        ) {
+                            if (preferences.ttsUseMicrosoftOnline) {
+                                audioState.availableMsVoices.firstOrNull {
+                                    it.shortName == preferences.msNarrationVoiceShortName
+                                }?.displayName?.substringBefore(' ')?.take(9) ?: "Rust"
+                            } else {
+                                "Voz"
+                            }
+                        }
                         AudiobookAndProgressDock(
                             chapter = displayChapter,
                             chapterIndex = displayChapter.chapterIndex,
@@ -1831,16 +1873,9 @@ fun ReaderScreen(
                             audioState = audioState,
                             sleepTimerState = sleepTimerState,
                             batchDownloadState = batchDownloadState,
-                            narrationMode = preferences.audioNarrationMode,
+                            voiceChipLabel = dockVoiceChipLabel,
                             speechRate = preferences.ttsSpeechRate,
-                            onCycleNarrationMode = {
-                                val next = when (preferences.audioNarrationMode) {
-                                    AudioNarrationMode.ORIGINAL -> AudioNarrationMode.TRANSLATION
-                                    AudioNarrationMode.TRANSLATION -> AudioNarrationMode.BOTH
-                                    AudioNarrationMode.BOTH -> AudioNarrationMode.ORIGINAL
-                                }
-                                onAudioNarrationModeChange(next)
-                            },
+                            onOpenVoiceSynthesis = { showVoiceSynthesisSheet = true },
                             onSeekFraction = { frac ->
                                 val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
                                     (audioState.isPlaying || audioState.totalSegments > 0)
@@ -2142,6 +2177,27 @@ fun ReaderScreen(
             onStartChapters = onStartSleepChapters,
             onCancelTimer = onCancelSleepTimer,
             onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+
+    if (showVoiceSynthesisSheet) {
+        PlayerSpeechSynthesisSheet(
+            preferences = preferences,
+            audioState = audioState,
+            onTtsUseMicrosoftOnlineChange = onTtsUseMicrosoftOnlineChange,
+            onSwitchTtsEngine = onSwitchTtsEngine,
+            onSelectTtsVoice = onSelectTtsVoice,
+            onSelectAndroidDialogueVoice = onSelectAndroidDialogueVoice,
+            onSelectMsNarrationVoice = onSelectMsNarrationVoice,
+            onSelectMsDialogueVoice = onSelectMsDialogueVoice,
+            onTtsDialogueVoiceEnabledChange = onTtsDialogueVoiceEnabledChange,
+            onRefreshMsVoices = onRefreshMsVoices,
+            onPreviewVoice = onPreviewVoice,
+            onPreviewMsVoice = onPreviewMsVoice,
+            onSpeechRateChange = onSpeechRateChange,
+            onPitchChange = onPitchChange,
+            onTtsReadFiguresAndTablesChange = onTtsReadFiguresAndTablesChange,
+            onDismiss = { showVoiceSynthesisSheet = false }
         )
     }
 
@@ -4475,9 +4531,9 @@ private fun AudiobookAndProgressDock(
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
     batchDownloadState: BatchDownloadState,
-    narrationMode: AudioNarrationMode,
+    voiceChipLabel: String,
     speechRate: Float,
-    onCycleNarrationMode: () -> Unit,
+    onOpenVoiceSynthesis: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -4497,9 +4553,9 @@ private fun AudiobookAndProgressDock(
         audioState = audioState,
         sleepTimerState = sleepTimerState,
         batchDownloadState = batchDownloadState,
-        narrationMode = narrationMode,
+        voiceChipLabel = voiceChipLabel,
         speechRate = speechRate,
-        onCycleNarrationMode = onCycleNarrationMode,
+        onOpenVoiceSynthesis = onOpenVoiceSynthesis,
         onSeekFraction = onSeekFraction,
         onTogglePlayPause = onTogglePlayPause,
         onSkipPrev = onSkipPrev,

@@ -41,12 +41,15 @@ import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -163,6 +166,9 @@ fun AudiobookPlayerScreen(
     preferences: ReaderPreferences,
     sleepTimerState: SleepTimerUiState,
     batchDownloadState: BatchDownloadState = BatchDownloadState(),
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
+    onOpenVoiceSynthesis: () -> Unit = {},
     onSwitchToTextReader: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayFromOffset: (Int) -> Unit,
@@ -225,7 +231,7 @@ fun AudiobookPlayerScreen(
             .testTag("audiobook_player_screen"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Player Mode Toolbar: Switch back to Text, Com Texto / Sem Texto toggle, Timer & Offline download
+        // 1. Player Mode Toolbar: Switch back to Text, Voice Synthesis, Timer, Download & Fullscreen
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -241,7 +247,7 @@ fun AudiobookPlayerScreen(
                     .testTag("audiobook_switch_to_text_btn")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -254,41 +260,26 @@ fun AudiobookPlayerScreen(
                     Text(
                         text = "Modo Texto",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = theme.onSurface
+                        color = theme.onSurface,
+                        maxLines = 1
                     )
                 }
             }
 
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    onClick = { onToggleShowText(!showText) },
-                    shape = CircleShape,
-                    color = if (showText) theme.primary.copy(alpha = 0.18f) else theme.glassSurface,
-                    border = BorderStroke(1.dp, if (showText) theme.primary else theme.glassBorder),
+                IconButton(
+                    onClick = onOpenVoiceSynthesis,
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("audiobook_show_text_toggle")
+                        .size(48.dp)
+                        .testTag("audiobook_voice_synthesis_btn")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (showText) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
-                            contentDescription = if (showText) "Ocultar texto" else "Mostrar texto",
-                            tint = if (showText) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (showText) "Com Texto" else "Sem Texto",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (showText) theme.primary else theme.onSurfaceVariant
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.RecordVoiceOver,
+                        contentDescription = "Configurar síntese de voz",
+                        tint = theme.primary
+                    )
                 }
 
                 IconButton(
@@ -320,7 +311,81 @@ fun AudiobookPlayerScreen(
                         )
                     }
                 }
+
+                IconButton(
+                    onClick = onToggleFullscreen,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("audiobook_fullscreen_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = if (isFullscreen) "Sair do ecrã completo" else "Ecrã completo",
+                        tint = if (isFullscreen) theme.primary else theme.onSurfaceVariant
+                    )
+                }
             }
+        }
+
+        // Quick Controls Strip: Text Transcript toggle & Voice Synthesis summary chip
+        val activeVoiceSummary = remember(
+            preferences.ttsUseMicrosoftOnline,
+            preferences.msNarrationVoiceShortName,
+            preferences.ttsVoiceName,
+            audioState.availableMsVoices,
+            audioState.activeEngineLabel
+        ) {
+            if (preferences.ttsUseMicrosoftOnline) {
+                val msName = audioState.availableMsVoices.firstOrNull {
+                    it.shortName == preferences.msNarrationVoiceShortName
+                }?.displayName ?: "Rust Native"
+                "Síntese: $msName"
+            } else {
+                val engine = audioState.activeEngineLabel.substringBefore(' ').ifBlank { "Sistema" }
+                "Síntese: $engine"
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = showText,
+                onClick = { onToggleShowText(!showText) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showText) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text(if (showText) "Com Texto" else "Sem Texto", maxLines = 1) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = theme.primaryContainer,
+                    selectedLabelColor = theme.onPrimaryContainer,
+                    selectedLeadingIconColor = theme.primary
+                ),
+                modifier = Modifier.testTag("audiobook_show_text_toggle")
+            )
+
+            FilterChip(
+                selected = false,
+                onClick = onOpenVoiceSynthesis,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text(activeVoiceSummary, maxLines = 1) },
+                modifier = Modifier.testTag("audiobook_voice_synthesis_chip")
+            )
         }
 
         // 2. 5 Player Layout Picker Chips

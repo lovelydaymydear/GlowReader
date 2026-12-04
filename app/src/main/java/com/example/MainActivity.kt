@@ -602,6 +602,14 @@ private fun LuminaMainShell(
         }
     }
 
+    var isAudiobookFullscreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentTab, preferences.audiobookPlayerMode) {
+        if (currentTab != AppTab.READER || !preferences.audiobookPlayerMode) {
+            isAudiobookFullscreen = false
+        }
+    }
+
     if (currentTab != AppTab.LIBRARY) {
         BackHandler {
             currentTab = AppTab.LIBRARY
@@ -612,7 +620,8 @@ private fun LuminaMainShell(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 600.dp
-        val hideOuterNavWhileReading = currentTab == AppTab.READER && preferences.autoHideTabsOnRead
+        val hideOuterNavWhileReading = currentTab == AppTab.READER &&
+            (preferences.autoHideTabsOnRead || (preferences.audiobookPlayerMode && isAudiobookFullscreen))
         val effectivePos = layoutProfile.effectiveTabPosition
 
         val showOuterTopBar = !hideOuterNavWhileReading && effectivePos == AppTabPosition.TOP_BAR
@@ -870,6 +879,15 @@ private fun LuminaMainShell(
                                             viewModel.setTtsRate(nextRate)
                                         },
                                         onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
+                                        onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },
+                                        onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
+                                        onSelectAndroidDialogueVoice = { voiceName -> viewModel.setAndroidDialogueVoice(voiceName) },
+                                        onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
+                                        onSelectMsDialogueVoice = { shortName -> viewModel.setMsDialogueVoice(shortName) },
+                                        onTtsDialogueVoiceEnabledChange = { enabled -> viewModel.setTtsDialogueVoiceEnabled(enabled) },
+                                        onRefreshMsVoices = { viewModel.refreshMicrosoftVoices() },
+                                        onPreviewVoice = { isDialogue -> viewModel.previewTtsVoice(isDialogue) },
+                                        onPreviewMsVoice = { shortName, displayName -> viewModel.previewMsVoice(shortName, displayName) },
                                         onSpeechRateChange = { rate -> viewModel.setTtsRate(rate) },
                                         onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
                                         onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
@@ -895,6 +913,8 @@ private fun LuminaMainShell(
                                         onAudiobookPlayerModeChange = { enabled -> viewModel.setAudiobookPlayerMode(enabled) },
                                         onAudiobookPlayerShowTextChange = { show -> viewModel.setAudiobookPlayerShowText(show) },
                                         onAudiobookPlayerLayoutChange = { layout -> viewModel.setAudiobookPlayerLayout(layout) },
+                                        isAudiobookFullscreen = isAudiobookFullscreen,
+                                        onAudiobookFullscreenChange = { full -> isAudiobookFullscreen = full },
                                         onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
                                         onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
                                         onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
