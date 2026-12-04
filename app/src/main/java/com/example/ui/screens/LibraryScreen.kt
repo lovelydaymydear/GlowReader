@@ -144,6 +144,7 @@ fun LibraryScreen(
     books: List<BookEntity>,
     preferences: ReaderPreferences,
     isImporting: Boolean,
+    webImportProgress: Pair<Int, Int>? = null,
     isCheckingUpdates: Boolean = false,
     isSignedIn: Boolean,
     cloudSyncError: String?,
@@ -280,20 +281,51 @@ fun LibraryScreen(
                             }
 
                             if (isImporting) {
+                                val prog = webImportProgress
                                 Surface(
                                     color = theme.primaryContainer.copy(alpha = 0.9f),
                                     shape = RoundedCornerShape(18.dp),
                                     border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.4f)),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("web_import_progress_banner")
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp)) {
-                                        Text(
-                                            text = "Abrindo e preparando para leitura offline...",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = theme.onPrimaryContainer
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        if (prog != null && prog.second > 0) {
+                                            val cur = prog.first.coerceAtLeast(0)
+                                            val total = prog.second.coerceAtLeast(1)
+                                            val pct = ((cur * 100f) / total).roundToInt().coerceIn(0, 100)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Extraindo episódio $cur de $total...",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = theme.onPrimaryContainer
+                                                )
+                                                Text(
+                                                    text = "$pct%",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = theme.onPrimaryContainer
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            LinearProgressIndicator(
+                                                progress = { (cur.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Abrindo e preparando para leitura offline...",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = theme.onPrimaryContainer
+                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
                                     }
                                 }
                             }

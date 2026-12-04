@@ -236,6 +236,9 @@ class LuminaViewModel(
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
+    private val _webImportProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val webImportProgress: StateFlow<Pair<Int, Int>?> = _webImportProgress.asStateFlow()
+
     private val _cloudSyncError = MutableStateFlow<String?>(null)
     val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
@@ -786,8 +789,19 @@ class LuminaViewModel(
         if (url.isBlank()) return
         viewModelScope.launch {
             _isImporting.value = true
-            val result = conversionEngine.importFromWebUrl(url, autoUpdateOverride = autoUpdate)
-            _isImporting.value = false
+            _webImportProgress.value = null
+            val result = try {
+                conversionEngine.importFromWebUrl(
+                    rawUrl = url,
+                    autoUpdateOverride = autoUpdate,
+                    onProgress = { current, total ->
+                        _webImportProgress.value = current to total
+                    }
+                )
+            } finally {
+                _isImporting.value = false
+                _webImportProgress.value = null
+            }
             result.onSuccess { bundle ->
                 dao.upsertBook(bundle.book)
                 dao.upsertChapters(bundle.chapters)
@@ -2702,6 +2716,67 @@ class LuminaViewModel(
                 _events.emit(AppEvent.ShowMessage("Notas exportadas em ${format.extension.uppercase()} com sucesso!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar notas."))
+            }
+        }
+    }
+
+    fun exportCurrentBookCombinedText(
+        format: com.example.engine.EpisodeExportFormat,
+        destinationUri: Uri,
+        bookId: String? = null
+    ) {
+        val targetBook = if (bookId != null) {
+            books.value.firstOrNull { it.id == bookId } ?: activeBook.value
+        } else {
+            activeBook.value
+        } ?: return
+
+        viewModelScope.launch {
+            val chapters = if (targetBook.id == activeBook.value?.id && activeChapters.value.isNotEmpty()) {
+                activeChapters.value
+            } else {
+                dao.getChaptersForBook(targetBook.id)
+            }
+            val res = exportEngine.exportBookTextToUri(targetBook, chapters, format, destinationUri)
+            res.onSuccess {
+                _events.emit(
+                    AppEvent.ShowMessage("Todos os ${chapters.size} episódio(s) exportados em ${format.extension.uppercase()}!")
+                )
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar episódios."))
+            }
+        }
+    }
+
+    fun exportAllEpisodesToTreeUri(
+        format: com.example.engine.EpisodeExportFormat,
+        treeUri: Uri,
+        bookId: String? = null
+    ) {
+        val targetBook = if (bookId != null) {
+            books.value.firstOrNull { it.id == bookId } ?: activeBook.value
+        } else {
+            activeBook.value
+        } ?: return
+
+        viewModelScope.launch {
+            val chapters = if (targetBook.id == activeBook.value?.id && activeChapters.value.isNotEmpty()) {
+                activeChapters.value
+            } else {
+                dao.getChaptersForBook(targetBook.id)
+            }
+            val res = exportEngine.exportAllEpisodesToTree(
+                book = targetBook,
+                chapters = chapters,
+                format = format,
+                treeUri = treeUri
+            )
+            res.onSuccess { count ->
+                _events.emit(
+                    AppEvent.ShowMessage("$count episódio(s) salvos na pasta em ${format.extension.uppercase()}!")
+                )
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar episódios para a pasta."))
             }
         }
     }

@@ -2,13 +2,16 @@ package com.example
 
 import com.example.data.local.AiProviderOption
 import com.example.data.local.AudiobookPlayerLayout
+import com.example.data.local.BookEntity
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.ChapterEntity
 import com.example.data.local.HighlightEntity
 import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.UserAiSettings
 import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
+import com.example.engine.EpisodeExportFormat
 import com.example.engine.MicrosoftTtsClient
 import com.example.engine.NotesExportFormat
 import org.junit.Assert.assertEquals
@@ -198,5 +201,57 @@ class ReaderEnhancementsTest {
         assertTrue(MicrosoftTtsClient.isValidMp3Header(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00)))
         assertFalse(MicrosoftTtsClient.isValidMp3Header("<html>403 Forbidden</html>".toByteArray()))
         assertFalse(MicrosoftTtsClient.isValidMp3Header(byteArrayOf()))
+    }
+
+    @Test
+    fun episodeExportBuilders_formatCombinedAndIndividualEpisodesCorrectly() {
+        val book = BookEntity(
+            id = "fic_1",
+            title = "Crônicas da Neblina",
+            author = "Autora Teste",
+            format = "EPUB",
+            totalChapters = 2,
+            sourceUrl = "https://archiveofourown.org/works/12345"
+        )
+        val ch1 = ChapterEntity(
+            id = "c1",
+            bookId = "fic_1",
+            chapterIndex = 0,
+            title = "Episódio 1: O Portal",
+            contentText = "Primeiro capítulo completo da história."
+        )
+        val ch2 = ChapterEntity(
+            id = "c2",
+            bookId = "fic_1",
+            chapterIndex = 1,
+            title = "Episódio 2: A Travessia",
+            contentText = "Segundo capítulo completo da história."
+        )
+        val chapters = listOf(ch2, ch1) // unsorted intentionally
+
+        val md = BookExportEngine.buildBookMarkdown(book, chapters)
+        assertTrue(md.contains("# Crônicas da Neblina"))
+        assertTrue(md.contains("1. Episódio 1: O Portal"))
+        assertTrue(md.contains("2. Episódio 2: A Travessia"))
+        assertTrue(md.indexOf("## Episódio 1: O Portal") < md.indexOf("## Episódio 2: A Travessia"))
+
+        val txt = BookExportEngine.buildBookPlainText(book, chapters)
+        assertTrue(txt.contains("001. Episódio 1: O Portal"))
+        assertTrue(txt.contains("Segundo capítulo completo da história."))
+
+        val singleHtml = BookExportEngine.buildSingleEpisodeContent(
+            book = book,
+            chapter = ch2,
+            episodeNumber = 2,
+            totalEpisodes = 2,
+            format = EpisodeExportFormat.HTML
+        )
+        assertTrue(singleHtml.contains("<!DOCTYPE html>"))
+        assertTrue(singleHtml.contains("<h1>Episódio 2: A Travessia</h1>"))
+        assertTrue(singleHtml.contains("Episódio 2 de 2"))
+
+        val indexMd = BookExportEngine.buildEpisodesIndexContent(book, chapters, EpisodeExportFormat.MARKDOWN)
+        assertTrue(indexMd.contains("**Total:** 2 episódio(s)"))
+        assertTrue(indexMd.contains("1. Episódio 1: O Portal"))
     }
 }

@@ -39,6 +39,16 @@ enum class NotesExportFormat(
     TXT("txt", "text/plain", "Texto Simples (.txt)")
 }
 
+enum class EpisodeExportFormat(
+    val extension: String,
+    val mimeType: String,
+    val labelPt: String
+) {
+    TXT("txt", "text/plain", "Texto (.txt)"),
+    MARKDOWN("md", "text/markdown", "Markdown (.md)"),
+    HTML("html", "text/html", "Web (.html)")
+}
+
 class BookExportEngine(private val context: Context) {
 
     suspend fun exportNotesBundleToUri(
@@ -211,6 +221,190 @@ class BookExportEngine(private val context: Context) {
                 }
             }
         }.trim()
+
+        fun sanitizeEpisodeFileName(raw: String): String {
+            return raw.replace(Regex("[\\\\/:*?\"<>|\\n\\r]+"), " ")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+                .take(80)
+        }
+
+        fun buildBookMarkdown(
+            book: BookEntity,
+            chapters: List<ChapterEntity>
+        ): String = buildString {
+            val sorted = chapters.sortedBy { it.chapterIndex }
+            appendLine("# ${book.title}")
+            appendLine("_Por ${book.author} • ${sorted.size} episódio(s)_")
+            if (!book.sourceUrl.isNullOrBlank()) {
+                appendLine("_Fonte: ${book.sourceUrl}_")
+            }
+            appendLine()
+            if (sorted.size > 1) {
+                appendLine("## Índice de Episódios")
+                sorted.forEachIndexed { idx, ch ->
+                    appendLine("${idx + 1}. ${ch.title}")
+                }
+                appendLine()
+            }
+            appendLine("---")
+            appendLine()
+            sorted.forEachIndexed { idx, ch ->
+                appendLine("## ${ch.title}")
+                appendLine()
+                appendLine(ch.contentText.trim())
+                if (idx < sorted.lastIndex) {
+                    appendLine()
+                    appendLine("---")
+                    appendLine()
+                }
+            }
+        }.trim()
+
+        fun buildBookPlainText(
+            book: BookEntity,
+            chapters: List<ChapterEntity>
+        ): String = buildString {
+            val sorted = chapters.sortedBy { it.chapterIndex }
+            appendLine(book.title.uppercase(Locale.getDefault()))
+            appendLine("Por ${book.author} • ${sorted.size} episódio(s)")
+            if (!book.sourceUrl.isNullOrBlank()) {
+                appendLine("Fonte: ${book.sourceUrl}")
+            }
+            appendLine("==================================================")
+            appendLine()
+            if (sorted.size > 1) {
+                appendLine("ÍNDICE DE EPISÓDIOS")
+                sorted.forEachIndexed { idx, ch ->
+                    appendLine("  ${String.format(Locale.US, "%03d", idx + 1)}. ${ch.title}")
+                }
+                appendLine("--------------------------------------------------")
+                appendLine()
+            }
+            sorted.forEachIndexed { idx, ch ->
+                appendLine("=== ${ch.title} ===")
+                appendLine()
+                appendLine(ch.contentText.trim())
+                if (idx < sorted.lastIndex) {
+                    appendLine()
+                    appendLine("==================================================")
+                    appendLine()
+                }
+            }
+        }.trim()
+
+        fun buildSingleEpisodeContent(
+            book: BookEntity,
+            chapter: ChapterEntity,
+            episodeNumber: Int,
+            totalEpisodes: Int,
+            format: EpisodeExportFormat
+        ): String {
+            return when (format) {
+                EpisodeExportFormat.MARKDOWN -> buildString {
+                    appendLine("# ${chapter.title}")
+                    appendLine("_${book.title} — ${book.author} (Episódio $episodeNumber de $totalEpisodes)_")
+                    appendLine()
+                    appendLine("---")
+                    appendLine()
+                    appendLine(chapter.contentText.trim())
+                }.trim()
+
+                EpisodeExportFormat.TXT -> buildString {
+                    appendLine(book.title)
+                    appendLine("Por ${book.author}")
+                    appendLine("Episódio $episodeNumber de $totalEpisodes: ${chapter.title}")
+                    appendLine("--------------------------------------------------")
+                    appendLine()
+                    appendLine(chapter.contentText.trim())
+                }.trim()
+
+                EpisodeExportFormat.HTML -> buildString {
+                    val safeTitle = chapter.title
+                        .replace("&", "&amp;")
+                        .replace("<", "&lt;")
+                        .replace(">", "&gt;")
+                    val safeBook = book.title
+                        .replace("&", "&amp;")
+                        .replace("<", "&lt;")
+                        .replace(">", "&gt;")
+                    val safeAuthor = book.author
+                        .replace("&", "&amp;")
+                        .replace("<", "&lt;")
+                        .replace(">", "&gt;")
+                    appendLine("<!DOCTYPE html>")
+                    appendLine("<html lang=\"pt-BR\">")
+                    appendLine("<head>")
+                    appendLine("  <meta charset=\"UTF-8\"/>")
+                    appendLine("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>")
+                    appendLine("  <title>$safeTitle — $safeBook</title>")
+                    appendLine("  <style>body{font-family:Georgia,serif;max-width:740px;margin:32px auto;padding:0 18px;line-height:1.7;color:#1e2430;}h1{font-size:1.5em;margin-bottom:4px;}.meta{color:#5c667a;font-size:0.9em;margin-bottom:24px;}p{margin:0 0 1em;}</style>")
+                    appendLine("</head>")
+                    appendLine("<body>")
+                    appendLine("  <h1>$safeTitle</h1>")
+                    appendLine("  <div class=\"meta\">$safeBook • Por $safeAuthor (Episódio $episodeNumber de $totalEpisodes)</div>")
+                    chapter.contentText
+                        .split(Regex("\\n\\s*\\n"))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { para ->
+                            val esc = para
+                                .replace("&", "&amp;")
+                                .replace("<", "&lt;")
+                                .replace(">", "&gt;")
+                                .replace("\n", "<br/>")
+                            appendLine("  <p>$esc</p>")
+                        }
+                    appendLine("</body>")
+                    appendLine("</html>")
+                }.trim()
+            }
+        }
+
+        fun buildEpisodesIndexContent(
+            book: BookEntity,
+            chapters: List<ChapterEntity>,
+            format: EpisodeExportFormat
+        ): String {
+            val sorted = chapters.sortedBy { it.chapterIndex }
+            return when (format) {
+                EpisodeExportFormat.MARKDOWN -> buildString {
+                    appendLine("# ${book.title} — Índice de Episódios")
+                    appendLine("**Autor:** ${book.author}")
+                    appendLine("**Total:** ${sorted.size} episódio(s)")
+                    if (!book.sourceUrl.isNullOrBlank()) appendLine("**Fonte:** ${book.sourceUrl}")
+                    appendLine()
+                    sorted.forEachIndexed { idx, ch ->
+                        appendLine("${idx + 1}. ${ch.title}")
+                    }
+                }.trim()
+
+                EpisodeExportFormat.TXT -> buildString {
+                    appendLine("ÍNDICE — ${book.title}")
+                    appendLine("Autor: ${book.author}")
+                    appendLine("Total: ${sorted.size} episódio(s)")
+                    if (!book.sourceUrl.isNullOrBlank()) appendLine("Fonte: ${book.sourceUrl}")
+                    appendLine("==================================================")
+                    appendLine()
+                    sorted.forEachIndexed { idx, ch ->
+                        appendLine("${String.format(Locale.US, "%03d", idx + 1)} - ${ch.title}")
+                    }
+                }.trim()
+
+                EpisodeExportFormat.HTML -> buildString {
+                    val safeBook = book.title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                    val safeAuthor = book.author.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                    appendLine("<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"UTF-8\"/><title>Índice — $safeBook</title></head>")
+                    appendLine("<body style=\"font-family:sans-serif;max-width:720px;margin:32px auto;padding:0 16px;\">")
+                    appendLine("<h1>$safeBook</h1><p>Por $safeAuthor • ${sorted.size} episódio(s)</p><ol>")
+                    sorted.forEach { ch ->
+                        val escTitle = ch.title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                        appendLine("<li>$escTitle</li>")
+                    }
+                    appendLine("</ol></body></html>")
+                }.trim()
+            }
+        }
     }
 
     private val exportsDir: File
@@ -242,6 +436,113 @@ class BookExportEngine(private val context: Context) {
                 writePdfStream(book, chapters, highlights, out)
             } ?: return@withContext Result.failure(IllegalStateException("Não foi possível gravar o arquivo PDF."))
             Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportBookTextToUri(
+        book: BookEntity,
+        chapters: List<ChapterEntity>,
+        format: EpisodeExportFormat,
+        targetUri: Uri
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (chapters.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Nenhum episódio disponível para exportar."))
+            }
+            val content = when (format) {
+                EpisodeExportFormat.MARKDOWN -> buildBookMarkdown(book, chapters)
+                EpisodeExportFormat.TXT -> buildBookPlainText(book, chapters)
+                EpisodeExportFormat.HTML -> {
+                    val sorted = chapters.sortedBy { it.chapterIndex }
+                    buildSingleEpisodeContent(
+                        book = book,
+                        chapter = ChapterEntity(
+                            id = "${book.id}_full",
+                            bookId = book.id,
+                            chapterIndex = 0,
+                            title = book.title,
+                            contentText = sorted.joinToString("\n\n==================================================\n\n") { ch ->
+                                "${ch.title}\n\n${ch.contentText.trim()}"
+                            }
+                        ),
+                        episodeNumber = 1,
+                        totalEpisodes = sorted.size,
+                        format = EpisodeExportFormat.HTML
+                    )
+                }
+            }
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+            } ?: return@withContext Result.failure(IllegalStateException("Não foi possível gravar o arquivo."))
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportAllEpisodesToTree(
+        book: BookEntity,
+        chapters: List<ChapterEntity>,
+        format: EpisodeExportFormat,
+        treeUri: Uri,
+        onProgress: (completed: Int, total: Int, currentTitle: String) -> Unit = { _, _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val sorted = chapters.sortedBy { it.chapterIndex }
+            if (sorted.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Nenhum episódio disponível para exportar."))
+            }
+            val treeDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+
+            val safeBookName = sanitizeEpisodeFileName(book.title).ifBlank { "Obra" }
+            val indexName = "000 - Índice ($safeBookName).${format.extension}"
+            val indexDocUri = android.provider.DocumentsContract.createDocument(
+                context.contentResolver,
+                parentDocUri,
+                format.mimeType,
+                indexName
+            )
+            if (indexDocUri != null) {
+                context.contentResolver.openOutputStream(indexDocUri)?.use { out ->
+                    out.write(buildEpisodesIndexContent(book, sorted, format).toByteArray(Charsets.UTF_8))
+                }
+            }
+
+            var exportedCount = 0
+            sorted.forEachIndexed { idx, ch ->
+                onProgress(idx, sorted.size, ch.title)
+                val safeChapTitle = sanitizeEpisodeFileName(ch.title).ifBlank { "Episodio_${idx + 1}" }
+                val prefix = String.format(Locale.US, "%03d - ", idx + 1)
+                val fileName = "$prefix$safeChapTitle.${format.extension}"
+
+                val docUri = android.provider.DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parentDocUri,
+                    format.mimeType,
+                    fileName
+                ) ?: return@withContext Result.failure(
+                    IllegalStateException("Não foi possível criar '$fileName' na pasta selecionada.")
+                )
+
+                val body = buildSingleEpisodeContent(
+                    book = book,
+                    chapter = ch,
+                    episodeNumber = idx + 1,
+                    totalEpisodes = sorted.size,
+                    format = format
+                )
+                context.contentResolver.openOutputStream(docUri)?.use { out ->
+                    out.write(body.toByteArray(Charsets.UTF_8))
+                } ?: return@withContext Result.failure(
+                    IllegalStateException("Falha ao gravar '$fileName'.")
+                )
+                exportedCount++
+            }
+            onProgress(sorted.size, sorted.size, "")
+            Result.success(exportedCount)
         } catch (e: Exception) {
             Result.failure(e)
         }

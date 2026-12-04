@@ -102,34 +102,130 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
+    private val fanficScraperRegistry by lazy {
+        FanficScraperRegistry.createDefault(
+            context = context,
+            fetchHtml = { targetUrl -> fetchHtml(targetUrl) },
+            fetchRawJson = { targetUrl -> fetchRawJson(targetUrl) }
+        )
+    }
+
+    private fun isKnownFanficDomain(url: String): Boolean {
+        val low = url.lowercase()
+        return low.contains("archiveofourown.org") ||
+            low.contains("fanfiction.net") ||
+            low.contains("fictionpress.com") ||
+            low.contains("spiritfanfiction.com") ||
+            low.contains("spiritfanfics.com") ||
+            low.contains("fanfiction.com.br") ||
+            low.contains("wattpad.com") ||
+            low.contains("royalroad.com") ||
+            low.contains("scribblehub.com")
+    }
+
+    private fun buildBookBundleFromFanficWork(
+        bookId: String,
+        normalizedUrl: String,
+        work: FanficWork,
+        autoUpdateOverride: Boolean?
+    ): ConvertedBookBundle? {
+        val chapters = mutableListOf<ChapterEntity>()
+        work.chapters.forEachIndexed { idx, fc ->
+            val parsed = htmlToReadableTextHeadingsAndMedia(
+                html = fc.contentHtml,
+                bookId = bookId,
+                chapterKey = "fic_${chapters.size}",
+                zipEntryLookup = null,
+                zipHtmlDir = "",
+                baseUrl = fc.sourceUrl.ifBlank { normalizedUrl }
+            )
+            val cleanedText = stripTrailingArticleNoise(parsed.text)
+            if (cleanedText.length > 20) {
+                val chIdx = chapters.size
+                chapters.add(
+                    ChapterEntity(
+                        id = "${bookId}_$chIdx",
+                        bookId = bookId,
+                        chapterIndex = chIdx,
+                        title = fc.title.trim().ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
+                        contentText = cleanedText,
+                        sourceUrl = fc.sourceUrl.ifBlank { normalizedUrl },
+                        headingsJson = encodeChapterHeadingsJson(parsed.headings),
+                        mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
+                    )
+                )
+            }
+        }
+        if (chapters.isEmpty()) return null
+
+        val title = work.title.trim().ifBlank { work.siteName.ifBlank { "Fanfic" } }
+        val author = work.author.trim().ifBlank { work.siteName.ifBlank { "Web" } }
+        val collectionTag = if (isKnownFanficDomain(normalizedUrl) || chapters.size > 1) "Fanfics" else "Artigos Web"
+        val autoUpdate = autoUpdateOverride ?: true
+
+        var (coverImagePath, sampledHex) = if (!work.coverUrl.isNullOrBlank()) {
+            downloadCoverAndSampleColor(bookId, work.coverUrl)
+        } else {
+            null to null
+        }
+        if (coverImagePath == null) {
+            val (smartPath, smartHex) = SmartCoverGenerator(context).generateCover(
+                bookId = bookId,
+                title = title,
+                author = author,
+                format = "WEB",
+                collectionTag = collectionTag
+            )
+            coverImagePath = smartPath
+            sampledHex = sampledHex ?: smartHex
+        }
+        val coverColorHex = sampledHex ?: pickCoverColor(title)
+
+        val book = BookEntity(
+            id = bookId,
+            title = title.take(200),
+            author = author.take(120),
+            format = "WEB",
+            localFilePath = null,
+            coverColorHex = coverColorHex,
+            coverImagePath = coverImagePath,
+            sourceUrl = normalizedUrl,
+            collectionTag = collectionTag,
+            totalChapters = chapters.size,
+            pdfReflowEnabled = true,
+            isOfflineAvailable = true,
+            autoUpdateChapters = autoUpdate,
+            lastCheckedAtMillis = System.currentTimeMillis(),
+            newChaptersCount = 0,
+            lastReadAtMillis = System.currentTimeMillis()
+        )
+        val epubFile = File(booksDir, "$bookId.epub")
+        BookExportEngine(context).writeEpubToFile(book, chapters, epubFile)
+        return ConvertedBookBundle(book.copy(localFilePath = epubFile.absolutePath), chapters)
+    }
+
     suspend fun importFromWebUrl(
         rawUrl: String,
-        autoUpdateOverride: Boolean? = null
+        autoUpdateOverride: Boolean? = null,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<ConvertedBookBundle> = withContext(Dispatchers.IO) {
         try {
             val normalizedUrl = normalizeInputUrl(rawUrl)
-            val effectiveUrl = maybeUpgradeAo3FullWorkUrl(normalizedUrl)
-            val isWattpad = normalizedUrl.contains("wattpad.com", ignoreCase = true)
-
             val bookId = "web_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
-            val wattpadBundle = if (isWattpad) {
-                runCatching { tryImportWattpadViaApi(bookId, normalizedUrl) }.getOrNull()
-            } else null
-
-            if (wattpadBundle != null && wattpadBundle.chapters.isNotEmpty()) {
-                val autoUpdate = autoUpdateOverride ?: true
-                val finalBook = wattpadBundle.book.copy(
-                    autoUpdateChapters = autoUpdate,
-                    lastCheckedAtMillis = System.currentTimeMillis()
-                )
-                val epubFile = File(booksDir, "$bookId.epub")
-                BookExportEngine(context).writeEpubToFile(finalBook, wattpadBundle.chapters, epubFile)
-                return@withContext Result.success(
-                    ConvertedBookBundle(finalBook.copy(localFilePath = epubFile.absolutePath), wattpadBundle.chapters)
-                )
+            if (isKnownFanficDomain(normalizedUrl)) {
+                val fanficWork = runCatching {
+                    fanficScraperRegistry.extractAllChapters(normalizedUrl, onProgress)
+                }.getOrNull()
+                if (fanficWork != null && fanficWork.chapters.isNotEmpty()) {
+                    val bundle = buildBookBundleFromFanficWork(bookId, normalizedUrl, fanficWork, autoUpdateOverride)
+                    if (bundle != null) {
+                        return@withContext Result.success(bundle)
+                    }
+                }
             }
 
+            val effectiveUrl = maybeUpgradeAo3FullWorkUrl(normalizedUrl)
             val html = fetchHtml(effectiveUrl)
             val siteName = extractSiteNameFromHtml(html, normalizedUrl)
             val rawTitle = extractHtmlTitle(html)
@@ -140,9 +236,26 @@ class DocumentConversionEngine(private val context: Context) {
                 url = normalizedUrl
             )
             val title = cleanTitle.ifBlank { siteName }
-
             val isFic = isFanficOrSerial(normalizedUrl, html)
             val resolvedAuthorFallback = cleanAuthor.ifBlank { siteName }
+
+            if (isFic) {
+                val canonInitial = canonicalUrlForDedup(effectiveUrl)
+                val genericScraper = GenericTocFanficScraper(
+                    fetchHtml = { target ->
+                        if (canonicalUrlForDedup(target) == canonInitial) html else fetchHtml(target)
+                    }
+                )
+                val genericWork = runCatching {
+                    genericScraper.extractAllChapters(effectiveUrl, onProgress)
+                }.getOrNull()
+                if (genericWork != null && genericWork.chapters.isNotEmpty()) {
+                    val bundle = buildBookBundleFromFanficWork(bookId, normalizedUrl, genericWork, autoUpdateOverride)
+                    if (bundle != null) {
+                        return@withContext Result.success(bundle)
+                    }
+                }
+            }
 
             val extractedChapters = extractMultiChaptersIfPresent(
                 bookId = bookId,
@@ -306,30 +419,69 @@ class DocumentConversionEngine(private val context: Context) {
             val existingTitles = existingChapters.map { it.title.trim().lowercase() }.toSet()
             val discovered = mutableListOf<ChapterEntity>()
 
-            if (baseUrl.contains("wattpad.com", ignoreCase = true)) {
-                val wattpadNew = runCatching {
-                    fetchNewWattpadChaptersViaApi(book.id, baseUrl, existingChapters, existingUrls, existingTitles)
-                }.getOrNull().orEmpty()
-                if (wattpadNew.isNotEmpty()) {
-                    val combined = existingChapters + wattpadNew
-                    val epubFile = File(booksDir, "${book.id}.epub")
-                    BookExportEngine(context).writeEpubToFile(
-                        book.copy(
-                            totalChapters = combined.size,
-                            coverImagePath = updatedCoverPath,
-                            coverColorHex = updatedCoverHex ?: book.coverColorHex
-                        ),
-                        combined,
-                        epubFile
-                    )
-                    return@withContext Result.success(
-                        BookUpdateCheckResult(
-                            newChapters = wattpadNew,
-                            updatedCoverImagePath = updatedCoverPath,
-                            updatedCoverColorHex = updatedCoverHex,
-                            checkedAtMillis = checkedAt
+            if (isKnownFanficDomain(baseUrl)) {
+                val scraped = runCatching { fanficScraperRegistry.extractAllChapters(baseUrl) }.getOrNull()
+                if (scraped != null && scraped.chapters.size > existingChapters.size) {
+                    val unseen = scraped.chapters.filterIndexed { idx, fc ->
+                        val canon = canonicalUrlForDedup(fc.sourceUrl)
+                        val titleKey = fc.title.trim().lowercase()
+                        val seenByUrl = canon.isNotBlank() &&
+                            canon != canonicalUrlForDedup(effectiveUrl) &&
+                            canon in existingUrls
+                        val seenByTitle = titleKey.isNotBlank() && titleKey in existingTitles
+                        if (existingUrls.all { it == canonicalUrlForDedup(effectiveUrl) } && idx < existingChapters.size) {
+                            false
+                        } else {
+                            !seenByUrl && !seenByTitle && idx >= existingChapters.size
+                        }
+                    }
+                    unseen.forEach { fc ->
+                        val nextIdx = existingChapters.size + discovered.size
+                        val parsed = htmlToReadableTextHeadingsAndMedia(
+                            html = fc.contentHtml,
+                            bookId = book.id,
+                            chapterKey = "upd_$nextIdx",
+                            zipEntryLookup = null,
+                            zipHtmlDir = "",
+                            baseUrl = fc.sourceUrl.ifBlank { baseUrl }
                         )
-                    )
+                        val cleanedText = stripTrailingArticleNoise(parsed.text)
+                        if (cleanedText.length > 20) {
+                            discovered.add(
+                                ChapterEntity(
+                                    id = "${book.id}_$nextIdx",
+                                    bookId = book.id,
+                                    chapterIndex = nextIdx,
+                                    title = fc.title.trim().ifBlank { "Capítulo ${nextIdx + 1}" }.take(140),
+                                    contentText = cleanedText,
+                                    sourceUrl = fc.sourceUrl.ifBlank { baseUrl },
+                                    headingsJson = encodeChapterHeadingsJson(parsed.headings),
+                                    mediaBlocksJson = encodeChapterMediaBlocksJson(parsed.mediaBlocks)
+                                )
+                            )
+                        }
+                    }
+                    if (discovered.isNotEmpty()) {
+                        val combined = existingChapters + discovered
+                        val epubFile = File(booksDir, "${book.id}.epub")
+                        BookExportEngine(context).writeEpubToFile(
+                            book.copy(
+                                totalChapters = combined.size,
+                                coverImagePath = updatedCoverPath,
+                                coverColorHex = updatedCoverHex ?: book.coverColorHex
+                            ),
+                            combined,
+                            epubFile
+                        )
+                        return@withContext Result.success(
+                            BookUpdateCheckResult(
+                                newChapters = discovered,
+                                updatedCoverImagePath = updatedCoverPath,
+                                updatedCoverColorHex = updatedCoverHex,
+                                checkedAtMillis = checkedAt
+                            )
+                        )
+                    }
                 }
             }
 
@@ -1222,6 +1374,7 @@ class DocumentConversionEngine(private val context: Context) {
             lowUrl.contains("fictionpress.com") ||
             lowUrl.contains("spiritfanfiction.com") ||
             lowUrl.contains("spiritfanfics.com") ||
+            lowUrl.contains("fanfiction.com.br") ||
             lowUrl.contains("wattpad.com") ||
             lowUrl.contains("royalroad.com") ||
             lowUrl.contains("scribblehub.com")
@@ -1947,7 +2100,7 @@ class DocumentConversionEngine(private val context: Context) {
 
         val withBreaks = markedHeadings
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n[[GLOW_BR]]\n")
-            .replace(Regex("</(p|div|h1|h2|h3|h4|h5|h6|li|blockquote|section|article|tr)>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
+            .replace(Regex("</(p|div|pre|h1|h2|h3|h4|h5|h6|li|blockquote|section|article|tr)>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
             .replace(Regex("<(p|div|blockquote|section|article|li)\\b[^>]*>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
             .replace(Regex("<[^>]+>"), " ")
 
@@ -2447,6 +2600,7 @@ class DocumentConversionEngine(private val context: Context) {
             return when {
                 host.contains("archiveofourown.org") -> "Archive of Our Own"
                 host.contains("fanfiction.net") -> "FanFiction.Net"
+                host.contains("fanfiction.com.br") -> "Nyah! Fanfiction"
                 host.contains("spiritfanfic") -> "Spirit Fanfics"
                 host.contains("wattpad.com") -> "Wattpad"
                 host.contains("royalroad.com") -> "Royal Road"

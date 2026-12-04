@@ -352,6 +352,7 @@ private fun LuminaMainShell(
     val notesAudioState by viewModel.notesAudioState.collectAsStateWithLifecycle()
     val batchDownloadState by viewModel.batchDownloadState.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
+    val webImportProgress by viewModel.webImportProgress.collectAsStateWithLifecycle()
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
     val smartInsightState by viewModel.smartInsightState.collectAsStateWithLifecycle()
@@ -420,6 +421,51 @@ private fun LuminaMainShell(
     ) { uri ->
         if (uri != null) {
             viewModel.exportCurrentBookToPdf(uri)
+        }
+    }
+
+    var pendingTextExportBookId by remember { mutableStateOf<String?>(null) }
+    val exportBookMarkdownLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val bookId = pendingTextExportBookId
+        pendingTextExportBookId = null
+        if (uri != null) {
+            viewModel.exportCurrentBookCombinedText(
+                format = com.example.engine.EpisodeExportFormat.MARKDOWN,
+                destinationUri = uri,
+                bookId = bookId
+            )
+        }
+    }
+    val exportBookTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val bookId = pendingTextExportBookId
+        pendingTextExportBookId = null
+        if (uri != null) {
+            viewModel.exportCurrentBookCombinedText(
+                format = com.example.engine.EpisodeExportFormat.TXT,
+                destinationUri = uri,
+                bookId = bookId
+            )
+        }
+    }
+
+    var pendingEpisodeFolderRequest by remember {
+        mutableStateOf<Pair<com.example.engine.EpisodeExportFormat, String?>?>(null)
+    }
+    val exportEpisodesTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val pending = pendingEpisodeFolderRequest
+        pendingEpisodeFolderRequest = null
+        if (treeUri != null && pending != null) {
+            viewModel.exportAllEpisodesToTreeUri(
+                format = pending.first,
+                treeUri = treeUri,
+                bookId = pending.second
+            )
         }
     }
 
@@ -770,6 +816,7 @@ private fun LuminaMainShell(
                                         books = books,
                                         preferences = preferences,
                                         isImporting = isImporting,
+                                        webImportProgress = webImportProgress,
                                         isCheckingUpdates = isCheckingUpdates,
                                         isSignedIn = isSignedIn,
                                         cloudSyncError = cloudSyncError,
@@ -969,6 +1016,24 @@ private fun LuminaMainShell(
                                             val title = (activeBook?.title ?: "livro").replace(" ", "_")
                                             exportPdfLauncher.launch("$title.pdf")
                                         },
+                                        onExportMarkdown = {
+                                            val title = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(
+                                                activeBook?.title ?: "livro"
+                                            ).ifBlank { "livro" }
+                                            pendingTextExportBookId = activeBook?.id
+                                            exportBookMarkdownLauncher.launch("$title.md")
+                                        },
+                                        onExportTxt = {
+                                            val title = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(
+                                                activeBook?.title ?: "livro"
+                                            ).ifBlank { "livro" }
+                                            pendingTextExportBookId = activeBook?.id
+                                            exportBookTxtLauncher.launch("$title.txt")
+                                        },
+                                        onExportAllEpisodesToFolder = { format ->
+                                            pendingEpisodeFolderRequest = format to activeBook?.id
+                                            exportEpisodesTreeLauncher.launch(null)
+                                        },
                                         onOpenExternalReader = { preferPdf ->
                                             viewModel.openInExternalReader(preferPdf)
                                         },
@@ -1145,6 +1210,30 @@ private fun LuminaMainShell(
             onExportPdf = {
                 val safeTitle = book.title.replace(" ", "_")
                 exportPdfLauncher.launch("$safeTitle.pdf")
+            },
+            onExportMarkdown = {
+                val safeTitle = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(book.title)
+                    .ifBlank { "livro" }
+                pendingTextExportBookId = book.id
+                exportBookMarkdownLauncher.launch("$safeTitle.md")
+            },
+            onExportTxt = {
+                val safeTitle = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(book.title)
+                    .ifBlank { "livro" }
+                pendingTextExportBookId = book.id
+                exportBookTxtLauncher.launch("$safeTitle.txt")
+            },
+            onExportAllEpisodesTxtFolder = {
+                pendingEpisodeFolderRequest = com.example.engine.EpisodeExportFormat.TXT to book.id
+                exportEpisodesTreeLauncher.launch(null)
+            },
+            onExportAllEpisodesMdFolder = {
+                pendingEpisodeFolderRequest = com.example.engine.EpisodeExportFormat.MARKDOWN to book.id
+                exportEpisodesTreeLauncher.launch(null)
+            },
+            onExportAllEpisodesHtmlFolder = {
+                pendingEpisodeFolderRequest = com.example.engine.EpisodeExportFormat.HTML to book.id
+                exportEpisodesTreeLauncher.launch(null)
             },
             onExportM4a = {
                 val allIdx = activeChapters.map { it.chapterIndex }

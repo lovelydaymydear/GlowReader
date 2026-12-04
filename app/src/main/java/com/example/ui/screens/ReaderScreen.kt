@@ -192,6 +192,7 @@ import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.NotesAudioUiState
 import com.example.engine.SleepTimerMode
+import com.example.engine.EpisodeExportFormat
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
 import com.example.ui.BatchDownloadState
@@ -390,6 +391,9 @@ fun ReaderScreen(
     onAddBookmark: (String, String, Int, Int?) -> Unit,
     onExportEpub: () -> Unit,
     onExportPdf: () -> Unit,
+    onExportMarkdown: () -> Unit = {},
+    onExportTxt: () -> Unit = {},
+    onExportAllEpisodesToFolder: (EpisodeExportFormat) -> Unit = {},
     onOpenExternalReader: (Boolean) -> Unit,
     onGoToLibrary: () -> Unit
 ) {
@@ -2157,6 +2161,11 @@ fun ReaderScreen(
             isAudioExporting = batchDownloadState.isDownloading,
             onExportEpub = onExportEpub,
             onExportPdf = onExportPdf,
+            onExportMarkdown = onExportMarkdown,
+            onExportTxt = onExportTxt,
+            onExportAllEpisodesTxtFolder = { onExportAllEpisodesToFolder(EpisodeExportFormat.TXT) },
+            onExportAllEpisodesMdFolder = { onExportAllEpisodesToFolder(EpisodeExportFormat.MARKDOWN) },
+            onExportAllEpisodesHtmlFolder = { onExportAllEpisodesToFolder(EpisodeExportFormat.HTML) },
             onExportM4a = {
                 onExportChaptersAudio(chapters.map { it.chapterIndex }, AudioExportFormat.M4A)
             },

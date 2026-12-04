@@ -37,9 +37,12 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -600,6 +603,11 @@ fun ExportBookSheet(
     isAudioExporting: Boolean = false,
     onExportEpub: () -> Unit,
     onExportPdf: () -> Unit,
+    onExportMarkdown: () -> Unit = {},
+    onExportTxt: () -> Unit = {},
+    onExportAllEpisodesTxtFolder: () -> Unit = {},
+    onExportAllEpisodesMdFolder: () -> Unit = {},
+    onExportAllEpisodesHtmlFolder: () -> Unit = {},
     onExportM4a: () -> Unit = {},
     onExportMp3: () -> Unit = {},
     onConvertPdfToEpub: () -> Unit = {},
@@ -660,11 +668,105 @@ fun ExportBookSheet(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("export_pdf_button")
             ) {
                 Icon(Icons.Rounded.PictureAsPdf, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Exportar como PDF (com notas)")
+            }
+
+            HorizontalDivider()
+
+            Text(
+                text = "Exportar Todos os Episódios (${book.totalChapters.coerceAtLeast(1)})",
+                style = MaterialTheme.typography.labelLarge
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportMarkdown()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_book_markdown_button")
+                ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Arquivo .MD", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportTxt()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_book_txt_button")
+                ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Arquivo .TXT", maxLines = 1)
+                }
+            }
+
+            Text(
+                text = "Salvar cada episódio em arquivo próprio na pasta:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportAllEpisodesTxtFolder()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_episodes_folder_txt_button")
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Pasta TXT", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportAllEpisodesMdFolder()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_episodes_folder_md_button")
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Pasta MD", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onExportAllEpisodesHtmlFolder()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_episodes_folder_html_button")
+                ) {
+                    Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("HTML", maxLines = 1)
+                }
             }
 
             HorizontalDivider()
