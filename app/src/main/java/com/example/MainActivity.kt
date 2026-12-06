@@ -984,7 +984,7 @@ private fun LuminaMainShell(
                     }
                 }
 
-                if (isAppNavBarCollapsed && !isAudiobookFullActive) {
+                if (isAppNavBarCollapsed && !isAudiobookFullActive && currentTab != AppTab.READER) {
                     val isTopMode = effectivePos == AppTabPosition.TOP_BAR
                     val isSideMode = effectivePos == AppTabPosition.SIDE_RAIL ||
                         (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)

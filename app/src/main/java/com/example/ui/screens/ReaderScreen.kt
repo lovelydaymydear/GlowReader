@@ -1203,6 +1203,16 @@ fun ReaderScreen(
                                                     showExportSheet = true
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Voltar à Biblioteca") },
+                                                leadingIcon = {
+                                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    onGoToLibrary()
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -2076,7 +2086,7 @@ fun ReaderScreen(
 
             // Discreet 3-dots floating trigger when chrome is hidden in reading mode
             AnimatedVisibility(
-                visible = isReaderChromeHidden && activeInnerTab == ReaderInnerTab.READ,
+                visible = isReaderChromeHidden && !isAudiobookFullActive && activeInnerTab == ReaderInnerTab.READ,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
