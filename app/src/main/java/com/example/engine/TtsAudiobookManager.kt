@@ -1758,15 +1758,31 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
-    private fun playNativeRustSegment(chapterId: String, segmentIndex: Int) {
+    private fun playNativeRustSegment(
+        chapterId: String,
+        segmentIndex: Int,
+        reuseTrack: AudioTrack? = null,
+        trackBaseFrames: Long = 0L
+    ) {
         val segment = currentSegments.getOrNull(segmentIndex) ?: run {
+            stopNativeAudioTrackAndSession()
             _state.update { it.copy(isPlaying = false) }
             return
         }
         requestAudioFocus()
         runCatching { tts?.stop() }
         mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
-        stopNativeAudioTrackAndSession()
+
+        if (reuseTrack == null) {
+            stopNativeAudioTrackAndSession()
+        } else {
+            val prevReq = activeNativeRequestId
+            activeNativeRequestId = null
+            if (!prevReq.isNullOrBlank() && EdgeTtsNative.isAvailable()) {
+                runCatching { EdgeTtsNative.nativeStop(prevReq) }
+            }
+            audioTrack = reuseTrack
+        }
 
         playbackGeneration++
         val gen = playbackGeneration
@@ -1803,6 +1819,7 @@ class TtsAudiobookManager(context: Context) {
         syncNotificationState()
 
         if (!EdgeTtsNative.isAvailable()) {
+            stopNativeAudioTrackAndSession()
             fallbackFromNativeRust(
                 chapterId = chapterId,
                 segmentIndex = segmentIndex,
@@ -1819,9 +1836,10 @@ class TtsAudiobookManager(context: Context) {
         val volumeStr = "+0%"
 
         msPlaybackJob = scope.launch {
-            // Immediately warm up next 2 segments in background for gapless playback
+            // Immediately warm up next 3 segments in background for gapless playback
             prefetchNativePcmSegment(chapterId, segmentIndex + 1)
             prefetchNativePcmSegment(chapterId, segmentIndex + 2)
+            prefetchNativePcmSegment(chapterId, segmentIndex + 3)
 
             val prefetchedDeferred = nativePrefetchJobs.remove(nativePrefetchKey(chapterId, segmentIndex))
             val prebufferedPcm = if (prefetchedDeferred != null) {
@@ -1831,19 +1849,24 @@ class TtsAudiobookManager(context: Context) {
             }
             if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
 
-            val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+            val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
+                ?: withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
             if (track == null || gen != playbackGeneration || !_state.value.isPlaying) {
-                track?.release()
+                if (track != null && track !== reuseTrack) runCatching { track.release() }
+                stopNativeAudioTrackAndSession()
                 fallbackFromNativeRust(chapterId, segmentIndex, "Falha ao inicializar AudioTrack PCM.")
                 return@launch
             }
             audioTrack = track
-            runCatching { track.play() }
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                runCatching { track.play() }
+            }
 
             val writtenPcmBytes = AtomicLong(0L)
             val actualDurationMsRef = AtomicLong(
                 (estimateSecondsForChars(segment.text.length, _state.value.speechRate) * 1000L).coerceAtLeast(350L)
             )
+            val hasNextSegment = segmentIndex + 1 < currentSegments.size
 
             val streamCompletedOk: Boolean = if (prebufferedPcm != null && prebufferedPcm.size >= 4) {
                 val totalMs = ((prebufferedPcm.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
@@ -1854,7 +1877,15 @@ class TtsAudiobookManager(context: Context) {
                     segmentStartMs = winStartMs,
                     segmentDurationMs = (winEndMs - winStartMs).coerceAtLeast(140L)
                 )
-                startNativePcmWordTicker(segment, accurateTimings, actualDurationMsRef, writtenPcmBytes, track, gen)
+                startNativePcmWordTicker(
+                    segment = segment,
+                    initialTimings = accurateTimings,
+                    actualDurationMsRef = actualDurationMsRef,
+                    writtenPcmBytes = writtenPcmBytes,
+                    track = track,
+                    trackBaseFrames = trackBaseFrames,
+                    gen = gen
+                )
 
                 withContext(Dispatchers.IO) {
                     var offset = 0
@@ -1870,12 +1901,15 @@ class TtsAudiobookManager(context: Context) {
                         writtenPcmBytes.addAndGet(written.toLong())
                         offset += written
                     }
-                    val totalFrames = (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                    val segEndFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                    // Leave ~45ms (2160 frames at 48kHz) when chaining so next segment feeds ring buffer gaplessly
+                    val earlyLeadFrames = if (hasNextSegment) 2160L else 240L
+                    val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(trackBaseFrames)
                     val waitDeadline = SystemClock.elapsedRealtime() + totalMs + 1200L
                     while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
                         val playedFrames = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
-                        if (playedFrames >= totalFrames - 240L || SystemClock.elapsedRealtime() >= waitDeadline) break
-                        delay(20L)
+                        if (playedFrames >= targetPlayFrames || SystemClock.elapsedRealtime() >= waitDeadline) break
+                        delay(16L)
                     }
                     true
                 }
@@ -1905,7 +1939,15 @@ class TtsAudiobookManager(context: Context) {
                     segmentStartMs = 0L,
                     segmentDurationMs = actualDurationMsRef.get()
                 )
-                startNativePcmWordTicker(segment, wordTimings, actualDurationMsRef, writtenPcmBytes, track, gen)
+                startNativePcmWordTicker(
+                    segment = segment,
+                    initialTimings = wordTimings,
+                    actualDurationMsRef = actualDurationMsRef,
+                    writtenPcmBytes = writtenPcmBytes,
+                    track = track,
+                    trackBaseFrames = trackBaseFrames,
+                    gen = gen
+                )
 
                 withContext(Dispatchers.IO) {
                     var hadError = false
@@ -1941,14 +1983,16 @@ class TtsAudiobookManager(context: Context) {
                         }
                     }
                     if (!hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
-                        val totalFrames = (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                        val segEndFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                        val earlyLeadFrames = if (hasNextSegment) 2160L else 240L
+                        val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(trackBaseFrames)
                         val bytesPerSec = (NATIVE_PCM_SAMPLE_RATE * 2).coerceAtLeast(1)
                         val maxWaitMs = ((writtenPcmBytes.get() * 1000L) / bytesPerSec).coerceAtLeast(150L) + 900L
                         val waitDeadline = SystemClock.elapsedRealtime() + maxWaitMs
                         while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
                             val playedFrames = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
-                            if (playedFrames >= totalFrames - 240L || SystemClock.elapsedRealtime() >= waitDeadline) break
-                            delay(20L)
+                            if (playedFrames >= targetPlayFrames || SystemClock.elapsedRealtime() >= waitDeadline) break
+                            delay(16L)
                         }
                     }
                     !hadError
@@ -1956,13 +2000,14 @@ class TtsAudiobookManager(context: Context) {
             }
 
             tickerJob?.cancel()
-            if (activeNativeRequestId == requestId || audioTrack === track) {
+
+            if (gen != playbackGeneration || !_state.value.isPlaying) {
                 stopNativeAudioTrackAndSession()
+                return@launch
             }
 
-            if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
-
             if (!streamCompletedOk) {
+                stopNativeAudioTrackAndSession()
                 val nativeErr = EdgeTtsNative.nativeGetLastError(requestId) ?: "Falha no stream nativo Rust."
                 fallbackFromNativeRust(chapterId, segmentIndex, nativeErr)
                 return@launch
@@ -1970,8 +2015,21 @@ class TtsAudiobookManager(context: Context) {
 
             val nextIdx = segmentIndex + 1
             if (nextIdx < currentSegments.size) {
-                playNativeRustSegment(chapterId, nextIdx)
+                val nextBaseFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L)
+                // Prevent 32-bit playbackHeadPosition wraparound only on multi-hour sessions
+                if (nextBaseFrames < 300_000_000L && track.state == AudioTrack.STATE_INITIALIZED) {
+                    playNativeRustSegment(
+                        chapterId = chapterId,
+                        segmentIndex = nextIdx,
+                        reuseTrack = track,
+                        trackBaseFrames = nextBaseFrames
+                    )
+                } else {
+                    stopNativeAudioTrackAndSession()
+                    playNativeRustSegment(chapterId, nextIdx)
+                }
             } else {
+                stopNativeAudioTrackAndSession()
                 clearNativePrefetchCache()
                 _state.update {
                     it.copy(
@@ -2011,6 +2069,7 @@ class TtsAudiobookManager(context: Context) {
         actualDurationMsRef: AtomicLong,
         writtenPcmBytes: AtomicLong,
         track: AudioTrack,
+        trackBaseFrames: Long,
         gen: Long
     ) {
         tickerJob?.cancel()
@@ -2022,10 +2081,11 @@ class TtsAudiobookManager(context: Context) {
             var timings = initialTimings
             var lastRebuiltDurMs = actualDurationMsRef.get()
             while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
-                val playedFrames = runCatching {
+                val totalPlayedFrames = runCatching {
                     track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                }.getOrDefault(0L)
-                val playedMs = (playedFrames * 1000L) / NATIVE_PCM_SAMPLE_RATE
+                }.getOrDefault(trackBaseFrames)
+                val segPlayedFrames = (totalPlayedFrames - trackBaseFrames).coerceAtLeast(0L)
+                val playedMs = (segPlayedFrames * 1000L) / NATIVE_PCM_SAMPLE_RATE
                 val bufferedDurationMs = ((writtenPcmBytes.get() * 1000f) / bytesPerSec).toLong()
                 val estTotalSegMs = maxOf(
                     actualDurationMsRef.get(),
@@ -2052,7 +2112,7 @@ class TtsAudiobookManager(context: Context) {
                         )
                     }
                 }
-                delay(25L)
+                delay(20L)
             }
         }
     }
@@ -2304,14 +2364,16 @@ class TtsAudiobookManager(context: Context) {
                         val remSec = estimateSecondsForChars(remainingChars, _state.value.speechRate)
                         val totalSegs = currentSegments.size.coerceAtLeast(1)
 
+                        val segRange = seg.startChar until seg.endChar
                         _state.update {
+                            val enteringNewSeg = it.activeSegmentRange != segRange
                             it.copy(
                                 currentSegmentIndex = seg.index,
                                 totalSegments = currentSegments.size,
                                 currentProgressFraction = (seg.index.toFloat() / totalSegs).coerceIn(0f, 1f),
                                 remainingDurationSec = remSec,
-                                activeSegmentRange = seg.startChar until seg.endChar,
-                                activeWordRange = findFirstWordInSegment(seg)
+                                activeSegmentRange = segRange,
+                                activeWordRange = if (enteringNewSeg || !engineSupportsRangeStart) findFirstWordInSegment(seg) else it.activeWordRange
                             )
                         }
 
@@ -2319,9 +2381,12 @@ class TtsAudiobookManager(context: Context) {
                             val chId = _state.value.activeChapterId
                             if (chId != null) {
                                 preQueueNextLiveSegment(uttGen, chId, seg.index + 1)
+                                preQueueNextLiveSegment(uttGen, chId, seg.index + 2)
                             }
                         }
-                        startFallbackWordHighlighter(seg, utteranceId, uttGen)
+                        if (!engineSupportsRangeStart) {
+                            startFallbackWordHighlighter(seg, utteranceId, uttGen)
+                        }
                     }
                 }
             }
@@ -2596,7 +2661,7 @@ class TtsAudiobookManager(context: Context) {
         fallbackWordJob = scope.launch {
             val startTimeMs = utteranceStartTimes[utteranceId] ?: SystemClock.elapsedRealtime()
             val rate = _state.value.speechRate.coerceAtLeast(0.5f)
-            val graceWaitMs = if (engineSupportsRangeStart) 480L else (180f / rate).toLong().coerceIn(70L, 250L)
+            val graceWaitMs = if (engineSupportsRangeStart) 480L else (105f / rate).toLong().coerceIn(40L, 150L)
 
             val targetStartOffsetsMs = LongArray(words.size)
             var cursorMs = 0L
@@ -2689,10 +2754,10 @@ class TtsAudiobookManager(context: Context) {
             val sStart = match.range.first + leadingOffset
             val sEnd = sStart + trimmed.length
 
-            if (trimmed.length <= 240) {
+            if (trimmed.length <= 480) {
                 tryEmitSlice(sStart, sEnd)
             } else {
-                val splitPoints = Regex("[,;:—–]\\s+").findAll(trimmed)
+                val splitPoints = Regex("[:;]\\s+|—\\s+").findAll(trimmed)
                     .map { it.range.last + 1 }
                     .toList()
                 if (splitPoints.isEmpty()) {
@@ -2702,7 +2767,7 @@ class TtsAudiobookManager(context: Context) {
                     for (pt in splitPoints) {
                         val candidateLen = pt - cursor
                         val remainingLen = trimmed.length - pt
-                        if (candidateLen >= 22 && remainingLen >= 18) {
+                        if (candidateLen >= 90 && remainingLen >= 60) {
                             tryEmitSlice(sStart + cursor, sStart + pt)
                             cursor = pt
                         }
@@ -2711,7 +2776,14 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
         }
-        return if (detectDialogue) splitSegmentsWithDialogue(rawSegments, text) else rawSegments
+        val hasDistinctDialogueVoice = if (useMicrosoftOnline) {
+            msDialogueVoice.isNotBlank() && msDialogueVoice != msNarrationVoice
+        } else {
+            !androidDialogueVoiceName.isNullOrBlank() &&
+                androidDialogueVoiceName != (androidNarrationVoiceName ?: _state.value.activeVoiceName)
+        }
+        val shouldSplitDialogue = detectDialogue && dialogueVoiceEnabled && hasDistinctDialogueVoice
+        return if (shouldSplitDialogue) splitSegmentsWithDialogue(rawSegments, text) else rawSegments
     }
 
     private fun buildSegmentWordTimings(

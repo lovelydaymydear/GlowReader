@@ -365,7 +365,10 @@ fun WordActionAndDictionarySheet(
     startOffset: Int,
     endOffset: Int,
     dictionaryState: AiTaskState<DictionaryLookupResult>,
+    preferredDictionarySource: String = "AUTO",
     onLookupGemini: () -> Unit,
+    onLookupWithSource: (String) -> Unit = { onLookupGemini() },
+    onTranslateDirect: () -> Unit = { onLookupGemini() },
     onSaveHighlight: (noteText: String, colorKey: String) -> Unit,
     onAddBookmarkHere: () -> Unit,
     onListenFromHere: () -> Unit,
@@ -486,21 +489,42 @@ fun WordActionAndDictionarySheet(
 
             HorizontalDivider()
 
-            // Instant Dictionary & External Dictionary Integration
+            // Instant Dictionary, Direct Translation & External Dictionary Integration
             Text("Dicionário & Tradução Instantânea", style = MaterialTheme.typography.titleMedium)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "AUTO" to "Auto",
+                    "DICIO" to "Dicio",
+                    "PRIBERAM" to "Priberam",
+                    "WIKTIONARY" to "Wikcionário",
+                    "AI" to "IA"
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = preferredDictionarySource == key,
+                        onClick = { onLookupWithSource(key) },
+                        label = { Text(label) }
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = onLookupGemini,
+                    onClick = onTranslateDirect,
                     enabled = dictionaryState !is AiTaskState.Loading,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Traduzir com IA")
+                    Text("Traduzir Aqui")
                 }
                 OutlinedButton(
                     onClick = { launchExternalDictionary(context, selectedWord) }

@@ -87,11 +87,13 @@ class GeminiReaderService {
             .build()
     }
 
-    private val generalModel by lazy {
-        Firebase.ai.generativeModel("gemini-3.8-flash")
-    }
+    private fun resolveFirebaseGeminiModelName(): String =
+        userAiSettings.modelFor(AiProviderOption.FIREBASE_GEMINI).ifBlank { "gemini-2.5-flash" }
 
-    private val smartChapterModel by lazy {
+    private fun generalModel() =
+        Firebase.ai.generativeModel(resolveFirebaseGeminiModelName())
+
+    private fun smartChapterModel(): com.google.firebase.ai.GenerativeModel {
         val schema = Schema.obj(
             properties = mapOf(
                 "summary" to Schema.string(description = "Resumo conciso do capítulo em português (3-5 frases)."),
@@ -116,8 +118,8 @@ class GeminiReaderService {
                 )
             )
         )
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+        return Firebase.ai.generativeModel(
+            modelName = resolveFirebaseGeminiModelName(),
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
@@ -125,7 +127,7 @@ class GeminiReaderService {
         )
     }
 
-    private val dictionaryModel by lazy {
+    private fun dictionaryModel(): com.google.firebase.ai.GenerativeModel {
         val schema = Schema.obj(
             properties = mapOf(
                 "term" to Schema.string(description = "Termo ou expressão analisada"),
@@ -136,8 +138,8 @@ class GeminiReaderService {
                 "exampleSentence" to Schema.string(description = "Exemplo curto de uso")
             )
         )
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+        return Firebase.ai.generativeModel(
+            modelName = resolveFirebaseGeminiModelName(),
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
@@ -145,7 +147,7 @@ class GeminiReaderService {
         )
     }
 
-    private val smartIndexModel by lazy {
+    private fun smartIndexModel(): com.google.firebase.ai.GenerativeModel {
         val schema = Schema.obj(
             properties = mapOf(
                 "entries" to Schema.array(
@@ -163,8 +165,8 @@ class GeminiReaderService {
                 )
             )
         )
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+        return Firebase.ai.generativeModel(
+            modelName = resolveFirebaseGeminiModelName(),
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
@@ -177,7 +179,8 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val reply = if (settings.provider == AiProviderOption.FIREBASE_GEMINI) {
                 withTimeout(30_000L) {
-                    generalModel.generateContent("Responda apenas: Conexão OK.")
+                    Firebase.ai.generativeModel(settings.modelFor(AiProviderOption.FIREBASE_GEMINI).ifBlank { "gemini-2.5-flash" })
+                        .generateContent("Responda apenas: Conexão OK.")
                         .text.orEmpty()
                 }
             } else {
@@ -219,7 +222,7 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val rawJson = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(60_000L) {
-                    smartChapterModel.generateContent(prompt)
+                    smartChapterModel().generateContent(prompt)
                 }
                 response.text ?: error("Resposta vazia do modelo de IA.")
             } else {
@@ -303,7 +306,7 @@ class GeminiReaderService {
         }
         return if (shouldUseFirebaseDefault(settings)) {
             flow {
-                emitAll(generalModel.generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
+                emitAll(generalModel().generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
             }.catch { error ->
                 if (error is CancellationException) throw error
                 Log.e(TAG, "Chapter translation stream failed", error)
@@ -333,7 +336,7 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val jsonText = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(45_000L) {
-                    dictionaryModel.generateContent(prompt)
+                    dictionaryModel().generateContent(prompt)
                 }
                 response.text ?: error("Resposta vazia do dicionário de IA.")
             } else {
@@ -398,7 +401,7 @@ class GeminiReaderService {
         }
         return if (shouldUseFirebaseDefault(settings)) {
             flow {
-                emitAll(generalModel.generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
+                emitAll(generalModel().generateContentStream(prompt).mapNotNull { chunk -> chunk.text })
             }.catch { error ->
                 if (error is CancellationException) throw error
                 Log.e(TAG, "Reader AI Q&A failed", error)
@@ -409,14 +412,17 @@ class GeminiReaderService {
         }
     }
 
-    suspend fun extractTextFromPdfPageBitmap(bitmap: Bitmap): Result<String> {
+    suspend fun extractTextFromPdfPageBitmap(
+        bitmap: Bitmap,
+        ocrLanguage: String = "Português"
+    ): Result<String> {
         return try {
-            val prompt = "Extraia todo o texto desta página de PDF de forma limpa e corrida em parágrafos legíveis para leitura em tela móvel (modo reflow), preservando tabelas em linhas legíveis e acentuação original. Não adicione comentários."
+            val prompt = "Realize OCR de alta precisão considerando o idioma principal '$ocrLanguage'. Extraia todo o texto desta página de PDF de forma limpa e corrida em parágrafos legíveis para leitura em tela móvel (modo reflow), unindo palavras hifenizadas na quebra de linha, preservando tabelas em linhas legíveis e acentuação original. Não adicione comentários."
             val settings = userAiSettings
             ensureProviderSelected(settings)
             val extracted = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(60_000L) {
-                    generalModel.generateContent(
+                    generalModel().generateContent(
                         content {
                             image(bitmap)
                             text(prompt)
@@ -447,11 +453,14 @@ class GeminiReaderService {
      * Extracts text + normalized word/line coordinates for scanned PDF pages so highlighting and
      * synchronized TTS word highlights work even in Normal PDF view.
      */
-    suspend fun extractPdfPageStructured(bitmap: Bitmap): Result<PdfAiStructuredPage> {
+    suspend fun extractPdfPageStructured(
+        bitmap: Bitmap,
+        ocrLanguage: String = "Português"
+    ): Result<PdfAiStructuredPage> {
         return try {
             val prompt = """
-                Analise esta página de PDF e retorne um JSON válido com:
-                - "cleanText": todo o texto da página em parágrafos legíveis na ordem de leitura (se houver tabelas ou figuras relevantes, descreva-as brevemente em texto claro).
+                Realize OCR preciso desta página de PDF considerando o idioma '$ocrLanguage' (preserve rigorosamente acentuação, pontuação e palavras sem cortá-las no meio). Retorne um JSON válido com:
+                - "cleanText": todo o texto da página em parágrafos legíveis na ordem de leitura (una palavras divididas por hífen na quebra de linha; se houver tabelas ou figuras relevantes, descreva-as brevemente em texto claro).
                 - "lines": array de objetos representando cada linha visível da página na forma {"text": "texto exato da linha", "left": 0.08, "top": 0.12, "right": 0.90, "bottom": 0.145} com coordenadas normalizadas entre 0.0 e 1.0 relativas à imagem da página.
                 Retorne apenas o JSON válido.
             """.trimIndent()
@@ -459,7 +468,7 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val raw = if (shouldUseFirebaseDefault(settings)) {
                 withTimeout(65_000L) {
-                    generalModel.generateContent(
+                    generalModel().generateContent(
                         content {
                             image(bitmap)
                             text(prompt)
@@ -543,7 +552,7 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val reply = if (shouldUseFirebaseDefault(settings)) {
                 withTimeout(45_000L) {
-                    generalModel.generateContent(
+                    generalModel().generateContent(
                         content {
                             image(bitmap)
                             text(prompt)
@@ -604,7 +613,7 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val raw = if (shouldUseFirebaseDefault(settings)) {
                 withTimeout(65_000L) {
-                    generalModel.generateContent(prompt).text?.trim().orEmpty()
+                    generalModel().generateContent(prompt).text?.trim().orEmpty()
                 }
             } else {
                 requestCustomProviderText(settings, prompt, expectJson = true).trim()
@@ -657,7 +666,7 @@ class GeminiReaderService {
             ensureProviderSelected(settings)
             val jsonText = if (shouldUseFirebaseDefault(settings)) {
                 val response = withTimeout(55_000L) {
-                    smartIndexModel.generateContent(prompt)
+                    smartIndexModel().generateContent(prompt)
                 }
                 response.text ?: error("Resposta vazia do índice inteligente.")
             } else {
@@ -987,7 +996,7 @@ class GeminiReaderService {
                         JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
                     }
                 } else {
-                    generalModel.generateContent(content { image(bitmap); text(prompt) }).text.orEmpty()
+                    generalModel().generateContent(content { image(bitmap); text(prompt) }).text.orEmpty()
                 }
             }
 

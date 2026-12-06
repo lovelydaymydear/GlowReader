@@ -154,9 +154,12 @@ fun InReaderSelectionPanel(
     customColors: List<CustomHighlightColor> = emptyList(),
     markStyleForId: (String) -> HighlightMarkStyle = { HighlightMarkStyle.FILL },
     dictionaryState: AiTaskState<DictionaryLookupResult>,
+    preferredDictionarySource: String = "AUTO",
     onChangeScope: (SelectionScopeMode) -> Unit,
     onExpandWordDelta: (Int) -> Unit,
     onLookupDictionary: () -> Unit,
+    onLookupDictionaryWithSource: (String) -> Unit = { onLookupDictionary() },
+    onTranslateSelection: () -> Unit = {},
     onSearchInBook: () -> Unit,
     onGoogleSearch: () -> Unit = {},
     onListenFromHere: () -> Unit,
@@ -432,6 +435,15 @@ fun InReaderSelectionPanel(
                 AssistChip(
                     onClick = {
                         showDictionaryInline = true
+                        onTranslateSelection()
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Traduzir") },
+                    modifier = Modifier.testTag("inline_translate_button")
+                )
+                AssistChip(
+                    onClick = {
+                        showDictionaryInline = true
                         onLookupDictionary()
                     },
                     leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -514,6 +526,27 @@ fun InReaderSelectionPanel(
                             }
                             TextButton(onClick = { showDictionaryInline = false }) {
                                 Text("Fechar")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "AUTO" to "Padrão",
+                                "DICIO" to "Dicio",
+                                "PRIBERAM" to "Priberam",
+                                "WIKTIONARY" to "Wikcionário",
+                                "AI" to "IA"
+                            ).forEach { (srcKey, srcLabel) ->
+                                FilterChip(
+                                    selected = preferredDictionarySource == srcKey,
+                                    onClick = { onLookupDictionaryWithSource(srcKey) },
+                                    label = { Text(srcLabel, style = MaterialTheme.typography.labelSmall) }
+                                )
                             }
                         }
 

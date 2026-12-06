@@ -129,7 +129,7 @@ enum class AiProviderOption(
     FIREBASE_GEMINI(
         labelPt = "Gemini Integrado (Sem chave)",
         shortLabel = "Gemini App",
-        defaultModel = "gemini-3.8-flash",
+        defaultModel = "gemini-2.5-flash",
         defaultBaseUrl = "",
         requiresApiKey = false,
         keyHint = "Sem chave necessária"
@@ -260,7 +260,11 @@ data class ReaderPreferences(
     val pronunciationRules: List<PronunciationRule> = emptyList(),
     val ttsNotificationEnabled: Boolean = true,
     val autoCheckFicsOnStartup: Boolean = true,
-    val autoOrganizeOnImport: Boolean = true,
+    val autoOrganizeOnImport: Boolean = false,
+    val pdfNaturalScrollVertical: Boolean = true,
+    val ocrLanguage: String = "Português",
+    val preferredTranslatorEngine: String = "AUTO",
+    val preferredDictionarySource: String = "AUTO",
     val aiSettings: UserAiSettings = UserAiSettings()
 ) {
     fun markStyleFor(highlightId: String): HighlightMarkStyle {
@@ -327,6 +331,10 @@ class ReaderPreferencesStore(private val context: Context) {
         val TTS_NOTIFICATION_ENABLED = booleanPreferencesKey("tts_notification_enabled")
         val AUTO_CHECK_FICS_ON_STARTUP = booleanPreferencesKey("auto_check_fics_on_startup")
         val AUTO_ORGANIZE_ON_IMPORT = booleanPreferencesKey("auto_organize_on_import")
+        val PDF_NATURAL_SCROLL_VERTICAL = booleanPreferencesKey("pdf_natural_scroll_vertical")
+        val OCR_LANGUAGE = stringPreferencesKey("ocr_language")
+        val PREFERRED_TRANSLATOR_ENGINE = stringPreferencesKey("preferred_translator_engine")
+        val PREFERRED_DICTIONARY_SOURCE = stringPreferencesKey("preferred_dictionary_source")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
@@ -467,7 +475,11 @@ class ReaderPreferencesStore(private val context: Context) {
             pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
             ttsNotificationEnabled = prefs[Keys.TTS_NOTIFICATION_ENABLED] ?: true,
             autoCheckFicsOnStartup = prefs[Keys.AUTO_CHECK_FICS_ON_STARTUP] ?: true,
-            autoOrganizeOnImport = prefs[Keys.AUTO_ORGANIZE_ON_IMPORT] ?: true,
+            autoOrganizeOnImport = prefs[Keys.AUTO_ORGANIZE_ON_IMPORT] ?: false,
+            pdfNaturalScrollVertical = prefs[Keys.PDF_NATURAL_SCROLL_VERTICAL] ?: true,
+            ocrLanguage = prefs[Keys.OCR_LANGUAGE]?.takeIf { it.isNotBlank() } ?: "Português",
+            preferredTranslatorEngine = prefs[Keys.PREFERRED_TRANSLATOR_ENGINE]?.takeIf { it.isNotBlank() } ?: "AUTO",
+            preferredDictionarySource = prefs[Keys.PREFERRED_DICTIONARY_SOURCE]?.takeIf { it.isNotBlank() } ?: "AUTO",
             aiSettings = aiSettings
         )
     }
@@ -747,6 +759,22 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setAutoOrganizeOnImport(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.AUTO_ORGANIZE_ON_IMPORT] = enabled }
+    }
+
+    suspend fun setPdfNaturalScrollVertical(vertical: Boolean) {
+        context.readerDataStore.edit { it[Keys.PDF_NATURAL_SCROLL_VERTICAL] = vertical }
+    }
+
+    suspend fun setOcrLanguage(language: String) {
+        context.readerDataStore.edit { it[Keys.OCR_LANGUAGE] = language.trim().ifBlank { "Português" } }
+    }
+
+    suspend fun setPreferredTranslatorEngine(engine: String) {
+        context.readerDataStore.edit { it[Keys.PREFERRED_TRANSLATOR_ENGINE] = engine.trim().ifBlank { "AUTO" } }
+    }
+
+    suspend fun setPreferredDictionarySource(source: String) {
+        context.readerDataStore.edit { it[Keys.PREFERRED_DICTIONARY_SOURCE] = source.trim().ifBlank { "AUTO" } }
     }
 
     suspend fun setAiProvider(provider: AiProviderOption) {

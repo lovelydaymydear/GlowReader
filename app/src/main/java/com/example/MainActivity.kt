@@ -21,6 +21,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -49,6 +50,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +70,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -380,6 +388,7 @@ private fun LuminaMainShell(
     val isRepairingReflow by viewModel.isRepairingReflow.collectAsStateWithLifecycle()
     val describingMediaId by viewModel.describingMediaId.collectAsStateWithLifecycle()
     val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
+    val pendingPdfModeChoiceBookId by viewModel.pendingPdfModeChoiceBookId.collectAsStateWithLifecycle()
 
     val resolvedCoverHex = activeBook?.coverColorHex ?: books.firstOrNull()?.coverColorHex
     LaunchedEffect(resolvedCoverHex) {
@@ -979,16 +988,14 @@ private fun LuminaMainShell(
                     val isTopMode = effectivePos == AppTabPosition.TOP_BAR
                     val isSideMode = effectivePos == AppTabPosition.SIDE_RAIL ||
                         (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)
-                    AppNavRestorePill(
+                    AppNavDiscreetTrigger(
+                        currentTab = currentTab,
                         isTopMode = isTopMode,
                         isSideMode = isSideMode,
+                        onSelectTab = { currentTab = it },
                         onRestoreNav = { isAppNavBarCollapsed = false },
                         modifier = Modifier.align(
-                            when {
-                                isTopMode -> Alignment.TopCenter
-                                isSideMode -> Alignment.CenterStart
-                                else -> Alignment.BottomCenter
-                            }
+                            if (isTopMode) Alignment.TopEnd else Alignment.BottomEnd
                         )
                     )
                 }
@@ -1055,6 +1062,68 @@ private fun LuminaMainShell(
             onOpenExternalEpub = { viewModel.openInExternalReader(preferPdf = false) },
             onOpenExternalPdf = { viewModel.openInExternalReader(preferPdf = true) },
             onDismiss = { exportSheetBook = null }
+        )
+    }
+
+    pendingPdfModeChoiceBookId?.let { choiceBookId ->
+        val pdfBook = books.firstOrNull { it.id == choiceBookId } ?: activeBook
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissPdfModeChoice() },
+            title = { Text("Como deseja ler este PDF?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = pdfBook?.title?.let { "Escolha o modo de leitura para \"$it\":" }
+                            ?: "Escolha como deseja abrir o documento PDF:",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(
+                        onClick = { viewModel.choosePdfOpenMode(choiceBookId, reflowMode = false) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pdf_mode_original_btn")
+                    ) {
+                        Text("PDF Original (Vertical / Página)")
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            viewModel.choosePdfOpenMode(
+                                bookId = choiceBookId,
+                                reflowMode = true,
+                                convertToEpubWithImages = false
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pdf_mode_reflow_btn")
+                    ) {
+                        Text("Reflow Rápido (Texto Adaptável)")
+                    }
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = {
+                            viewModel.choosePdfOpenMode(
+                                bookId = choiceBookId,
+                                reflowMode = true,
+                                convertToEpubWithImages = true
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pdf_mode_reflow_images_btn")
+                    ) {
+                        Text("Reflow Completo + Imagens & OCR")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissPdfModeChoice() }) {
+                    Text("Manter PDF")
+                }
+            }
         )
     }
 }
@@ -1488,64 +1557,93 @@ private fun WideSideNavigationRail(
 }
 
 @Composable
-private fun AppNavRestorePill(
+private fun AppNavDiscreetTrigger(
+    currentTab: AppTab,
     isTopMode: Boolean,
     isSideMode: Boolean,
+    onSelectTab: (AppTab) -> Unit,
     onRestoreNav: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
-    val restoreIcon = when {
-        isTopMode -> Icons.Rounded.KeyboardArrowDown
-        isSideMode -> Icons.AutoMirrored.Rounded.KeyboardArrowRight
-        else -> Icons.Rounded.KeyboardArrowUp
-    }
-    Surface(
-        onClick = onRestoreNav,
-        color = theme.glassSurfaceStrong.copy(alpha = 0.92f),
-        shape = CircleShape,
-        border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.5f)),
-        shadowElevation = 8.dp,
+    val layoutProfile = LocalLayoutProfile.current
+    var showMenu by remember { mutableStateOf(false) }
+
+    Box(
         modifier = modifier
             .then(
-                if (isTopMode) Modifier.statusBarsPadding().padding(top = 4.dp)
-                else if (isSideMode) Modifier.padding(start = 6.dp)
-                else Modifier.navigationBarsPadding().padding(bottom = 6.dp)
+                if (isTopMode) Modifier.statusBarsPadding().padding(top = 8.dp, end = 14.dp)
+                else if (isSideMode) Modifier.padding(start = 10.dp)
+                else Modifier.navigationBarsPadding().padding(bottom = 12.dp, end = 14.dp)
             )
-            .minimumInteractiveComponentSize()
-            .pointerInput(isTopMode, isSideMode) {
-                if (isSideMode) {
-                    detectHorizontalDragGestures { _, dragAmount ->
-                        if (dragAmount > 12f) onRestoreNav()
-                    }
-                } else {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if ((isTopMode && dragAmount > 12f) || (!isTopMode && dragAmount < -12f)) {
-                            onRestoreNav()
-                        }
-                    }
-                }
-            }
-            .testTag("restore_app_nav_pill")
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        Surface(
+            onClick = { showMenu = true },
+            color = theme.glassSurfaceStrong.copy(alpha = 0.85f),
+            shape = CircleShape,
+            border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.45f)),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .size(scaledIconSize(44.dp))
+                .testTag("restore_app_nav_pill")
         ) {
-            Icon(
-                imageVector = restoreIcon,
-                contentDescription = "Mostrar abas",
-                tint = theme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            if (!isSideMode) {
-                Text(
-                    text = "Abas",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = theme.onSurface
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Menu rápido de navegação",
+                    tint = theme.primary,
+                    modifier = Modifier.size(scaledIconSize(22.dp))
                 )
             }
+        }
+
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            modifier = Modifier
+                .background(theme.glassSurfaceStrong)
+                .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
+        ) {
+            AppTab.entries.forEach { tab ->
+                val isSelected = currentTab == tab
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = tab.label,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) theme.primary else theme.onSurface
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = tab.icon(isSelected, layoutProfile.appIcons),
+                            contentDescription = null,
+                            tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
+                            modifier = Modifier.size(scaledIconSize(20.dp))
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onSelectTab(tab)
+                    }
+                )
+            }
+            HorizontalDivider(color = theme.glassBorder)
+            DropdownMenuItem(
+                text = { Text("Fixar Barra de Abas", color = theme.primary) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.ViewAgenda,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onRestoreNav()
+                }
+            )
         }
     }
 }
@@ -1594,6 +1692,8 @@ private fun LibraryTabHost(
         onResetHomeCustomization = { viewModel.resetHomeCustomization() },
         onToggleShowProgressOnCovers = { show -> viewModel.setShowProgressOnCovers(show) },
         onGenerateSmartCover = { id -> viewModel.generateSmartCover(id) },
+        onSetCustomCoverFromUri = { id, uri -> viewModel.setCustomBookCoverFromUri(id, uri) },
+        onSetCustomCoverFromUrl = { id, url -> viewModel.setCustomBookCoverFromUrl(id, url) },
         onDeleteBook = { id -> viewModel.deleteBook(id) },
         onOpenExportSheet = onOpenExportSheet
     )
@@ -1765,6 +1865,21 @@ private fun ReaderTabHost(
         onSendGeminiMessage = { q -> viewModel.sendGeminiReaderMessage(q) },
         onClearGeminiChat = { viewModel.clearGeminiChat() },
         onSelectAiProvider = { provider -> viewModel.setAiProvider(provider) },
+        onSelectAiModel = { provider, model -> viewModel.setAiModelOverride(provider, model) },
+        onSaveAiApiKey = { provider, key -> viewModel.setAiApiKey(provider, key) },
+        onPreferredTranslatorEngineChange = { eng -> viewModel.setPreferredTranslatorEngine(eng) },
+        onLookupDictionaryWithSource = { term, sentence, src -> viewModel.lookupWordOrPhrase(term, sentence, src) },
+        onTranslateSelectionInline = { text, lang -> viewModel.translateQuickSelection(text, lang) },
+        onExtractPdfPageOcr = { bmp, pageIdx, lang, useAi ->
+            viewModel.extractPdfPageOcr(
+                bitmap = bmp,
+                pageNumber = pageIdx,
+                ocrLanguage = lang,
+                useAiVision = useAi
+            )
+        },
+        onPdfNaturalScrollVerticalChange = { vertical -> viewModel.setPdfNaturalScrollVertical(vertical) },
+        onOcrLanguageChange = { lang -> viewModel.setOcrLanguage(lang) },
         onOpenAiSettings = onOpenAiSettings,
         onSaveHighlight = { s, e, txt, note, color, markStyle, chIdx ->
             viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)

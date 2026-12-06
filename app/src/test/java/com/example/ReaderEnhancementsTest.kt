@@ -8,6 +8,7 @@ import com.example.data.local.ChapterEntity
 import com.example.data.local.HighlightEntity
 import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
+import com.example.data.local.ReaderPreferences
 import com.example.data.local.UserAiSettings
 import com.example.data.remote.GeminiReaderService
 import com.example.engine.AudioPlaybackUiState
@@ -17,6 +18,7 @@ import com.example.engine.EpisodeExportFormat
 import com.example.engine.MicrosoftTtsClient
 import com.example.engine.NotesAudioUiState
 import com.example.engine.NotesExportFormat
+import com.example.engine.OcrPdfEngine
 import com.example.ui.PendingScrollTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -315,5 +317,38 @@ class ReaderEnhancementsTest {
         assertEquals(4, target.chapterIndex)
         assertEquals(180, target.charOffset)
         assertEquals(0.25f, target.ratio, 0.0001f)
+    }
+
+    @Test
+    fun normalizeAndOrganizeBookText_stripsGlowArtifactsAndPreservesParagraphs() {
+        val contaminated = """
+            [glow]Capítulo 1[/glow]: A Chegada
+            Era uma [glow=cyan]noite escura[/glow] e chuvosa [[GLOW_HL_1]] na cidade antiga.
+            [/glow]Outro trecho limpo sem marcadores.
+        """.trimIndent()
+
+        val cleaned = DocumentConversionEngine.normalizeAndOrganizeBookText(contaminated, isPdfOrOcr = false)
+        assertFalse(cleaned.contains("[glow", ignoreCase = true))
+        assertFalse(cleaned.contains("[/glow", ignoreCase = true))
+        assertFalse(cleaned.contains("[[GLOW_", ignoreCase = true))
+        assertTrue(cleaned.contains("Capítulo 1: A Chegada"))
+        assertTrue(cleaned.contains("noite escura"))
+    }
+
+    @Test
+    fun readerPreferences_andOcrEngine_exposeExpectedDefaultsAndLanguages() {
+        val prefs = ReaderPreferences()
+        assertTrue(prefs.pdfNaturalScrollVertical)
+        assertEquals("Português", prefs.ocrLanguage)
+        assertEquals("AUTO", prefs.preferredTranslatorEngine)
+        assertEquals("AUTO", prefs.preferredDictionarySource)
+
+        assertTrue(OcrPdfEngine.supportedLanguages.containsAll(listOf("Português", "Inglês", "Espanhol", "Francês")))
+
+        val customGemini = UserAiSettings(
+            provider = AiProviderOption.FIREBASE_GEMINI,
+            modelOverrides = mapOf(AiProviderOption.FIREBASE_GEMINI.name to "gemini-2.5-pro")
+        )
+        assertEquals("gemini-2.5-pro", customGemini.modelFor(AiProviderOption.FIREBASE_GEMINI))
     }
 }

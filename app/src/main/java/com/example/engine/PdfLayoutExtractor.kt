@@ -372,8 +372,8 @@ object PdfLayoutExtractor {
 
                 if (lastEndX != null) {
                     val gap = run.xPt - lastEndX
-                    val needsTabSpacer = gap > max(18f, run.fontSizePt * 1.4f)
-                    val needsSpace = gap > max(1.6f, run.fontSizePt * 0.16f)
+                    val needsTabSpacer = gap > max(20f, run.fontSizePt * 1.45f)
+                    val needsSpace = gap > max(2.2f, run.fontSizePt * 0.22f)
                     if (needsTabSpacer && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
                         lineTextBuilder.append("  ")
                     } else if (needsSpace && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
@@ -577,7 +577,7 @@ object PdfLayoutExtractor {
                                 sb.append(decodePdfTextOperand(part, cmap))
                             } else {
                                 val kern = part.toFloatOrNull() ?: 0f
-                                if (kern <= -140f && sb.isNotEmpty() && !sb.endsWith(" ")) {
+                                if (kern <= -215f && sb.isNotEmpty() && !sb.endsWith(" ")) {
                                     sb.append(' ')
                                 }
                                 kerningOffsetPts += (-kern / 1000f) * effFont

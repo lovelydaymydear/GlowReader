@@ -1567,6 +1567,37 @@ fun SettingsScreen(
                                     .testTag("ai_model_input")
                             )
 
+                            if (selectedProvider == AiProviderOption.GEMINI_API || selectedProvider == AiProviderOption.FIREBASE_GEMINI) {
+                                Text(
+                                    text = "Escolha o modelo oficial do Google Gemini ou digite qualquer identificador personalizado:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                                val geminiPresets = listOf(
+                                    "gemini-2.5-flash" to "Gemini 2.5 Flash",
+                                    "gemini-2.5-pro" to "Gemini 2.5 Pro",
+                                    "gemini-2.0-flash" to "Gemini 2.0 Flash",
+                                    "gemini-2.0-flash-lite" to "Gemini 2.0 Lite",
+                                    "gemini-1.5-pro" to "Gemini 1.5 Pro",
+                                    "gemini-1.5-flash" to "Gemini 1.5 Flash"
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    geminiPresets.forEach { (modelId, chipLabel) ->
+                                        FilterChip(
+                                            selected = currentModel.equals(modelId, ignoreCase = true),
+                                            onClick = { onAiModelChange(selectedProvider, modelId) },
+                                            label = { Text(chipLabel, maxLines = 1) },
+                                            modifier = Modifier.testTag("gemini_preset_${chipLabel.replace(" ", "_")}")
+                                        )
+                                    }
+                                }
+                            }
+
                             if (selectedProvider == AiProviderOption.OPENROUTER) {
                                 Text(
                                     text = "No OpenRouter você usa apenas UMA chave própria da OpenRouter (sk-or-...) para acessar modelos da OpenAI, Anthropic, DeepSeek, Meta Llama, Qwen, Google e vários outros — não precisa de chave separada de nenhum provedor.",

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -19,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
@@ -141,6 +143,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -388,6 +391,14 @@ fun ReaderScreen(
     onSendGeminiMessage: (String) -> Unit,
     onClearGeminiChat: () -> Unit,
     onSelectAiProvider: (AiProviderOption) -> Unit = {},
+    onSelectAiModel: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onSaveAiApiKey: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onPreferredTranslatorEngineChange: (String) -> Unit = {},
+    onLookupDictionaryWithSource: (String, String, String?) -> Unit = { t, s, _ -> onLookupDictionary(t, s) },
+    onTranslateSelectionInline: (String, String) -> Unit = { _, _ -> },
+    onExtractPdfPageOcr: (Bitmap, Int, String, Boolean) -> Unit = { bmp, idx, _, _ -> onExtractPdfPageWithGemini(bmp, idx) },
+    onPdfNaturalScrollVerticalChange: (Boolean) -> Unit = {},
+    onOcrLanguageChange: (String) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onSaveHighlight: (Int, Int, String, String, String, HighlightMarkStyle, Int?) -> Unit,
     onRemoveHighlightsInRange: (Int, Int, Int) -> Unit = { _, _, _ -> },
@@ -1138,14 +1149,10 @@ fun ReaderScreen(
 
                                             DropdownMenuItem(
                                                 text = {
-                                                    Text(
-                                                        if (preferences.autoHideTabsOnRead) {
-                                                            "Mostrar sempre as abas"
-                                                        } else {
-                                                            "Ocultar abas ao ler"
-                                                        }
-                                                    )
-                                                },
+                                                Text(
+                                                    text = if (preferences.autoHideTabsOnRead) "Mostrar barra fixa" else "Ocultar abas ao ler"
+                                                )
+                                            },
                                                 leadingIcon = {
                                                     Icon(
                                                         if (preferences.autoHideTabsOnRead) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -1157,6 +1164,33 @@ fun ReaderScreen(
                                                     onAutoHideTabsOnReadChange(!preferences.autoHideTabsOnRead)
                                                 },
                                                 modifier = Modifier.testTag("toggle_immersive_tabs_btn")
+                                            )
+
+                                            HorizontalDivider()
+
+                                            DropdownMenuItem(
+                                                text = { Text("Pesquisar no livro") },
+                                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    activeInnerTab = ReaderInnerTab.SEARCH
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Assistente IA & Tradutor") },
+                                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    activeInnerTab = ReaderInnerTab.GEMINI
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Definições do Leitor") },
+                                                leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    activeInnerTab = ReaderInnerTab.DEFINITIONS
+                                                }
                                             )
 
                                             DropdownMenuItem(
@@ -1174,11 +1208,15 @@ fun ReaderScreen(
                                 }
                             }
 
-                            // 4 In-Reader Tabs adapting to layoutProfile.innerTabStyle & readerIcons
-                            ReaderInnerTabsRow(
-                                activeInnerTab = activeInnerTab,
-                                onSelectTab = { activeInnerTab = it }
-                            )
+                            // 4 In-Reader Tabs shown cleanly unless hidden on reading mode (reachable anytime via 3-dots menu)
+                            AnimatedVisibility(
+                                visible = !preferences.autoHideTabsOnRead || activeInnerTab != ReaderInnerTab.READ
+                            ) {
+                                ReaderInnerTabsRow(
+                                    activeInnerTab = activeInnerTab,
+                                    onSelectTab = { activeInnerTab = it }
+                                )
+                            }
                         }
                     }
                 }
@@ -1313,7 +1351,9 @@ fun ReaderScreen(
                                                 onSaveReadingPosition(matchCh.chapterIndex, 0)
                                             }
                                         },
-                                        onExtractPageWithGemini = onExtractPdfPageWithGemini,
+                                        onPdfNaturalScrollVerticalChange = onPdfNaturalScrollVerticalChange,
+                                        onOcrLanguageChange = onOcrLanguageChange,
+                                        onExtractPageOcr = onExtractPdfPageOcr,
                                         onConvertPdfToEpub = onConvertPdfToEpub,
                                         onApplyPdfHighlight = { chIdx, s, e, txt, note, colorKey, markStyle ->
                                             onSaveHighlight(s, e, txt, note, colorKey, markStyle, chIdx)
@@ -1322,6 +1362,21 @@ fun ReaderScreen(
                                             onRemoveHighlightsInRange(chIdx, s, e)
                                         },
                                         onGoogleSearch = { q -> googleSearchQuery = q },
+                                        onTranslateSelection = { phrase ->
+                                            onTranslateSelectionInline(phrase, preferences.translationTargetLang)
+                                            val ch = chapters.firstOrNull { it.chapterIndex == displayChapter.chapterIndex } ?: currentChapter
+                                            activeSelection = ActiveTextSelection(
+                                                chapterIndex = ch.chapterIndex,
+                                                chapterText = ch.contentText,
+                                                selectedText = phrase,
+                                                contextSentence = "",
+                                                startOffset = 0,
+                                                endOffset = phrase.length.coerceAtMost(ch.contentText.length),
+                                                anchorOffset = 0,
+                                                scopeMode = SelectionScopeMode.SENTENCE,
+                                                openDictionaryImmediately = true
+                                            )
+                                        },
                                         onLookupDictionary = { term, sentence ->
                                             onLookupDictionary(term, sentence)
                                             val ch = chapters.firstOrNull { it.chapterIndex == displayChapter.chapterIndex } ?: currentChapter
@@ -1752,6 +1807,9 @@ fun ReaderScreen(
                                 },
                                 onLookupTermWithGemini = { term ->
                                     onLookupDictionary(term, "")
+                                },
+                                onTranslateTermDirect = { term ->
+                                    onTranslateSelectionInline(term, preferences.translationTargetLang)
                                 }
                             )
                         }
@@ -1766,7 +1824,11 @@ fun ReaderScreen(
                                 selectedTargetLang = preferences.translationTargetLang,
                                 showTranslated = showTranslatedChapter,
                                 aiSettings = preferences.aiSettings,
+                                preferredTranslatorEngine = preferences.preferredTranslatorEngine,
                                 onSelectAiProvider = onSelectAiProvider,
+                                onSelectAiModel = onSelectAiModel,
+                                onSaveAiApiKey = onSaveAiApiKey,
+                                onPreferredTranslatorEngineChange = onPreferredTranslatorEngineChange,
                                 onOpenAiSettings = onOpenAiSettings,
                                 onSendMessage = onSendGeminiMessage,
                                 onClearChat = onClearGeminiChat,
@@ -1856,6 +1918,7 @@ fun ReaderScreen(
                             customColors = preferences.customHighlightColors,
                             markStyleForId = { preferences.markStyleFor(it) },
                             dictionaryState = dictionaryState,
+                            preferredDictionarySource = preferences.preferredDictionarySource,
                             onChangeScope = { newMode ->
                                 val updated = buildSelectionForScope(
                                     chapterIndex = sel.chapterIndex,
@@ -1870,6 +1933,12 @@ fun ReaderScreen(
                             },
                             onLookupDictionary = {
                                 onLookupDictionary(sel.selectedText, sel.contextSentence)
+                            },
+                            onLookupDictionaryWithSource = { src ->
+                                onLookupDictionaryWithSource(sel.selectedText, sel.contextSentence, src)
+                            },
+                            onTranslateSelection = {
+                                onTranslateSelectionInline(sel.selectedText, preferences.translationTargetLang)
                             },
                             onSearchInBook = {
                                 onBookSearchQueryChange(sel.selectedText)
@@ -2005,7 +2074,7 @@ fun ReaderScreen(
                 }
             }
 
-            // Subtle floating pill to reveal tabs when hidden
+            // Discreet 3-dots floating trigger when chrome is hidden in reading mode
             AnimatedVisibility(
                 visible = isReaderChromeHidden && activeInnerTab == ReaderInnerTab.READ,
                 enter = fadeIn(),
@@ -2013,31 +2082,80 @@ fun ReaderScreen(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 10.dp, end = 12.dp)
+                    .padding(top = 8.dp, end = 10.dp)
             ) {
-                Surface(
-                    onClick = { isReaderChromeHidden = false },
-                    color = theme.glassSurfaceStrong.copy(alpha = 0.85f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, theme.glassBorder),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.testTag("show_hidden_tabs_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                var showFloatingReaderMenu by remember { mutableStateOf(false) }
+                Box {
+                    Surface(
+                        onClick = { showFloatingReaderMenu = true },
+                        color = theme.glassSurfaceStrong.copy(alpha = 0.72f),
+                        shape = CircleShape,
+                        border = BorderStroke(0.8.dp, theme.glassBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("show_hidden_tabs_pill")
                     ) {
-                        Icon(
-                            Icons.Rounded.FullscreenExit,
-                            contentDescription = "Mostrar abas",
-                            tint = theme.primary,
-                            modifier = Modifier.size(16.dp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = "Menu rápido do leitor",
+                                tint = theme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showFloatingReaderMenu,
+                        onDismissRequest = { showFloatingReaderMenu = false }
+                    ) {
+                        ReaderInnerTab.entries.forEach { tab ->
+                            DropdownMenuItem(
+                                text = { Text(tab.label) },
+                                leadingIcon = {
+                                    Icon(
+                                        when (tab) {
+                                            ReaderInnerTab.READ -> Icons.AutoMirrored.Rounded.MenuBook
+                                            ReaderInnerTab.SEARCH -> Icons.Rounded.Search
+                                            ReaderInnerTab.GEMINI -> Icons.Rounded.AutoAwesome
+                                            ReaderInnerTab.DEFINITIONS -> Icons.Rounded.Tune
+                                        },
+                                        contentDescription = null,
+                                        tint = if (activeInnerTab == tab) theme.primary else theme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showFloatingReaderMenu = false
+                                    activeInnerTab = tab
+                                    isReaderChromeHidden = false
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Mostrar barra do leitor") },
+                            leadingIcon = { Icon(Icons.Rounded.FullscreenExit, contentDescription = null, tint = theme.primary) },
+                            onClick = {
+                                showFloatingReaderMenu = false
+                                isReaderChromeHidden = false
+                            }
                         )
-                        Text(
-                            text = "Abas",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = theme.onSurface
+                        DropdownMenuItem(
+                            text = { Text("Índice e capítulos") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = null) },
+                            onClick = {
+                                showFloatingReaderMenu = false
+                                showChaptersSheet = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Voltar à Biblioteca") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null) },
+                            onClick = {
+                                showFloatingReaderMenu = false
+                                onGoToLibrary()
+                            }
                         )
                     }
                 }
@@ -4655,11 +4773,14 @@ private fun PdfNormalViewer(
     isExtracting: Boolean,
     isConvertingPdfToEpub: Boolean,
     onPageChanged: (Int) -> Unit,
-    onExtractPageWithGemini: (Bitmap, Int) -> Unit,
+    onPdfNaturalScrollVerticalChange: (Boolean) -> Unit,
+    onOcrLanguageChange: (String) -> Unit,
+    onExtractPageOcr: (Bitmap, Int, String, Boolean) -> Unit,
     onConvertPdfToEpub: () -> Unit,
     onApplyPdfHighlight: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String, note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
     onRemovePdfHighlights: (chapterIndex: Int, startOffset: Int, endOffset: Int) -> Unit,
     onGoogleSearch: (String) -> Unit,
+    onTranslateSelection: (String) -> Unit,
     onLookupDictionary: (term: String, sentence: String) -> Unit,
     onEditPronunciation: (String) -> Unit,
     onListenFromPdfChar: (chapterIndex: Int, charOffset: Int) -> Unit,
@@ -4667,6 +4788,7 @@ private fun PdfNormalViewer(
 ) {
     val theme = LocalReaderTheme.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val initialPage = remember(pdfPath) {
         val ch = chapters.firstOrNull { it.chapterIndex == targetChapterIndex } ?: chapters.getOrNull(targetChapterIndex)
         ((ch?.pdfPageIndex?.takeIf { it >= 0 }) ?: targetChapterIndex).coerceAtLeast(0)
@@ -4674,14 +4796,32 @@ private fun PdfNormalViewer(
     var currentPageIndex by remember(pdfPath) { mutableIntStateOf(initialPage) }
     var pageCount by remember(pdfPath) { mutableIntStateOf(0) }
     var renderedBitmap by remember(pdfPath) { mutableStateOf<Bitmap?>(null) }
+    var showOcrMenu by remember { mutableStateOf(false) }
+
+    // Pinch-to-zoom state
+    var zoomScale by remember(pdfPath) { mutableFloatStateOf(1f) }
+    var zoomOffset by remember(pdfPath) { mutableStateOf(Offset.Zero) }
+
+    val isVerticalContinuous = preferences.pdfNaturalScrollVertical
+    val pdfLazyState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage)
 
     // Selection state for PDF interactive word overlay
     var selectedPdfStartIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
     var selectedPdfEndIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
     var selectedPdfStyle by remember(preferences.defaultHighlightStyle) { mutableStateOf(preferences.defaultHighlightStyle) }
 
+    val pageCache = remember(pdfPath) {
+        object : LruCache<Int, Bitmap>(5) {
+            override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
+                if (evicted && oldValue !== newValue && !oldValue.isRecycled) {
+                    runCatching { oldValue.recycle() }
+                }
+            }
+        }
+    }
+
     // Sync PDF page when jumping via Index / Chapters / Search
-    LaunchedEffect(targetChapterIndex, chapters, pageCount) {
+    LaunchedEffect(targetChapterIndex, chapters, pageCount, isVerticalContinuous) {
         if (pageCount <= 0) return@LaunchedEffect
         val targetCh = chapters.firstOrNull { it.chapterIndex == targetChapterIndex }
             ?: chapters.getOrNull(targetChapterIndex)
@@ -4689,16 +4829,35 @@ private fun PdfNormalViewer(
             .coerceIn(0, pageCount - 1)
         if (desiredPage != currentPageIndex) {
             currentPageIndex = desiredPage
+            if (isVerticalContinuous) {
+                pdfLazyState.scrollToItem(desiredPage)
+            }
+        }
+    }
+
+    // Track current visible page while scrolling vertically
+    val visibleVerticalPage by remember(isVerticalContinuous, pageCount) {
+        derivedStateOf {
+            if (!isVerticalContinuous || pageCount <= 0) currentPageIndex
+            else pdfLazyState.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
+        }
+    }
+    LaunchedEffect(isVerticalContinuous, visibleVerticalPage) {
+        if (isVerticalContinuous && pageCount > 0 && visibleVerticalPage != currentPageIndex) {
+            currentPageIndex = visibleVerticalPage
         }
     }
 
     // Auto-follow TTS active page when speaking PDF in normal view
-    LaunchedEffect(audioState.activeChapterId, chapters) {
+    LaunchedEffect(audioState.activeChapterId, chapters, isVerticalContinuous) {
         val activeId = audioState.activeChapterId ?: return@LaunchedEffect
         val activeCh = chapters.firstOrNull { it.id == activeId } ?: return@LaunchedEffect
         val targetPage = if (activeCh.pdfPageIndex >= 0) activeCh.pdfPageIndex else activeCh.chapterIndex
         if (targetPage in 0 until pageCount.coerceAtLeast(1) && targetPage != currentPageIndex) {
             currentPageIndex = targetPage
+            if (isVerticalContinuous) {
+                pdfLazyState.animateScrollToItem(targetPage)
+            }
         }
     }
 
@@ -4735,6 +4894,7 @@ private fun PdfNormalViewer(
     DisposableEffect(rendererHolder) {
         onDispose {
             isRendererClosed.set(true)
+            runCatching { pageCache.evictAll() }
             synchronized(rendererLock) {
                 runCatching {
                     rendererHolder?.second?.close()
@@ -4744,38 +4904,42 @@ private fun PdfNormalViewer(
         }
     }
 
-    LaunchedEffect(rendererHolder, currentPageIndex) {
-        val renderer = rendererHolder?.second ?: return@LaunchedEffect
+    suspend fun renderPdfPageBitmap(pageIdx: Int): Bitmap? {
+        pageCache.get(pageIdx)?.takeIf { !it.isRecycled }?.let { return it }
+        val renderer = rendererHolder?.second ?: return null
         val totalPages = synchronized(rendererLock) {
             if (isRendererClosed.get()) 0 else runCatching { renderer.pageCount }.getOrDefault(0)
         }
-        if (currentPageIndex in 0 until totalPages) {
-            val bmp = withContext(Dispatchers.IO) {
-                synchronized(rendererLock) {
-                    if (isRendererClosed.get()) return@synchronized null
-                    runCatching {
-                        renderer.openPage(currentPageIndex).use { page ->
-                            val rawW = (page.width * 2f).coerceAtLeast(1f)
-                            val rawH = (page.height * 2f).coerceAtLeast(1f)
-                            val maxSide = 1800f
-                            val capScale = minOf(1f, maxSide / maxOf(rawW, rawH))
-                            val targetW = (rawW * capScale).toInt().coerceIn(200, 1800)
-                            val targetH = (rawH * capScale).toInt().coerceIn(200, 1800)
-                            val bitmap = Bitmap.createBitmap(
-                                targetW,
-                                targetH,
-                                Bitmap.Config.ARGB_8888
-                            )
-                            bitmap.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            bitmap
-                        }
-                    }.getOrNull()
-                }
+        if (pageIdx !in 0 until totalPages) return null
+        val bmp = withContext(Dispatchers.IO) {
+            synchronized(rendererLock) {
+                if (isRendererClosed.get()) return@synchronized null
+                runCatching {
+                    renderer.openPage(pageIdx).use { page ->
+                        val rawW = (page.width * 1.9f).coerceAtLeast(1f)
+                        val rawH = (page.height * 1.9f).coerceAtLeast(1f)
+                        val maxSide = 1650f
+                        val capScale = minOf(1f, maxSide / maxOf(rawW, rawH))
+                        val targetW = (rawW * capScale).toInt().coerceIn(220, 1650)
+                        val targetH = (rawH * capScale).toInt().coerceIn(220, 1650)
+                        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmap
+                    }
+                }.getOrNull()
             }
-            if (!isRendererClosed.get() && bmp != null) {
-                renderedBitmap = bmp
-            }
+        }
+        if (bmp != null && !isRendererClosed.get()) {
+            pageCache.put(pageIdx, bmp)
+        }
+        return bmp
+    }
+
+    LaunchedEffect(rendererHolder, currentPageIndex) {
+        val bmp = renderPdfPageBitmap(currentPageIndex)
+        if (!isRendererClosed.get() && bmp != null) {
+            renderedBitmap = bmp
         }
     }
 
@@ -4805,8 +4969,14 @@ private fun PdfNormalViewer(
         pageHighlights.filter { hl -> hl.startOffset < rng.second && hl.endOffset > rng.first }
     }
 
-    fun findNearestBoxIndex(pos: Offset, boxW: Float, boxH: Float, bmp: Bitmap): Int? {
-        if (wordBoxes.isEmpty() || boxW <= 0f || boxH <= 0f || bmp.width <= 0 || bmp.height <= 0) return null
+    fun findNearestBoxIndex(
+        pos: Offset,
+        boxW: Float,
+        boxH: Float,
+        bmp: Bitmap,
+        boxes: List<PdfWordBox>
+    ): Int? {
+        if (boxes.isEmpty() || boxW <= 0f || boxH <= 0f || bmp.width <= 0 || bmp.height <= 0) return null
         val scale = minOf(boxW / bmp.width.toFloat(), boxH / bmp.height.toFloat())
         val imgW = bmp.width * scale
         val imgH = bmp.height * scale
@@ -4815,16 +4985,15 @@ private fun PdfNormalViewer(
         val normX = ((pos.x - left) / imgW).coerceIn(0f, 1f)
         val normY = ((pos.y - top) / imgH).coerceIn(0f, 1f)
 
-        val exactIdx = wordBoxes.indexOfFirst { wb ->
+        val exactIdx = boxes.indexOfFirst { wb ->
             normX in (wb.leftNorm - 0.015f)..(wb.rightNorm + 0.015f) &&
                 normY in (wb.topNorm - 0.015f)..(wb.bottomNorm + 0.015f)
         }
         if (exactIdx >= 0) return exactIdx
 
-        // Nearest word within generous touch radius
         var bestIdx = -1
         var bestDist = Float.MAX_VALUE
-        wordBoxes.forEachIndexed { idx, wb ->
+        boxes.forEachIndexed { idx, wb ->
             val cx = (wb.leftNorm + wb.rightNorm) * 0.5f
             val cy = (wb.topNorm + wb.bottomNorm) * 0.5f
             val dx = cx - normX
@@ -4841,7 +5010,7 @@ private fun PdfNormalViewer(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -4854,9 +5023,34 @@ private fun PdfNormalViewer(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                FilterChip(
+                    selected = isVerticalContinuous,
+                    onClick = { onPdfNaturalScrollVerticalChange(!isVerticalContinuous) },
+                    leadingIcon = {
+                        Icon(
+                            if (isVerticalContinuous) Icons.Rounded.ViewStream else Icons.Rounded.ViewDay,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = { Text(if (isVerticalContinuous) "Vertical" else "Página", maxLines = 1) },
+                    modifier = Modifier.testTag("pdf_scroll_mode_toggle")
+                )
+
+                if (zoomScale > 1.05f) {
+                    AssistChip(
+                        onClick = {
+                            zoomScale = 1f
+                            zoomOffset = Offset.Zero
+                        },
+                        label = { Text("${String.format("%.1fx", zoomScale)} ✕", maxLines = 1) }
+                    )
+                }
+
                 AssistChip(
                     onClick = onConvertPdfToEpub,
                     enabled = !isConvertingPdfToEpub && !isExtracting,
@@ -4867,14 +5061,16 @@ private fun PdfNormalViewer(
                             Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     },
-                    label = { Text(if (isConvertingPdfToEpub) "Convertendo..." else "PDF → EPUB", maxLines = 1) },
+                    label = { Text(if (isConvertingPdfToEpub) "Reflow..." else "Reflow + Img", maxLines = 1) },
                     modifier = Modifier.testTag("pdf_convert_epub_chip")
                 )
-                renderedBitmap?.let { bmp ->
+
+                Box {
                     OutlinedButton(
-                        onClick = { onExtractPageWithGemini(bmp, currentPageIndex) },
-                        enabled = !isExtracting,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        onClick = { showOcrMenu = true },
+                        enabled = !isExtracting && renderedBitmap != null,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("pdf_ocr_menu_button")
                     ) {
                         if (isExtracting) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -4882,207 +5078,492 @@ private fun PdfNormalViewer(
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                         }
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("IA OCR", maxLines = 1)
+                        Text("OCR (${preferences.ocrLanguage.take(3)})", maxLines = 1)
                     }
-                }
-            }
-        }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White),
-            contentAlignment = Alignment.Center
-        ) {
-            val bmp = renderedBitmap
-            if (bmp != null) {
-                var boxWidthPx by remember { mutableFloatStateOf(0f) }
-                var boxHeightPx by remember { mutableFloatStateOf(0f) }
-                var dragAnchorIdx by remember { mutableStateOf<Int?>(null) }
-
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Página PDF ${currentPageIndex + 1}",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { coords ->
-                            boxWidthPx = coords.size.width.toFloat()
-                            boxHeightPx = coords.size.height.toFloat()
-                        }
-                        .pointerInput(bmp, wordBoxes) {
-                            detectTapGestures { pos ->
-                                val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp)
-                                if (hitIdx == null) {
-                                    selectedPdfStartIdx = null
-                                    selectedPdfEndIdx = null
-                                } else {
-                                    selectedPdfStartIdx = hitIdx
-                                    selectedPdfEndIdx = hitIdx
+                    DropdownMenu(
+                        expanded = showOcrMenu,
+                        onDismissRequest = { showOcrMenu = false }
+                    ) {
+                        Text(
+                            text = "Idioma do OCR:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                        com.example.engine.OcrPdfEngine.supportedLanguages.forEach { lang ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (preferences.ocrLanguage == lang) "✓ $lang" else lang)
+                                },
+                                onClick = {
+                                    onOcrLanguageChange(lang)
+                                    showOcrMenu = false
+                                    renderedBitmap?.let { bmp ->
+                                        onExtractPageOcr(bmp, currentPageIndex, lang, false)
+                                    }
                                 }
-                            }
-                        }
-                        .pointerInput(bmp, wordBoxes) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { pos ->
-                                    val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp)
-                                    if (hitIdx != null) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        dragAnchorIdx = hitIdx
-                                        selectedPdfStartIdx = hitIdx
-                                        selectedPdfEndIdx = hitIdx
-                                    }
-                                },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    val anchor = dragAnchorIdx ?: return@detectDragGesturesAfterLongPress
-                                    val hitIdx = findNearestBoxIndex(change.position, boxWidthPx, boxHeightPx, bmp)
-                                    if (hitIdx != null) {
-                                        selectedPdfStartIdx = minOf(anchor, hitIdx)
-                                        selectedPdfEndIdx = maxOf(anchor, hitIdx)
-                                    }
-                                },
-                                onDragEnd = { dragAnchorIdx = null },
-                                onDragCancel = { dragAnchorIdx = null }
                             )
                         }
-                )
-
-                // Interactive PDF Word Highlight + Active TTS Glow Overlay Canvas
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
-                    val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
-                    val scale = minOf(size.width / bmpW, size.height / bmpH)
-                    val imgW = bmpW * scale
-                    val imgH = bmpH * scale
-                    val originX = (size.width - imgW) * 0.5f
-                    val originY = (size.height - imgH) * 0.5f
-
-                    fun boxRect(wb: PdfWordBox): Pair<Offset, Size> {
-                        val l = originX + wb.leftNorm * imgW
-                        val t = originY + wb.topNorm * imgH
-                        val r = originX + wb.rightNorm * imgW
-                        val b = originY + wb.bottomNorm * imgH
-                        return Offset(l - 2f, t - 2f) to Size((r - l + 4f).coerceAtLeast(6f), (b - t + 4f).coerceAtLeast(8f))
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("OCR Offline Rápido (${preferences.ocrLanguage})") },
+                            leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = theme.primary) },
+                            onClick = {
+                                showOcrMenu = false
+                                renderedBitmap?.let { bmp ->
+                                    onExtractPageOcr(bmp, currentPageIndex, preferences.ocrLanguage, false)
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("OCR Avançado com IA Visão") },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary) },
+                            onClick = {
+                                showOcrMenu = false
+                                renderedBitmap?.let { bmp ->
+                                    onExtractPageOcr(bmp, currentPageIndex, preferences.ocrLanguage, true)
+                                }
+                            }
+                        )
                     }
+                }
+            }
+        }
 
-                    // 1. Saved user highlights in PDF Normal Mode
-                    wordBoxes.forEach { wb ->
-                        val matchHl = pageHighlights.firstOrNull { hl ->
-                            wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
-                        }
-                        if (matchHl != null) {
-                            val (pos, boxSz) = boxRect(wb)
-                            val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
-                            val style = preferences.markStyleFor(matchHl.id)
-                            when (style) {
-                                HighlightMarkStyle.UNDERLINE,
-                                HighlightMarkStyle.DOUBLE_UNDERLINE,
-                                HighlightMarkStyle.DASHED_UNDERLINE,
-                                HighlightMarkStyle.DOTTED_UNDERLINE,
-                                HighlightMarkStyle.WAVY -> {
-                                    drawLine(
-                                        color = ink.swatch,
-                                        start = Offset(pos.x, pos.y + boxSz.height),
-                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height),
-                                        strokeWidth = 4f
-                                    )
-                                }
-                                HighlightMarkStyle.STRIKETHROUGH -> {
-                                    drawLine(
-                                        color = ink.swatch,
-                                        start = Offset(pos.x, pos.y + boxSz.height * 0.52f),
-                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height * 0.52f),
-                                        strokeWidth = 4f
-                                    )
-                                }
-                                HighlightMarkStyle.OUTLINE, HighlightMarkStyle.BRACKET_SIDE -> {
-                                    drawRoundRect(
-                                        color = ink.swatch,
-                                        topLeft = pos,
-                                        size = boxSz,
-                                        cornerRadius = CornerRadius(6f, 6f),
-                                        style = Stroke(width = 3f)
-                                    )
-                                }
-                                else -> {
-                                    drawRoundRect(
-                                        color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
-                                        topLeft = pos,
-                                        size = boxSz,
-                                        cornerRadius = CornerRadius(6f, 6f)
-                                    )
-                                }
+        if (isVerticalContinuous && pageCount > 0) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(theme.surfaceVariant.copy(alpha = 0.25f))
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newScale = (zoomScale * zoom).coerceIn(1f, 3f)
+                            zoomScale = newScale
+                            zoomOffset = if (newScale > 1.02f) {
+                                Offset(
+                                    (zoomOffset.x + pan.x).coerceIn(-600f, 600f),
+                                    zoomOffset.y
+                                )
+                            } else {
+                                Offset.Zero
                             }
                         }
                     }
-
-                    // 2. Active user drag/tap selection on PDF page
-                    activeSelectionBoxes.forEach { wb ->
-                        val (pos, boxSz) = boxRect(wb)
-                        drawRoundRect(
-                            color = theme.primary.copy(alpha = 0.28f),
-                            topLeft = pos,
-                            size = boxSz,
-                            cornerRadius = CornerRadius(6f, 6f)
-                        )
-                        drawRoundRect(
-                            color = theme.primary,
-                            topLeft = pos,
-                            size = boxSz,
-                            cornerRadius = CornerRadius(6f, 6f),
-                            style = Stroke(width = 2.5f)
-                        )
-                    }
-
-                    // 3. Live TTS Active Segment + Active Spoken Word directly on the PDF page
-                    if (pageChapter != null && audioState.activeChapterId == pageChapter.id) {
-                        val segRange = audioState.activeSegmentRange
-                        val wordRange = audioState.activeWordRange
-                        wordBoxes.forEach { wb ->
-                            val inSeg = segRange != null &&
-                                wb.chapterCharStart <= segRange.last && wb.chapterCharEnd >= segRange.first
-                            val inWord = wordRange != null &&
-                                wb.chapterCharStart <= wordRange.last && wb.chapterCharEnd >= wordRange.first
-                            if (inWord || inSeg) {
-                                val (pos, boxSz) = boxRect(wb)
-                                if (inWord) {
-                                    drawRoundRect(
-                                        color = theme.wordHighlightBg.copy(alpha = 0.78f),
-                                        topLeft = pos,
-                                        size = boxSz,
-                                        cornerRadius = CornerRadius(7f, 7f)
-                                    )
-                                    drawRoundRect(
-                                        color = theme.glowPrimary,
-                                        topLeft = pos,
-                                        size = boxSz,
-                                        cornerRadius = CornerRadius(7f, 7f),
-                                        style = Stroke(width = 3.2f)
-                                    )
-                                } else {
-                                    drawRoundRect(
-                                        color = theme.primary.copy(alpha = 0.16f),
-                                        topLeft = pos,
-                                        size = boxSz,
-                                        cornerRadius = CornerRadius(5f, 5f)
-                                    )
+            ) {
+                val pageSlotHeight = (maxWidth * 1.414f).coerceIn(320.dp, 900.dp)
+                LazyColumn(
+                    state = pdfLazyState,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoomScale
+                            scaleY = zoomScale
+                            translationX = zoomOffset.x
+                        }
+                        .testTag("pdf_vertical_lazy_column")
+                ) {
+                    items(pageCount, key = { it }) { pIdx ->
+                        var pageBmp by remember(pdfPath, pIdx) { mutableStateOf(pageCache.get(pIdx)) }
+                        LaunchedEffect(pdfPath, pIdx) {
+                            if (pageBmp == null || pageBmp!!.isRecycled) {
+                                val loaded = renderPdfPageBitmap(pIdx)
+                                if (!isRendererClosed.get() && loaded != null) {
+                                    pageBmp = loaded
                                 }
+                            }
+                        }
+
+                        val ch = remember(chapters, pIdx) {
+                            chapters.firstOrNull { it.pdfPageIndex == pIdx } ?: chapters.getOrNull(pIdx)
+                        }
+                        val pageBoxes = remember(ch?.id, ch?.pdfWordBoxesJson) {
+                            parsePdfWordBoxesJson(ch?.pdfWordBoxesJson)
+                        }
+                        val thisPageHls = remember(ch?.chapterIndex, allBookHighlights) {
+                            val chIdx = ch?.chapterIndex ?: -1
+                            allBookHighlights.filter { it.chapterIndex == chIdx }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(pageSlotHeight)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = pageBmp?.takeIf { !it.isRecycled }
+                            if (bmp != null) {
+                                var boxW by remember { mutableFloatStateOf(0f) }
+                                var boxH by remember { mutableFloatStateOf(0f) }
+                                var dragAnchor by remember { mutableStateOf<Int?>(null) }
+
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Página PDF ${pIdx + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .onGloballyPositioned { coords ->
+                                            boxW = coords.size.width.toFloat()
+                                            boxH = coords.size.height.toFloat()
+                                        }
+                                        .pointerInput(bmp, pageBoxes, pIdx) {
+                                            detectTapGestures(
+                                                onDoubleTap = {
+                                                    zoomScale = if (zoomScale > 1.1f) 1f else 1.85f
+                                                    zoomOffset = Offset.Zero
+                                                },
+                                                onTap = { pos ->
+                                                    currentPageIndex = pIdx
+                                                    val hit = findNearestBoxIndex(pos, boxW, boxH, bmp, pageBoxes)
+                                                    if (hit == null) {
+                                                        selectedPdfStartIdx = null
+                                                        selectedPdfEndIdx = null
+                                                    } else {
+                                                        selectedPdfStartIdx = hit
+                                                        selectedPdfEndIdx = hit
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .pointerInput(bmp, pageBoxes, pIdx) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { pos ->
+                                                    currentPageIndex = pIdx
+                                                    val hit = findNearestBoxIndex(pos, boxW, boxH, bmp, pageBoxes)
+                                                    if (hit != null) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        dragAnchor = hit
+                                                        selectedPdfStartIdx = hit
+                                                        selectedPdfEndIdx = hit
+                                                    }
+                                                },
+                                                onDrag = { change, _ ->
+                                                    change.consume()
+                                                    val anchor = dragAnchor ?: return@detectDragGesturesAfterLongPress
+                                                    val hit = findNearestBoxIndex(change.position, boxW, boxH, bmp, pageBoxes)
+                                                    if (hit != null) {
+                                                        selectedPdfStartIdx = minOf(anchor, hit)
+                                                        selectedPdfEndIdx = maxOf(anchor, hit)
+                                                    }
+                                                },
+                                                onDragEnd = { dragAnchor = null },
+                                                onDragCancel = { dragAnchor = null }
+                                            )
+                                        }
+                                )
+
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
+                                    val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
+                                    val scale = minOf(size.width / bmpW, size.height / bmpH)
+                                    val imgW = bmpW * scale
+                                    val imgH = bmpH * scale
+                                    val originX = (size.width - imgW) * 0.5f
+                                    val originY = (size.height - imgH) * 0.5f
+
+                                    fun boxRect(wb: PdfWordBox): Pair<Offset, Size> {
+                                        val l = originX + wb.leftNorm * imgW
+                                        val t = originY + wb.topNorm * imgH
+                                        val r = originX + wb.rightNorm * imgW
+                                        val b = originY + wb.bottomNorm * imgH
+                                        return Offset(l - 2f, t - 2f) to Size((r - l + 4f).coerceAtLeast(6f), (b - t + 4f).coerceAtLeast(8f))
+                                    }
+
+                                    pageBoxes.forEach { wb ->
+                                        val matchHl = thisPageHls.firstOrNull { hl ->
+                                            wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
+                                        }
+                                        if (matchHl != null) {
+                                            val (pos, boxSz) = boxRect(wb)
+                                            val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
+                                            drawRoundRect(
+                                                color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(6f, 6f)
+                                            )
+                                        }
+                                    }
+
+                                    if (pIdx == currentPageIndex) {
+                                        activeSelectionBoxes.forEach { wb ->
+                                            val (pos, boxSz) = boxRect(wb)
+                                            drawRoundRect(
+                                                color = theme.primary.copy(alpha = 0.28f),
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(6f, 6f)
+                                            )
+                                        }
+                                    }
+
+                                    if (ch != null && audioState.activeChapterId == ch.id) {
+                                        val segRange = audioState.activeSegmentRange
+                                        val wordRange = audioState.activeWordRange
+                                        pageBoxes.forEach { wb ->
+                                            val inSeg = segRange != null &&
+                                                wb.chapterCharStart <= segRange.last && wb.chapterCharEnd >= segRange.first
+                                            val inWord = wordRange != null &&
+                                                wb.chapterCharStart <= wordRange.last && wb.chapterCharEnd >= wordRange.first
+                                            if (inWord || inSeg) {
+                                                val (pos, boxSz) = boxRect(wb)
+                                                if (inWord) {
+                                                    drawRoundRect(
+                                                        color = theme.wordHighlightBg.copy(alpha = 0.78f),
+                                                        topLeft = pos,
+                                                        size = boxSz,
+                                                        cornerRadius = CornerRadius(7f, 7f)
+                                                    )
+                                                } else {
+                                                    drawRoundRect(
+                                                        color = theme.primary.copy(alpha = 0.16f),
+                                                        topLeft = pos,
+                                                        size = boxSz,
+                                                        cornerRadius = CornerRadius(5f, 5f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
                             }
                         }
                     }
                 }
-            } else {
-                Text(
-                    text = "Não foi possível renderizar o PDF.",
-                    color = Color.DarkGray
-                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newScale = (zoomScale * zoom).coerceIn(1f, 3f)
+                            zoomScale = newScale
+                            zoomOffset = if (newScale > 1.02f) {
+                                Offset(
+                                    (zoomOffset.x + pan.x).coerceIn(-600f, 600f),
+                                    (zoomOffset.y + pan.y).coerceIn(-600f, 600f)
+                                )
+                            } else {
+                                Offset.Zero
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = renderedBitmap?.takeIf { !it.isRecycled }
+                if (bmp != null) {
+                    var boxWidthPx by remember { mutableFloatStateOf(0f) }
+                    var boxHeightPx by remember { mutableFloatStateOf(0f) }
+                    var dragAnchorIdx by remember { mutableStateOf<Int?>(null) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                                translationX = zoomOffset.x
+                                translationY = zoomOffset.y
+                            }
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Página PDF ${currentPageIndex + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onGloballyPositioned { coords ->
+                                    boxWidthPx = coords.size.width.toFloat()
+                                    boxHeightPx = coords.size.height.toFloat()
+                                }
+                                .pointerInput(bmp, wordBoxes) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            zoomScale = if (zoomScale > 1.1f) 1f else 1.85f
+                                            zoomOffset = Offset.Zero
+                                        },
+                                        onTap = { pos ->
+                                            val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp, wordBoxes)
+                                            if (hitIdx == null) {
+                                                selectedPdfStartIdx = null
+                                                selectedPdfEndIdx = null
+                                            } else {
+                                                selectedPdfStartIdx = hitIdx
+                                                selectedPdfEndIdx = hitIdx
+                                            }
+                                        }
+                                    )
+                                }
+                                .pointerInput(bmp, wordBoxes) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { pos ->
+                                            val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp, wordBoxes)
+                                            if (hitIdx != null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                dragAnchorIdx = hitIdx
+                                                selectedPdfStartIdx = hitIdx
+                                                selectedPdfEndIdx = hitIdx
+                                            }
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            val anchor = dragAnchorIdx ?: return@detectDragGesturesAfterLongPress
+                                            val hitIdx = findNearestBoxIndex(change.position, boxWidthPx, boxHeightPx, bmp, wordBoxes)
+                                            if (hitIdx != null) {
+                                                selectedPdfStartIdx = minOf(anchor, hitIdx)
+                                                selectedPdfEndIdx = maxOf(anchor, hitIdx)
+                                            }
+                                        },
+                                        onDragEnd = { dragAnchorIdx = null },
+                                        onDragCancel = { dragAnchorIdx = null }
+                                    )
+                                }
+                        )
+
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
+                            val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
+                            val scale = minOf(size.width / bmpW, size.height / bmpH)
+                            val imgW = bmpW * scale
+                            val imgH = bmpH * scale
+                            val originX = (size.width - imgW) * 0.5f
+                            val originY = (size.height - imgH) * 0.5f
+
+                            fun boxRect(wb: PdfWordBox): Pair<Offset, Size> {
+                                val l = originX + wb.leftNorm * imgW
+                                val t = originY + wb.topNorm * imgH
+                                val r = originX + wb.rightNorm * imgW
+                                val b = originY + wb.bottomNorm * imgH
+                                return Offset(l - 2f, t - 2f) to Size((r - l + 4f).coerceAtLeast(6f), (b - t + 4f).coerceAtLeast(8f))
+                            }
+
+                            wordBoxes.forEach { wb ->
+                                val matchHl = pageHighlights.firstOrNull { hl ->
+                                    wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
+                                }
+                                if (matchHl != null) {
+                                    val (pos, boxSz) = boxRect(wb)
+                                    val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
+                                    val style = preferences.markStyleFor(matchHl.id)
+                                    when (style) {
+                                        HighlightMarkStyle.UNDERLINE,
+                                        HighlightMarkStyle.DOUBLE_UNDERLINE,
+                                        HighlightMarkStyle.DASHED_UNDERLINE,
+                                        HighlightMarkStyle.DOTTED_UNDERLINE,
+                                        HighlightMarkStyle.WAVY -> {
+                                            drawLine(
+                                                color = ink.swatch,
+                                                start = Offset(pos.x, pos.y + boxSz.height),
+                                                end = Offset(pos.x + boxSz.width, pos.y + boxSz.height),
+                                                strokeWidth = 4f
+                                            )
+                                        }
+                                        HighlightMarkStyle.STRIKETHROUGH -> {
+                                            drawLine(
+                                                color = ink.swatch,
+                                                start = Offset(pos.x, pos.y + boxSz.height * 0.52f),
+                                                end = Offset(pos.x + boxSz.width, pos.y + boxSz.height * 0.52f),
+                                                strokeWidth = 4f
+                                            )
+                                        }
+                                        HighlightMarkStyle.OUTLINE, HighlightMarkStyle.BRACKET_SIDE -> {
+                                            drawRoundRect(
+                                                color = ink.swatch,
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(6f, 6f),
+                                                style = Stroke(width = 3f)
+                                            )
+                                        }
+                                        else -> {
+                                            drawRoundRect(
+                                                color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(6f, 6f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            activeSelectionBoxes.forEach { wb ->
+                                val (pos, boxSz) = boxRect(wb)
+                                drawRoundRect(
+                                    color = theme.primary.copy(alpha = 0.28f),
+                                    topLeft = pos,
+                                    size = boxSz,
+                                    cornerRadius = CornerRadius(6f, 6f)
+                                )
+                                drawRoundRect(
+                                    color = theme.primary,
+                                    topLeft = pos,
+                                    size = boxSz,
+                                    cornerRadius = CornerRadius(6f, 6f),
+                                    style = Stroke(width = 2.5f)
+                                )
+                            }
+
+                            if (pageChapter != null && audioState.activeChapterId == pageChapter.id) {
+                                val segRange = audioState.activeSegmentRange
+                                val wordRange = audioState.activeWordRange
+                                wordBoxes.forEach { wb ->
+                                    val inSeg = segRange != null &&
+                                        wb.chapterCharStart <= segRange.last && wb.chapterCharEnd >= segRange.first
+                                    val inWord = wordRange != null &&
+                                        wb.chapterCharStart <= wordRange.last && wb.chapterCharEnd >= wordRange.first
+                                    if (inWord || inSeg) {
+                                        val (pos, boxSz) = boxRect(wb)
+                                        if (inWord) {
+                                            drawRoundRect(
+                                                color = theme.wordHighlightBg.copy(alpha = 0.78f),
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(7f, 7f)
+                                            )
+                                            drawRoundRect(
+                                                color = theme.glowPrimary,
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(7f, 7f),
+                                                style = Stroke(width = 3.2f)
+                                            )
+                                        } else {
+                                            drawRoundRect(
+                                                color = theme.primary.copy(alpha = 0.16f),
+                                                topLeft = pos,
+                                                size = boxSz,
+                                                cornerRadius = CornerRadius(5f, 5f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Não foi possível renderizar o PDF.",
+                        color = Color.DarkGray
+                    )
+                }
             }
         }
 
-        // PDF Selection Action Bar (highlight colors, underline, strike, remove, Google Search, TTS, dictionary)
+        // PDF Selection Action Bar (highlight colors, underline, strike, remove, Traduzir, Google Search, TTS, dictionary)
         AnimatedVisibility(visible = selectedPdfPhrase.isNotBlank() && pageChapter != null) {
             val ch = pageChapter ?: return@AnimatedVisibility
             val charRng = selectedPdfCharRange ?: (0 to 0)
@@ -5205,6 +5686,16 @@ private fun PdfNormalViewer(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         AssistChip(
+                            onClick = { onTranslateSelection(selectedPdfPhrase) },
+                            leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Traduzir") }
+                        )
+                        AssistChip(
+                            onClick = { onLookupDictionary(selectedPdfPhrase, ch.contentText.take(240)) },
+                            leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Dicionário") }
+                        )
+                        AssistChip(
                             onClick = {
                                 onListenFromPdfChar(ch.chapterIndex, charRng.first)
                                 selectedPdfStartIdx = null
@@ -5219,11 +5710,6 @@ private fun PdfNormalViewer(
                             label = { Text("Google") }
                         )
                         AssistChip(
-                            onClick = { onLookupDictionary(selectedPdfPhrase, ch.contentText.take(240)) },
-                            leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Dicionário") }
-                        )
-                        AssistChip(
                             onClick = { onEditPronunciation(selectedPdfPhrase) },
                             leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp)) },
                             label = { Text("Pronúncia") }
@@ -5233,35 +5719,37 @@ private fun PdfNormalViewer(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            OutlinedButton(
-                onClick = { if (currentPageIndex > 0) currentPageIndex-- },
-                enabled = currentPageIndex > 0,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        if (!isVerticalContinuous) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Anterior")
-            }
-            if (wordBoxes.isNotEmpty() && selectedPdfPhrase.isBlank()) {
-                Text(
-                    text = "Toque ou segure em palavras para destacar",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
-            }
-            Button(
-                onClick = { if (currentPageIndex < pageCount - 1) currentPageIndex++ },
-                enabled = currentPageIndex < pageCount - 1,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Próxima")
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                OutlinedButton(
+                    onClick = { if (currentPageIndex > 0) currentPageIndex-- },
+                    enabled = currentPageIndex > 0,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Anterior")
+                }
+                if (wordBoxes.isNotEmpty() && selectedPdfPhrase.isBlank()) {
+                    Text(
+                        text = "Toque ou segure em palavras para destacar",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                }
+                Button(
+                    onClick = { if (currentPageIndex < pageCount - 1) currentPageIndex++ },
+                    enabled = currentPageIndex < pageCount - 1,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Próxima")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }

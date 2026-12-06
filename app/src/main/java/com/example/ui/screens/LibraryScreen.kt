@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -33,6 +38,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -48,11 +54,14 @@ import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
@@ -98,6 +107,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -168,9 +178,12 @@ fun LibraryScreen(
     onResetHomeCustomization: () -> Unit = {},
     onToggleShowProgressOnCovers: (Boolean) -> Unit,
     onGenerateSmartCover: (String) -> Unit = {},
+    onSetCustomCoverFromUri: (bookId: String, uri: Uri) -> Unit = { _, _ -> },
+    onSetCustomCoverFromUrl: (bookId: String, url: String) -> Unit = { _, _ -> },
     onDeleteBook: (String) -> Unit,
     onOpenExportSheet: (BookEntity) -> Unit
 ) {
+    val context = LocalContext.current
     val theme = LocalReaderTheme.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedCollection by remember { mutableStateOf("Todos") }
@@ -634,12 +647,25 @@ fun LibraryScreen(
         var authorInput by remember(book.id) { mutableStateOf(book.author) }
         var tagInput by remember(book.id) { mutableStateOf(book.collectionTag) }
         var colorHexInput by remember(book.id) { mutableStateOf(book.coverColorHex) }
+        var coverUrlInput by remember(book.id) { mutableStateOf("") }
+
+        val coverPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                onSetCustomCoverFromUri(book.id, uri)
+                editDialogBook = null
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { editDialogBook = null },
             title = { Text("Editar Livro & Capa") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     OutlinedTextField(
                         value = titleInput,
                         onValueChange = { titleInput = it },
@@ -698,6 +724,80 @@ fun LibraryScreen(
                             }
                         }
                     }
+
+                    Text("Importar Imagem da Capa", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                coverPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pick_cover_gallery_btn")
+                        ) {
+                            Icon(Icons.Rounded.Image, contentDescription = "Galeria", modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Galeria", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                val query = Uri.encode("${titleInput.ifBlank { book.title }} ${authorInput.ifBlank { book.author }} capa livro")
+                                val searchIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://www.google.com/search?tbm=isch&q=$query")
+                                )
+                                runCatching { context.startActivity(searchIntent) }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("search_google_cover_btn")
+                        ) {
+                            Icon(Icons.Rounded.Public, contentDescription = "Buscar no Google", modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Google Imagens", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = coverUrlInput,
+                            onValueChange = { coverUrlInput = it },
+                            label = { Text("Link (URL) da imagem") },
+                            placeholder = { Text("https://...") },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("cover_url_input")
+                        )
+                        Button(
+                            onClick = {
+                                if (coverUrlInput.isNotBlank()) {
+                                    onSetCustomCoverFromUrl(book.id, coverUrlInput)
+                                    editDialogBook = null
+                                }
+                            },
+                            enabled = coverUrlInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("apply_cover_url_btn")
+                        ) {
+                            Text("Usar")
+                        }
+                    }
+
                     androidx.compose.material3.OutlinedButton(
                         onClick = {
                             onGenerateSmartCover(book.id)

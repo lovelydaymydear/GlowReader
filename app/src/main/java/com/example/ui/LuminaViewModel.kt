@@ -44,6 +44,7 @@ import com.example.engine.DocumentConversionEngine
 import com.example.engine.NoteAudioItem
 import com.example.engine.NotesAudioUiState
 import com.example.engine.NotesExportFormat
+import com.example.engine.OnlineTranslatorFallback
 import com.example.engine.SleepTimerUiState
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.theme.AccentColorOption
@@ -267,6 +268,9 @@ class LuminaViewModel(
     private val _showTranslatedChapter = MutableStateFlow(false)
     val showTranslatedChapter: StateFlow<Boolean> = _showTranslatedChapter.asStateFlow()
 
+    private val _pendingPdfModeChoiceBookId = MutableStateFlow<String?>(null)
+    val pendingPdfModeChoiceBookId: StateFlow<String?> = _pendingPdfModeChoiceBookId.asStateFlow()
+
     private val _bookSearchQuery = MutableStateFlow("")
     val bookSearchQuery: StateFlow<String> = _bookSearchQuery.asStateFlow()
 
@@ -434,7 +438,7 @@ class LuminaViewModel(
                 if (list.isEmpty()) {
                     val starter = conversionEngine.createStarterPortugueseBook()
                     dao.upsertBook(starter.book)
-                    dao.upsertChapters(starter.chapters)
+                    starter.chapters.chunked(30).forEach { dao.upsertChapters(it) }
                     _activeBookId.value = starter.book.id
                     if (isCloudSyncEnabled) {
                         cloudSync.syncNewBook(starter.book)
@@ -604,7 +608,7 @@ class LuminaViewModel(
                     val updatedChapters = bundle.chapters.mapIndexed { idx, ch ->
                         ch.copy(id = "${book.id}_$idx", bookId = book.id)
                     }
-                    dao.upsertChapters(updatedChapters)
+                    updatedChapters.chunked(30).forEach { dao.upsertChapters(it) }
                     dao.upsertBook(
                         book.copy(
                             totalChapters = updatedChapters.size,
@@ -797,7 +801,7 @@ class LuminaViewModel(
             _isImporting.value = false
             result.onSuccess { bundle ->
                 dao.upsertBook(bundle.book)
-                dao.upsertChapters(bundle.chapters)
+                bundle.chapters.chunked(30).forEach { dao.upsertChapters(it) }
                 if (isCloudSyncEnabled) {
                     cloudSync.syncNewBook(bundle.book)
                 }
@@ -805,6 +809,9 @@ class LuminaViewModel(
                 _geminiChatMessages.value = emptyList()
                 _events.emit(AppEvent.ShowMessage("Livro '${bundle.book.title}' importado e salvo offline!"))
                 _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
+                if (bundle.book.format == "PDF") {
+                    _pendingPdfModeChoiceBookId.value = bundle.book.id
+                }
                 scheduleAutoBookOrganization(bundle.book.id)
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao importar documento."))
@@ -831,7 +838,7 @@ class LuminaViewModel(
             }
             result.onSuccess { bundle ->
                 dao.upsertBook(bundle.book)
-                dao.upsertChapters(bundle.chapters)
+                bundle.chapters.chunked(30).forEach { dao.upsertChapters(it) }
                 if (isCloudSyncEnabled) {
                     cloudSync.syncNewBook(bundle.book)
                 }
@@ -884,7 +891,7 @@ class LuminaViewModel(
                     )
                 }
                 if (update.newChapters.isNotEmpty()) {
-                    dao.upsertChapters(update.newChapters)
+                    update.newChapters.chunked(30).forEach { dao.upsertChapters(it) }
                     val newTotal = existing.size + update.newChapters.size
                     dao.updateNewChaptersInfo(
                         bookId = book.id,
@@ -938,7 +945,7 @@ class LuminaViewModel(
                         )
                     }
                     if (update.newChapters.isNotEmpty()) {
-                        dao.upsertChapters(update.newChapters)
+                        update.newChapters.chunked(30).forEach { dao.upsertChapters(it) }
                         dao.updateNewChaptersInfo(
                             bookId = book.id,
                             totalChapters = existing.size + update.newChapters.size,
@@ -1018,33 +1025,16 @@ class LuminaViewModel(
             val prefs = preferences.value
             if (!prefs.autoOrganizeOnImport || !organizedBookIds.add(bookId)) return@launch
 
-            val aiSettings = prefs.aiSettings
-            val aiReady = aiSettings.provider != AiProviderOption.NONE &&
-                (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
-
-            // 2. Clean text/titles + subchapters across chapters
+            // Deterministic local normalization only (zero background AI calls; AI is strictly manual)
             val prioritized = buildList {
                 chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
                 chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
-            }.take(10)
+            }.take(15)
 
             var anyChapterUpdated = false
             for (ch in prioritized) {
                 if (ch.contentText.startsWith("Página ${ch.chapterIndex + 1} (digitalizada")) continue
-                val mediaBlocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson).sortedBy { it.anchorCharStart }
-
-                if (aiReady && ch.contentText.length >= 60) {
-                    val repaired = runCatching {
-                        repairChapterInternal(ch, mediaBlocks)
-                    }.getOrNull()
-                    if (repaired != null) {
-                        dao.upsertChapter(repaired)
-                        anyChapterUpdated = true
-                        continue
-                    }
-                }
-
-                // Deterministic repair + heading detection if AI is not configured or skipped
+                val mediaBlocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
                 val detText = if (mediaBlocks.isEmpty()) {
                     DocumentConversionEngine.normalizeAndOrganizeBookText(
                         ch.contentText,
@@ -1069,70 +1059,10 @@ class LuminaViewModel(
                 }
             }
 
-            // 3. Automatically describe embedded images/figures in the background so continuous TTS reads them
-            if (aiReady) {
-                var describedCount = 0
-                val latestChapters = dao.getChaptersForBook(bookId)
-                for (ch in latestChapters) {
-                    if (describedCount >= 8) break
-                    val blocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                    val pendingIdx = blocks.indexOfFirst { !it.localImagePath.isNullOrBlank() && it.aiDescription.isNullOrBlank() }
-                    if (pendingIdx >= 0) {
-                        val b = blocks[pendingIdx]
-                        val imgPath = b.localImagePath ?: continue
-                        val bmp = withContext(Dispatchers.IO) {
-                            com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(imgPath, 1024, 1024)
-                        } ?: continue
-                        val descRes = try {
-                            geminiService.describeMediaForTts(bmp, b.caption.ifBlank { b.altText })
-                        } finally {
-                            runCatching { bmp.recycle() }
-                        }
-                        val desc = descRes.getOrNull()?.trim().orEmpty()
-                        if (desc.isNotBlank()) {
-                            describedCount++
-                            val start = b.anchorCharStart.coerceIn(0, ch.contentText.length)
-                            val end = b.anchorCharEnd.coerceIn(start, ch.contentText.length)
-                            val replacementText = "[Figura: $desc]"
-                            val delta = replacementText.length - (end - start)
-                            val updatedContent = ch.contentText.substring(0, start) +
-                                replacementText + ch.contentText.substring(end)
-                            val updatedBlocks = blocks.mapIndexed { idx, item ->
-                                when {
-                                    idx == pendingIdx -> item.copy(aiDescription = desc, anchorCharEnd = start + replacementText.length)
-                                    idx > pendingIdx -> item.copy(
-                                        anchorCharStart = (item.anchorCharStart + delta).coerceAtLeast(0),
-                                        anchorCharEnd = (item.anchorCharEnd + delta).coerceAtLeast(0)
-                                    )
-                                    else -> item
-                                }
-                            }
-                            dao.upsertChapter(
-                                ch.copy(
-                                    contentText = updatedContent,
-                                    mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
-                                    audioFilePath = null,
-                                    wordTimingsJson = null
-                                )
-                            )
-                            anyChapterUpdated = true
-                        }
-                    }
-                }
-            }
-
-            // 4. Refresh Smart Index with updated structure / AI hierarchy
-            val finalChapters = dao.getChaptersForBook(bookId)
-            val updatedDeterministic = buildDeterministicSmartIndex(finalChapters)
-            if (_activeBookId.value == bookId) {
-                if (aiReady) {
-                    val aiIndex = geminiService.generateSmartIndex(book.title, finalChapters).getOrNull()
-                    _smartIndexState.value = AiTaskState.Success(
-                        if (!aiIndex.isNullOrEmpty()) aiIndex else updatedDeterministic
-                    )
-                } else if (anyChapterUpdated) {
-                    _smartIndexState.value = AiTaskState.Success(updatedDeterministic)
-                }
+            if (anyChapterUpdated && _activeBookId.value == bookId) {
+                val updatedChapters = dao.getChaptersForBook(bookId)
+                val refreshed = buildDeterministicSmartIndex(updatedChapters)
+                _smartIndexState.value = AiTaskState.Success(refreshed)
             }
         }
     }
@@ -1351,23 +1281,70 @@ class LuminaViewModel(
         }
     }
 
+    fun dismissPdfModeChoice() {
+        _pendingPdfModeChoiceBookId.value = null
+    }
+
+    fun choosePdfOpenMode(bookId: String, reflowMode: Boolean, convertToEpubWithImages: Boolean = false) {
+        _pendingPdfModeChoiceBookId.value = null
+        viewModelScope.launch {
+            if (convertToEpubWithImages) {
+                dao.updatePdfReflowMode(bookId, true)
+                if (_activeBookId.value == bookId) {
+                    convertActivePdfToEpub(useAiForScannedPages = false)
+                }
+            } else {
+                dao.updatePdfReflowMode(bookId, reflowMode)
+            }
+        }
+    }
+
     fun extractPdfPageWithGemini(bitmap: Bitmap, pageNumber: Int, switchToReflowAfter: Boolean = false) {
+        extractPdfPageOcr(
+            bitmap = bitmap,
+            pageNumber = pageNumber,
+            ocrLanguage = preferences.value.ocrLanguage,
+            useAiVision = true,
+            switchToReflowAfter = switchToReflowAfter
+        )
+    }
+
+    fun extractPdfPageOcr(
+        bitmap: Bitmap,
+        pageNumber: Int,
+        ocrLanguage: String = preferences.value.ocrLanguage,
+        useAiVision: Boolean = false,
+        switchToReflowAfter: Boolean = false
+    ) {
         val book = activeBook.value ?: return
         viewModelScope.launch {
             _isImporting.value = true
-            val res = geminiService.extractPdfPageStructured(bitmap)
+            prefsStore.setOcrLanguage(ocrLanguage)
+            val res = if (useAiVision) {
+                geminiService.extractPdfPageStructured(bitmap, ocrLanguage)
+            } else {
+                com.example.engine.OcrPdfEngine.recognizePdfPage(bitmap, ocrLanguage)
+            }
             _isImporting.value = false
             res.onSuccess { structured ->
+                val clean = structured.cleanText
+                    .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
+                    .trim()
+                if (clean.isBlank()) {
+                    _events.emit(AppEvent.ShowMessage("Nenhum texto legível encontrado nesta página."))
+                    return@onSuccess
+                }
                 val existingChapter = activeChapters.value.firstOrNull { it.pdfPageIndex == pageNumber }
                     ?: activeChapters.value.getOrNull(pageNumber)
                     ?: activeChapters.value.getOrNull(book.currentChapterIndex)
                 val targetChIdx = existingChapter?.chapterIndex ?: pageNumber.coerceAtLeast(0)
+                val label = if (useAiVision) "IA" else "OCR $ocrLanguage"
                 val updated = ChapterEntity(
                     id = existingChapter?.id ?: "${book.id}_$targetChIdx",
                     bookId = book.id,
                     chapterIndex = targetChIdx,
-                    title = "Página ${pageNumber + 1} (IA)",
-                    contentText = structured.cleanText,
+                    title = "Página ${pageNumber + 1} ($label)",
+                    contentText = clean,
                     pdfWordBoxesJson = encodePdfWordBoxesJson(structured.wordBoxes),
                     pdfPageIndex = pageNumber
                 )
@@ -1375,36 +1352,39 @@ class LuminaViewModel(
                 if (switchToReflowAfter) {
                     dao.updatePdfReflowMode(book.id, true)
                 }
-                _events.emit(AppEvent.ShowMessage("Texto e palavras desta página prontos para destaque e TTS!"))
+                _events.emit(AppEvent.ShowMessage("OCR ($ocrLanguage) concluído: texto e palavras prontos para destaque e voz!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro na extração OCR."))
             }
         }
     }
 
-    fun convertActivePdfToEpub(useAiForScannedPages: Boolean = true) {
+    fun convertActivePdfToEpub(useAiForScannedPages: Boolean = false) {
         val book = activeBook.value ?: return
         if (book.format != "PDF") return
         val chapters = activeChapters.value
+        val ocrLanguage = preferences.value.ocrLanguage
         viewModelScope.launch {
             _isConvertingPdfToEpub.value = true
             _batchDownloadState.value = BatchDownloadState(
                 isDownloading = true,
                 completedCount = 0,
                 totalCount = chapters.size.coerceAtLeast(1),
-                currentChapterTitle = "Convertendo PDF para EPUB..."
+                currentChapterTitle = "Convertendo PDF para Reflow ($ocrLanguage)..."
             )
             val res = conversionEngine.convertPdfToEpubBundle(
                 book = book,
                 existingChapters = chapters,
                 geminiService = geminiService,
+                ocrLanguage = ocrLanguage,
+                useOfflineOcr = true,
                 useAiForScannedPages = useAiForScannedPages,
                 onProgress = { done, total ->
                     _batchDownloadState.value = BatchDownloadState(
                         isDownloading = true,
                         completedCount = done,
                         totalCount = total,
-                        currentChapterTitle = "Convertendo pág. $done de $total para EPUB..."
+                        currentChapterTitle = "Convertendo pág. $done de $total para Reflow..."
                     )
                 }
             )
@@ -1414,11 +1394,11 @@ class LuminaViewModel(
             res.onSuccess { converted ->
                 dao.upsertBook(converted.book)
                 dao.deleteChaptersForBook(book.id)
-                dao.upsertChapters(converted.chapters)
+                converted.chapters.chunked(30).forEach { dao.upsertChapters(it) }
                 if (isCloudSyncEnabled) {
                     cloudSync.syncNewBook(converted.book)
                 }
-                _events.emit(AppEvent.ShowMessage("PDF convertido para EPUB reflow com ${converted.chapters.size} páginas!"))
+                _events.emit(AppEvent.ShowMessage("PDF convertido para Reflow com ${converted.chapters.size} páginas e imagens preservadas!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao converter PDF para EPUB."))
             }
@@ -1849,37 +1829,70 @@ class LuminaViewModel(
         }
     }
 
-    fun translateCurrentChapter(targetLang: String) {
+    fun translateCurrentChapter(targetLang: String, engineOverride: String? = null) {
         val book = activeBook.value ?: return
-        val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
+        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == book.currentChapterIndex }
+            ?: activeChapters.value.getOrNull(book.currentChapterIndex)
+            ?: return
         viewModelScope.launch {
             prefsStore.setTranslationLanguage(targetLang)
+            if (engineOverride != null) {
+                prefsStore.setPreferredTranslatorEngine(engineOverride)
+            }
             _showTranslatedChapter.value = true
             _translationState.value = AiTaskState.Loading
             val accumulated = StringBuilder()
-            try {
-                geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
-                    .collect { chunk ->
-                        accumulated.append(chunk)
-                        _translationState.value = AiTaskState.Streaming(accumulated.toString())
-                    }
-                val finalText = accumulated.toString().trim()
-                if (finalText.isBlank()) {
-                    _translationState.value = AiTaskState.Error("O modelo retornou tradução vazia.")
-                } else {
-                    _translationState.value = AiTaskState.Success(finalText)
-                    dao.upsertChapter(
-                        chapter.copy(
-                            translatedText = finalText,
-                            translatedLanguage = targetLang
+
+            val chosenEngine = engineOverride ?: preferences.value.preferredTranslatorEngine
+            val aiSettings = preferences.value.aiSettings
+            val hasAi = aiSettings.provider != AiProviderOption.NONE &&
+                (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
+
+            val tryAiFirst = chosenEngine == "AI" || (chosenEngine != "GOOGLE_WEB" && hasAi)
+            if (tryAiFirst) {
+                try {
+                    geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
+                        .collect { chunk ->
+                            accumulated.append(chunk)
+                            _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                        }
+                    val finalText = accumulated.toString().trim()
+                    if (finalText.isNotBlank()) {
+                        _translationState.value = AiTaskState.Success(finalText)
+                        dao.upsertChapter(
+                            chapter.copy(
+                                translatedText = finalText,
+                                translatedLanguage = targetLang
+                            )
                         )
-                    )
+                        return@launch
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (chosenEngine == "AI") {
+                        _translationState.value = AiTaskState.Error(
+                            e.localizedMessage ?: "Falha na tradução com IA."
+                        )
+                        return@launch
+                    }
+                    Log.w("LuminaViewModel", "AI stream translation failed, falling back to Web Translator", e)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            }
+
+            // Direct Google Translate web endpoint (works reliably without API key)
+            val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang)
+            webRes.onSuccess { finalText ->
+                _translationState.value = AiTaskState.Success(finalText)
+                dao.upsertChapter(
+                    chapter.copy(
+                        translatedText = finalText,
+                        translatedLanguage = targetLang
+                    )
+                )
+            }.onFailure { err ->
                 _translationState.value = AiTaskState.Error(
-                    e.localizedMessage ?: "Não foi possível traduzir este capítulo."
+                    err.localizedMessage ?: "Não foi possível traduzir este capítulo."
                 )
             }
         }
@@ -1889,17 +1902,146 @@ class LuminaViewModel(
         _showTranslatedChapter.value = showTranslated
     }
 
-    fun lookupWordOrPhrase(term: String, contextSentence: String) {
-        val targetLang = preferences.value.translationTargetLang
+    fun translateQuickSelection(text: String, targetLang: String = preferences.value.translationTargetLang) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
         viewModelScope.launch {
             _dictionaryState.value = AiTaskState.Loading
-            val res = geminiService.lookupWordOrPhrase(term, contextSentence, targetLang)
-            res.onSuccess { data ->
+            val engine = preferences.value.preferredTranslatorEngine
+            val aiSettings = preferences.value.aiSettings
+            val hasAi = aiSettings.provider != AiProviderOption.NONE &&
+                (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
+
+            val resultText = if (engine == "AI" || (engine != "GOOGLE_WEB" && hasAi)) {
+                val aiRes = runCatching { geminiService.lookupWordOrPhrase(clean, clean, targetLang) }.getOrNull()
+                if (aiRes != null && aiRes.isSuccess) {
+                    _dictionaryState.value = AiTaskState.Success(aiRes.getOrThrow())
+                    return@launch
+                }
+                OnlineTranslatorFallback.translateText(clean, targetLang)
+            } else {
+                OnlineTranslatorFallback.translateText(clean, targetLang)
+            }
+
+            resultText.onSuccess { translated ->
+                _dictionaryState.value = AiTaskState.Success(
+                    DictionaryLookupResult(
+                        term = clean,
+                        partOfSpeech = "Tradução ($targetLang)",
+                        translation = translated,
+                        definitionPt = translated,
+                        contextMeaning = "Original: \"$clean\"",
+                        exampleSentence = ""
+                    )
+                )
+            }.onFailure { err ->
+                _dictionaryState.value = AiTaskState.Error(
+                    err.localizedMessage ?: "Falha ao traduzir seleção."
+                )
+            }
+        }
+    }
+
+    fun lookupWordOrPhrase(term: String, contextSentence: String, sourceOverride: String? = null) {
+        val targetLang = preferences.value.translationTargetLang
+        viewModelScope.launch {
+            if (sourceOverride != null) {
+                prefsStore.setPreferredDictionarySource(sourceOverride)
+            }
+            _dictionaryState.value = AiTaskState.Loading
+            val chosenSource = sourceOverride ?: preferences.value.preferredDictionarySource
+            val aiSettings = preferences.value.aiSettings
+            val hasAi = aiSettings.provider != AiProviderOption.NONE &&
+                (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
+
+            if (chosenSource == "AI" || (chosenSource == "AUTO" && hasAi)) {
+                val res = runCatching { geminiService.lookupWordOrPhrase(term, contextSentence, targetLang) }.getOrNull()
+                if (res != null && res.isSuccess) {
+                    _dictionaryState.value = AiTaskState.Success(res.getOrThrow())
+                    return@launch
+                } else if (chosenSource == "AI") {
+                    _dictionaryState.value = AiTaskState.Error(
+                        res?.exceptionOrNull()?.localizedMessage ?: "Configure uma IA nas opções para consultar definição por IA."
+                    )
+                    return@launch
+                }
+            }
+
+            // Multi-source dictionary fallback (Dicio / Priberam / Wikcionário + Google Tradutor)
+            val fallbackRes = OnlineTranslatorFallback.lookupDefinition(
+                term = term,
+                contextSentence = contextSentence,
+                targetLang = targetLang,
+                dictionarySource = if (chosenSource == "AI") "AUTO" else chosenSource
+            )
+            fallbackRes.onSuccess { data ->
                 _dictionaryState.value = AiTaskState.Success(data)
             }.onFailure { err ->
                 _dictionaryState.value = AiTaskState.Error(
                     err.localizedMessage ?: "Erro ao consultar o dicionário."
                 )
+            }
+        }
+    }
+
+    fun setCustomBookCoverFromUri(bookId: String, uri: Uri) {
+        viewModelScope.launch {
+            val book = dao.getBookById(bookId) ?: return@launch
+            val savedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    val appCtx = conversionEngine.appContext
+                    val coversDir = java.io.File(appCtx.filesDir, "custom_covers").apply { mkdirs() }
+                    val destFile = java.io.File(coversDir, "cover_${bookId}_${System.currentTimeMillis()}.jpg")
+                    val bytes = appCtx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                    val bmp = com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1024, 1024)
+                        ?: return@runCatching null
+                    destFile.outputStream().use { out ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    }
+                    bmp.recycle()
+                    destFile.absolutePath
+                }.getOrNull()
+            }
+            if (savedPath != null) {
+                dao.updateBookCover(book.id, savedPath, book.coverColorHex)
+                _events.emit(AppEvent.ShowMessage("Capa personalizada aplicada com sucesso!"))
+            } else {
+                _events.emit(AppEvent.ShowMessage("Não foi possível carregar a imagem do dispositivo."))
+            }
+        }
+    }
+
+    fun setCustomBookCoverFromUrl(bookId: String, imageUrl: String) {
+        if (imageUrl.isBlank()) return
+        viewModelScope.launch {
+            val book = dao.getBookById(bookId) ?: return@launch
+            val savedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    val appCtx = conversionEngine.appContext
+                    val client = okhttp3.OkHttpClient()
+                    val req = okhttp3.Request.Builder()
+                        .url(imageUrl.trim())
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                        .build()
+                    val resp = client.newCall(req).execute()
+                    if (!resp.isSuccessful) return@runCatching null
+                    val bytes = resp.body?.bytes()?.takeIf { it.size <= 12 * 1024 * 1024 } ?: return@runCatching null
+                    val bmp = com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1024, 1024)
+                        ?: return@runCatching null
+                    val coversDir = java.io.File(appCtx.filesDir, "custom_covers").apply { mkdirs() }
+                    val destFile = java.io.File(coversDir, "cover_${bookId}_${System.currentTimeMillis()}.jpg")
+                    destFile.outputStream().use { out ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    }
+                    bmp.recycle()
+                    destFile.absolutePath
+                }.getOrNull()
+            }
+            if (savedPath != null) {
+                dao.updateBookCover(book.id, savedPath, book.coverColorHex)
+                _events.emit(AppEvent.ShowMessage("Capa baixada da web aplicada com sucesso!"))
+            } else {
+                _events.emit(AppEvent.ShowMessage("Não foi possível baixar a imagem da URL informada."))
             }
         }
     }
@@ -1960,32 +2102,47 @@ class LuminaViewModel(
             var translated = chapter.translatedText
             if (translated.isNullOrBlank()) {
                 _translationState.value = AiTaskState.Loading
-                val accumulated = StringBuilder()
-                try {
-                    geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
-                        .collect { chunk ->
-                            accumulated.append(chunk)
-                            _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                val aiSettings = preferences.value.aiSettings
+                val hasAi = aiSettings.provider != AiProviderOption.NONE &&
+                    (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
+                if (hasAi) {
+                    val accumulated = StringBuilder()
+                    try {
+                        geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
+                            .collect { chunk ->
+                                accumulated.append(chunk)
+                                _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                            }
+                        val finalText = accumulated.toString().trim()
+                        if (finalText.isNotBlank()) {
+                            translated = finalText
                         }
-                    val finalText = accumulated.toString().trim()
-                    if (finalText.isNotBlank()) {
-                        translated = finalText
-                        _translationState.value = AiTaskState.Success(finalText)
-                        dao.upsertChapter(
-                            chapter.copy(
-                                translatedText = finalText,
-                                translatedLanguage = targetLang
-                            )
-                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _translationState.value = AiTaskState.Error(
-                        e.localizedMessage ?: "Erro ao traduzir para narração."
+                }
+                if (translated.isNullOrBlank()) {
+                    val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang)
+                    if (webRes.isSuccess) {
+                        translated = webRes.getOrThrow()
+                    } else {
+                        _translationState.value = AiTaskState.Error(
+                            webRes.exceptionOrNull()?.localizedMessage ?: "Erro ao traduzir para narração."
+                        )
+                        _events.emit(AppEvent.ShowMessage("Não foi possível traduzir este capítulo para áudio."))
+                        return@launch
+                    }
+                }
+                val resolvedTrans = translated
+                if (!resolvedTrans.isNullOrBlank()) {
+                    _translationState.value = AiTaskState.Success(resolvedTrans)
+                    dao.upsertChapter(
+                        chapter.copy(
+                            translatedText = resolvedTrans,
+                            translatedLanguage = targetLang
+                        )
                     )
-                    _events.emit(AppEvent.ShowMessage("Não foi possível traduzir este capítulo para áudio."))
-                    return@launch
                 }
             }
 
@@ -2664,6 +2821,22 @@ class LuminaViewModel(
 
     fun setTranslationLanguage(lang: String) {
         viewModelScope.launch { prefsStore.setTranslationLanguage(lang) }
+    }
+
+    fun setPdfNaturalScrollVertical(vertical: Boolean) {
+        viewModelScope.launch { prefsStore.setPdfNaturalScrollVertical(vertical) }
+    }
+
+    fun setOcrLanguage(language: String) {
+        viewModelScope.launch { prefsStore.setOcrLanguage(language) }
+    }
+
+    fun setPreferredTranslatorEngine(engine: String) {
+        viewModelScope.launch { prefsStore.setPreferredTranslatorEngine(engine) }
+    }
+
+    fun setPreferredDictionarySource(source: String) {
+        viewModelScope.launch { prefsStore.setPreferredDictionarySource(source) }
     }
 
     fun setAiProvider(provider: AiProviderOption) {

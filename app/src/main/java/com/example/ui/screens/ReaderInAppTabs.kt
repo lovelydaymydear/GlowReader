@@ -33,11 +33,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -111,7 +114,8 @@ fun ReaderSearchTab(
     dictionaryState: AiTaskState<DictionaryLookupResult>,
     onSearchQueryChange: (String) -> Unit,
     onSelectMatch: (ChapterSearchMatch) -> Unit,
-    onLookupTermWithGemini: (String) -> Unit
+    onLookupTermWithGemini: (String) -> Unit,
+    onTranslateTermDirect: (String) -> Unit = onLookupTermWithGemini
 ) {
     val theme = LocalReaderTheme.current
     val context = LocalContext.current
@@ -148,11 +152,18 @@ fun ReaderSearchTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AssistChip(
+                    onClick = { onTranslateTermDirect(trimmed) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Traduzir \"$trimmed\"") }
+                )
+                AssistChip(
                     onClick = { onLookupTermWithGemini(trimmed) },
                     leadingIcon = {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("Definir \"$trimmed\" com IA") }
+                    label = { Text("Definir \"$trimmed\"") }
                 )
                 AssistChip(
                     onClick = {
@@ -361,7 +372,11 @@ fun ReaderGeminiTab(
     selectedTargetLang: String,
     showTranslated: Boolean,
     aiSettings: UserAiSettings = UserAiSettings(),
+    preferredTranslatorEngine: String = "AUTO",
     onSelectAiProvider: (AiProviderOption) -> Unit = {},
+    onSelectAiModel: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onSaveAiApiKey: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onPreferredTranslatorEngineChange: (String) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onSendMessage: (String) -> Unit,
     onClearChat: () -> Unit,
@@ -373,11 +388,22 @@ fun ReaderGeminiTab(
     val theme = LocalReaderTheme.current
     var promptDraft by remember { mutableStateOf("") }
     var showSmartTools by remember { mutableStateOf(false) }
+    var showModelConfig by remember(aiSettings.provider) {
+        mutableStateOf(aiSettings.provider == AiProviderOption.NONE)
+    }
     var chosenLang by remember(selectedTargetLang) { mutableStateOf(selectedTargetLang) }
     val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
     val listState = rememberLazyListState()
     val activeProvider = aiSettings.provider
     val activeAiLabel = if (activeProvider == AiProviderOption.NONE) "Assistente IA" else activeProvider.shortLabel
+    val effectiveConfigProvider = if (activeProvider == AiProviderOption.NONE) AiProviderOption.GEMINI_API else activeProvider
+    var modelInput by remember(effectiveConfigProvider, aiSettings.modelFor(effectiveConfigProvider)) {
+        mutableStateOf(aiSettings.modelFor(effectiveConfigProvider))
+    }
+    var apiKeyInput by remember(effectiveConfigProvider, aiSettings.apiKeyFor(effectiveConfigProvider)) {
+        mutableStateOf(aiSettings.apiKeyFor(effectiveConfigProvider))
+    }
+    var keySavedFeedback by remember { mutableStateOf(false) }
 
     LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text?.length) {
         if (chatMessages.isNotEmpty()) {
@@ -422,8 +448,15 @@ fun ReaderGeminiTab(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showModelConfig = !showModelConfig }) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = "Modelo Gemini e Chave API",
+                            tint = if (showModelConfig) theme.primary else theme.onSurfaceVariant
+                        )
+                    }
                     TextButton(onClick = { showSmartTools = !showSmartTools }) {
-                        Text(if (showSmartTools) "Ocultar Ferramentas" else "Resumo & Tradução")
+                        Text(if (showSmartTools) "Ocultar" else "Resumo & Tradução")
                     }
                     if (chatMessages.isNotEmpty()) {
                         IconButton(onClick = onClearChat) {
@@ -487,6 +520,24 @@ fun ReaderGeminiTab(
                             }
                         }
 
+                        Text("Motor do Tradutor:", style = MaterialTheme.typography.labelMedium, color = theme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "AUTO" to "Automático (IA / Google)",
+                                "GOOGLE_WEB" to "Google Tradutor Direto",
+                                "AI" to "Somente IA Ativa"
+                            ).forEach { (key, label) ->
+                                FilterChip(
+                                    selected = preferredTranslatorEngine == key,
+                                    onClick = { onPreferredTranslatorEngineChange(key) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+
                         if (!chapter.translatedText.isNullOrBlank() || translationState is AiTaskState.Success) {
                             OutlinedButton(
                                 onClick = { onToggleTranslatedView(!showTranslated) },
@@ -529,22 +580,40 @@ fun ReaderGeminiTab(
                 }
             }
 
-            if (activeProvider == AiProviderOption.NONE) {
+            if (showModelConfig || activeProvider == AiProviderOption.NONE) {
                 Surface(
-                    color = theme.surfaceVariant.copy(alpha = 0.65f),
+                    color = theme.surfaceVariant.copy(alpha = 0.72f),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.28f)),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("in_reader_ai_config_panel")
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Nenhuma IA selecionada por padrão. Escolha qual IA usar ou configure sua chave API:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = theme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (activeProvider == AiProviderOption.NONE) {
+                                    "Escolha o provedor e modelo IA (uso 100% manual):"
+                                } else {
+                                    "Provedor, Modelo & Chave API (${activeProvider.shortLabel})"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = theme.onSurface
+                            )
+                            if (activeProvider != AiProviderOption.NONE) {
+                                TextButton(onClick = { showModelConfig = false }) {
+                                    Text("Fechar")
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -555,17 +624,110 @@ fun ReaderGeminiTab(
                                 .filter { it != AiProviderOption.NONE }
                                 .forEach { provider ->
                                     FilterChip(
-                                        selected = false,
-                                        onClick = { onSelectAiProvider(provider) },
+                                        selected = activeProvider == provider,
+                                        onClick = {
+                                            onSelectAiProvider(provider)
+                                            keySavedFeedback = false
+                                        },
                                         label = { Text(provider.shortLabel, maxLines = 1) }
                                     )
                                 }
                         }
+
+                        val isGeminiSelected = effectiveConfigProvider == AiProviderOption.FIREBASE_GEMINI ||
+                            effectiveConfigProvider == AiProviderOption.GEMINI_API
+                        if (isGeminiSelected) {
+                            Text("Modelo Gemini:", style = MaterialTheme.typography.labelSmall, color = theme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    "gemini-2.5-flash",
+                                    "gemini-2.5-pro",
+                                    "gemini-2.0-flash",
+                                    "gemini-2.0-flash-lite",
+                                    "gemini-1.5-pro",
+                                    "gemini-1.5-flash"
+                                ).forEach { preset ->
+                                    FilterChip(
+                                        selected = modelInput.trim().equals(preset, ignoreCase = true),
+                                        onClick = {
+                                            modelInput = preset
+                                            onSelectAiModel(effectiveConfigProvider, preset)
+                                        },
+                                        label = { Text(preset, maxLines = 1) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = modelInput,
+                                onValueChange = { modelInput = it },
+                                label = { Text("Modelo") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    onSelectAiModel(effectiveConfigProvider, modelInput.trim())
+                                }
+                            ) {
+                                Icon(Icons.Rounded.Check, contentDescription = "Aplicar modelo", modifier = Modifier.size(16.dp))
+                            }
+                        }
+
+                        if (effectiveConfigProvider.requiresApiKey || effectiveConfigProvider == AiProviderOption.GEMINI_API) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = apiKeyInput,
+                                    onValueChange = {
+                                        apiKeyInput = it
+                                        keySavedFeedback = false
+                                    },
+                                    label = { Text("Chave API (${effectiveConfigProvider.shortLabel})") },
+                                    placeholder = { Text(effectiveConfigProvider.keyHint) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        if (activeProvider == AiProviderOption.NONE) {
+                                            onSelectAiProvider(AiProviderOption.GEMINI_API)
+                                        }
+                                        onSaveAiApiKey(effectiveConfigProvider, apiKeyInput.trim())
+                                        keySavedFeedback = true
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Key, contentDescription = "Salvar chave", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            if (keySavedFeedback) {
+                                Text(
+                                    text = "Chave API salva no leitor!",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.primary
+                                )
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = onOpenAiSettings,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Configurar Chave API nas Definições")
+                            Text("Abrir Definições Completas de IA")
                         }
                     }
                 }

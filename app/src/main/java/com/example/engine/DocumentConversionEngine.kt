@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ChapterHeading
@@ -49,6 +50,9 @@ data class BookUpdateCheckResult(
 )
 
 class DocumentConversionEngine(private val context: Context) {
+
+    internal val appContext: Context
+        get() = context.applicationContext
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -703,6 +707,10 @@ class DocumentConversionEngine(private val context: Context) {
                     if (firstExtractedImagePath == null) {
                         firstExtractedImagePath = parsed.mediaBlocks.firstOrNull { !it.localImagePath.isNullOrBlank() }?.localImagePath
                     }
+                    val safeExtractedTitle = extractedTitle
+                        .replace(Regex("\\[\\[?GLOW_[A-Za-z0-9_:]*\\]\\]?", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("(?i)\\[glow(?:_[a-z0-9_:]+)?\\]"), "")
+                        .trim()
                     val cleanText = normalizeAndOrganizeBookText(
                         parsed.text.ifBlank { parsed.mediaBlocks.joinToString("\n\n") { it.caption } },
                         isPdfOrOcr = false
@@ -710,18 +718,42 @@ class DocumentConversionEngine(private val context: Context) {
                     val remappedMedia = remapMediaBlocksToText(cleanText, parsed.mediaBlocks)
                     val detectedHeadings = mergeHeadings(parsed.headings, extractSubchapterHeadings(cleanText))
                     if (cleanText.length > 20 || remappedMedia.isNotEmpty()) {
-                        val chIdx = chapters.size
-                        chapters.add(
-                            ChapterEntity(
-                                id = "${bookId}_$chIdx",
-                                bookId = bookId,
-                                chapterIndex = chIdx,
-                                title = extractedTitle.ifBlank { "Capítulo ${chIdx + 1}" },
-                                contentText = cleanText,
-                                headingsJson = encodeChapterHeadingsJson(detectedHeadings),
-                                mediaBlocksJson = encodeChapterMediaBlocksJson(remappedMedia)
+                        if (cleanText.length > 48_000) {
+                            val slices = splitTextWithHeadingsAndMediaIntoChapters(
+                                text = cleanText,
+                                headings = detectedHeadings,
+                                mediaBlocks = remappedMedia,
+                                defaultPrefix = safeExtractedTitle.ifBlank { "Capítulo" },
+                                maxCharsPerChapter = 36_000
                             )
-                        )
+                            slices.forEach { slice ->
+                                val chIdx = chapters.size
+                                chapters.add(
+                                    ChapterEntity(
+                                        id = "${bookId}_$chIdx",
+                                        bookId = bookId,
+                                        chapterIndex = chIdx,
+                                        title = slice.title.ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
+                                        contentText = slice.content,
+                                        headingsJson = encodeChapterHeadingsJson(slice.headings),
+                                        mediaBlocksJson = encodeChapterMediaBlocksJson(slice.mediaBlocks)
+                                    )
+                                )
+                            }
+                        } else {
+                            val chIdx = chapters.size
+                            chapters.add(
+                                ChapterEntity(
+                                    id = "${bookId}_$chIdx",
+                                    bookId = bookId,
+                                    chapterIndex = chIdx,
+                                    title = safeExtractedTitle.ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
+                                    contentText = cleanText,
+                                    headingsJson = encodeChapterHeadingsJson(detectedHeadings),
+                                    mediaBlocksJson = encodeChapterMediaBlocksJson(remappedMedia)
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -799,16 +831,23 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun parsePdf(bookId: String, pdfFile: File, fallbackTitle: String): ConvertedBookBundle {
-        val extractedPages = if (pdfFile.length() in 1..(35L * 1024 * 1024)) {
-            runCatching { PdfLayoutExtractor.extractPages(pdfFile.readBytes(), maxPages = 220) }
-                .getOrDefault(emptyList())
+        val extractedPages = if (pdfFile.length() > 0) {
+            runCatching {
+                val readLength = minOf(pdfFile.length(), 20L * 1024 * 1024).toInt()
+                val bytes = ByteArray(readLength)
+                pdfFile.inputStream().use { it.read(bytes, 0, readLength) }
+                PdfLayoutExtractor.extractPages(bytes, maxPages = 350)
+            }.getOrElse {
+                Log.w("DocumentConversionEngine", "Safe PDF extraction fallback", it)
+                emptyList()
+            }
         } else {
             emptyList()
         }
         val totalRendererPages = countAndRenderPdfCover(bookId, pdfFile)
         val coverPath = totalRendererPages.second
         val coverHex = totalRendererPages.third
-        val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(240)
+        val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(1000)
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
         val chapters = (0 until pageCount).map { pageIdx ->
@@ -816,7 +855,7 @@ class DocumentConversionEngine(private val context: Context) {
             val rawPageText = extracted?.cleanText?.takeIf { it.isNotBlank() }
                 ?.let { normalizeAndOrganizeBookText(it, isPdfOrOcr = true) }
             val pageText = rawPageText?.takeIf { it.isNotBlank() }
-                ?: "Página ${pageIdx + 1} (digitalizada ou com codificação personalizada). Use 'OCR + Destaques IA' no topo para reconhecer palavras e destacar diretamente nesta página."
+                ?: "Página ${pageIdx + 1} (digitalizada ou sem camada de texto). Use o menu 'OCR' acima para extrair o texto em Português ou outro idioma, ou converta para Reflow."
             val pageHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
             val detectedTitle = pageHeadings.firstOrNull { it.charOffset < 120 }?.title
             ChapterEntity(
@@ -858,17 +897,22 @@ class DocumentConversionEngine(private val context: Context) {
         book: BookEntity,
         existingChapters: List<ChapterEntity>,
         geminiService: GeminiReaderService,
-        useAiForScannedPages: Boolean = true,
+        ocrLanguage: String = "Português",
+        useOfflineOcr: Boolean = true,
+        useAiForScannedPages: Boolean = false,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): Result<ConvertedBookBundle> = withContext(Dispatchers.IO) {
         try {
             val pdfFile = book.localFilePath?.let { File(it) }?.takeIf { it.exists() }
                 ?: return@withContext Result.failure(IllegalStateException("Arquivo PDF original não encontrado."))
 
-            val extractedPages = if (pdfFile.length() in 1..(35L * 1024 * 1024)) {
-                runCatching { PdfLayoutExtractor.extractPages(pdfFile.readBytes(), maxPages = 200) }
-                    .getOrDefault(emptyList())
-                    .associateBy { it.pageIndex }
+            val extractedPages = if (pdfFile.length() > 0) {
+                runCatching {
+                    val readLength = minOf(pdfFile.length(), 20L * 1024 * 1024).toInt()
+                    val bytes = ByteArray(readLength)
+                    pdfFile.inputStream().use { it.read(bytes, 0, readLength) }
+                    PdfLayoutExtractor.extractPages(bytes, maxPages = 350)
+                }.getOrDefault(emptyList()).associateBy { it.pageIndex }
             } else {
                 emptyMap()
             }
@@ -877,7 +921,7 @@ class DocumentConversionEngine(private val context: Context) {
             val convertedPages = mutableListOf<ChapterEntity>()
             pfd.use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
-                    val total = renderer.pageCount.coerceAtMost(150)
+                    val total = renderer.pageCount.coerceAtMost(300)
                     for (pageIdx in 0 until total) {
                         onProgress(pageIdx + 1, total)
                         val existing = existingChapters.firstOrNull { it.pdfPageIndex == pageIdx }
@@ -891,31 +935,86 @@ class DocumentConversionEngine(private val context: Context) {
                             wordBoxes = com.example.data.local.parsePdfWordBoxesJson(existing.pdfWordBoxesJson)
                         }
 
-                        if (pageText.length < 25 && useAiForScannedPages) {
-                            val page = renderer.openPage(pageIdx)
-                            val bmp = Bitmap.createBitmap(
-                                (page.width * 1.35f).toInt().coerceIn(500, 1400),
-                                (page.height * 1.35f).toInt().coerceIn(650, 1900),
-                                Bitmap.Config.ARGB_8888
-                            )
-                            bmp.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            page.close()
+                        val needsRenderForOcr = pageText.length < 30 && (useOfflineOcr || useAiForScannedPages)
+                        val hasImageObjects = extracted?.hasImageObjects == true
+                        val needsRenderForMedia = hasImageObjects || pageText.length < 30
 
-                            val aiRes = geminiService.extractPdfPageStructured(bmp).getOrNull()
-                            bmp.recycle()
-                            if (aiRes != null && aiRes.cleanText.isNotBlank()) {
-                                pageText = aiRes.cleanText
-                                if (aiRes.wordBoxes.isNotEmpty()) {
-                                    wordBoxes = aiRes.wordBoxes
+                        var savedPageImagePath: String? = null
+                        if (needsRenderForOcr || needsRenderForMedia) {
+                            val rendered = runCatching {
+                                renderer.openPage(pageIdx).use { page ->
+                                    val bmp = Bitmap.createBitmap(
+                                        (page.width * 1.4f).toInt().coerceIn(540, 1400),
+                                        (page.height * 1.4f).toInt().coerceIn(720, 1900),
+                                        Bitmap.Config.ARGB_8888
+                                    )
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    bmp
+                                }
+                            }.getOrNull()
+
+                            if (rendered != null) {
+                                try {
+                                    if (pageText.length < 30 && useOfflineOcr) {
+                                        val offlineRes = OcrPdfEngine.recognizePdfPage(rendered, ocrLanguage).getOrNull()
+                                        if (offlineRes != null && offlineRes.cleanText.isNotBlank()) {
+                                            pageText = offlineRes.cleanText
+                                            if (offlineRes.wordBoxes.isNotEmpty()) {
+                                                wordBoxes = offlineRes.wordBoxes
+                                            }
+                                        }
+                                    }
+                                    if (pageText.length < 25 && useAiForScannedPages) {
+                                        val aiRes = geminiService.extractPdfPageStructured(rendered, ocrLanguage).getOrNull()
+                                        if (aiRes != null && aiRes.cleanText.isNotBlank()) {
+                                            pageText = aiRes.cleanText
+                                            if (aiRes.wordBoxes.isNotEmpty()) {
+                                                wordBoxes = aiRes.wordBoxes
+                                            }
+                                        }
+                                    }
+                                    // Preserve visual figure / illustration block in Reflow when page contains images or low text density
+                                    if (hasImageObjects || pageText.length < 180) {
+                                        val figFile = File(bookMediaDir(book.id), "pdf_page_${pageIdx}_fig.jpg")
+                                        FileOutputStream(figFile).use { out ->
+                                            rendered.compress(Bitmap.CompressFormat.JPEG, 84, out)
+                                        }
+                                        savedPageImagePath = figFile.absolutePath
+                                    }
+                                } finally {
+                                    rendered.recycle()
                                 }
                             }
                         }
 
-                        val reflowed = normalizeAndOrganizeBookText(
+                        var reflowed = normalizeAndOrganizeBookText(
                             pageText.ifBlank { "Página ${pageIdx + 1}" },
                             isPdfOrOcr = true
                         )
+                        val mediaBlocks = mutableListOf<ChapterMediaBlock>()
+                        if (!savedPageImagePath.isNullOrBlank()) {
+                            val label = "[Figura 1: Ilustração da página ${pageIdx + 1}]"
+                            val anchorStart = if (reflowed.isBlank() || reflowed == "Página ${pageIdx + 1}") {
+                                reflowed = label
+                                0
+                            } else {
+                                reflowed = "$reflowed\n\n$label"
+                                reflowed.length - label.length
+                            }
+                            mediaBlocks.add(
+                                ChapterMediaBlock(
+                                    id = "${book.id}_p${pageIdx}_img0",
+                                    type = ChapterMediaType.IMAGE,
+                                    anchorCharStart = anchorStart,
+                                    anchorCharEnd = anchorStart + label.length,
+                                    localImagePath = savedPageImagePath,
+                                    caption = "Ilustração da página ${pageIdx + 1}",
+                                    altText = "Figura extraída da página ${pageIdx + 1} do PDF"
+                                )
+                            )
+                        }
+
                         val pageHeadings = extractSubchapterHeadings(reflowed)
                         convertedPages.add(
                             ChapterEntity(
@@ -927,6 +1026,7 @@ class DocumentConversionEngine(private val context: Context) {
                                     ?: "Página ${pageIdx + 1}",
                                 contentText = reflowed,
                                 headingsJson = encodeChapterHeadingsJson(pageHeadings),
+                                mediaBlocksJson = encodeChapterMediaBlocksJson(mediaBlocks),
                                 pdfWordBoxesJson = encodePdfWordBoxesJson(wordBoxes),
                                 pdfPageIndex = pageIdx
                             )
@@ -1887,6 +1987,9 @@ class DocumentConversionEngine(private val context: Context) {
                     !candidate.equals("Summary:", true)
             }
             .orEmpty()
+            .replace(Regex("\\[\\[?GLOW_[A-Za-z0-9_:]*\\]\\]?", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?i)\\[glow(?:_[a-z0-9_:]+)?\\]"), "")
+            .trim()
         return h.take(120)
     }
 
@@ -2131,15 +2234,15 @@ class DocumentConversionEngine(private val context: Context) {
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
 
-        val headingMarkerRegex = Regex("^\\[\\[GLOW_H([1-4]):(.*?)\\]\\]$")
+        val headingMarkerRegex = Regex("\\[\\[GLOW_H([1-4]):(.*?)\\]\\]")
         val mediaMarkerRegex = Regex("\\[\\[GLOW_MEDIA:(\\d+)\\]\\]")
         val rawParagraphs = normalized.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
         // Merge adjacent plain-text HTML paragraphs that were split mid-sentence (broken OCR/EPUB HTML)
         val paragraphs = mutableListOf<String>()
         for (p in rawParagraphs) {
             val prev = paragraphs.lastOrNull()
-            val isSpecial = headingMarkerRegex.matches(p) || mediaMarkerRegex.containsMatchIn(p)
-            val prevSpecial = prev == null || headingMarkerRegex.matches(prev) || mediaMarkerRegex.containsMatchIn(prev)
+            val isSpecial = headingMarkerRegex.containsMatchIn(p) || mediaMarkerRegex.containsMatchIn(p)
+            val prevSpecial = prev == null || headingMarkerRegex.containsMatchIn(prev) || mediaMarkerRegex.containsMatchIn(prev)
             if (!isSpecial && !prevSpecial && shouldMergeBrokenParagraphs(prev!!, p)) {
                 paragraphs[paragraphs.lastIndex] = mergeTwoLinesSmartly(prev, p)
             } else {
@@ -2152,36 +2255,34 @@ class DocumentConversionEngine(private val context: Context) {
         val mediaBlocks = mutableListOf<ChapterMediaBlock>()
 
         for (p in paragraphs) {
-            val hMatch = headingMarkerRegex.matchEntire(p)
-            if (hMatch != null) {
-                val level = hMatch.groupValues[1].toIntOrNull() ?: 2
-                val title = hMatch.groupValues[2].trim()
-                if (title.isNotEmpty()) {
-                    if (sb.isNotEmpty()) sb.append("\n\n")
-                    val offset = sb.length
-                    sb.append(title)
-                    headings.add(ChapterHeading(title = title, charOffset = offset, level = level))
+            var blockText = p
+            // 1. Process and record any heading markers inside block
+            val headingMatches = headingMarkerRegex.findAll(blockText).toList()
+            if (headingMatches.isNotEmpty()) {
+                for (hMatch in headingMatches) {
+                    val level = hMatch.groupValues[1].toIntOrNull() ?: 2
+                    val title = hMatch.groupValues[2].trim()
+                    if (title.isNotEmpty()) {
+                        headings.add(ChapterHeading(title = title, charOffset = sb.length, level = level))
+                    }
                 }
-                continue
+                // Replace marker with plain title
+                blockText = headingMarkerRegex.replace(blockText) { m ->
+                    val title = m.groupValues[2].trim()
+                    if (title.isNotEmpty()) "\n\n$title\n\n" else ""
+                }.trim()
             }
 
-            if (sb.isNotEmpty()) sb.append("\n\n")
-            var cursor = 0
-            val matches = mediaMarkerRegex.findAll(p).toList()
-            if (matches.isEmpty()) {
-                sb.append(p)
-            } else {
-                for (m in matches) {
-                    val before = p.substring(cursor, m.range.first).trim()
-                    if (before.isNotEmpty()) {
-                        sb.append(before).append("\n\n")
-                    }
+            // 2. Process and record media markers inside block
+            val mediaMatches = mediaMarkerRegex.findAll(blockText).toList()
+            if (mediaMatches.isNotEmpty()) {
+                for (m in mediaMatches) {
                     val mediaIdx = m.groupValues[1].toIntOrNull()
                     val item = mediaIdx?.let { pendingMedia.getOrNull(it) }
                     if (item != null) {
                         val anchorStart = sb.length
-                        sb.append(item.placeholderText)
-                        val anchorEnd = sb.length
+                        val placeholder = item.placeholderText
+                        val anchorEnd = anchorStart + placeholder.length
                         mediaBlocks.add(
                             ChapterMediaBlock(
                                 id = "${chapterKey}_m$mediaIdx",
@@ -2196,12 +2297,23 @@ class DocumentConversionEngine(private val context: Context) {
                             )
                         )
                     }
-                    cursor = m.range.last + 1
                 }
-                val after = p.substring(cursor).trim()
-                if (after.isNotEmpty()) {
-                    sb.append("\n\n").append(after)
-                }
+                blockText = mediaMarkerRegex.replace(blockText) { m ->
+                    val mediaIdx = m.groupValues[1].toIntOrNull()
+                    val item = mediaIdx?.let { pendingMedia.getOrNull(it) }
+                    item?.placeholderText ?: ""
+                }.trim()
+            }
+
+            // Strip any lingering internal marker tokens or leaked BBCode [glow] tags
+            val sanitized = blockText
+                .replace(Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
+                .trim()
+
+            if (sanitized.isNotEmpty()) {
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append(sanitized)
             }
         }
         val finalText = normalizeAndOrganizeBookText(sb.toString().trim(), isPdfOrOcr = false)
@@ -3010,7 +3122,7 @@ class DocumentConversionEngine(private val context: Context) {
                     ) {
                         merged.deleteCharAt(merged.length - 1)
                         merged.append(trimmed)
-                    } else if (trimmed.startsWith("[") || trimmed.startsWith("[[GLOW_") ||
+                    } else if (trimmed.startsWith("[Figura ") || trimmed.startsWith("[Tabela ") ||
                         trimmed.startsWith("—") || trimmed.startsWith("–") || trimmed.startsWith("- ")
                     ) {
                         merged.append('\n').append(trimmed)
@@ -3044,8 +3156,8 @@ class DocumentConversionEngine(private val context: Context) {
                 if (isPdfOrOcr && Regex("^(?:p[áa]g(?:ina)?\\.?\\s*)?\\d{1,4}$", RegexOption.IGNORE_CASE).matches(trimmed)) {
                     continue
                 }
-                // Media / heading marker lines stay isolated as their own paragraph
-                if (trimmed.startsWith("[Figura ") || trimmed.startsWith("[Tabela ") || trimmed.startsWith("[[GLOW_")) {
+                // Media lines stay isolated as their own paragraph
+                if (trimmed.startsWith("[Figura ") || trimmed.startsWith("[Tabela ")) {
                     flushCurrentBlock()
                     cleanedParagraphs.add(trimmed)
                     continue
@@ -3067,7 +3179,11 @@ class DocumentConversionEngine(private val context: Context) {
                 repaired.add(p)
             }
 
-            return repaired.joinToString("\n\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+            return repaired.joinToString("\n\n")
+                .replace(Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
+                .replace(Regex("\\n{3,}"), "\n\n")
+                .trim()
         }
 
         fun extractSubchapterHeadings(text: String): List<ChapterHeading> {
