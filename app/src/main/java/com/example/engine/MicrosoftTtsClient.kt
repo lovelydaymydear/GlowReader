@@ -205,6 +205,25 @@ class MicrosoftTtsClient(private val context: Context) {
         Result.failure(IllegalStateException("Falha desconhecida no Microsoft TTS."))
     }
 
+    fun lookupCachedWordBoundaries(
+        text: String,
+        voiceShortName: String,
+        speechRate: Float,
+        pitch: Float
+    ): List<MsWordBoundary>? {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return null
+        val safeVoice = voiceShortName.trim().ifBlank { "pt-BR-FranciscaNeural" }
+        val safeRate = speechRate.coerceIn(0.5f, 2.5f)
+        val safePitch = pitch.coerceIn(0.6f, 1.6f)
+        val cacheKey = sha256Hex("$safeVoice|$safeRate|$safePitch|$cleanText").take(32)
+        val outMeta = File(mp3CacheDir, "$cacheKey.meta.json")
+        if (!outMeta.exists()) return null
+        return runCatching { decodeBoundariesJson(outMeta.readText()) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     private suspend fun executeWebSocketSynthesis(
         text: String,
         voiceShortName: String,
@@ -570,8 +589,14 @@ class MicrosoftTtsClient(private val context: Context) {
             }
         }
 
-        fun decodeMp3ToWavFile(mp3File: File, wavOutFile: File): Boolean {
-            if (!mp3File.exists() || mp3File.length() == 0L) return false
+        data class DecodedMp3Pcm(
+            val pcmBytes: ByteArray,
+            val sampleRate: Int,
+            val channels: Int
+        )
+
+        fun decodeMp3ToRawPcm(mp3File: File): DecodedMp3Pcm? {
+            if (!mp3File.exists() || mp3File.length() == 0L) return null
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null
             return try {
@@ -587,7 +612,7 @@ class MicrosoftTtsClient(private val context: Context) {
                         break
                     }
                 }
-                if (audioTrackIdx < 0 || format == null) return false
+                if (audioTrackIdx < 0 || format == null) return null
                 extractor.selectTrack(audioTrackIdx)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
                 var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 24000
@@ -601,8 +626,9 @@ class MicrosoftTtsClient(private val context: Context) {
                 val bufInfo = MediaCodec.BufferInfo()
                 var sawInputEos = false
                 var sawOutputEos = false
+                var idleIterations = 0
 
-                while (!sawOutputEos) {
+                while (!sawOutputEos && idleIterations < 800) {
                     if (!sawInputEos) {
                         val inIdx = codec.dequeueInputBuffer(10_000L)
                         if (inIdx >= 0) {
@@ -621,6 +647,7 @@ class MicrosoftTtsClient(private val context: Context) {
                     val outIdx = codec.dequeueOutputBuffer(bufInfo, 10_000L)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            idleIterations = 0
                             val outFmt = codec.outputFormat
                             if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                                 sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -630,6 +657,7 @@ class MicrosoftTtsClient(private val context: Context) {
                             }
                         }
                         outIdx >= 0 -> {
+                            idleIterations = 0
                             val outBuf = codec.getOutputBuffer(outIdx)
                             if (outBuf != null && bufInfo.size > 0) {
                                 outBuf.position(bufInfo.offset)
@@ -643,20 +671,56 @@ class MicrosoftTtsClient(private val context: Context) {
                                 sawOutputEos = true
                             }
                         }
+                        else -> idleIterations++
                     }
                 }
 
                 val pcmBytes = pcmOut.toByteArray()
-                if (pcmBytes.isEmpty()) return false
-                writeWavFile(wavOutFile, pcmBytes, sampleRate, channels)
-                true
+                if (pcmBytes.isEmpty()) null else DecodedMp3Pcm(pcmBytes, sampleRate, channels)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to decode MP3 to WAV", e)
-                false
+                Log.e(TAG, "Failed to decode MP3 to raw PCM", e)
+                null
             } finally {
                 runCatching { codec?.stop(); codec?.release() }
                 runCatching { extractor.release() }
             }
+        }
+
+        fun decodeMp3ToMono48kPcm(mp3File: File): ByteArray? {
+            val decoded = decodeMp3ToRawPcm(mp3File) ?: return null
+            val raw = decoded.pcmBytes
+            val sampleCount = raw.size / 2
+            if (sampleCount <= 0) return null
+            val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            val ch = decoded.channels.coerceIn(1, 2)
+            val monoCount = sampleCount / ch
+            if (monoCount <= 0) return null
+            val mono = ShortArray(monoCount)
+            if (ch == 1) {
+                for (i in 0 until monoCount) mono[i] = bb.getShort(i * 2)
+            } else {
+                for (i in 0 until monoCount) {
+                    val l = bb.getShort(i * 4).toInt()
+                    val r = bb.getShort(i * 4 + 2).toInt()
+                    mono[i] = ((l + r) / 2).toShort()
+                }
+            }
+            val srcRate = decoded.sampleRate.coerceAtLeast(8000)
+            val outMono = if (srcRate == 48000) {
+                mono
+            } else {
+                AudioExportEngine.resampleLinear(mono, srcRate, 48000)
+            }
+            val outBytes = ByteArray(outMono.size * 2)
+            val outBb = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in outMono.indices) outBb.putShort(i * 2, outMono[i])
+            return outBytes
+        }
+
+        fun decodeMp3ToWavFile(mp3File: File, wavOutFile: File): Boolean {
+            val decoded = decodeMp3ToRawPcm(mp3File) ?: return false
+            writeWavFile(wavOutFile, decoded.pcmBytes, decoded.sampleRate, decoded.channels)
+            return true
         }
 
         private fun writeWavFile(dest: File, pcmBytes: ByteArray, sampleRate: Int, channels: Int) {

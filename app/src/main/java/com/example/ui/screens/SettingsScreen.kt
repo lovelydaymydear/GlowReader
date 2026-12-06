@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -198,6 +199,7 @@ fun SettingsScreen(
     onSwitchTtsEngine: (String) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
+    onTtsOnlineBackendChange: (String) -> Unit = {},
     onSelectMsNarrationVoice: (String) -> Unit = {},
     onSelectMsDialogueVoice: (String) -> Unit = {},
     onTtsDialogueVoiceEnabledChange: (Boolean) -> Unit = {},
@@ -987,22 +989,33 @@ fun SettingsScreen(
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                         Text("Fonte de voz TTS", style = MaterialTheme.typography.labelLarge)
+                        val isSystemTts = !preferences.ttsUseMicrosoftOnline
+                        val isMicrosoftSync = preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
+                        val isRustNative = preferences.ttsUseMicrosoftOnline && !isMicrosoftSync
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             SegmentedButton(
-                                selected = !preferences.ttsUseMicrosoftOnline,
+                                selected = isSystemTts,
                                 onClick = { onTtsUseMicrosoftOnlineChange(false) },
-                                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                shape = SegmentedButtonDefaults.itemShape(0, 3),
                                 modifier = Modifier.testTag("tts_source_android")
                             ) {
-                                Text("Nativo Android", maxLines = 1)
+                                Text("Sistema", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             SegmentedButton(
-                                selected = preferences.ttsUseMicrosoftOnline,
-                                onClick = { onTtsUseMicrosoftOnlineChange(true) },
-                                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                selected = isRustNative,
+                                onClick = { onTtsOnlineBackendChange("RUST") },
+                                shape = SegmentedButtonDefaults.itemShape(1, 3),
+                                modifier = Modifier.testTag("tts_source_rust")
+                            ) {
+                                Text("Rust", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            SegmentedButton(
+                                selected = isMicrosoftSync,
+                                onClick = { onTtsOnlineBackendChange("MICROSOFT") },
+                                shape = SegmentedButtonDefaults.itemShape(2, 3),
                                 modifier = Modifier.testTag("tts_source_microsoft")
                             ) {
-                                Text("Rust Native", maxLines = 1)
+                                Text("Microsoft", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -1010,6 +1023,7 @@ fun SettingsScreen(
                             val nativeAvailable = runCatching {
                                 EdgeTtsNative.isAvailable()
                             }.getOrDefault(false)
+                            val backendHealthy = isMicrosoftSync || nativeAvailable
 
                             val selectedNarrationMs = audioState.availableMsVoices.firstOrNull {
                                 it.shortName == preferences.msNarrationVoiceShortName
@@ -1019,19 +1033,19 @@ fun SettingsScreen(
                             }
 
                             Surface(
-                                color = if (nativeAvailable) theme.primaryContainer.copy(alpha = 0.45f)
+                                color = if (backendHealthy) theme.primaryContainer.copy(alpha = 0.45f)
                                 else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = if (nativeAvailable) {
-                                        "Motor Rust Native ativo (EdgeTtsNative • PCM 48 kHz)"
-                                    } else {
-                                        "Motor Rust Native indisponível: biblioteca nativa não carregada"
+                                    text = when {
+                                        isMicrosoftSync -> "Motor Microsoft Sync ativo (WordBoundary exato palavra por palavra)"
+                                        nativeAvailable -> "Motor Rust Native ativo (PCM 48 kHz + Sync Acústico/WordBoundary)"
+                                        else -> "Rust indisponível — usando Microsoft Sync direto"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (nativeAvailable) theme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
+                                    color = if (backendHealthy) theme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(10.dp)
                                 )
                             }

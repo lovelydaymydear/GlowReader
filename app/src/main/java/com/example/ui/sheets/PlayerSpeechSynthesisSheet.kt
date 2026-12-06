@@ -72,6 +72,7 @@ fun PlayerSpeechSynthesisSheet(
     preferences: ReaderPreferences,
     audioState: AudioPlaybackUiState,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit,
+    onTtsOnlineBackendChange: (String) -> Unit = {},
     onSwitchTtsEngine: (String) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
     onSelectAndroidDialogueVoice: (String) -> Unit,
@@ -96,6 +97,7 @@ fun PlayerSpeechSynthesisSheet(
 
     val activeEngineSummary = remember(
         preferences.ttsUseMicrosoftOnline,
+        preferences.ttsOnlineBackend,
         preferences.msNarrationVoiceShortName,
         preferences.ttsVoiceName,
         audioState.activeEngineLabel,
@@ -106,7 +108,8 @@ fun PlayerSpeechSynthesisSheet(
             val msVoice = audioState.availableMsVoices.firstOrNull {
                 it.shortName == preferences.msNarrationVoiceShortName
             }
-            "Rust Native • ${msVoice?.displayName ?: preferences.msNarrationVoiceShortName}"
+            val backendLabel = if (preferences.ttsOnlineBackend == "MICROSOFT") "Microsoft Sync" else "Rust Native"
+            "$backendLabel • ${msVoice?.displayName ?: preferences.msNarrationVoiceShortName}"
         } else {
             val voice = preferences.ttsVoiceName ?: audioState.activeVoiceName ?: "Padrão"
             "${audioState.activeEngineLabel} • $voice"
@@ -191,22 +194,34 @@ fun PlayerSpeechSynthesisSheet(
                     color = theme.onSurface
                 )
 
+                val isSystemMode = !preferences.ttsUseMicrosoftOnline
+                val isMicrosoftSyncMode = preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
+                val isRustMode = preferences.ttsUseMicrosoftOnline && !isMicrosoftSyncMode
+
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
-                        selected = !preferences.ttsUseMicrosoftOnline,
+                        selected = isSystemMode,
                         onClick = { onTtsUseMicrosoftOnlineChange(false) },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        shape = SegmentedButtonDefaults.itemShape(0, 3),
                         modifier = Modifier.testTag("player_tts_source_android")
                     ) {
-                        Text("Nativo Android", maxLines = 1)
+                        Text("Sistema", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     SegmentedButton(
-                        selected = preferences.ttsUseMicrosoftOnline,
-                        onClick = { onTtsUseMicrosoftOnlineChange(true) },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        selected = isRustMode,
+                        onClick = { onTtsOnlineBackendChange("RUST") },
+                        shape = SegmentedButtonDefaults.itemShape(1, 3),
+                        modifier = Modifier.testTag("player_tts_source_rust")
+                    ) {
+                        Text("Rust", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    SegmentedButton(
+                        selected = isMicrosoftSyncMode,
+                        onClick = { onTtsOnlineBackendChange("MICROSOFT") },
+                        shape = SegmentedButtonDefaults.itemShape(2, 3),
                         modifier = Modifier.testTag("player_tts_source_microsoft")
                     ) {
-                        Text("Rust Native", maxLines = 1)
+                        Text("Microsoft", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -214,6 +229,7 @@ fun PlayerSpeechSynthesisSheet(
                     val nativeAvailable = remember {
                         runCatching { EdgeTtsNative.isAvailable() }.getOrDefault(false)
                     }
+                    val backendHealthy = isMicrosoftSyncMode || nativeAvailable
                     val selectedNarrationMs = audioState.availableMsVoices.firstOrNull {
                         it.shortName == preferences.msNarrationVoiceShortName
                     }
@@ -222,7 +238,7 @@ fun PlayerSpeechSynthesisSheet(
                     }
 
                     Surface(
-                        color = if (nativeAvailable) theme.primaryContainer.copy(alpha = 0.45f)
+                        color = if (backendHealthy) theme.primaryContainer.copy(alpha = 0.45f)
                         else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -242,17 +258,17 @@ fun PlayerSpeechSynthesisSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.Public,
                                     contentDescription = null,
-                                    tint = if (nativeAvailable) theme.primary else MaterialTheme.colorScheme.error,
+                                    tint = if (backendHealthy) theme.primary else MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(scaledIconSize(18.dp))
                                 )
                                 Text(
-                                    text = if (nativeAvailable) {
-                                        "Rust Native ativo • ${audioState.availableMsVoices.size} vozes neurais"
-                                    } else {
-                                        "Biblioteca nativa Rust indisponível"
+                                    text = when {
+                                        isMicrosoftSyncMode -> "Microsoft Sync • Highlight exato (WordBoundary) • ${audioState.availableMsVoices.size} vozes"
+                                        nativeAvailable -> "Rust Native PCM + Sync Acústico/WordBoundary • ${audioState.availableMsVoices.size} vozes"
+                                        else -> "Rust indisponível — usando Microsoft Sync direto"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (nativeAvailable) theme.onSurface else MaterialTheme.colorScheme.onErrorContainer
+                                    color = if (backendHealthy) theme.onSurface else MaterialTheme.colorScheme.onErrorContainer
                                 )
                             }
                             IconButton(

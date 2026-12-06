@@ -246,6 +246,7 @@ data class ReaderPreferences(
     val ttsEnginePackage: String? = null,
     val ttsVoiceName: String? = null,
     val ttsUseMicrosoftOnline: Boolean = false,
+    val ttsOnlineBackend: String = "RUST",
     val msNarrationVoiceShortName: String = "pt-BR-FranciscaNeural",
     val msDialogueVoiceShortName: String = "pt-BR-AntonioNeural",
     val ttsDialogueVoiceEnabled: Boolean = false,
@@ -316,6 +317,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val TTS_ENGINE = stringPreferencesKey("tts_engine_pkg")
         val TTS_VOICE = stringPreferencesKey("tts_voice_name")
         val TTS_USE_MICROSOFT_ONLINE = booleanPreferencesKey("tts_use_microsoft_online")
+        val TTS_ONLINE_BACKEND = stringPreferencesKey("tts_online_backend")
         val MS_NARRATION_VOICE = stringPreferencesKey("ms_narration_voice_short_name")
         val MS_DIALOGUE_VOICE = stringPreferencesKey("ms_dialogue_voice_short_name")
         val TTS_DIALOGUE_VOICE_ENABLED = booleanPreferencesKey("tts_dialogue_voice_enabled")
@@ -459,6 +461,7 @@ class ReaderPreferencesStore(private val context: Context) {
             ttsEnginePackage = prefs[Keys.TTS_ENGINE]?.takeIf { it.isNotBlank() },
             ttsVoiceName = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() },
             ttsUseMicrosoftOnline = prefs[Keys.TTS_USE_MICROSOFT_ONLINE] ?: false,
+            ttsOnlineBackend = (prefs[Keys.TTS_ONLINE_BACKEND]?.uppercase()?.takeIf { it == "MICROSOFT" || it == "RUST" }) ?: "RUST",
             msNarrationVoiceShortName = prefs[Keys.MS_NARRATION_VOICE]?.takeIf { it.isNotBlank() }
                 ?: "pt-BR-FranciscaNeural",
             msDialogueVoiceShortName = prefs[Keys.MS_DIALOGUE_VOICE]?.takeIf { it.isNotBlank() }
@@ -700,6 +703,11 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsUseMicrosoftOnline(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.TTS_USE_MICROSOFT_ONLINE] = enabled }
+    }
+
+    suspend fun setTtsOnlineBackend(backend: String) {
+        val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+        context.readerDataStore.edit { it[Keys.TTS_ONLINE_BACKEND] = clean }
     }
 
     suspend fun setMsNarrationVoice(shortName: String) {

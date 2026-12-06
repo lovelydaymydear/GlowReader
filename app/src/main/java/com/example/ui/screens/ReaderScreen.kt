@@ -324,6 +324,7 @@ fun ReaderScreen(
     onCycleSpeechRate: () -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
+    onTtsOnlineBackendChange: (String) -> Unit = {},
     onSelectTtsVoice: (String) -> Unit = {},
     onSelectAndroidDialogueVoice: (String) -> Unit = {},
     onSelectMsNarrationVoice: (String) -> Unit = {},
@@ -1999,13 +2000,15 @@ fun ReaderScreen(
                     if (!preferences.audiobookPlayerMode) {
                         val dockVoiceChipLabel = remember(
                             preferences.ttsUseMicrosoftOnline,
+                            preferences.ttsOnlineBackend,
                             preferences.msNarrationVoiceShortName,
                             audioState.availableMsVoices
                         ) {
                             if (preferences.ttsUseMicrosoftOnline) {
+                                val fallbackName = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS Sync" else "Rust"
                                 audioState.availableMsVoices.firstOrNull {
                                     it.shortName == preferences.msNarrationVoiceShortName
-                                }?.displayName?.substringBefore(' ')?.take(9) ?: "Rust"
+                                }?.displayName?.substringBefore(' ')?.take(9) ?: fallbackName
                             } else {
                                 "Voz"
                             }
@@ -2391,6 +2394,7 @@ fun ReaderScreen(
             preferences = preferences,
             audioState = audioState,
             onTtsUseMicrosoftOnlineChange = onTtsUseMicrosoftOnlineChange,
+            onTtsOnlineBackendChange = onTtsOnlineBackendChange,
             onSwitchTtsEngine = onSwitchTtsEngine,
             onSelectTtsVoice = onSelectTtsVoice,
             onSelectAndroidDialogueVoice = onSelectAndroidDialogueVoice,
@@ -4397,8 +4401,7 @@ private fun HighlightedChapterText(
                         if (wordEnd > wordStart) {
                             addStyle(
                                 style = SpanStyle(
-                                    color = if (theme.isDark) Color.White else theme.onBackground,
-                                    fontWeight = FontWeight.Bold
+                                    color = if (theme.isDark) Color.White else theme.onSurface
                                 ),
                                 start = wordStart,
                                 end = wordEnd
@@ -4496,23 +4499,23 @@ private fun HighlightedChapterText(
                                 val w = (b.right - b.left).coerceAtLeast(1f)
                                 val h = (b.bottom - b.top).coerceAtLeast(4f)
                                 drawRoundRect(
-                                    color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.24f else 0.18f),
+                                    color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.26f else 0.18f),
                                     topLeft = Offset(b.left - haloPadX, b.top),
                                     size = Size(w + haloPadX * 2f, h),
                                     cornerRadius = haloCorner
                                 )
                                 drawRoundRect(
-                                    color = theme.primary.copy(alpha = if (theme.isDark) 0.30f else 0.22f),
+                                    color = theme.wordHighlightBg.copy(alpha = if (theme.isDark) 0.80f else 0.86f),
                                     topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
                                     size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
                                     cornerRadius = pillCorner
                                 )
                                 drawRoundRect(
-                                    color = theme.glowPrimary.copy(alpha = 0.78f),
+                                    color = theme.glowPrimary.copy(alpha = 0.90f),
                                     topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
                                     size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
                                     cornerRadius = pillCorner,
-                                    style = Stroke(width = 1.1.dp.toPx())
+                                    style = Stroke(width = 1.4.dp.toPx())
                                 )
                             }
                         }

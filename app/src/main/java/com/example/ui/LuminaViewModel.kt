@@ -386,6 +386,7 @@ class LuminaViewModel(
                 ttsManager.updatePronunciationRules(prefs.pronunciationRules)
                 ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
                 ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
                 ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
                 ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
                 ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
@@ -425,6 +426,7 @@ class LuminaViewModel(
                 ttsManager.updatePronunciationRules(prefs.pronunciationRules)
                 ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
                 ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
                 ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
                 ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
                 ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
@@ -2765,6 +2767,16 @@ class LuminaViewModel(
         viewModelScope.launch {
             prefsStore.setTtsUseMicrosoftOnline(enabled)
             ttsManager.setEngineSource(enabled)
+        }
+    }
+
+    fun setTtsOnlineBackend(backend: String) {
+        val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+        viewModelScope.launch {
+            prefsStore.setTtsOnlineBackend(clean)
+            prefsStore.setTtsUseMicrosoftOnline(true)
+            ttsManager.setOnlineBackend(clean)
+            ttsManager.setEngineSource(true)
         }
     }
 

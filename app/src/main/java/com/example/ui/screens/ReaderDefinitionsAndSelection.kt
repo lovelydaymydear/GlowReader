@@ -1466,6 +1466,9 @@ fun BatchAudioDownloadSheet(
                 }
             }
 
+            val compactBtnPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+            val compactBtnStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1473,18 +1476,32 @@ fun BatchAudioDownloadSheet(
                 OutlinedButton(
                     onClick = onDownloadCurrentChapter,
                     enabled = !batchDownloadState.isDownloading,
+                    contentPadding = compactBtnPadding,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Capítulo Atual", maxLines = 1)
+                    Text(
+                        text = "Capítulo Atual",
+                        style = compactBtnStyle,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Button(
                     onClick = onDownloadEntireBook,
                     enabled = !batchDownloadState.isDownloading,
+                    contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("download_entire_book_button")
                 ) {
-                    Text("Livro Inteiro (${chapters.size})", maxLines = 1)
+                    Text(
+                        text = "Livro Inteiro (${chapters.size})",
+                        style = compactBtnStyle,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -1551,7 +1568,7 @@ fun BatchAudioDownloadSheet(
                     .fillMaxWidth()
                     .testTag("download_selected_chapters_button")
             ) {
-                Text("Baixar Offline com Destaque (${selectedIndices.size})")
+                Text("Baixar Offline com Destaque (${selectedIndices.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
             val exportTargets = selectedIndices.ifEmpty { setOf(currentChapterIndex) }.toList()
@@ -1571,13 +1588,20 @@ fun BatchAudioDownloadSheet(
                             onExportMp3PerChapterFolder(exportTargets)
                         },
                         enabled = !batchDownloadState.isDownloading,
+                        contentPadding = compactBtnPadding,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("batch_export_mp3_folder_btn")
                     ) {
-                        Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("MP3/Cap. (${exportTargets.size})", maxLines = 1)
+                        Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "MP3/Cap. (${exportTargets.size})",
+                            style = compactBtnStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Button(
                         onClick = {
@@ -1585,13 +1609,20 @@ fun BatchAudioDownloadSheet(
                             onExportM4aPerChapterFolder(exportTargets)
                         },
                         enabled = !batchDownloadState.isDownloading,
+                        contentPadding = compactBtnPadding,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("batch_export_m4a_folder_btn")
                     ) {
-                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("M4A/Cap. (${exportTargets.size})", maxLines = 1)
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "M4A/Cap. (${exportTargets.size})",
+                            style = compactBtnStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1606,15 +1637,19 @@ fun BatchAudioDownloadSheet(
                         onExportM4a(exportTargets)
                     },
                     enabled = !batchDownloadState.isDownloading,
+                    contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("batch_export_m4a_btn")
                 ) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (exportTargets.size == 1) "Baixar M4A" else "M4A Único (${exportTargets.size})",
-                        maxLines = 1
+                        style = compactBtnStyle,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 OutlinedButton(
@@ -1623,15 +1658,19 @@ fun BatchAudioDownloadSheet(
                         onExportMp3(exportTargets)
                     },
                     enabled = !batchDownloadState.isDownloading,
+                    contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("batch_export_mp3_btn")
                 ) {
-                    Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (exportTargets.size == 1) "Baixar MP3" else "MP3 Único (${exportTargets.size})",
-                        maxLines = 1
+                        style = compactBtnStyle,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

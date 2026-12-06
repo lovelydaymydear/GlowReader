@@ -330,19 +330,21 @@ fun AudiobookPlayerScreen(
         // Quick Controls Strip: Text Transcript toggle & Voice Synthesis summary chip
         val activeVoiceSummary = remember(
             preferences.ttsUseMicrosoftOnline,
+            preferences.ttsOnlineBackend,
             preferences.msNarrationVoiceShortName,
             preferences.ttsVoiceName,
             audioState.availableMsVoices,
             audioState.activeEngineLabel
         ) {
             if (preferences.ttsUseMicrosoftOnline) {
+                val backendPrefix = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS" else "Rust"
                 val msName = audioState.availableMsVoices.firstOrNull {
                     it.shortName == preferences.msNarrationVoiceShortName
-                }?.displayName ?: "Rust Native"
-                "Síntese: $msName"
+                }?.displayName ?: backendPrefix
+                "$backendPrefix: $msName"
             } else {
                 val engine = audioState.activeEngineLabel.substringBefore(' ').ifBlank { "Sistema" }
-                "Síntese: $engine"
+                "Sistema: $engine"
             }
         }
 
@@ -1641,9 +1643,8 @@ private fun SyncedTranscriptCard(
                                     }
                                     withStyle(
                                         SpanStyle(
-                                            background = theme.primary.copy(alpha = 0.36f),
-                                            color = theme.primary,
-                                            fontWeight = FontWeight.Bold
+                                            background = theme.wordHighlightBg.copy(alpha = 0.85f),
+                                            color = if (theme.isDark) Color.White else theme.onSurface
                                         )
                                     ) {
                                         append(chunk.text.substring(wordStart, wordEnd))
