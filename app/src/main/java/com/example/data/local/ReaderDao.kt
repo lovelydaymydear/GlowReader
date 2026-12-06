@@ -78,8 +78,33 @@ interface ReaderDao {
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
     fun observeChapters(bookId: String): Flow<List<ChapterEntity>>
 
+    @Query(
+        "SELECT COUNT(*) * 1000003 + " +
+            "COALESCE(SUM(LENGTH(contentText)), 0) + " +
+            "COALESCE(SUM(LENGTH(COALESCE(translatedText, ''))), 0) + " +
+            "COALESCE(SUM(LENGTH(COALESCE(pdfWordBoxesJson, ''))), 0) " +
+            "FROM chapters WHERE bookId = :bookId"
+    )
+    fun observeChapterChangeToken(bookId: String): Flow<Long>
+
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC LIMIT :limit OFFSET :offset")
+    suspend fun getChaptersPage(bookId: String, limit: Int, offset: Int): List<ChapterEntity>
+
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
     suspend fun getChaptersForBook(bookId: String): List<ChapterEntity>
+
+    suspend fun getChaptersForBookSafe(bookId: String, pageSize: Int = 12): List<ChapterEntity> {
+        val all = mutableListOf<ChapterEntity>()
+        var offset = 0
+        while (true) {
+            val batch = getChaptersPage(bookId, pageSize, offset)
+            if (batch.isEmpty()) break
+            all.addAll(batch)
+            if (batch.size < pageSize) break
+            offset += batch.size
+        }
+        return all
+    }
 
     @Query("SELECT * FROM chapters WHERE id = :chapterId LIMIT 1")
     suspend fun getChapterById(chapterId: String): ChapterEntity?

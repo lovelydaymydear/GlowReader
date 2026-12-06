@@ -28,9 +28,18 @@ object PdfLayoutExtractor {
     private data class PdfObjectInfo(
         val objNum: Int,
         val header: String,
-        val body: String,
-        val rawStream: ByteArray?
-    )
+        val streamStart: Int = -1,
+        val streamEnd: Int = -1
+    ) {
+        val hasStream: Boolean get() = streamStart >= 0 && streamEnd > streamStart
+        fun sliceStream(pdfBytes: ByteArray): ByteArray? {
+            if (!hasStream) return null
+            val safeStart = streamStart.coerceIn(0, pdfBytes.size)
+            val safeEnd = streamEnd.coerceIn(safeStart, pdfBytes.size)
+            if (safeEnd <= safeStart || (safeEnd - safeStart) > 4 * 1024 * 1024) return null
+            return pdfBytes.copyOfRange(safeStart, safeEnd)
+        }
+    }
 
     private data class TextRun(
         val text: String,
@@ -41,21 +50,34 @@ object PdfLayoutExtractor {
     )
 
     fun extractPages(pdfBytes: ByteArray, maxPages: Int = 220): List<ExtractedPdfPage> {
-        val rawText = pdfBytes.toString(Charsets.ISO_8859_1)
-        val objects = parseIndirectObjects(rawText, pdfBytes)
+        if (pdfBytes.isEmpty()) return emptyList()
+        val rawText = String(pdfBytes, Charsets.ISO_8859_1)
+        val objects = parseIndirectObjects(rawText, pdfBytes.size)
 
-        // Collect all ToUnicode CMap decoders globally and per object
+        // Collect only CMaps explicitly referenced by /ToUnicode (never inflate images/fonts)
+        val toUnicodeObjIds = LinkedHashSet<Int>()
+        val toUniRegex = Regex("/ToUnicode\\s+(\\d+)\\s+\\d+\\s+R")
+        objects.values.forEach { obj ->
+            toUniRegex.findAll(obj.header).forEach { m ->
+                m.groupValues[1].toIntOrNull()?.let { toUnicodeObjIds.add(it) }
+            }
+        }
+
         val cmapsByObj = mutableMapOf<Int, Map<Int, String>>()
         val fallbackCMap = mutableMapOf<Int, String>()
 
-        objects.values.forEach { obj ->
-            val streamBytes = obj.rawStream?.let { tryInflate(it) ?: it } ?: return@forEach
-            val sText = streamBytes.toString(Charsets.ISO_8859_1)
+        for (cmapObjId in toUnicodeObjIds) {
+            val obj = objects[cmapObjId] ?: continue
+            val rawStream = obj.sliceStream(pdfBytes) ?: continue
+            val streamBytes = tryInflate(rawStream, maxOutputBytes = 512 * 1024) ?: rawStream
+            val sText = String(streamBytes, Charsets.ISO_8859_1)
             if (sText.contains("beginbfchar") || sText.contains("beginbfrange")) {
                 val parsed = parseCMap(sText)
                 if (parsed.isNotEmpty()) {
                     cmapsByObj[obj.objNum] = parsed
-                    parsed.forEach { (k, v) -> fallbackCMap.putIfAbsent(k, v) }
+                    if (fallbackCMap.size < 4096) {
+                        parsed.forEach { (k, v) -> fallbackCMap.putIfAbsent(k, v) }
+                    }
                 }
             }
         }
@@ -70,6 +92,7 @@ object PdfLayoutExtractor {
                     pageIndex = idx,
                     pageObj = pageObj,
                     objects = objects,
+                    pdfBytes = pdfBytes,
                     cmapsByObj = cmapsByObj,
                     fallbackCMap = fallbackCMap
                 )
@@ -80,17 +103,26 @@ object PdfLayoutExtractor {
             }
         }
 
-        // Fallback: scan content streams containing BT/ET directly in stream order
+        // Fallback: scan only small non-image/non-font streams containing BT/ET
         val fallbackPages = mutableListOf<ExtractedPdfPage>()
         val streamObjects = objects.values
-            .filter { it.rawStream != null }
+            .filter {
+                it.hasStream &&
+                    !it.header.contains("/Image", ignoreCase = true) &&
+                    !it.header.contains("/DCTDecode", ignoreCase = true) &&
+                    !it.header.contains("/JPXDecode", ignoreCase = true) &&
+                    !it.header.contains("/JBIG2Decode", ignoreCase = true) &&
+                    !it.header.contains("/CCITTFaxDecode", ignoreCase = true) &&
+                    !it.header.contains("/Length1", ignoreCase = true)
+            }
             .sortedBy { it.objNum }
 
         var pageIdx = 0
         for (obj in streamObjects) {
             if (pageIdx >= maxPages) break
-            val contentBytes = obj.rawStream?.let { tryInflate(it) ?: it } ?: continue
-            val contentStr = contentBytes.toString(Charsets.ISO_8859_1)
+            val raw = obj.sliceStream(pdfBytes) ?: continue
+            val contentBytes = tryInflate(raw, maxOutputBytes = 1024 * 1024) ?: raw
+            val contentStr = String(contentBytes, Charsets.ISO_8859_1)
             if (!contentStr.contains("BT") || (!contentStr.contains("Tj") && !contentStr.contains("TJ"))) continue
             val built = buildPageFromContentStreams(
                 pageIndex = pageIdx,
@@ -106,7 +138,7 @@ object PdfLayoutExtractor {
         return fallbackPages
     }
 
-    private fun parseIndirectObjects(rawText: String, pdfBytes: ByteArray): Map<Int, PdfObjectInfo> {
+    private fun parseIndirectObjects(rawText: String, totalBytes: Int): Map<Int, PdfObjectInfo> {
         val map = LinkedHashMap<Int, PdfObjectInfo>()
         val objHeaderRegex = Regex("(?:^|\\r|\\n)\\s*(\\d+)\\s+(\\d+)\\s+obj\\b")
         val matches = objHeaderRegex.findAll(rawText).toList()
@@ -119,29 +151,47 @@ object PdfLayoutExtractor {
             val endObjIdx = rawText.indexOf("endobj", startIndex = bodyStart).let {
                 if (it in bodyStart until nextStart) it else nextStart
             }
-            val objSlice = rawText.substring(bodyStart, endObjIdx)
-
-            val streamKeywordIdx = findStreamKeyword(objSlice)
+            val scanLimit = min(endObjIdx, bodyStart + 16384)
+            val headerProbe = rawText.substring(bodyStart, scanLimit)
+            val streamKeywordIdx = findStreamKeyword(headerProbe)
             if (streamKeywordIdx >= 0) {
-                val dictPart = objSlice.substring(0, streamKeywordIdx).trim()
-                var dataStartInSlice = streamKeywordIdx + "stream".length
-                if (dataStartInSlice < objSlice.length && objSlice[dataStartInSlice] == '\r') dataStartInSlice++
-                if (dataStartInSlice < objSlice.length && objSlice[dataStartInSlice] == '\n') dataStartInSlice++
-                val endStreamIdx = objSlice.lastIndexOf("endstream")
-                val dataEndInSlice = if (endStreamIdx > dataStartInSlice) {
-                    var e = endStreamIdx
-                    if (e > dataStartInSlice && objSlice[e - 1] == '\n') e--
-                    if (e > dataStartInSlice && objSlice[e - 1] == '\r') e--
-                    e
-                } else {
-                    objSlice.length
+                val dictPart = headerProbe.substring(0, streamKeywordIdx).trim()
+                val isHeavyBinaryStream = dictPart.contains("/Subtype /Image", ignoreCase = true) ||
+                    dictPart.contains("/Subtype/Image", ignoreCase = true) ||
+                    dictPart.contains("/DCTDecode", ignoreCase = true) ||
+                    dictPart.contains("/JPXDecode", ignoreCase = true) ||
+                    dictPart.contains("/JBIG2Decode", ignoreCase = true) ||
+                    dictPart.contains("/CCITTFaxDecode", ignoreCase = true) ||
+                    dictPart.contains("/Length1", ignoreCase = true)
+                if (isHeavyBinaryStream) {
+                    map[objNum] = PdfObjectInfo(objNum, dictPart)
+                    continue
                 }
+                var dataStartInSlice = streamKeywordIdx + "stream".length
+                if (dataStartInSlice < headerProbe.length && headerProbe[dataStartInSlice] == '\r') dataStartInSlice++
+                if (dataStartInSlice < headerProbe.length && headerProbe[dataStartInSlice] == '\n') dataStartInSlice++
                 val absStart = bodyStart + dataStartInSlice
-                val absEnd = (bodyStart + dataEndInSlice).coerceIn(absStart, pdfBytes.size)
-                val streamBytes = pdfBytes.copyOfRange(absStart, absEnd)
-                map[objNum] = PdfObjectInfo(objNum, dictPart, dictPart, streamBytes)
+                val endStreamIdx = rawText.lastIndexOf("endstream", startIndex = (endObjIdx - 1).coerceAtLeast(absStart))
+                var absEnd = if (endStreamIdx >= absStart && endStreamIdx <= endObjIdx) {
+                    endStreamIdx
+                } else {
+                    endObjIdx
+                }
+                if (absEnd > absStart && rawText[absEnd - 1] == '\n') absEnd--
+                if (absEnd > absStart && rawText[absEnd - 1] == '\r') absEnd--
+                map[objNum] = PdfObjectInfo(
+                    objNum = objNum,
+                    header = dictPart,
+                    streamStart = absStart.coerceIn(0, totalBytes),
+                    streamEnd = absEnd.coerceIn(0, totalBytes)
+                )
             } else {
-                map[objNum] = PdfObjectInfo(objNum, objSlice.trim(), objSlice.trim(), null)
+                val dictPart = if (endObjIdx - bodyStart <= 16384) {
+                    rawText.substring(bodyStart, endObjIdx).trim()
+                } else {
+                    headerProbe.trim()
+                }
+                map[objNum] = PdfObjectInfo(objNum, dictPart)
             }
         }
         return map
@@ -208,6 +258,7 @@ object PdfLayoutExtractor {
         pageIndex: Int,
         pageObj: PdfObjectInfo,
         objects: Map<Int, PdfObjectInfo>,
+        pdfBytes: ByteArray,
         cmapsByObj: Map<Int, Map<Int, String>>,
         fallbackCMap: Map<Int, String>
     ): ExtractedPdfPage {
@@ -241,8 +292,9 @@ object PdfLayoutExtractor {
         }
 
         val streams = streamRefs.mapNotNull { refId ->
-            val raw = objects[refId]?.rawStream ?: return@mapNotNull null
-            (tryInflate(raw) ?: raw).toString(Charsets.ISO_8859_1)
+            val raw = objects[refId]?.sliceStream(pdfBytes) ?: return@mapNotNull null
+            val bytes = tryInflate(raw, maxOutputBytes = 1024 * 1024) ?: raw
+            String(bytes, Charsets.ISO_8859_1)
         }
 
         return buildPageFromContentStreams(pageIndex, streams, mediaBox, activeCMap)
@@ -895,23 +947,30 @@ object PdfLayoutExtractor {
         )
     }
 
-    private fun tryInflate(compressed: ByteArray): ByteArray? {
+    private fun tryInflate(compressed: ByteArray, maxOutputBytes: Int = 1024 * 1024): ByteArray? {
         return try {
             val inflater = Inflater()
             inflater.setInput(compressed)
             val buffer = ByteArray(4096)
             val output = ByteArrayOutputStream()
-            while (!inflater.finished()) {
-                val count = inflater.inflate(buffer)
-                if (count == 0) {
-                    if (inflater.needsInput() || inflater.needsDictionary()) break
-                } else {
-                    output.write(buffer, 0, count)
+            var totalOut = 0
+            try {
+                while (!inflater.finished() && totalOut < maxOutputBytes) {
+                    val count = inflater.inflate(buffer)
+                    if (count == 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) break
+                    } else {
+                        val take = count.coerceAtMost(maxOutputBytes - totalOut)
+                        output.write(buffer, 0, take)
+                        totalOut += take
+                        if (totalOut >= maxOutputBytes) break
+                    }
                 }
+            } finally {
+                inflater.end()
             }
-            inflater.end()
             output.toByteArray().takeIf { it.isNotEmpty() }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

@@ -351,4 +351,63 @@ class ReaderEnhancementsTest {
         )
         assertEquals("gemini-2.5-pro", customGemini.modelFor(AiProviderOption.FIREBASE_GEMINI))
     }
+
+    @Test
+    fun decompressPalmDocLz77Static_decodesLiteralsAndOverlappingBackReferencesSafely() {
+        // Literal "ab" (count byte 2, 'a', 'b') + LZ77 back-reference (distance=1, length=6) -> "abbbbbbb"
+        // Distance=1, length-3=3 => combined = (1 shl 3) or 3 = 11 -> 0x80, 0x0B
+        val compressed = byteArrayOf(
+            0x02, 'a'.code.toByte(), 'b'.code.toByte(),
+            0x80.toByte(), 0x0B
+        )
+        val decoded = DocumentConversionEngine.decompressPalmDocLz77Static(compressed)
+        assertEquals("abbbbbbb", decoded.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun stripBlockLinear_handlesMassiveHtmlWithoutRegexStackOverflow() {
+        val hugeComment = "A".repeat(450_000)
+        val hugeScript = "var x = 'y';".repeat(25_000)
+        val html = "<html><head><style>body{margin:0}</style><script>$hugeScript</script></head>" +
+            "<body><!--$hugeComment--><p>Texto preservado do capítulo</p></body></html>"
+
+        val stripped = DocumentConversionEngine.stripWebBoilerplate(html)
+        assertTrue(stripped.contains("Texto preservado do capítulo"))
+        assertFalse(stripped.contains("hugeComment"))
+        assertFalse(stripped.contains("var x ="))
+    }
+
+    @Test
+    fun pdfLayoutExtractor_extractsPageTextAndSkipsImageBinaryStreams() {
+        val fakePdf = """
+            %PDF-1.4
+            1 0 obj
+            << /Type /Catalog /Pages 2 0 R >>
+            endobj
+            2 0 obj
+            << /Type /Pages /Kids [3 0 R] /Count 1 >>
+            endobj
+            3 0 obj
+            << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>
+            endobj
+            4 0 obj
+            << /Length 44 >>
+            stream
+            BT /F1 12 Tf 72 720 Td (Capitulo Grande PDF) Tj ET
+            endstream
+            endobj
+            5 0 obj
+            << /Type /XObject /Subtype /Image /Filter /DCTDecode /Length 64 >>
+            stream
+            FAKE_BINARY_IMAGE_STREAM_SHOULD_NOT_BE_PARSED_AS_TEXT
+            endstream
+            endobj
+            %%EOF
+        """.trimIndent().toByteArray(Charsets.ISO_8859_1)
+
+        val pages = com.example.engine.PdfLayoutExtractor.extractPages(fakePdf, maxPages = 10)
+        assertEquals(1, pages.size)
+        assertTrue(pages[0].cleanText.contains("Capitulo Grande PDF"))
+        assertFalse(pages[0].cleanText.contains("FAKE_BINARY_IMAGE_STREAM"))
+    }
 }

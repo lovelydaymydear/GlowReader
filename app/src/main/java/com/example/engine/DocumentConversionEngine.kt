@@ -603,14 +603,49 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
+    private fun hasComfortableHeapForBytes(neededBytes: Long): Boolean {
+        val rt = Runtime.getRuntime()
+        val used = (rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)
+        val available = (rt.maxMemory() - used).coerceAtLeast(0L)
+        return available > neededBytes * 3 + 24L * 1024L * 1024L
+    }
+
+    private fun readFilePrefixSafely(file: File, maxBytes: Long): ByteArray? {
+        val length = file.length()
+        if (length <= 0L) return null
+        val targetLen = minOf(length, maxBytes).toInt()
+        if (targetLen <= 0 || !hasComfortableHeapForBytes(targetLen.toLong())) return null
+        return runCatching {
+            val bytes = ByteArray(targetLen)
+            var offset = 0
+            file.inputStream().use { input ->
+                while (offset < targetLen) {
+                    val read = input.read(bytes, offset, targetLen - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+            }
+            if (offset == targetLen) bytes else bytes.copyOf(offset)
+        }.getOrNull()
+    }
+
     private fun parseEpub(bookId: String, epubFile: File, fallbackTitle: String): ConvertedBookBundle {
         ZipFile(epubFile).use { zip ->
             val entryList = zip.entries().asSequence()
                 .filter { !it.isDirectory }
                 .toList()
-            val entryByName = entryList.associateBy { it.name }
+            val entryByName = HashMap<String, ZipEntry>(entryList.size * 2 + 1)
+            val entryByLowerName = HashMap<String, ZipEntry>(entryList.size * 2 + 1)
+            val entryByBaseName = HashMap<String, ZipEntry>(entryList.size * 2 + 1)
+            for (entry in entryList) {
+                entryByName[entry.name] = entry
+                val low = entry.name.lowercase()
+                entryByLowerName.putIfAbsent(low, entry)
+                val base = low.substringAfterLast('/')
+                entryByBaseName.putIfAbsent(base, entry)
+            }
 
-            fun readEntryBytes(entry: ZipEntry?, maxBytes: Long = 24L * 1024L * 1024L): ByteArray? {
+            fun readEntryBytes(entry: ZipEntry?, maxBytes: Long = 10L * 1024L * 1024L): ByteArray? {
                 if (entry == null || entry.size > maxBytes) return null
                 return runCatching {
                     zip.getInputStream(entry).use { stream ->
@@ -629,28 +664,32 @@ class DocumentConversionEngine(private val context: Context) {
                 }.getOrNull()
             }
 
-            val zipLookup: (String) -> ByteArray? = { rawRelPath ->
+            fun findZipEntry(rawRelPath: String): ZipEntry? {
                 val clean = rawRelPath.substringBefore('#').substringBefore('?')
                 val normalized = normalizeZipPath(clean)
-                val matched = entryByName[normalized]
+                val normLow = normalized.lowercase()
+                val cleanLow = clean.lowercase()
+                return entryByName[normalized]
                     ?: entryByName[clean]
-                    ?: entryList.firstOrNull {
-                        it.name.equals(normalized, ignoreCase = true) ||
-                            it.name.endsWith("/$clean", ignoreCase = true) ||
-                            it.name.equals(clean, ignoreCase = true)
-                    }
-                readEntryBytes(matched)
+                    ?: entryByLowerName[normLow]
+                    ?: entryByLowerName[cleanLow]
+                    ?: entryList.firstOrNull { it.name.endsWith("/$clean", ignoreCase = true) }
+                    ?: entryByBaseName[cleanLow.substringAfterLast('/')]
+            }
+
+            val zipLookup: (String) -> ByteArray? = { rawRelPath ->
+                readEntryBytes(findZipEntry(rawRelPath), maxBytes = 6L * 1024L * 1024L)
             }
 
             val containerEntry = entryByName["META-INF/container.xml"]
-                ?: entryList.firstOrNull { it.name.equals("META-INF/container.xml", ignoreCase = true) }
+                ?: entryByLowerName["meta-inf/container.xml"]
             val containerXml = readEntryBytes(containerEntry, maxBytes = 1024L * 1024L)?.toString(Charsets.UTF_8)
             val opfPath = containerXml?.let { parseContainerOpfPath(it) }
                 ?: entryList.firstOrNull { it.name.endsWith(".opf", ignoreCase = true) }?.name
 
             val opfDir = opfPath?.substringBeforeLast('/', "")?.let { if (it.isEmpty()) "" else "$it/" } ?: ""
             val opfEntry = opfPath?.let { p ->
-                entryByName[p] ?: entryList.firstOrNull { it.name.equals(p, ignoreCase = true) }
+                entryByName[p] ?: entryByLowerName[p.lowercase()]
             }
             val opfXml = readEntryBytes(opfEntry, maxBytes = 4L * 1024L * 1024L)?.toString(Charsets.UTF_8)
 
@@ -667,7 +706,7 @@ class DocumentConversionEngine(private val context: Context) {
                 parsedOpf.spineHrefs.forEach { href ->
                     val resolved = normalizeZipPath(opfDir + href)
                     val matched = entryByName[resolved]?.name
-                        ?: entryList.firstOrNull { it.name.equals(resolved, ignoreCase = true) }?.name
+                        ?: entryByLowerName[resolved.lowercase()]?.name
                     if (matched != null) {
                         spinePaths.add(matched)
                     }
@@ -689,21 +728,31 @@ class DocumentConversionEngine(private val context: Context) {
 
             val chapters = mutableListOf<ChapterEntity>()
             var firstExtractedImagePath: String? = null
-            spinePaths.forEachIndexed { idx, path ->
-                val rawHtml = readEntryBytes(entryByName[path], maxBytes = 10L * 1024L * 1024L)
+            var extractedBookImagesCount = 0
+            val maxChaptersPerBook = 2500
+            val maxImagesPerBook = 220
+
+            for ((idx, path) in spinePaths.withIndex()) {
+                if (chapters.size >= maxChaptersPerBook) break
+                val rawHtml = readEntryBytes(entryByName[path], maxBytes = 4L * 1024L * 1024L)
                     ?.toString(Charsets.UTF_8)
                     .orEmpty()
-                if (rawHtml.isNotEmpty()) {
+                if (rawHtml.isEmpty()) continue
+
+                runCatching {
                     val htmlDir = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
-                    val extractedTitle = extractHeadingFromHtml(rawHtml)
+                    val extractedTitle = extractHeadingFromHtml(rawHtml.take(24_000))
+                    val remainingImageBudget = (maxImagesPerBook - extractedBookImagesCount).coerceIn(0, 32)
                     val parsed = htmlToReadableTextHeadingsAndMedia(
                         html = rawHtml,
                         bookId = bookId,
                         chapterKey = "ch$idx",
                         zipEntryLookup = zipLookup,
                         zipHtmlDir = htmlDir,
-                        baseUrl = null
+                        baseUrl = null,
+                        maxImagesToExtract = remainingImageBudget
                     )
+                    extractedBookImagesCount += parsed.mediaBlocks.count { !it.localImagePath.isNullOrBlank() }
                     if (firstExtractedImagePath == null) {
                         firstExtractedImagePath = parsed.mediaBlocks.firstOrNull { !it.localImagePath.isNullOrBlank() }?.localImagePath
                     }
@@ -718,15 +767,16 @@ class DocumentConversionEngine(private val context: Context) {
                     val remappedMedia = remapMediaBlocksToText(cleanText, parsed.mediaBlocks)
                     val detectedHeadings = mergeHeadings(parsed.headings, extractSubchapterHeadings(cleanText))
                     if (cleanText.length > 20 || remappedMedia.isNotEmpty()) {
-                        if (cleanText.length > 48_000) {
+                        if (cleanText.length > 32_000) {
                             val slices = splitTextWithHeadingsAndMediaIntoChapters(
                                 text = cleanText,
                                 headings = detectedHeadings,
                                 mediaBlocks = remappedMedia,
                                 defaultPrefix = safeExtractedTitle.ifBlank { "Capítulo" },
-                                maxCharsPerChapter = 36_000
+                                maxCharsPerChapter = 24_000
                             )
-                            slices.forEach { slice ->
+                            for (slice in slices) {
+                                if (chapters.size >= maxChaptersPerBook) break
                                 val chIdx = chapters.size
                                 chapters.add(
                                     ChapterEntity(
@@ -755,27 +805,32 @@ class DocumentConversionEngine(private val context: Context) {
                             )
                         }
                     }
+                }.onFailure { err ->
+                    Log.w("DocumentConversionEngine", "Skipped problematic EPUB entry $path", err)
                 }
             }
 
             var coverImagePath: String? = null
             var sampledHex: String? = null
-            val candidateCoverBytes = opfCoverHref?.let { href ->
-                val resolved = normalizeZipPath(opfDir + href)
-                zipLookup(resolved) ?: zipLookup(href)
-            } ?: entryList
-                .filter { entry ->
-                    val k = entry.name
-                    k.endsWith(".jpg", true) || k.endsWith(".jpeg", true) ||
-                        k.endsWith(".png", true) || k.endsWith(".webp", true)
-                }
-                .sortedByDescending { entry ->
-                    val k = entry.name
-                    val bonus = if (k.contains("cover", ignoreCase = true) || k.contains("capa", ignoreCase = true)) 10_000_000L else 0L
-                    bonus + entry.size.coerceAtLeast(0L)
-                }
-                .firstOrNull()
-                ?.let { readEntryBytes(it, maxBytes = 10L * 1024L * 1024L) }
+            val candidateCoverBytes = runCatching {
+                opfCoverHref?.let { href ->
+                    val resolved = normalizeZipPath(opfDir + href)
+                    zipLookup(resolved) ?: zipLookup(href)
+                } ?: entryList
+                    .filter { entry ->
+                        val k = entry.name
+                        (k.endsWith(".jpg", true) || k.endsWith(".jpeg", true) ||
+                            k.endsWith(".png", true) || k.endsWith(".webp", true)) &&
+                            entry.size in 1L..(8L * 1024L * 1024L)
+                    }
+                    .sortedByDescending { entry ->
+                        val k = entry.name
+                        val bonus = if (k.contains("cover", ignoreCase = true) || k.contains("capa", ignoreCase = true)) 10_000_000L else 0L
+                        bonus + entry.size.coerceAtLeast(0L)
+                    }
+                    .firstOrNull()
+                    ?.let { readEntryBytes(it, maxBytes = 8L * 1024L * 1024L) }
+            }.getOrNull()
 
             if (candidateCoverBytes != null) {
                 val (cPath, cHex) = saveCoverBytesAndSampleColor(bookId, candidateCoverBytes)
@@ -783,10 +838,13 @@ class DocumentConversionEngine(private val context: Context) {
                 sampledHex = cHex
             } else if (firstExtractedImagePath != null) {
                 runCatching {
-                    val bytes = File(firstExtractedImagePath!!).readBytes()
-                    val (cPath, cHex) = saveCoverBytesAndSampleColor(bookId, bytes)
-                    coverImagePath = cPath
-                    sampledHex = cHex
+                    val f = File(firstExtractedImagePath!!)
+                    if (f.exists() && f.length() <= 6L * 1024L * 1024L) {
+                        val bytes = f.readBytes()
+                        val (cPath, cHex) = saveCoverBytesAndSampleColor(bookId, bytes)
+                        coverImagePath = cPath
+                        sampledHex = cHex
+                    }
                 }
             }
             if (coverImagePath == null) {
@@ -833,10 +891,12 @@ class DocumentConversionEngine(private val context: Context) {
     private fun parsePdf(bookId: String, pdfFile: File, fallbackTitle: String): ConvertedBookBundle {
         val extractedPages = if (pdfFile.length() > 0) {
             runCatching {
-                val readLength = minOf(pdfFile.length(), 20L * 1024 * 1024).toInt()
-                val bytes = ByteArray(readLength)
-                pdfFile.inputStream().use { it.read(bytes, 0, readLength) }
-                PdfLayoutExtractor.extractPages(bytes, maxPages = 350)
+                val bytes = readFilePrefixSafely(pdfFile, 12L * 1024L * 1024L)
+                if (bytes != null) {
+                    PdfLayoutExtractor.extractPages(bytes, maxPages = 350)
+                } else {
+                    emptyList()
+                }
             }.getOrElse {
                 Log.w("DocumentConversionEngine", "Safe PDF extraction fallback", it)
                 emptyList()
@@ -847,7 +907,7 @@ class DocumentConversionEngine(private val context: Context) {
         val totalRendererPages = countAndRenderPdfCover(bookId, pdfFile)
         val coverPath = totalRendererPages.second
         val coverHex = totalRendererPages.third
-        val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(1000)
+        val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(2000)
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
         val chapters = (0 until pageCount).map { pageIdx ->
@@ -858,6 +918,7 @@ class DocumentConversionEngine(private val context: Context) {
                 ?: "Página ${pageIdx + 1} (digitalizada ou sem camada de texto). Use o menu 'OCR' acima para extrair o texto em Português ou outro idioma, ou converta para Reflow."
             val pageHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
             val detectedTitle = pageHeadings.firstOrNull { it.charOffset < 120 }?.title
+            val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.take(380)
             ChapterEntity(
                 id = "${bookId}_$pageIdx",
                 bookId = bookId,
@@ -865,7 +926,7 @@ class DocumentConversionEngine(private val context: Context) {
                 title = detectedTitle?.take(120) ?: "Página ${pageIdx + 1}",
                 contentText = pageText,
                 headingsJson = encodeChapterHeadingsJson(pageHeadings),
-                pdfWordBoxesJson = extracted?.wordBoxes?.let { encodePdfWordBoxesJson(it) },
+                pdfWordBoxesJson = boundedBoxes?.let { encodePdfWordBoxesJson(it) },
                 pdfPageIndex = pageIdx
             )
         }
@@ -908,10 +969,8 @@ class DocumentConversionEngine(private val context: Context) {
 
             val extractedPages = if (pdfFile.length() > 0) {
                 runCatching {
-                    val readLength = minOf(pdfFile.length(), 20L * 1024 * 1024).toInt()
-                    val bytes = ByteArray(readLength)
-                    pdfFile.inputStream().use { it.read(bytes, 0, readLength) }
-                    PdfLayoutExtractor.extractPages(bytes, maxPages = 350)
+                    val bytes = readFilePrefixSafely(pdfFile, 12L * 1024L * 1024L)
+                    if (bytes != null) PdfLayoutExtractor.extractPages(bytes, maxPages = 350) else emptyList()
                 }.getOrDefault(emptyList()).associateBy { it.pageIndex }
             } else {
                 emptyMap()
@@ -1027,7 +1086,7 @@ class DocumentConversionEngine(private val context: Context) {
                                 contentText = reflowed,
                                 headingsJson = encodeChapterHeadingsJson(pageHeadings),
                                 mediaBlocksJson = encodeChapterMediaBlocksJson(mediaBlocks),
-                                pdfWordBoxesJson = encodePdfWordBoxesJson(wordBoxes),
+                                pdfWordBoxesJson = encodePdfWordBoxesJson(wordBoxes.take(380)),
                                 pdfPageIndex = pageIdx
                             )
                         )
@@ -1087,34 +1146,92 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun parseMobi(bookId: String, mobiFile: File, fallbackTitle: String): ConvertedBookBundle {
-        val extractedText = if (mobiFile.length() in 1..(40L * 1024 * 1024)) {
+        val mobiMaxBytes = 24L * 1024L * 1024L
+        val extractedText = if (mobiFile.length() in 1L..mobiMaxBytes && hasComfortableHeapForBytes(mobiFile.length())) {
             runCatching { decodePalmDocMobi(mobiFile.readBytes()) }.getOrNull().orEmpty()
         } else {
             ""
         }
         val cleanText = if (extractedText.contains("<html", ignoreCase = true) || extractedText.contains("<p", ignoreCase = true)) {
-            htmlToReadableText(extractedText)
+            if (extractedText.length <= 280_000) {
+                htmlToReadableText(extractedText)
+            } else {
+                buildString {
+                    var cursor = 0
+                    val step = 160_000
+                    while (cursor < extractedText.length) {
+                        var end = (cursor + step).coerceAtMost(extractedText.length)
+                        if (end < extractedText.length) {
+                            val tagEnd = extractedText.indexOf("</p>", startIndex = end, ignoreCase = true)
+                            if (tagEnd in end..(end + 12_000)) end = tagEnd + 4
+                        }
+                        val piece = htmlToReadableText(extractedText.substring(cursor, end))
+                        if (piece.isNotBlank()) {
+                            if (isNotEmpty()) append("\n\n")
+                            append(piece)
+                        }
+                        cursor = end
+                    }
+                }
+            }
         } else {
             extractedText.trim()
         }
 
         val finalText = if (cleanText.length > 25) {
             cleanText
-        } else if (mobiFile.length() > 40L * 1024 * 1024) {
-            "Este arquivo MOBI excede o limite de leitura direta em memória (40 MB). Para livros muito grandes, utilize o formato EPUB."
+        } else if (mobiFile.length() > mobiMaxBytes) {
+            "Este arquivo MOBI excede o limite de leitura direta em memória (24 MB). Para livros muito grandes, utilize o formato EPUB ou TXT."
         } else {
             "Este arquivo MOBI utiliza compressão proprietária (HUFF/CDIC) ou DRM. Tente exportar ou converter para EPUB/TXT sem DRM."
         }
 
-        val rawChapters = splitTextIntoChapters(normalizeAndOrganizeBookText(finalText), defaultPrefix = "Capítulo", maxCharsPerChapter = 4500)
-        val chapters = rawChapters.mapIndexed { idx, (chTitle, chBody) ->
-            ChapterEntity(
-                id = "${bookId}_$idx",
-                bookId = bookId,
-                chapterIndex = idx,
-                title = chTitle,
-                contentText = chBody,
-                headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
+        val chapters = mutableListOf<ChapterEntity>()
+        val chunkLimit = 140_000
+        var offset = 0
+        val maxChapters = 2500
+        while (offset < finalText.length && chapters.size < maxChapters) {
+            var end = (offset + chunkLimit).coerceAtMost(finalText.length)
+            if (end < finalText.length) {
+                val paraBreak = finalText.lastIndexOf("\n\n", startIndex = end)
+                if (paraBreak > offset + 20_000) {
+                    end = paraBreak + 2
+                }
+            }
+            val slice = finalText.substring(offset, end)
+            val organized = normalizeAndOrganizeBookText(slice)
+            val split = splitTextIntoChapters(
+                organized,
+                defaultPrefix = "Capítulo",
+                maxCharsPerChapter = 12_000
+            )
+            for ((rawTitle, chBody) in split) {
+                if (chapters.size >= maxChapters) break
+                if (chBody.isBlank()) continue
+                val chIdx = chapters.size
+                val resolvedTitle = if (rawTitle.startsWith("Capítulo ")) "Capítulo ${chIdx + 1}" else rawTitle
+                chapters.add(
+                    ChapterEntity(
+                        id = "${bookId}_$chIdx",
+                        bookId = bookId,
+                        chapterIndex = chIdx,
+                        title = resolvedTitle.take(140),
+                        contentText = chBody,
+                        headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
+                    )
+                )
+            }
+            offset = end
+        }
+        if (chapters.isEmpty()) {
+            chapters.add(
+                ChapterEntity(
+                    id = "${bookId}_0",
+                    bookId = bookId,
+                    chapterIndex = 0,
+                    title = "Capítulo 1",
+                    contentText = "Arquivo MOBI sem conteúdo legível."
+                )
             )
         }
 
@@ -1142,36 +1259,73 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun parseTxt(bookId: String, txtFile: File, fallbackTitle: String): ConvertedBookBundle {
-        val maxTxtChars = 6_000_000
-        val text = txtFile.bufferedReader(Charsets.UTF_8).use { reader ->
-            val sb = StringBuilder()
-            val buf = CharArray(8192)
-            while (sb.length < maxTxtChars) {
-                val read = reader.read(buf)
-                if (read <= 0) break
-                val takeCount = read.coerceAtMost(maxTxtChars - sb.length)
-                sb.append(buf, 0, takeCount)
+        val chapters = mutableListOf<ChapterEntity>()
+        val maxTotalChars = 15_000_000
+        val maxChapters = 2500
+        val targetChunkChars = 120_000
+        val hardChunkChars = 180_000
+
+        val chunkBuffer = StringBuilder(targetChunkChars + 4096)
+        var totalCharsRead = 0
+
+        fun flushChunkToChapters() {
+            val rawChunk = chunkBuffer.toString().trim()
+            chunkBuffer.setLength(0)
+            if (rawChunk.isEmpty() || chapters.size >= maxChapters) return
+            val organized = normalizeAndOrganizeBookText(rawChunk)
+            if (organized.isBlank()) return
+            val split = splitTextIntoChapters(
+                organized,
+                defaultPrefix = "Parte",
+                maxCharsPerChapter = 12_000
+            )
+            for ((rawTitle, chBody) in split) {
+                if (chapters.size >= maxChapters) break
+                if (chBody.isBlank()) continue
+                val chIdx = chapters.size
+                val resolvedTitle = if (rawTitle.startsWith("Parte ")) "Parte ${chIdx + 1}" else rawTitle
+                chapters.add(
+                    ChapterEntity(
+                        id = "${bookId}_$chIdx",
+                        bookId = bookId,
+                        chapterIndex = chIdx,
+                        title = resolvedTitle.take(140),
+                        contentText = chBody,
+                        headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
+                    )
+                )
             }
-            sb.toString()
-        }.replace("\r\n", "\n").trim()
-        val organized = normalizeAndOrganizeBookText(
-            text.ifBlank { "Arquivo de texto vazio." }
-        )
-        val split = splitTextIntoChapters(
-            organized,
-            defaultPrefix = "Parte",
-            maxCharsPerChapter = 4200
-        )
-        val chapters = split.mapIndexed { idx, (chTitle, chBody) ->
-            ChapterEntity(
-                id = "${bookId}_$idx",
-                bookId = bookId,
-                chapterIndex = idx,
-                title = chTitle,
-                contentText = chBody,
-                headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
+        }
+
+        txtFile.bufferedReader(Charsets.UTF_8).use { reader ->
+            while (totalCharsRead < maxTotalChars && chapters.size < maxChapters) {
+                val line = reader.readLine() ?: break
+                val remaining = maxTotalChars - totalCharsRead
+                val cleanLine = if (line.length > remaining) line.take(remaining) else line
+                chunkBuffer.append(cleanLine).append('\n')
+                totalCharsRead += cleanLine.length + 1
+
+                val hitNaturalBreak = cleanLine.isBlank() && chunkBuffer.length >= targetChunkChars
+                val hitHardLimit = chunkBuffer.length >= hardChunkChars
+                if (hitNaturalBreak || hitHardLimit) {
+                    flushChunkToChapters()
+                }
+            }
+        }
+        flushChunkToChapters()
+
+        if (chapters.isEmpty()) {
+            chapters.add(
+                ChapterEntity(
+                    id = "${bookId}_0",
+                    bookId = bookId,
+                    chapterIndex = 0,
+                    title = "Parte 1",
+                    contentText = "Arquivo de texto vazio."
+                )
             )
         }
+
         val (smartCoverPath, smartHex) = SmartCoverGenerator(context).generateCover(
             bookId = bookId,
             title = fallbackTitle,
@@ -1214,15 +1368,17 @@ class DocumentConversionEngine(private val context: Context) {
         val textRecordCount = (buf.getShort(rec0Start + 8).toInt() and 0xFFFF)
             .coerceAtMost(numRecords - 1)
 
-        val out = ByteArrayOutputStream()
+        val out = ByteArrayOutputStream(minOf(data.size * 2, 8 * 1024 * 1024))
+        val maxDecodedTotalBytes = 20 * 1024 * 1024
         for (i in 1..textRecordCount) {
+            if (out.size() >= maxDecodedTotalBytes) break
             val start = recordOffsets[i]
             val end = if (i + 1 < numRecords) recordOffsets[i + 1] else data.size
             if (start < 0 || end <= start || end > data.size) continue
             val chunk = data.copyOfRange(start, end)
             when (compression) {
                 1 -> out.write(chunk)
-                2 -> out.write(decompressPalmDocLz77(chunk))
+                2 -> out.write(decompressPalmDocLz77Static(chunk))
                 else -> return ""
             }
         }
@@ -1235,47 +1391,7 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
-    private fun decompressPalmDocLz77(src: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
-        var i = 0
-        while (i < src.size) {
-            val c = src[i++].toInt() and 0xFF
-            when {
-                c == 0 -> out.write(0)
-                c in 1..8 -> {
-                    val count = c.coerceAtMost(src.size - i)
-                    out.write(src, i, count)
-                    i += count
-                }
-                c in 0x09..0x7F -> out.write(c)
-                c in 0x80..0xBF -> {
-                    if (i >= src.size) break
-                    val next = src[i++].toInt() and 0xFF
-                    val combined = (c shl 8) or next
-                    val distance = (combined shr 3) and 0x7FF
-                    val length = (combined and 0x07) + 3
-                    val current = out.toByteArray()
-                    var pos = current.size - distance
-                    if (pos >= 0 && distance > 0) {
-                        repeat(length) {
-                            val b = if (pos < current.size) {
-                                current[pos]
-                            } else {
-                                out.toByteArray()[pos]
-                            }
-                            out.write(b.toInt())
-                            pos++
-                        }
-                    }
-                }
-                else -> {
-                    out.write(' '.code)
-                    out.write(c xor 0x80)
-                }
-            }
-        }
-        return out.toByteArray()
-    }
+    private fun decompressPalmDocLz77(src: ByteArray): ByteArray = decompressPalmDocLz77Static(src)
 
     private data class OpfMetadata(
         val title: String,
@@ -2049,32 +2165,42 @@ class DocumentConversionEngine(private val context: Context) {
         chapterKey: String,
         zipEntryLookup: ((String) -> ByteArray?)?,
         zipHtmlDir: String,
-        baseUrl: String?
+        baseUrl: String?,
+        maxImagesToExtract: Int = 36
     ): HtmlExtractedContent {
-        var working = html
-            .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<!--([\\s\\S]*?)-->"), "")
+        var working = stripBlockLinear(
+            stripBlockLinear(
+                stripBlockLinear(html, "<script", "</script>"),
+                "<style",
+                "</style>"
+            ),
+            "<!--",
+            "-->"
+        )
 
         val pendingMedia = mutableListOf<PendingMediaItem>()
         var figureCounter = 1
         var tableCounter = 1
+        var extractedImageCount = 0
 
-        val tableRegex = Regex("<table[^>]*>([\\s\\S]*?)</table>", RegexOption.IGNORE_CASE)
-        working = tableRegex.replace(working) { match ->
-            val tableHtml = match.groupValues[1]
-            val caption = Regex("<caption[^>]*>([\\s\\S]*?)</caption>", RegexOption.IGNORE_CASE)
+        working = replaceBlockLinear(working, "<table", "</table>", maxBlockLen = 180_000) { tableHtml ->
+            val caption = Regex("<caption[^>]*>(.*?)</caption>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                 .find(tableHtml)?.groupValues?.getOrNull(1)
                 ?.let { stripTagsClean(it) }.orEmpty()
 
             val headers = mutableListOf<String>()
             val rows = mutableListOf<List<String>>()
-            Regex("<tr[^>]*>([\\s\\S]*?)</tr>", RegexOption.IGNORE_CASE).findAll(tableHtml).forEach { trMatch ->
-                val trHtml = trMatch.groupValues[1]
-                val thCells = Regex("<th[^>]*>([\\s\\S]*?)</th>", RegexOption.IGNORE_CASE)
-                    .findAll(trHtml).map { stripTagsClean(it.groupValues[1]) }.toList()
-                val tdCells = Regex("<td[^>]*>([\\s\\S]*?)</td>", RegexOption.IGNORE_CASE)
-                    .findAll(trHtml).map { stripTagsClean(it.groupValues[1]) }.toList()
+            var trCursor = 0
+            while (trCursor < tableHtml.length && rows.size < 40) {
+                val trOpen = tableHtml.indexOf("<tr", startIndex = trCursor, ignoreCase = true)
+                if (trOpen < 0) break
+                val trGt = tableHtml.indexOf('>', trOpen)
+                if (trGt < 0) break
+                val trClose = tableHtml.indexOf("</tr>", startIndex = trGt + 1, ignoreCase = true)
+                val trEnd = if (trClose >= 0) trClose else tableHtml.length
+                val trHtml = tableHtml.substring(trGt + 1, trEnd)
+                val thCells = extractTableCellsLinear(trHtml, "th")
+                val tdCells = extractTableCellsLinear(trHtml, "td")
                 if (thCells.isNotEmpty() && headers.isEmpty()) {
                     headers.addAll(thCells)
                 } else if (tdCells.isNotEmpty()) {
@@ -2082,6 +2208,7 @@ class DocumentConversionEngine(private val context: Context) {
                 } else if (thCells.isNotEmpty()) {
                     rows.add(thCells)
                 }
+                trCursor = if (trClose >= 0) trClose + 5 else tableHtml.length
             }
 
             if (headers.isEmpty() && rows.isEmpty()) {
@@ -2105,14 +2232,14 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
-        if (bookId.isNotBlank()) {
-            val figureRegex = Regex("<figure[^>]*>([\\s\\S]*?)</figure>", RegexOption.IGNORE_CASE)
-            working = figureRegex.replace(working) { match ->
-                val figHtml = match.groupValues[1]
+        if (bookId.isNotBlank() && maxImagesToExtract > 0) {
+            working = replaceBlockLinear(working, "<figure", "</figure>", maxBlockLen = 120_000) { figHtml ->
                 val imgTag = Regex("<(?:img|image)\\b[^>]*>", RegexOption.IGNORE_CASE).find(figHtml)?.value
-                val caption = Regex("<figcaption[^>]*>([\\s\\S]*?)</figcaption>", RegexOption.IGNORE_CASE)
+                val caption = Regex("<figcaption[^>]*>(.*?)</figcaption>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                     .find(figHtml)?.groupValues?.getOrNull(1)?.let { stripTagsClean(it) }.orEmpty()
                 if (imgTag == null) {
+                    if (caption.isNotBlank()) "\n\n$caption\n\n" else ""
+                } else if (extractedImageCount >= maxImagesToExtract) {
                     if (caption.isNotBlank()) "\n\n$caption\n\n" else ""
                 } else {
                     val src = extractImgSrc(imgTag)
@@ -2126,6 +2253,7 @@ class DocumentConversionEngine(private val context: Context) {
                         zipHtmlDir = zipHtmlDir,
                         baseUrl = baseUrl
                     )
+                    if (savedPath != null) extractedImageCount++
                     if (savedPath == null && caption.isBlank() && alt.isBlank()) {
                         ""
                     } else {
@@ -2150,6 +2278,9 @@ class DocumentConversionEngine(private val context: Context) {
 
             val imgRegex = Regex("<(?:img|image)\\b[^>]*>", RegexOption.IGNORE_CASE)
             working = imgRegex.replace(working) { match ->
+                if (extractedImageCount >= maxImagesToExtract) {
+                    return@replace ""
+                }
                 val tag = match.value
                 val src = extractImgSrc(tag)
                 val alt = extractHtmlAttr(tag, "alt") ?: extractHtmlAttr(tag, "title").orEmpty()
@@ -2167,6 +2298,7 @@ class DocumentConversionEngine(private val context: Context) {
                         zipHtmlDir = zipHtmlDir,
                         baseUrl = baseUrl
                     )
+                    if (savedPath != null) extractedImageCount++
                     if (savedPath == null && alt.isBlank()) {
                         ""
                     } else {
@@ -2190,16 +2322,7 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
-        val headingRegex = Regex("<h([1-4])[^>]*>([\\s\\S]*?)</h\\1>", RegexOption.IGNORE_CASE)
-        val markedHeadings = headingRegex.replace(working) { match ->
-            val level = match.groupValues[1].toIntOrNull() ?: 2
-            val innerText = decodeHtmlEntities(match.groupValues[2].replace(Regex("<[^>]+>"), " "))
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(120)
-            if (innerText.isBlank()) "\n\n"
-            else "\n\n[[GLOW_H$level:$innerText]]\n\n"
-        }
+        val markedHeadings = markHeadingsLinear(working)
 
         val withBreaks = markedHeadings
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n[[GLOW_BR]]\n")
@@ -2377,6 +2500,72 @@ class DocumentConversionEngine(private val context: Context) {
         return decodeHtmlEntities(raw).trim().takeIf { it.isNotBlank() }
     }
 
+    private fun extractTableCellsLinear(trHtml: String, cellTag: String): List<String> {
+        val cells = mutableListOf<String>()
+        var cursor = 0
+        val openToken = "<$cellTag"
+        val closeToken = "</$cellTag>"
+        while (cursor < trHtml.length) {
+            val open = trHtml.indexOf(openToken, startIndex = cursor, ignoreCase = true)
+            if (open < 0) break
+            val nextCh = trHtml.getOrNull(open + openToken.length)
+            if (nextCh != null && nextCh != '>' && !nextCh.isWhitespace()) {
+                cursor = open + openToken.length
+                continue
+            }
+            val gt = trHtml.indexOf('>', open)
+            if (gt < 0) break
+            val close = trHtml.indexOf(closeToken, startIndex = gt + 1, ignoreCase = true)
+            val end = if (close >= 0) close else trHtml.length
+            cells.add(stripTagsClean(trHtml.substring(gt + 1, end)))
+            cursor = if (close >= 0) close + closeToken.length else trHtml.length
+        }
+        return cells
+    }
+
+    private fun markHeadingsLinear(input: String): String {
+        val sb = StringBuilder(input.length)
+        var cursor = 0
+        while (cursor < input.length) {
+            val idx = input.indexOf("<h", startIndex = cursor, ignoreCase = true)
+            if (idx < 0 || idx + 3 >= input.length) {
+                sb.append(input, cursor, input.length)
+                break
+            }
+            val levelCh = input[idx + 2]
+            val after = input[idx + 3]
+            if (levelCh !in '1'..'4' || (after != '>' && !after.isWhitespace())) {
+                sb.append(input, cursor, idx + 2)
+                cursor = idx + 2
+                continue
+            }
+            val gt = input.indexOf('>', idx + 3)
+            if (gt < 0) {
+                sb.append(input, cursor, input.length)
+                break
+            }
+            val closeTag = "</h$levelCh>"
+            val close = input.indexOf(closeTag, startIndex = gt + 1, ignoreCase = true)
+            if (close < 0 || close - gt > 2048) {
+                sb.append(input, cursor, gt + 1)
+                cursor = gt + 1
+                continue
+            }
+            sb.append(input, cursor, idx)
+            val innerText = decodeHtmlEntities(input.substring(gt + 1, close).replace(Regex("<[^>]+>"), " "))
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(120)
+            if (innerText.isBlank()) {
+                sb.append("\n\n")
+            } else {
+                sb.append("\n\n[[GLOW_H").append(levelCh).append(':').append(innerText).append("]]\n\n")
+            }
+            cursor = close + closeTag.length
+        }
+        return sb.toString()
+    }
+
     private fun resolveAndSaveHtmlImage(
         src: String?,
         bookId: String,
@@ -2391,7 +2580,11 @@ class DocumentConversionEngine(private val context: Context) {
             val bytes: ByteArray? = when {
                 src.startsWith("data:image", ignoreCase = true) -> {
                     val b64 = src.substringAfter("base64,", "")
-                    if (b64.isNotBlank()) Base64.decode(b64, Base64.DEFAULT) else null
+                    if (b64.isNotBlank() && b64.length <= 4 * 1024 * 1024) {
+                        Base64.decode(b64, Base64.DEFAULT)
+                    } else {
+                        null
+                    }
                 }
                 zipEntryLookup != null -> {
                     val cleanSrc = src.substringBefore('#').substringBefore('?')
@@ -2406,7 +2599,7 @@ class DocumentConversionEngine(private val context: Context) {
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) null
-                        else resp.body?.bytes()?.takeIf { it.size in 128..(6 * 1024 * 1024) }
+                        else resp.body?.bytes()?.takeIf { it.size in 128..(5 * 1024 * 1024) }
                     }
                 }
                 else -> null
@@ -2416,8 +2609,8 @@ class DocumentConversionEngine(private val context: Context) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             if (opts.outWidth in 1 until 24 || opts.outHeight in 1 until 24) return@runCatching null
 
-            val decoded = SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1280, 1280) ?: return@runCatching null
-            val maxDim = 1280
+            val decoded = SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 960, 960) ?: return@runCatching null
+            val maxDim = 960
             val outBmp = if (decoded.width > maxDim || decoded.height > maxDim) {
                 val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
                 Bitmap.createScaledBitmap(
@@ -2431,7 +2624,7 @@ class DocumentConversionEngine(private val context: Context) {
             }
             val dest = File(bookMediaDir(bookId), "${chapterKey}_img_${index}.jpg")
             FileOutputStream(dest).use { out ->
-                outBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                outBmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
             }
             if (outBmp !== decoded) outBmp.recycle()
             decoded.recycle()
@@ -2646,20 +2839,167 @@ class DocumentConversionEngine(private val context: Context) {
             return cleanedQuery.trimEnd('/')
         }
 
+        fun stripBlockLinear(input: String, openPrefix: String, closeTag: String, replacement: String = ""): String {
+            if (input.isEmpty()) return input
+            var cursor = 0
+            val sb = StringBuilder(input.length)
+            val isComment = openPrefix == "<!--"
+            while (cursor < input.length) {
+                val start = input.indexOf(openPrefix, startIndex = cursor, ignoreCase = !isComment)
+                if (start < 0) {
+                    sb.append(input, cursor, input.length)
+                    break
+                }
+                val contentStart = if (isComment) {
+                    start + openPrefix.length
+                } else {
+                    val nextCh = input.getOrNull(start + openPrefix.length)
+                    if (nextCh != null && nextCh != '>' && !nextCh.isWhitespace()) {
+                        sb.append(input, cursor, start + openPrefix.length)
+                        cursor = start + openPrefix.length
+                        continue
+                    }
+                    val gt = input.indexOf('>', start + openPrefix.length)
+                    if (gt < 0) {
+                        sb.append(input, cursor, start)
+                        if (replacement.isNotEmpty()) sb.append(replacement)
+                        break
+                    }
+                    gt + 1
+                }
+                sb.append(input, cursor, start)
+                if (replacement.isNotEmpty()) sb.append(replacement)
+                val close = input.indexOf(closeTag, startIndex = contentStart, ignoreCase = !isComment)
+                if (close < 0) {
+                    break
+                }
+                cursor = close + closeTag.length
+            }
+            return sb.toString()
+        }
+
+        fun replaceBlockLinear(
+            input: String,
+            openPrefix: String,
+            closeTag: String,
+            maxBlockLen: Int = 200_000,
+            transform: (innerHtml: String) -> String
+        ): String {
+            if (input.isEmpty()) return input
+            var cursor = 0
+            val sb = StringBuilder(input.length)
+            while (cursor < input.length) {
+                val start = input.indexOf(openPrefix, startIndex = cursor, ignoreCase = true)
+                if (start < 0) {
+                    sb.append(input, cursor, input.length)
+                    break
+                }
+                val nextCh = input.getOrNull(start + openPrefix.length)
+                if (nextCh != null && nextCh != '>' && !nextCh.isWhitespace()) {
+                    sb.append(input, cursor, start + openPrefix.length)
+                    cursor = start + openPrefix.length
+                    continue
+                }
+                val gt = input.indexOf('>', start + openPrefix.length)
+                if (gt < 0) {
+                    sb.append(input, cursor, input.length)
+                    break
+                }
+                val close = input.indexOf(closeTag, startIndex = gt + 1, ignoreCase = true)
+                if (close < 0 || close - gt > maxBlockLen) {
+                    sb.append(input, cursor, gt + 1)
+                    cursor = gt + 1
+                    continue
+                }
+                sb.append(input, cursor, start)
+                sb.append(transform(input.substring(gt + 1, close)))
+                cursor = close + closeTag.length
+            }
+            return sb.toString()
+        }
+
+        fun decompressPalmDocLz77Static(src: ByteArray): ByteArray {
+            if (src.isEmpty()) return ByteArray(0)
+            var out = ByteArray(maxOf(src.size * 2, 4096))
+            var size = 0
+            val maxRecordBytes = 1024 * 1024
+
+            fun ensureCapacity(extra: Int) {
+                val needed = size + extra
+                if (needed <= out.size) return
+                var newCap = out.size * 2
+                while (newCap < needed) {
+                    newCap *= 2
+                }
+                out = out.copyOf(newCap.coerceAtMost(maxRecordBytes))
+            }
+
+            var i = 0
+            while (i < src.size && size < maxRecordBytes) {
+                val c = src[i++].toInt() and 0xFF
+                when {
+                    c == 0 -> {
+                        ensureCapacity(1)
+                        if (size < out.size) out[size++] = 0
+                    }
+                    c in 1..8 -> {
+                        val count = c.coerceAtMost(src.size - i).coerceAtMost(maxRecordBytes - size)
+                        ensureCapacity(count)
+                        val copyLen = count.coerceAtMost(out.size - size)
+                        if (copyLen > 0) {
+                            System.arraycopy(src, i, out, size, copyLen)
+                            size += copyLen
+                        }
+                        i += c.coerceAtMost(src.size - i)
+                    }
+                    c in 0x09..0x7F -> {
+                        ensureCapacity(1)
+                        if (size < out.size) out[size++] = c.toByte()
+                    }
+                    c in 0x80..0xBF -> {
+                        if (i >= src.size) break
+                        val next = src[i++].toInt() and 0xFF
+                        val combined = (c shl 8) or next
+                        val distance = (combined shr 3) and 0x7FF
+                        val length = (combined and 0x07) + 3
+                        if (distance in 1..size) {
+                            val clampedLen = length.coerceAtMost(maxRecordBytes - size)
+                            ensureCapacity(clampedLen)
+                            val actualLen = clampedLen.coerceAtMost(out.size - size)
+                            var pos = size - distance
+                            for (k in 0 until actualLen) {
+                                out[size++] = out[pos++]
+                            }
+                        }
+                    }
+                    else -> {
+                        ensureCapacity(2)
+                        if (size < out.size) out[size++] = ' '.code.toByte()
+                        if (size < out.size) out[size++] = (c xor 0x80).toByte()
+                    }
+                }
+            }
+            return out.copyOf(size)
+        }
+
         fun stripWebBoilerplate(html: String): String {
             var out = html
-                .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<noscript[^>]*>[\\s\\S]*?</noscript>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<svg[^>]*>[\\s\\S]*?</svg>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<nav[^>]*>[\\s\\S]*?</nav>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<footer[^>]*>[\\s\\S]*?</footer>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<aside[^>]*>[\\s\\S]*?</aside>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<header[^>]*>[\\s\\S]*?</header>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<form[^>]*>[\\s\\S]*?</form>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<select[^>]*>[\\s\\S]*?</select>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<button[^>]*>[\\s\\S]*?</button>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<!--([\\s\\S]*?)-->"), " ")
+            for ((openTag, closeTag) in listOf(
+                "<script" to "</script>",
+                "<style" to "</style>",
+                "<noscript" to "</noscript>",
+                "<svg" to "</svg>",
+                "<nav" to "</nav>",
+                "<footer" to "</footer>",
+                "<aside" to "</aside>",
+                "<header" to "</header>",
+                "<form" to "</form>",
+                "<select" to "</select>",
+                "<button" to "</button>",
+                "<!--" to "-->"
+            )) {
+                out = stripBlockLinear(out, openTag, closeTag, replacement = " ")
+            }
 
             val junkClassOrIdRegex = Regex(
                 "<(div|section|ul|ol)\\b[^>]*(?:(?:id|class)=[\"'][^\"']*(?:sidebar|navbar|nav-links|breadcrumb|share|sharing|social|comment|comments|disqus|kudos|feedback|cookie|consent|gdpr|popup|modal|advert|adsense|ad-slot|ad-container|sponsor|related-posts|related|recommend|trending|read-more|leia-mais|veja-tambem|mais-lidas|subscribe|newsletter|paywall|author-bio|bio-box|tags-list|topics|taboola|outbrain|pagination|pager|chapter-nav|chapter_nav|actions|landmark|promo|banner|toolbar|copyright)[^\"']*[\"']|role=[\"'](?:navigation|banner|complementary|contentinfo)[\"'])[^>]*>",
