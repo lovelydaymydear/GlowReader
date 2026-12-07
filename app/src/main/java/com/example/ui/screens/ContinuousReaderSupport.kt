@@ -101,6 +101,117 @@ internal fun countWordsFast(text: String): Int {
     return count
 }
 
+internal fun repairSpacedUppercaseDropCaps(input: String): String {
+    if (input.length < 4) return input
+    // Joins single uppercase consonants (or 'I' when not part of Roman numeral / pronoun pattern) split from all-caps words
+    // e.g. "I NTRODUÇÃO À T ERAPIA C OGNITIVO" -> "INTRODUÇÃO À TERAPIA COGNITIVO"
+    var out = input.replace(
+        Regex("""(?<![\p{L}\p{N}])([BCDFGHJKLMNPQRSTVWXZ])\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,})""")
+    ) { m -> m.groupValues[1] }
+    out = out.replace(
+        Regex("""(?<![\p{L}\p{N}])I\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{4,})""")
+    ) { m ->
+        val beforeIdx = (m.range.first - 1).coerceAtLeast(0)
+        val prefixWindow = out.substring((beforeIdx - 16).coerceAtLeast(0), m.range.first).lowercase()
+        val looksLikeRomanContext = prefixWindow.endsWith("capítulo ") ||
+            prefixWindow.endsWith("capitulo ") ||
+            prefixWindow.endsWith("parte ") ||
+            prefixWindow.endsWith("livro ") ||
+            prefixWindow.endsWith("seção ") ||
+            prefixWindow.endsWith("secao ") ||
+            prefixWindow.endsWith("anexo ")
+        if (looksLikeRomanContext) m.value else "I"
+    }
+    return out
+}
+
+internal fun cleanChapterDisplayTitle(rawTitle: String): String {
+    if (rawTitle.isBlank()) return rawTitle
+    val singleLine = rawTitle
+        .replace('\r', ' ')
+        .replace('\n', ' ')
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    return repairSpacedUppercaseDropCaps(singleLine)
+}
+
+private fun normalizeHeadingComparisonKey(raw: String): String {
+    if (raw.isBlank()) return ""
+    val repaired = repairSpacedUppercaseDropCaps(raw)
+    val sb = StringBuilder(repaired.length)
+    for (ch in repaired) {
+        if (ch.isLetterOrDigit()) sb.append(ch.lowercaseChar())
+    }
+    return sb.toString()
+}
+
+internal fun computeLeadingDuplicateTitleEndOffset(
+    chapterTitle: String,
+    contentText: String
+): Int {
+    if (chapterTitle.isBlank() || contentText.isBlank()) return 0
+    val cleanTitle = cleanChapterDisplayTitle(chapterTitle)
+    val titleKey = normalizeHeadingComparisonKey(cleanTitle)
+    if (titleKey.length < 3) return 0
+
+    // Also extract "Capítulo N" / "Chapter N" / "Introdução..." sub-parts for combined titles like
+    // "Capítulo 1. Introdução à Terapia"
+    val chapterNumMatch = Regex(
+        """^(cap[ií]tulo|chapter|cap\.?|parte|part|livro|book|se[çc][ãa]o|section)\s+([0-9ivxlcdm]+)\b""",
+        RegexOption.IGNORE_CASE
+    ).find(cleanTitle)
+    val chapterNumKey = chapterNumMatch?.let {
+        normalizeHeadingComparisonKey("${it.groupValues[1]} ${it.groupValues[2]}")
+    }
+    val subTitleAfterNum = chapterNumMatch?.let {
+        cleanTitle.substring(it.range.last + 1).trimStart('.', ':', '-', '—', '–', ' ')
+    }?.takeIf { it.length >= 4 }?.let { normalizeHeadingComparisonKey(it) }
+
+    var cursor = 0
+    var linesChecked = 0
+    var matchedEnd = 0
+    val n = contentText.length
+
+    while (cursor < n && linesChecked < 3) {
+        val nl = contentText.indexOf('\n', startIndex = cursor)
+        val lineEnd = if (nl < 0) n else nl
+        val line = contentText.substring(cursor, lineEnd).trim()
+        val nextCursor = if (nl < 0) n else nl + 1
+
+        if (line.isEmpty()) {
+            cursor = nextCursor
+            continue
+        }
+        linesChecked++
+        val lineKey = normalizeHeadingComparisonKey(line)
+        val isShortStamp = line.length <= 16 && Regex("""^[a-zA-Z]{2,14}[\-–]\d{1,4}$""").matches(line)
+        val matchesWholeTitle = lineKey == titleKey ||
+            (lineKey.length >= 6 && titleKey.startsWith(lineKey) && lineKey.length * 2 >= titleKey.length)
+        val matchesChapterNumPrefix = chapterNumKey != null && lineKey == chapterNumKey
+        val matchesSubTitle = subTitleAfterNum != null && lineKey == subTitleAfterNum
+
+        if (matchesWholeTitle || matchesChapterNumPrefix || matchesSubTitle) {
+            matchedEnd = nextCursor
+            cursor = nextCursor
+            continue
+        }
+
+        // If line 1 is a short PDF running header (e.g. "beck-9") AND line 2 immediately matches the title, skip both
+        if (linesChecked == 1 && isShortStamp) {
+            cursor = nextCursor
+            continue
+        }
+        break
+    }
+
+    if (matchedEnd <= 0) return 0
+    while (matchedEnd < n && contentText[matchedEnd].isWhitespace()) {
+        matchedEnd++
+    }
+    // Never trim the entire chapter to blank
+    return if (matchedEnd >= n - 4) 0 else matchedEnd
+}
+
 internal fun buildContinuousReaderRows(
     chapters: List<ChapterEntity>,
     showTranslatedChapter: Boolean,
@@ -115,6 +226,11 @@ internal fun buildContinuousReaderRows(
         val translated = ch.translatedText
         val isTranslated = showTranslatedChapter && !translated.isNullOrBlank()
         val chText = if (isTranslated) translated.orEmpty() else ch.contentText
+        val bodyStartOffset = if (isTranslated) {
+            0
+        } else {
+            computeLeadingDuplicateTitleEndOffset(ch.title, chText)
+        }
 
         rows.add(
             ContinuousReaderRow.Header(
@@ -180,9 +296,10 @@ internal fun buildContinuousReaderRows(
         }
 
         if (mediaBlocks.isEmpty()) {
-            appendSubChunks(0, chText.length)
+            appendSubChunks(bodyStartOffset, chText.length)
         } else {
-            var cursor = 0
+            val firstMediaStart = mediaBlocks.first().anchorCharStart
+            var cursor = if (firstMediaStart in 0 until bodyStartOffset) 0 else bodyStartOffset
             mediaBlocks.forEachIndexed { mIdx, block ->
                 val bStart = block.anchorCharStart.coerceIn(cursor, chText.length)
                 val bEnd = block.anchorCharEnd.coerceIn(bStart, chText.length)

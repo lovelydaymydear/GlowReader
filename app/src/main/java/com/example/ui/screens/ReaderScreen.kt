@@ -1021,7 +1021,7 @@ fun ReaderScreen(
                                     )
                                     if (!isCompactFocus) {
                                         Text(
-                                            text = "${displayChapter.title} • ${displayChapter.chapterIndex + 1}/${chapters.size}" +
+                                            text = "${cleanChapterDisplayTitle(displayChapter.title)} • ${displayChapter.chapterIndex + 1}/${chapters.size}" +
                                                 if (isContinuousMode) " (Contínuo)" else "",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = theme.primary,
@@ -1509,7 +1509,7 @@ fun ReaderScreen(
                                                                 ReaderChapterDistinctHeader(
                                                                     chapterNumber = row.chapterListIdx + 1,
                                                                     totalChapters = chapters.size,
-                                                                    title = chItem.title,
+                                                                    title = cleanChapterDisplayTitle(chItem.title),
                                                                     fontFamily = preferences.fontOption.fontFamily,
                                                                     fontSizeSp = preferences.fontSizeSp,
                                                                     isRepairingReflow = false,
@@ -1756,10 +1756,17 @@ fun ReaderScreen(
                                                         )
                                                 ) {
                                                     val isTranslatedCurrent = showTranslatedChapter && !currentChapter.translatedText.isNullOrBlank()
+                                                    val cleanDisplayTitle = remember(currentChapter.id, currentChapter.title) {
+                                                        cleanChapterDisplayTitle(currentChapter.title)
+                                                    }
+                                                    val bodyStartOffset = remember(currentChapter.id, currentChapter.title, displayedText, isTranslatedCurrent) {
+                                                        if (isTranslatedCurrent) 0
+                                                        else computeLeadingDuplicateTitleEndOffset(currentChapter.title, displayedText)
+                                                    }
                                                     ReaderChapterDistinctHeader(
                                                         chapterNumber = currentChapterListIdx + 1,
                                                         totalChapters = chapters.size,
-                                                        title = currentChapter.title,
+                                                        title = cleanDisplayTitle,
                                                         fontFamily = preferences.fontOption.fontFamily,
                                                         fontSizeSp = preferences.fontSizeSp,
                                                         isRepairingReflow = isRepairingReflow,
@@ -1767,9 +1774,9 @@ fun ReaderScreen(
                                                         onRepairWithAi = onRepairReflowWithAi,
                                                         onBookmark = {
                                                             onAddBookmark(
-                                                                currentChapter.title,
-                                                                displayedText.take(120),
-                                                                0,
+                                                                cleanDisplayTitle,
+                                                                displayedText.drop(bodyStartOffset).take(120),
+                                                                bodyStartOffset,
                                                                 currentChapter.chapterIndex
                                                             )
                                                         }
@@ -1789,6 +1796,7 @@ fun ReaderScreen(
                                                         chapterId = currentChapter.id,
                                                         chapterIndex = currentChapter.chapterIndex,
                                                         text = displayedText,
+                                                        bodyStartOffset = bodyStartOffset,
                                                         highlights = chapterHighlights,
                                                         headings = chHeadings,
                                                         mediaBlocks = chMedia,
@@ -2973,6 +2981,7 @@ private fun ChapterBodyWithMedia(
     chapterId: String,
     chapterIndex: Int,
     text: String,
+    bodyStartOffset: Int = 0,
     highlights: List<HighlightEntity>,
     headings: List<ChapterHeading>,
     mediaBlocks: List<ChapterMediaBlock>,
@@ -2990,11 +2999,13 @@ private fun ChapterBodyWithMedia(
     onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
     onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
 ) {
+    val safeStart = bodyStartOffset.coerceIn(0, text.length)
     if (mediaBlocks.isEmpty()) {
+        val visibleText = if (safeStart > 0) text.substring(safeStart) else text
         ChapterSelectableTextBlock(
             chapterIndex = chapterIndex,
-            text = text,
-            globalCharOffset = 0,
+            text = visibleText,
+            globalCharOffset = safeStart,
             highlights = highlights,
             headings = headings,
             activeSelectionRange = activeSelectionRange,
@@ -3002,20 +3013,25 @@ private fun ChapterBodyWithMedia(
             activeWordRange = activeWordRange,
             preferences = preferences,
             hasOpenSelection = hasOpenSelection,
-            onShowCustomMenu = onShowCustomMenu,
+            onShowCustomMenu = { rect, localS, localE ->
+                onShowCustomMenu(rect, localS + safeStart, localE + safeStart)
+            },
             onClearSelection = onClearSelection,
-            onWordTapped = onWordTapped,
+            onWordTapped = { localOffset ->
+                onWordTapped(localOffset + safeStart)
+            },
             onTtsTextLayoutUpdate = if (onTtsTextLayoutUpdate != null) {
-                { layout, coords, localDelta -> onTtsTextLayoutUpdate(layout, coords, localDelta) }
+                { layout, coords, localDelta -> onTtsTextLayoutUpdate(layout, coords, safeStart + localDelta) }
             } else null
         )
         return
     }
 
-    val parts = remember(chapterId, text.length, mediaBlocks) {
+    val parts = remember(chapterId, text.length, safeStart, mediaBlocks) {
         val sorted = mediaBlocks.sortedBy { it.anchorCharStart }
         val result = mutableListOf<ChapterBodyPart>()
-        var cursor = 0
+        val firstMediaStart = sorted.firstOrNull()?.anchorCharStart ?: text.length
+        var cursor = if (firstMediaStart in 0 until safeStart) 0 else safeStart
         for (block in sorted) {
             val bStart = block.anchorCharStart.coerceIn(cursor, text.length)
             val bEnd = block.anchorCharEnd.coerceIn(bStart, text.length)
@@ -4938,6 +4954,7 @@ private fun PdfNormalViewer(
 ) {
     val theme = LocalReaderTheme.current
     val haptic = LocalHapticFeedback.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val initialPage = remember(pdfPath) {
         val ch = chapters.firstOrNull { it.chapterIndex == targetChapterIndex } ?: chapters.getOrNull(targetChapterIndex)
@@ -4947,6 +4964,11 @@ private fun PdfNormalViewer(
     var pageCount by remember(pdfPath) { mutableIntStateOf(0) }
     var renderedBitmap by remember(pdfPath) { mutableStateOf<Bitmap?>(null) }
     var showOcrMenu by remember { mutableStateOf(false) }
+    var showOcrTextView by remember(pdfPath) { mutableStateOf(false) }
+    var awaitingOcrOnPage by remember(pdfPath) { mutableStateOf<Int?>(null) }
+    var sawOcrRunning by remember(pdfPath) { mutableStateOf(false) }
+    var ocrBaselineText by remember(pdfPath) { mutableStateOf<String?>(null) }
+    var copiedFeedback by remember(pdfPath, currentPageIndex) { mutableStateOf(false) }
 
     // Pinch-to-zoom state
     var zoomScale by remember(pdfPath) { mutableFloatStateOf(1f) }
@@ -4955,9 +4977,10 @@ private fun PdfNormalViewer(
     val isVerticalContinuous = preferences.pdfNaturalScrollVertical
     val pdfLazyState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage)
 
-    // Selection state for PDF interactive word overlay
+    // Selection state for PDF interactive word overlay & OCR text view
     var selectedPdfStartIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
     var selectedPdfEndIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
+    var ocrSelectedCharRange by remember(pdfPath, currentPageIndex) { mutableStateOf<IntRange?>(null) }
     var selectedPdfStyle by remember(preferences.defaultHighlightStyle) { mutableStateOf(preferences.defaultHighlightStyle) }
 
     val pageCache = remember(pdfPath) {
@@ -5093,6 +5116,48 @@ private fun PdfNormalViewer(
         }
     }
 
+    val pageRawText = pageChapter?.contentText.orEmpty()
+    val hasReadablePageText = remember(pageChapter?.id, pageRawText) {
+        pageRawText.isNotBlank() &&
+            !(pageRawText.startsWith("Página ") && pageRawText.contains("digitalizada")) &&
+            !com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(pageRawText)
+    }
+
+    LaunchedEffect(isExtracting, awaitingOcrOnPage) {
+        if (awaitingOcrOnPage != null && isExtracting) {
+            sawOcrRunning = true
+        }
+    }
+    LaunchedEffect(isExtracting, pageChapter?.id, pageRawText, awaitingOcrOnPage, hasReadablePageText) {
+        val waitingPage = awaitingOcrOnPage ?: return@LaunchedEffect
+        if (waitingPage == currentPageIndex && !isExtracting && hasReadablePageText &&
+            (pageRawText != ocrBaselineText || sawOcrRunning)
+        ) {
+            showOcrTextView = true
+            awaitingOcrOnPage = null
+            sawOcrRunning = false
+        }
+    }
+
+    fun triggerOcrForCurrentPage(lang: String, useAiVision: Boolean) {
+        awaitingOcrOnPage = currentPageIndex
+        sawOcrRunning = false
+        ocrBaselineText = pageChapter?.contentText
+        val existingBmp = renderedBitmap?.takeIf { !it.isRecycled }
+        if (existingBmp != null) {
+            onExtractPageOcr(existingBmp, currentPageIndex, lang, useAiVision)
+        } else {
+            scope.launch {
+                val bmp = renderPdfPageBitmap(currentPageIndex)
+                if (bmp != null && !bmp.isRecycled) {
+                    onExtractPageOcr(bmp, currentPageIndex, lang, useAiVision)
+                } else {
+                    awaitingOcrOnPage = null
+                }
+            }
+        }
+    }
+
     val activeSelectionBoxes = remember(wordBoxes, selectedPdfStartIdx, selectedPdfEndIdx) {
         val s = selectedPdfStartIdx
         val e = selectedPdfEndIdx
@@ -5103,12 +5168,23 @@ private fun PdfNormalViewer(
             wordBoxes.subList(minIdx, maxIdx + 1)
         }
     }
-    val selectedPdfPhrase = remember(activeSelectionBoxes) {
-        activeSelectionBoxes.joinToString(" ") { it.text }.trim()
+    val selectedPdfPhrase = remember(activeSelectionBoxes, ocrSelectedCharRange, showOcrTextView, pageRawText) {
+        if (showOcrTextView && ocrSelectedCharRange != null && pageRawText.isNotEmpty()) {
+            val s = ocrSelectedCharRange!!.first.coerceIn(0, pageRawText.length)
+            val e = (ocrSelectedCharRange!!.last + 1).coerceIn(s, pageRawText.length)
+            pageRawText.substring(s, e).trim()
+        } else {
+            activeSelectionBoxes.joinToString(" ") { it.text }.trim()
+        }
     }
-    val selectedPdfCharRange = remember(activeSelectionBoxes) {
-        if (activeSelectionBoxes.isEmpty()) null
-        else {
+    val selectedPdfCharRange = remember(activeSelectionBoxes, ocrSelectedCharRange, showOcrTextView, pageRawText) {
+        if (showOcrTextView && ocrSelectedCharRange != null && pageRawText.isNotEmpty()) {
+            val s = ocrSelectedCharRange!!.first.coerceIn(0, pageRawText.length)
+            val e = (ocrSelectedCharRange!!.last + 1).coerceIn(s, pageRawText.length)
+            if (e > s) s to e else null
+        } else if (activeSelectionBoxes.isEmpty()) {
+            null
+        } else {
             val cs = activeSelectionBoxes.minOf { it.chapterCharStart }
             val ce = activeSelectionBoxes.maxOf { it.chapterCharEnd }
             cs to ce
@@ -5178,8 +5254,30 @@ private fun PdfNormalViewer(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
+                    selected = showOcrTextView,
+                    onClick = { showOcrTextView = !showOcrTextView },
+                    leadingIcon = {
+                        Icon(
+                            if (showOcrTextView) Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            if (showOcrTextView) "Ver PDF" else if (hasReadablePageText) "Texto / OCR" else "Ver OCR",
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier.testTag("pdf_view_ocr_text_chip")
+                )
+
+                FilterChip(
                     selected = isVerticalContinuous,
-                    onClick = { onPdfNaturalScrollVerticalChange(!isVerticalContinuous) },
+                    onClick = {
+                        showOcrTextView = false
+                        onPdfNaturalScrollVerticalChange(!isVerticalContinuous)
+                    },
                     leadingIcon = {
                         Icon(
                             if (isVerticalContinuous) Icons.Rounded.ViewStream else Icons.Rounded.ViewDay,
@@ -5191,7 +5289,7 @@ private fun PdfNormalViewer(
                     modifier = Modifier.testTag("pdf_scroll_mode_toggle")
                 )
 
-                if (zoomScale > 1.05f) {
+                if (!showOcrTextView && zoomScale > 1.05f) {
                     AssistChip(
                         onClick = {
                             zoomScale = 1f
@@ -5218,7 +5316,7 @@ private fun PdfNormalViewer(
                 Box {
                     OutlinedButton(
                         onClick = { showOcrMenu = true },
-                        enabled = !isExtracting && renderedBitmap != null,
+                        enabled = !isExtracting && pageCount > 0,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("pdf_ocr_menu_button")
                     ) {
@@ -5235,6 +5333,23 @@ private fun PdfNormalViewer(
                         expanded = showOcrMenu,
                         onDismissRequest = { showOcrMenu = false }
                     ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (showOcrTextView) "Voltar à página PDF" else "Visualizar texto extraído / OCR")
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (showOcrTextView) Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = theme.primary
+                                )
+                            },
+                            onClick = {
+                                showOcrMenu = false
+                                showOcrTextView = !showOcrTextView
+                            }
+                        )
+                        HorizontalDivider()
                         Text(
                             text = "Idioma do OCR:",
                             style = MaterialTheme.typography.labelSmall,
@@ -5249,9 +5364,7 @@ private fun PdfNormalViewer(
                                 onClick = {
                                     onOcrLanguageChange(lang)
                                     showOcrMenu = false
-                                    renderedBitmap?.let { bmp ->
-                                        onExtractPageOcr(bmp, currentPageIndex, lang, false)
-                                    }
+                                    triggerOcrForCurrentPage(lang, false)
                                 }
                             )
                         }
@@ -5261,9 +5374,7 @@ private fun PdfNormalViewer(
                             leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = theme.primary) },
                             onClick = {
                                 showOcrMenu = false
-                                renderedBitmap?.let { bmp ->
-                                    onExtractPageOcr(bmp, currentPageIndex, preferences.ocrLanguage, false)
-                                }
+                                triggerOcrForCurrentPage(preferences.ocrLanguage, false)
                             }
                         )
                         DropdownMenuItem(
@@ -5271,9 +5382,7 @@ private fun PdfNormalViewer(
                             leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary) },
                             onClick = {
                                 showOcrMenu = false
-                                renderedBitmap?.let { bmp ->
-                                    onExtractPageOcr(bmp, currentPageIndex, preferences.ocrLanguage, true)
-                                }
+                                triggerOcrForCurrentPage(preferences.ocrLanguage, true)
                             }
                         )
                     }
@@ -5281,7 +5390,202 @@ private fun PdfNormalViewer(
             }
         }
 
-        if (isVerticalContinuous && pageCount > 0) {
+        if (showOcrTextView) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("pdf_ocr_text_viewer"),
+                shape = RoundedCornerShape(14.dp),
+                color = theme.surface,
+                border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.24f))
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Surface(
+                        color = theme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Texto Extraído / OCR • Pág. ${currentPageIndex + 1}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = theme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = when {
+                                            isExtracting -> "Extraindo texto OCR (${preferences.ocrLanguage})..."
+                                            hasReadablePageText && pageChapter?.title?.contains("OCR") == true -> pageChapter.title
+                                            hasReadablePageText -> "Camada de texto da página pronta para leitura e voz"
+                                            else -> "Página ainda sem texto legível — extraia o OCR abaixo"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AssistChip(
+                                    onClick = {
+                                        onListenFromPdfChar(pageChapter?.chapterIndex ?: currentPageIndex, 0)
+                                    },
+                                    enabled = !isExtracting,
+                                    leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                    label = { Text("Ouvir", maxLines = 1) }
+                                )
+                                AssistChip(
+                                    onClick = {
+                                        if (hasReadablePageText) {
+                                            clipboardManager.setText(AnnotatedString(pageRawText))
+                                            copiedFeedback = true
+                                        }
+                                    },
+                                    enabled = hasReadablePageText && !isExtracting,
+                                    leadingIcon = {
+                                        Icon(
+                                            if (copiedFeedback) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = { Text(if (copiedFeedback) "Copiado" else "Copiar", maxLines = 1) }
+                                )
+                                AssistChip(
+                                    onClick = { triggerOcrForCurrentPage(preferences.ocrLanguage, false) },
+                                    enabled = !isExtracting && pageCount > 0,
+                                    leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                    label = { Text("Extrair OCR", maxLines = 1) }
+                                )
+                                AssistChip(
+                                    onClick = { showOcrTextView = false },
+                                    leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                    label = { Text("Ver PDF", maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = theme.outline.copy(alpha = 0.16f))
+
+                    if (isExtracting) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator()
+                                Text(
+                                    text = "Extraindo texto em ${preferences.ocrLanguage}...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else if (hasReadablePageText && pageChapter != null) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            ChapterSelectableTextBlock(
+                                chapterIndex = pageChapter.chapterIndex,
+                                text = pageRawText,
+                                globalCharOffset = 0,
+                                highlights = pageHighlights,
+                                headings = emptyList(),
+                                activeSelectionRange = ocrSelectedCharRange,
+                                activeSegmentRange = if (audioState.activeChapterId == pageChapter.id) {
+                                    audioState.activeSegmentRange
+                                } else null,
+                                activeWordRange = if (audioState.activeChapterId == pageChapter.id) {
+                                    audioState.activeWordRange
+                                } else null,
+                                preferences = preferences,
+                                hasOpenSelection = ocrSelectedCharRange != null,
+                                onShowCustomMenu = { _, s, e ->
+                                    if (e > s) ocrSelectedCharRange = s until e
+                                },
+                                onClearSelection = { ocrSelectedCharRange = null },
+                                onWordTapped = { off ->
+                                    val (ws, we) = wordBoundsAt(pageRawText, off)
+                                    ocrSelectedCharRange = if (we > ws) ws until we else null
+                                }
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Text(
+                                    text = "Esta página ainda não possui texto OCR legível extraído.",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    textAlign = TextAlign.Center,
+                                    color = theme.onSurface
+                                )
+                                Text(
+                                    text = "Execute o OCR em ${preferences.ocrLanguage} para visualizar, selecionar, copiar e ouvir o texto desta página.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    textAlign = TextAlign.Center,
+                                    color = theme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { triggerOcrForCurrentPage(preferences.ocrLanguage, false) },
+                                        enabled = pageCount > 0
+                                    ) {
+                                        Text("Extrair OCR (${preferences.ocrLanguage})")
+                                    }
+                                    OutlinedButton(onClick = { showOcrTextView = false }) {
+                                        Text("Voltar ao PDF")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (isVerticalContinuous && pageCount > 0) {
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -5745,6 +6049,7 @@ private fun PdfNormalViewer(
                             onClick = {
                                 selectedPdfStartIdx = null
                                 selectedPdfEndIdx = null
+                                ocrSelectedCharRange = null
                             },
                             modifier = Modifier.size(28.dp)
                         ) {
@@ -5778,6 +6083,7 @@ private fun PdfNormalViewer(
                                     onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
                                     selectedPdfStartIdx = null
                                     selectedPdfEndIdx = null
+                                    ocrSelectedCharRange = null
                                 },
                                 leadingIcon = {
                                     Icon(
@@ -5819,6 +6125,7 @@ private fun PdfNormalViewer(
                                         }
                                         selectedPdfStartIdx = null
                                         selectedPdfEndIdx = null
+                                        ocrSelectedCharRange = null
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -5850,6 +6157,7 @@ private fun PdfNormalViewer(
                                 onListenFromPdfChar(ch.chapterIndex, charRng.first)
                                 selectedPdfStartIdx = null
                                 selectedPdfEndIdx = null
+                                ocrSelectedCharRange = null
                             },
                             leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp)) },
                             label = { Text("Ouvir daqui") }
@@ -5869,13 +6177,21 @@ private fun PdfNormalViewer(
             }
         }
 
-        if (!isVerticalContinuous) {
+        if (showOcrTextView || !isVerticalContinuous) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 OutlinedButton(
-                    onClick = { if (currentPageIndex > 0) currentPageIndex-- },
+                    onClick = {
+                        if (currentPageIndex > 0) {
+                            val nextIdx = currentPageIndex - 1
+                            currentPageIndex = nextIdx
+                            if (isVerticalContinuous) {
+                                scope.launch { pdfLazyState.scrollToItem(nextIdx) }
+                            }
+                        }
+                    },
                     enabled = currentPageIndex > 0,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
@@ -5883,16 +6199,29 @@ private fun PdfNormalViewer(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Anterior")
                 }
-                if (wordBoxes.isNotEmpty() && selectedPdfPhrase.isBlank()) {
+                if ((wordBoxes.isNotEmpty() || showOcrTextView) && selectedPdfPhrase.isBlank()) {
                     Text(
-                        text = "Toque ou segure em palavras para destacar",
+                        text = if (showOcrTextView) "Toque ou segure no texto OCR para destacar" else "Toque ou segure em palavras para destacar",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.CenterVertically)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                            .align(Alignment.CenterVertically)
                     )
                 }
                 Button(
-                    onClick = { if (currentPageIndex < pageCount - 1) currentPageIndex++ },
+                    onClick = {
+                        if (currentPageIndex < pageCount - 1) {
+                            val nextIdx = currentPageIndex + 1
+                            currentPageIndex = nextIdx
+                            if (isVerticalContinuous) {
+                                scope.launch { pdfLazyState.scrollToItem(nextIdx) }
+                            }
+                        }
+                    },
                     enabled = currentPageIndex < pageCount - 1,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {

@@ -1046,20 +1046,19 @@ class DocumentConversionEngine(private val context: Context) {
 
     private fun parsePdf(bookId: String, pdfFile: File, fallbackTitle: String): ConvertedBookBundle {
         val fileLen = pdfFile.length()
-        val maxPrefixBytes = when {
-            fileLen > 24L * 1024L * 1024L -> 2L * 1024L * 1024L
-            availableHeapBytes() < 96L * 1024L * 1024L -> 3L * 1024L * 1024L
-            else -> 5L * 1024L * 1024L
+        val maxBudgetBytes = when {
+            fileLen > 24L * 1024L * 1024L -> 3L * 1024L * 1024L
+            availableHeapBytes() < 96L * 1024L * 1024L -> 4L * 1024L * 1024L
+            else -> 6L * 1024L * 1024L
         }
-        val maxExtractPages = if (fileLen > 24L * 1024L * 1024L) 140 else 300
+        val maxExtractPages = if (fileLen > 24L * 1024L * 1024L) 160 else 300
         val extractedPages = if (fileLen > 0L) {
             runCatching {
-                val bytes = readFilePrefixSafely(pdfFile, maxPrefixBytes)
-                if (bytes != null) {
-                    PdfLayoutExtractor.extractPages(bytes, maxPages = maxExtractPages)
-                } else {
-                    emptyList()
-                }
+                PdfLayoutExtractor.extractPagesFromFile(
+                    pdfFile = pdfFile,
+                    maxBudgetBytes = maxBudgetBytes,
+                    maxPages = maxExtractPages
+                )
             }.getOrElse {
                 if (it is OutOfMemoryError) System.gc()
                 Log.w("DocumentConversionEngine", "Safe PDF extraction fallback", it)
@@ -1078,6 +1077,7 @@ class DocumentConversionEngine(private val context: Context) {
             val extracted = extractedByPage[pageIdx]
             val rawPageText = extracted?.cleanText?.takeIf { it.isNotBlank() }
                 ?.let { normalizeAndOrganizeBookText(it, isPdfOrOcr = true) }
+                ?.takeIf { !PdfLayoutExtractor.isLikelyGarbledPdfText(it) }
             val pageText = rawPageText?.takeIf { it.isNotBlank() }
                 ?: "Página ${pageIdx + 1} (digitalizada ou sem camada de texto). Use o menu 'OCR' acima para extrair o texto em Português ou outro idioma, ou converta para Reflow."
             val pageHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
@@ -1134,8 +1134,7 @@ class DocumentConversionEngine(private val context: Context) {
             val extractedPages = if (pdfFile.length() > 0) {
                 runCatching {
                     val maxPdfBytes = if (hasComfortableHeapForBytes(12L * 1024L * 1024L)) 12L * 1024L * 1024L else 6L * 1024L * 1024L
-                    val bytes = readFilePrefixSafely(pdfFile, maxPdfBytes)
-                    if (bytes != null) PdfLayoutExtractor.extractPages(bytes, maxPages = 1000) else emptyList()
+                    PdfLayoutExtractor.extractPagesFromFile(pdfFile, maxBudgetBytes = maxPdfBytes, maxPages = 1000)
                 }.getOrDefault(emptyList()).associateBy { it.pageIndex }
             } else {
                 emptyMap()
@@ -1152,8 +1151,12 @@ class DocumentConversionEngine(private val context: Context) {
                             ?: existingChapters.getOrNull(pageIdx)
                         val extracted = extractedPages[pageIdx]
                         var pageText = existing?.contentText
-                            ?.takeIf { !it.startsWith("Página ${pageIdx + 1} (digitalizada") && it.length > 25 }
-                            ?: extracted?.cleanText.orEmpty()
+                            ?.takeIf {
+                                !it.startsWith("Página ${pageIdx + 1} (digitalizada") &&
+                                    it.length > 25 &&
+                                    !PdfLayoutExtractor.isLikelyGarbledPdfText(it)
+                            }
+                            ?: extracted?.cleanText?.takeIf { !PdfLayoutExtractor.isLikelyGarbledPdfText(it) }.orEmpty()
                         var wordBoxes = extracted?.wordBoxes.orEmpty()
                         if (wordBoxes.isEmpty() && existing != null) {
                             wordBoxes = com.example.data.local.parsePdfWordBoxesJson(existing.pdfWordBoxesJson)
@@ -2017,7 +2020,7 @@ class DocumentConversionEngine(private val context: Context) {
             .replace(Regex("\\[\\[?GLOW_[A-Za-z0-9_:]*\\]\\]?", RegexOption.IGNORE_CASE), "")
             .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
             .trim()
-        return h.take(120)
+        return com.example.ui.screens.cleanChapterDisplayTitle(h).take(120)
     }
 
     private data class HtmlExtractedContent(
@@ -2247,6 +2250,13 @@ class DocumentConversionEngine(private val context: Context) {
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n[[GLOW_BR]]\n")
             .replace(Regex("</(p|div|pre|h1|h2|h3|h4|h5|h6|li|blockquote|section|article|tr)>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
             .replace(Regex("<(p|div|blockquote|section|article|li)\\b[^>]*>", RegexOption.IGNORE_CASE), "\n\n[[GLOW_P]]\n\n")
+            .replace(
+                Regex(
+                    "</?(?:span|b|strong|i|em|u|s|strike|del|ins|mark|small|big|sub|sup|font|a|abbr|acronym|bdi|bdo|cite|code|dfn|kbd|q|samp|time|var|wbr|ruby|rt|rp)\\b[^>]*>",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
             .replace(Regex("<[^>]+>"), " ")
 
         val decoded = decodeHtmlEntities(withBreaks)
@@ -3419,11 +3429,16 @@ class DocumentConversionEngine(private val context: Context) {
                 repaired.add(p)
             }
 
-            return repaired.joinToString("\n\n")
+            val joined = repaired.joinToString("\n\n")
                 .replace(Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE), "")
                 .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
                 .replace(Regex("\\n{3,}"), "\n\n")
                 .trim()
+            return if (isPdfOrOcr) {
+                com.example.ui.screens.repairSpacedUppercaseDropCaps(joined)
+            } else {
+                joined
+            }
         }
 
         fun extractSubchapterHeadings(text: String): List<ChapterHeading> {

@@ -827,6 +827,12 @@ internal fun sliceHtmlByFragmentAnchors(
     return result
 }
 
+private fun runningHeaderFooterSignature(rawLine: String): String {
+    val t = rawLine.trim()
+    if (t.isEmpty()) return ""
+    return t.replace(Regex("""\d+"""), "#")
+}
+
 internal fun detectRepeatingPdfHeadersFooters(pageTexts: List<String>): Set<String> {
     if (pageTexts.size < 4) return emptySet()
     val firstCounts = HashMap<String, Int>()
@@ -834,19 +840,19 @@ internal fun detectRepeatingPdfHeadersFooters(pageTexts: List<String>): Set<Stri
     for (txt in pageTexts) {
         val lines = txt.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) continue
-        val first = lines.first()
-        val last = lines.last()
-        if (first.length in 2..90 && !first.startsWith("[")) {
-            firstCounts[first] = (firstCounts[first] ?: 0) + 1
+        val firstSig = runningHeaderFooterSignature(lines.first())
+        val lastSig = runningHeaderFooterSignature(lines.last())
+        if (firstSig.length in 2..90 && !firstSig.startsWith("[")) {
+            firstCounts[firstSig] = (firstCounts[firstSig] ?: 0) + 1
         }
-        if (last.length in 2..90 && !last.startsWith("[")) {
-            lastCounts[last] = (lastCounts[last] ?: 0) + 1
+        if (lastSig.length in 2..90 && !lastSig.startsWith("[")) {
+            lastCounts[lastSig] = (lastCounts[lastSig] ?: 0) + 1
         }
     }
     val minRepeats = maxOf(4, (pageTexts.size * 0.28).toInt())
     val noise = HashSet<String>()
-    firstCounts.forEach { (line, count) -> if (count >= minRepeats) noise.add(line) }
-    lastCounts.forEach { (line, count) -> if (count >= minRepeats) noise.add(line) }
+    firstCounts.forEach { (sig, count) -> if (count >= minRepeats) noise.add(sig) }
+    lastCounts.forEach { (sig, count) -> if (count >= minRepeats) noise.add(sig) }
     return noise
 }
 
@@ -859,14 +865,16 @@ internal fun stripRunningHeaderFooterFromText(
     var changed = false
     while (lines.isNotEmpty()) {
         val first = lines.first().trim()
-        if (first.isEmpty() || first in repeatingLines) {
+        val firstSig = runningHeaderFooterSignature(first)
+        if (first.isEmpty() || first in repeatingLines || firstSig in repeatingLines) {
             lines.removeAt(0)
             changed = true
         } else break
     }
     while (lines.isNotEmpty()) {
         val last = lines.last().trim()
-        if (last.isEmpty() || last in repeatingLines) {
+        val lastSig = runningHeaderFooterSignature(last)
+        if (last.isEmpty() || last in repeatingLines || lastSig in repeatingLines) {
             lines.removeAt(lines.lastIndex)
             changed = true
         } else break
@@ -879,6 +887,33 @@ private val PDF_CHAPTER_START_REGEX = Regex(
     RegexOption.IGNORE_CASE
 )
 
+private fun stripDuplicateTitleAndShiftOffsets(
+    title: String,
+    rawContent: String,
+    headings: List<ChapterHeading>,
+    mediaBlocks: List<ChapterMediaBlock>
+): Triple<String, List<ChapterHeading>, List<ChapterMediaBlock>> {
+    val trimStart = com.example.ui.screens.computeLeadingDuplicateTitleEndOffset(title, rawContent)
+    if (trimStart <= 0 || trimStart >= rawContent.length - 4) {
+        return Triple(rawContent, headings, mediaBlocks)
+    }
+    if (mediaBlocks.any { it.anchorCharStart < trimStart }) {
+        return Triple(rawContent, headings, mediaBlocks)
+    }
+    val shiftedText = rawContent.substring(trimStart)
+    val shiftedHeadings = headings.mapNotNull { h ->
+        val newOff = h.charOffset - trimStart
+        if (newOff >= 0) h.copy(charOffset = newOff) else null
+    }
+    val shiftedMedia = mediaBlocks.map { m ->
+        m.copy(
+            anchorCharStart = (m.anchorCharStart - trimStart).coerceAtLeast(0),
+            anchorCharEnd = (m.anchorCharEnd - trimStart).coerceAtLeast(0)
+        )
+    }
+    return Triple(shiftedText, shiftedHeadings, shiftedMedia)
+}
+
 internal fun coalescePdfEpubPages(
     bookId: String,
     pages: List<ParsedEpubPageRaw>,
@@ -888,14 +923,23 @@ internal fun coalescePdfEpubPages(
     if (pages.isEmpty()) return emptyList()
     if (!shouldCoalesce) {
         return pages.mapIndexed { idx, p ->
+            val resolvedTitle = com.example.ui.screens.cleanChapterDisplayTitle(
+                (p.tocTitle ?: p.pageTitle).ifBlank { "Capítulo ${idx + 1}" }
+            ).take(140)
+            val (bodyText, bodyHeadings, bodyMedia) = stripDuplicateTitleAndShiftOffsets(
+                title = resolvedTitle,
+                rawContent = p.text,
+                headings = p.headings,
+                mediaBlocks = p.mediaBlocks
+            )
             ChapterEntity(
                 id = "${bookId}_$idx",
                 bookId = bookId,
                 chapterIndex = idx,
-                title = (p.tocTitle ?: p.pageTitle).ifBlank { "Capítulo ${idx + 1}" }.take(140),
-                contentText = p.text,
-                headingsJson = encodeChapterHeadingsJson(p.headings),
-                mediaBlocksJson = encodeChapterMediaBlocksJson(p.mediaBlocks)
+                title = resolvedTitle,
+                contentText = bodyText,
+                headingsJson = encodeChapterHeadingsJson(bodyHeadings),
+                mediaBlocksJson = encodeChapterMediaBlocksJson(bodyMedia)
             )
         }
     }
@@ -908,18 +952,27 @@ internal fun coalescePdfEpubPages(
     var pageInGroup = 0
 
     fun flushBuffer() {
-        val content = bufText.toString().trim()
-        if (content.isNotEmpty() || bufMedia.isNotEmpty()) {
+        val rawContent = bufText.toString().trim()
+        if (rawContent.isNotEmpty() || bufMedia.isNotEmpty()) {
             val chIdx = chapters.size
+            val resolvedTitle = com.example.ui.screens.cleanChapterDisplayTitle(
+                currentTitle.ifBlank { "Capítulo ${chIdx + 1}" }
+            ).take(140)
+            val (content, outHeadings, outMedia) = stripDuplicateTitleAndShiftOffsets(
+                title = resolvedTitle,
+                rawContent = rawContent,
+                headings = bufHeadings,
+                mediaBlocks = bufMedia
+            )
             chapters.add(
                 ChapterEntity(
                     id = "${bookId}_$chIdx",
                     bookId = bookId,
                     chapterIndex = chIdx,
-                    title = currentTitle.ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
+                    title = resolvedTitle,
                     contentText = content,
-                    headingsJson = encodeChapterHeadingsJson(bufHeadings),
-                    mediaBlocksJson = encodeChapterMediaBlocksJson(bufMedia)
+                    headingsJson = encodeChapterHeadingsJson(outHeadings),
+                    mediaBlocksJson = encodeChapterMediaBlocksJson(outMedia)
                 )
             )
         }
@@ -932,24 +985,40 @@ internal fun coalescePdfEpubPages(
 
     for (page in pages) {
         val firstLine = page.text.lines().firstOrNull { it.trim().isNotEmpty() }?.trim().orEmpty()
-        val hasTocBoundary = !page.tocTitle.isNullOrBlank() &&
+        val trimmedBuf = bufText.toString().trim()
+        val bufEndsWithSentencePunct = trimmedBuf.lastOrNull() in setOf('.', '!', '?', '…', '»', '"')
+        val bufNonBlankLines = trimmedBuf.lines().count { it.isNotBlank() }
+        val bufIsStubOpener = bufMedia.isEmpty() &&
+            trimmedBuf.length < 180 &&
+            !bufEndsWithSentencePunct &&
+            bufNonBlankLines <= 3
+        val hasTocBoundary = !bufIsStubOpener &&
+            !page.tocTitle.isNullOrBlank() &&
             page.tocTitle != currentTitle &&
             pageInGroup > 0
-        val hasHeadingBoundary = firstLine.length in 3..80 &&
-            PDF_CHAPTER_START_REGEX.matches(firstLine) &&
-            !firstLine.endsWith(",") &&
-            bufText.length > 250
+        val cleanPageHeading = page.pageTitle.trim()
+        val hasHeadingBoundary = !bufIsStubOpener &&
+            bufText.length > 40 &&
+            (
+                (firstLine.length in 3..80 && PDF_CHAPTER_START_REGEX.matches(firstLine) && !firstLine.endsWith(",")) ||
+                    (cleanPageHeading.isNotBlank() && PDF_CHAPTER_START_REGEX.matches(cleanPageHeading) && cleanPageHeading != currentTitle)
+                )
         val hitsSizeBudget = bufText.length + page.text.length > maxMergedChars && bufText.length > 1500
 
         if (bufText.isNotEmpty() && (hasTocBoundary || hasHeadingBoundary || hitsSizeBudget)) {
             flushBuffer()
         }
 
+        val cleanToc = page.tocTitle?.let { com.example.ui.screens.cleanChapterDisplayTitle(it) }
+        val cleanPageTitle = page.pageTitle.takeIf { it.isNotBlank() && !it.startsWith("Capítulo ") }
+            ?.let { com.example.ui.screens.cleanChapterDisplayTitle(it) }
         if (currentTitle.isBlank()) {
-            currentTitle = (page.tocTitle
-                ?: page.pageTitle.takeIf { it.isNotBlank() && !it.startsWith("Capítulo ") }
+            currentTitle = (cleanToc
+                ?: cleanPageTitle
                 ?: firstLine.takeIf { it.length in 3..75 && PDF_CHAPTER_START_REGEX.matches(it) }
                 ?: "").trim()
+        } else if (bufIsStubOpener && !cleanToc.isNullOrBlank() && cleanToc.length > currentTitle.length) {
+            currentTitle = cleanToc
         }
 
         val pageOffsetShift: Int

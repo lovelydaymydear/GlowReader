@@ -741,5 +741,117 @@ class ReaderEnhancementsTest {
         assertEquals(1, pages.size)
         assertTrue(pages[0].cleanText.contains("Ola PDF"))
     }
+
+    @Test
+    fun chapterDeduplicationAndDropCapRepair_handlesDuplicateHeadersAndRunningStamps() {
+        val repaired = com.example.ui.screens.repairSpacedUppercaseDropCaps(
+            "I NTRODUÇÃO À T ERAPIA C OGNITIVO-COMPORTAMENTAL\nA CASA E O LIVRO"
+        )
+        assertTrue(repaired.startsWith("INTRODUÇÃO À TERAPIA COGNITIVO-COMPORTAMENTAL"))
+        assertTrue(repaired.contains("A CASA E O LIVRO"))
+
+        val bodyWithDup = "beck-9\nCapítulo 1\n\nI NTRODUÇÃO À T ERAPIA C OGNITIVO-COMPORTAMENTAL\n\nTexto real começa aqui."
+        val startOffset = com.example.ui.screens.computeLeadingDuplicateTitleEndOffset(
+            chapterTitle = "Capítulo 1. Introdução à Terapia Cognitivo-comportamental",
+            contentText = bodyWithDup
+        )
+        assertTrue("Expected offset > 0, got $startOffset", startOffset > 0)
+        assertEquals("Texto real começa aqui.", bodyWithDup.substring(startOffset))
+
+        val coalesced = com.example.engine.coalescePdfEpubPages(
+            bookId = "b_dup",
+            pages = listOf(
+                com.example.engine.ParsedEpubPageRaw(
+                    spineIndex = 0,
+                    zipPath = "p1.html",
+                    tocTitle = "Capítulo 1. Introdução à Terapia Cognitiva",
+                    pageTitle = "Capítulo 1",
+                    text = "beck-9\nCapítulo 1",
+                    headings = emptyList(),
+                    mediaBlocks = emptyList()
+                ),
+                com.example.engine.ParsedEpubPageRaw(
+                    spineIndex = 1,
+                    zipPath = "p2.html",
+                    tocTitle = "",
+                    pageTitle = "I NTRODUÇÃO À T ERAPIA C OGNITIVA",
+                    text = "I NTRODUÇÃO À T ERAPIA C OGNITIVA\n\nParágrafo inicial do capítulo.",
+                    headings = emptyList(),
+                    mediaBlocks = emptyList()
+                )
+            ),
+            shouldCoalesce = true
+        )
+        assertEquals(1, coalesced.size)
+        assertFalse(coalesced[0].contentText.contains("beck-9"))
+        assertTrue(coalesced[0].contentText.startsWith("Parágrafo inicial"))
+    }
+
+    @Test
+    fun pdfLayoutExtractor_resolvesSeparateFontCMapsDifferencesAndRejectsGarbledText() {
+        val twoFontPdf = """
+            %PDF-1.4
+            1 0 obj
+            << /Type /Catalog /Pages 2 0 R >>
+            endobj
+            2 0 obj
+            << /Type /Pages /Kids [3 0 R] /Count 1 >>
+            endobj
+            3 0 obj
+            << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R >> >> /Contents 9 0 R >>
+            endobj
+            4 0 obj
+            << /Type /Font /Subtype /Type0 /BaseFont /FontOne /ToUnicode 7 0 R >>
+            endobj
+            5 0 obj
+            << /Type /Font /Subtype /Type0 /BaseFont /FontTwo /ToUnicode 8 0 R >>
+            endobj
+            6 0 obj
+            << /Type /Font /Subtype /Type1 /BaseFont /CustomPt /Encoding << /Differences [ 1 /aacute /ccedilla /atilde /space /p /a /l /a /v /r /a ] >> >>
+            endobj
+            7 0 obj
+            << /Length 74 >>
+            stream
+            begincmap
+            1 beginbfchar
+            <01> <004F>
+            <02> <004C>
+            endbfchar
+            endcmap
+            endstream
+            endobj
+            8 0 obj
+            << /Length 74 >>
+            stream
+            begincmap
+            1 beginbfchar
+            <01> <0041>
+            <02> <0021>
+            endbfchar
+            endcmap
+            endstream
+            endobj
+            9 0 obj
+            << /Length 96 >>
+            stream
+            BT /F1 12 Tf 72 720 Td <0102> Tj /F2 12 Tf 18 0 Td <0102> Tj 0 -18 Td /F3 12 Tf <010203> Tj ET
+            endstream
+            endobj
+            %%EOF
+        """.trimIndent().toByteArray(Charsets.ISO_8859_1)
+
+        val pages = com.example.engine.PdfLayoutExtractor.extractPages(twoFontPdf, maxPages = 5)
+        assertEquals(1, pages.size)
+        val txt = pages[0].cleanText
+        assertTrue("Expected F1+F2 CMaps 'OL A!' or 'OLA!', got: $txt", txt.contains("OL") && txt.contains("A!"))
+        assertTrue("Expected /Differences 'áçã', got: $txt", txt.contains("áçã"))
+
+        val singleLetterNonsense = "x q k  z  p  w  r  t  l  m  n  v  b  j  f  h  c  d  g  a  e"
+        assertTrue(com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(singleLetterNonsense))
+
+        val normalPortuguese = "A terapia cognitivo-comportamental ajuda o paciente a identificar pensamentos automáticos com clareza."
+        assertFalse(com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(normalPortuguese))
+    }
 }
+
 

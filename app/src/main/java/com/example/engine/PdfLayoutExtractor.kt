@@ -49,19 +49,73 @@ object PdfLayoutExtractor {
         val approxWidthPt: Float
     )
 
+    fun extractPagesFromFile(
+        pdfFile: java.io.File,
+        maxBudgetBytes: Long = 5L * 1024L * 1024L,
+        maxPages: Int = 140
+    ): List<ExtractedPdfPage> {
+        if (!pdfFile.exists() || pdfFile.length() <= 0L) return emptyList()
+        val fileLen = pdfFile.length()
+        val safeBudget = maxBudgetBytes.coerceIn(512L * 1024L, 12L * 1024L * 1024L)
+        val bytes = if (fileLen <= safeBudget) {
+            pdfFile.inputStream().use { input ->
+                val cap = fileLen.toInt()
+                val buf = ByteArray(cap)
+                var read = 0
+                while (read < cap) {
+                    val n = input.read(buf, read, cap - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                if (read == cap) buf else buf.copyOf(read)
+            }
+        } else {
+            val headCap = ((safeBudget * 60L) / 100L).toInt().coerceAtMost(fileLen.toInt())
+            val tailCap = (safeBudget - headCap).toInt().coerceAtLeast(512 * 1024)
+            java.io.RandomAccessFile(pdfFile, "r").use { raf ->
+                val head = ByteArray(headCap)
+                var hRead = 0
+                while (hRead < headCap) {
+                    val n = raf.read(head, hRead, headCap - hRead)
+                    if (n <= 0) break
+                    hRead += n
+                }
+                val tailOffset = (fileLen - tailCap).coerceAtLeast(hRead.toLong())
+                val actualTailCap = (fileLen - tailOffset).toInt().coerceAtLeast(0)
+                val tail = ByteArray(actualTailCap)
+                var tRead = 0
+                if (actualTailCap > 0) {
+                    raf.seek(tailOffset)
+                    while (tRead < actualTailCap) {
+                        val n = raf.read(tail, tRead, actualTailCap - tRead)
+                        if (n <= 0) break
+                        tRead += n
+                    }
+                }
+                val out = ByteArray(hRead + 1 + tRead)
+                System.arraycopy(head, 0, out, 0, hRead)
+                out[hRead] = '\n'.code.toByte()
+                if (tRead > 0) System.arraycopy(tail, 0, out, hRead + 1, tRead)
+                out
+            }
+        }
+        return extractPages(bytes, maxPages = maxPages)
+    }
+
     fun extractPages(pdfBytes: ByteArray, maxPages: Int = 140): List<ExtractedPdfPage> {
         if (pdfBytes.isEmpty()) return emptyList()
         val safeMaxPages = maxPages.coerceIn(1, 220)
         val rawText = String(pdfBytes, Charsets.ISO_8859_1)
-        val objects = parseIndirectObjects(rawText, pdfBytes.size)
+        val objects = parseIndirectObjects(rawText, pdfBytes.size).toMutableMap()
+        unpackObjStmObjects(objects, pdfBytes)
 
         // Collect only CMaps explicitly referenced by /ToUnicode (never inflate images/fonts)
         val toUnicodeObjIds = LinkedHashSet<Int>()
         val toUniRegex = Regex("/ToUnicode\\s+(\\d+)\\s+\\d+\\s+R")
         objects.values.forEach { obj ->
-            if (toUnicodeObjIds.size < 128) {
+            if (toUnicodeObjIds.size < 256) {
                 toUniRegex.findAll(obj.header).forEach { m ->
-                    if (toUnicodeObjIds.size < 128) {
+                    if (toUnicodeObjIds.size < 256) {
                         m.groupValues[1].toIntOrNull()?.let { toUnicodeObjIds.add(it) }
                     }
                 }
@@ -114,6 +168,7 @@ object PdfLayoutExtractor {
             .filter {
                 it.hasStream &&
                     !it.header.contains("/Image", ignoreCase = true) &&
+                    !it.header.contains("/ObjStm", ignoreCase = true) &&
                     !it.header.contains("/DCTDecode", ignoreCase = true) &&
                     !it.header.contains("/JPXDecode", ignoreCase = true) &&
                     !it.header.contains("/JBIG2Decode", ignoreCase = true) &&
@@ -133,7 +188,8 @@ object PdfLayoutExtractor {
                 pageIndex = pageIdx,
                 streams = listOf(contentStr),
                 mediaBox = floatArrayOf(0f, 0f, 595f, 842f),
-                cmap = fallbackCMap
+                fontCMaps = emptyMap(),
+                fallbackCMap = fallbackCMap
             )
             if (built.cleanText.isNotBlank()) {
                 fallbackPages.add(built)
@@ -141,6 +197,41 @@ object PdfLayoutExtractor {
             }
         }
         return fallbackPages
+    }
+
+    private fun unpackObjStmObjects(
+        objects: MutableMap<Int, PdfObjectInfo>,
+        pdfBytes: ByteArray
+    ) {
+        val objStms = objects.values
+            .filter { it.hasStream && it.header.contains("/ObjStm", ignoreCase = true) }
+            .take(64)
+        for (stm in objStms) {
+            if (objects.size >= 35_000) break
+            val firstOffset = Regex("/First\\s+(\\d+)").find(stm.header)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+            val count = Regex("/N\\s+(\\d+)").find(stm.header)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+            if (firstOffset <= 0 || count <= 0 || count > 500) continue
+            val raw = stm.sliceStream(pdfBytes) ?: continue
+            val inflated = tryInflate(raw, maxOutputBytes = 512 * 1024) ?: continue
+            if (firstOffset >= inflated.size) continue
+            val headerStr = String(inflated, 0, firstOffset, Charsets.ISO_8859_1)
+            val bodyStr = String(inflated, firstOffset, inflated.size - firstOffset, Charsets.ISO_8859_1)
+            val nums = Regex("\\d+").findAll(headerStr).mapNotNull { it.value.toIntOrNull() }.toList()
+            val pairCount = min(count, nums.size / 2)
+            for (i in 0 until pairCount) {
+                val objNum = nums[i * 2]
+                val startOff = nums[i * 2 + 1].coerceIn(0, bodyStr.length)
+                val endOff = if (i + 1 < pairCount) {
+                    nums[(i + 1) * 2 + 1].coerceIn(startOff, bodyStr.length)
+                } else {
+                    bodyStr.length
+                }
+                if (endOff > startOff && !objects.containsKey(objNum)) {
+                    val subHeader = bodyStr.substring(startOff, min(endOff, startOff + 8192)).trim()
+                    objects[objNum] = PdfObjectInfo(objNum = objNum, header = subHeader)
+                }
+            }
+        }
     }
 
     private fun parseIndirectObjects(rawText: String, totalBytes: Int): Map<Int, PdfObjectInfo> {
@@ -288,17 +379,28 @@ object PdfLayoutExtractor {
     ): ExtractedPdfPage {
         val mediaBox = parseMediaBox(pageObj.header, objects) ?: floatArrayOf(0f, 0f, 595f, 842f)
 
-        val pageCMap = LinkedHashMap<Int, String>()
-        val resourceFontRefs = collectFontRefsFromObject(pageObj, objects)
-        resourceFontRefs.forEach { fontObjNum ->
-            val fontObj = objects[fontObjNum] ?: return@forEach
+        val fontCMaps = LinkedHashMap<String, Map<Int, String>>()
+        val singlePageMerged = LinkedHashMap<Int, String>()
+        val namedFontRefs = collectNamedFontRefsFromObject(pageObj, objects)
+        for ((fontKey, fontObjNum) in namedFontRefs) {
+            val fontObj = objects[fontObjNum] ?: continue
             val toUniRef = Regex("/ToUnicode\\s+(\\d+)\\s+\\d+\\s+R")
                 .find(fontObj.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            if (toUniRef != null) {
-                cmapsByObj[toUniRef]?.let { pageCMap.putAll(it) }
+            val cmapForFont = if (toUniRef != null) {
+                cmapsByObj[toUniRef]
+            } else {
+                resolveFontEncodingFallbackMap(fontObj, objects)
+            }
+            if (!cmapForFont.isNullOrEmpty()) {
+                if (fontKey.isNotEmpty()) fontCMaps[fontKey] = cmapForFont
+                if (singlePageMerged.isEmpty()) singlePageMerged.putAll(cmapForFont)
             }
         }
-        val activeCMap = if (pageCMap.isNotEmpty()) pageCMap else fallbackCMap
+        val activeFallback = when {
+            fontCMaps.size == 1 -> fontCMaps.values.first()
+            singlePageMerged.isNotEmpty() -> singlePageMerged
+            else -> fallbackCMap
+        }
 
         val streamRefs = mutableListOf<Int>()
         val contentsIdx = pageObj.header.indexOf("/Contents")
@@ -325,15 +427,61 @@ object PdfLayoutExtractor {
             String(bytes, Charsets.ISO_8859_1)
         }
 
-        return buildPageFromContentStreams(pageIndex, streams, mediaBox, activeCMap)
+        return buildPageFromContentStreams(pageIndex, streams, mediaBox, fontCMaps, activeFallback)
     }
 
-    private fun collectFontRefsFromObject(
+    private fun resolveFontEncodingFallbackMap(
+        fontObj: PdfObjectInfo,
+        objects: Map<Int, PdfObjectInfo>
+    ): Map<Int, String>? {
+        val encRef = Regex("/Encoding\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(fontObj.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val encHeader = encRef?.let { objects[it]?.header } ?: fontObj.header
+        if (!encHeader.contains("/Differences") && !encHeader.contains("/MacRomanEncoding")) {
+            return null
+        }
+        val map = HashMap<Int, String>()
+        if (encHeader.contains("/MacRomanEncoding")) {
+            val macExtra = mapOf(
+                0x80 to "Ä", 0x81 to "Å", 0x82 to "Ç", 0x83 to "É", 0x84 to "Ñ", 0x85 to "Ö",
+                0x86 to "Ü", 0x87 to "á", 0x88 to "à", 0x89 to "â", 0x8A to "ä", 0x8B to "ã",
+                0x8C to "å", 0x8D to "ç", 0x8E to "é", 0x8F to "è", 0x90 to "ê", 0x91 to "ë",
+                0x92 to "í", 0x93 to "ì", 0x94 to "î", 0x95 to "ï", 0x96 to "ñ", 0x97 to "ó",
+                0x98 to "ò", 0x99 to "ô", 0x9A to "ö", 0x9B to "õ", 0x9C to "ú", 0x9D to "ù",
+                0x9E to "û", 0x9F to "ü", 0xD0 to "–", 0xD1 to "—", 0xD2 to "“", 0xD3 to "”"
+            )
+            map.putAll(macExtra)
+        }
+        val diffIdx = encHeader.indexOf("/Differences")
+        if (diffIdx >= 0) {
+            val open = encHeader.indexOf('[', startIndex = diffIdx + 12)
+            val close = if (open >= 0) encHeader.indexOf(']', startIndex = open + 1) else -1
+            if (open >= 0 && close > open) {
+                val body = encHeader.substring(open + 1, close)
+                var code = 0
+                Regex("(\\d+)|/([A-Za-z0-9._]+)").findAll(body).forEach { m ->
+                    val numStr = m.groupValues[1]
+                    val glyph = m.groupValues[2]
+                    if (numStr.isNotEmpty()) {
+                        code = numStr.toIntOrNull() ?: code
+                    } else if (glyph.isNotEmpty()) {
+                        POSTSCRIPT_GLYPH_TO_UNICODE[glyph]?.let { uni ->
+                            map[code] = uni
+                        }
+                        code++
+                    }
+                }
+            }
+        }
+        return map.takeIf { it.isNotEmpty() }
+    }
+
+    private fun collectNamedFontRefsFromObject(
         pageObj: PdfObjectInfo,
         objects: Map<Int, PdfObjectInfo>
-    ): List<Int> {
+    ): List<Pair<String, Int>> {
         val visited = mutableSetOf<Int>()
-        val fontRefs = mutableListOf<Int>()
+        val fontRefs = mutableListOf<Pair<String, Int>>()
 
         fun extractDictAfterKey(text: String, key: String): String? {
             val kIdx = text.indexOf(key)
@@ -354,19 +502,25 @@ object PdfLayoutExtractor {
             return if (depth == 0) text.substring(open + 2, i - 2) else null
         }
 
+        val namedRefRegex = Regex("/([A-Za-z0-9._+\\-]+)\\s+(\\d+)\\s+\\d+\\s+R")
+
         fun scanText(text: String, depth: Int) {
             if (depth > 3) return
             val fontDictBody = extractDictAfterKey(text, "/Font")
             if (fontDictBody != null) {
-                Regex("(\\d+)\\s+\\d+\\s+R").findAll(fontDictBody).forEach { m ->
-                    m.groupValues[1].toIntOrNull()?.let { fontRefs.add(it) }
+                namedRefRegex.findAll(fontDictBody).forEach { m ->
+                    m.groupValues[2].toIntOrNull()?.let { objId ->
+                        fontRefs.add(m.groupValues[1] to objId)
+                    }
                 }
             }
             val fontObjRef = Regex("/Font\\s+(\\d+)\\s+\\d+\\s+R").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (fontObjRef != null && visited.add(fontObjRef)) {
                 objects[fontObjRef]?.header?.let { h ->
-                    Regex("(\\d+)\\s+\\d+\\s+R").findAll(h).forEach { m ->
-                        m.groupValues[1].toIntOrNull()?.let { fontRefs.add(it) }
+                    namedRefRegex.findAll(h).forEach { m ->
+                        m.groupValues[2].toIntOrNull()?.let { objId ->
+                            fontRefs.add(m.groupValues[1] to objId)
+                        }
                     }
                 }
             }
@@ -409,7 +563,8 @@ object PdfLayoutExtractor {
         pageIndex: Int,
         streams: List<String>,
         mediaBox: FloatArray,
-        cmap: Map<Int, String>
+        fontCMaps: Map<String, Map<Int, String>>,
+        fallbackCMap: Map<Int, String>
     ): ExtractedPdfPage {
         if (streams.isEmpty()) {
             return ExtractedPdfPage(pageIndex, "", emptyList(), hasImageObjects = false)
@@ -418,7 +573,7 @@ object PdfLayoutExtractor {
         val combinedStream = streams.joinToString("\n")
         val hasImages = Regex("\\sDo\\b").containsMatchIn(combinedStream)
 
-        val runs = parseTextRunsFromContentStream(combinedStream, cmap)
+        val runs = parseTextRunsFromContentStream(combinedStream, fontCMaps, fallbackCMap)
         if (runs.isEmpty()) {
             return ExtractedPdfPage(pageIndex, "", emptyList(), hasImageObjects = hasImages)
         }
@@ -464,13 +619,16 @@ object PdfLayoutExtractor {
             var lastEndX: Float? = null
 
             for (run in orderedRuns) {
-                val cleaned = run.text.replace('\u0000', ' ').replace(Regex("[\\r\\t]+"), " ")
-                if (cleaned.isEmpty()) continue
+                val cleaned = run.text
+                    .replace('\u0000', ' ')
+                    .replace(Regex("[\\x01-\\x08\\x0B\\x0C\\x0E-\\x1F]"), "")
+                    .replace(Regex("[\\r\\t]+"), " ")
+                if (cleaned.isBlank()) continue
 
                 if (lastEndX != null) {
                     val gap = run.xPt - lastEndX
                     val needsTabSpacer = gap > max(20f, run.fontSizePt * 1.45f)
-                    val needsSpace = gap > max(2.2f, run.fontSizePt * 0.22f)
+                    val needsSpace = gap > max(2.8f, run.fontSizePt * 0.28f)
                     if (needsTabSpacer && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
                         lineTextBuilder.append("  ")
                     } else if (needsSpace && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
@@ -535,9 +693,18 @@ object PdfLayoutExtractor {
             }
         }
 
+        val extractedText = com.example.ui.screens.repairSpacedUppercaseDropCaps(sb.toString().trim())
+        if (extractedText.isBlank() || isLikelyGarbledPdfText(extractedText)) {
+            return ExtractedPdfPage(
+                pageIndex = pageIndex,
+                cleanText = "",
+                wordBoxes = emptyList(),
+                hasImageObjects = hasImages
+            )
+        }
         return ExtractedPdfPage(
             pageIndex = pageIndex,
-            cleanText = sb.toString().trim(),
+            cleanText = extractedText,
             wordBoxes = wordBoxes,
             hasImageObjects = hasImages
         )
@@ -545,7 +712,8 @@ object PdfLayoutExtractor {
 
     private fun parseTextRunsFromContentStream(
         content: String,
-        cmap: Map<Int, String>
+        fontCMaps: Map<String, Map<Int, String>>,
+        fallbackCMap: Map<Int, String>
     ): List<TextRun> {
         val tokens = tokenizeContentStream(content)
         val runs = ArrayList<TextRun>(min(tokens.size / 3, 900))
@@ -558,6 +726,7 @@ object PdfLayoutExtractor {
         var tlm = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f)
         var fontSize = 11f
         var leading = 14f
+        var activeFontName: String? = null
 
         val operands = mutableListOf<String>()
 
@@ -594,6 +763,8 @@ object PdfLayoutExtractor {
                 }
                 "Tf" -> {
                     if (operands.size >= 2) {
+                        val fName = operands[operands.size - 2].trimStart('/')
+                        if (fName.isNotBlank()) activeFontName = fName
                         fontSize = abs(num(0)).takeIf { it in 4f..96f } ?: fontSize
                     }
                     operands.clear()
@@ -643,12 +814,13 @@ object PdfLayoutExtractor {
                             tlm = multiplyMatrices(tr, tlm)
                             tm = tlm.copyOf()
                         }
-                        val decoded = decodePdfTextOperand(operands.last(), cmap)
+                        val activeMap = activeFontName?.let { fontCMaps[it] } ?: fallbackCMap
+                        val decoded = decodePdfTextOperand(operands.last(), activeMap)
                         if (decoded.isNotEmpty()) {
                             val combined = multiplyMatrices(tm, ctm)
                             val effScale = max(abs(combined[0]), abs(combined[3])).coerceAtLeast(1f)
                             val effFont = (fontSize * effScale).coerceIn(6f, 64f)
-                            val widthPt = decoded.length * effFont * 0.48f
+                            val widthPt = decoded.length * effFont * 0.52f
                             runs.add(
                                 TextRun(
                                     text = decoded,
@@ -671,13 +843,14 @@ object PdfLayoutExtractor {
                         val combined = multiplyMatrices(tm, ctm)
                         val effScale = max(abs(combined[0]), abs(combined[3])).coerceAtLeast(1f)
                         val effFont = (fontSize * effScale).coerceIn(6f, 64f)
+                        val activeMap = activeFontName?.let { fontCMaps[it] } ?: fallbackCMap
 
                         for (part in tokenizeTjArray(rawArr)) {
                             if (part.startsWith("(") || part.startsWith("<")) {
-                                sb.append(decodePdfTextOperand(part, cmap))
+                                sb.append(decodePdfTextOperand(part, activeMap))
                             } else {
                                 val kern = part.toFloatOrNull() ?: 0f
-                                if (kern <= -215f && sb.isNotEmpty() && !sb.endsWith(" ")) {
+                                if (kern <= -260f && sb.isNotEmpty() && !sb.endsWith(" ")) {
                                     sb.append(' ')
                                 }
                                 kerningOffsetPts += (-kern / 1000f) * effFont
@@ -685,7 +858,7 @@ object PdfLayoutExtractor {
                         }
                         val decoded = sb.toString()
                         if (decoded.isNotEmpty()) {
-                            val widthPt = (decoded.length * effFont * 0.48f + kerningOffsetPts).coerceAtLeast(effFont * 0.4f)
+                            val widthPt = (decoded.length * effFont * 0.52f + kerningOffsetPts).coerceAtLeast(effFont * 0.4f)
                             runs.add(
                                 TextRun(
                                     text = decoded,
@@ -800,6 +973,16 @@ object PdfLayoutExtractor {
         return tokenizeContentStream(inner)
     }
 
+    private fun sanitizeDecodedPdfString(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch == '\t' || ch == '\n' || ch == '\r' || ch.code >= 32) {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
     private fun decodePdfTextOperand(token: String, cmap: Map<Int, String>): String {
         if (token.startsWith("(") && token.endsWith(")")) {
             val inner = token.substring(1, token.length - 1)
@@ -816,26 +999,41 @@ object PdfLayoutExtractor {
                     }
                 }
                 if (hits > 0 && hits * 2 >= bytes.size / 2) {
-                    return mapped.toString()
+                    return sanitizeDecodedPdfString(mapped.toString())
                 }
             }
             if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+                return sanitizeDecodedPdfString(String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE))
+            }
+            // Apply 1-byte /Differences or single-byte CMap first when available
+            if (cmap.isNotEmpty() && cmap.keys.any { it in 0..255 }) {
+                val singleMapped = StringBuilder()
+                var hits1 = 0
+                for (b in bytes) {
+                    val code = b.toInt() and 0xFF
+                    val mapped = cmap[code]
+                    if (mapped != null) {
+                        singleMapped.append(mapped)
+                        hits1++
+                    } else if (code >= 32) {
+                        singleMapped.append(code.toChar())
+                    }
+                }
+                if (hits1 > 0) return sanitizeDecodedPdfString(singleMapped.toString())
             }
             val cp1252 = runCatching { String(bytes, Charset.forName("windows-1252")) }
                 .getOrElse { String(bytes, Charsets.ISO_8859_1) }
-            if (cmap.isNotEmpty() && cp1252.any { !it.isLetterOrDigit() && it !in " .,;:!?-()\"'/%+\n" }) {
-                val singleMapped = buildString {
-                    for (b in bytes) {
-                        val c = b.toInt() and 0xFF
-                        append(cmap[c] ?: c.toChar().toString())
-                    }
+            // Guard against raw 2-byte big-endian UTF-16 or CID glyph IDs (\u0000A\u0000B...)
+            val nullBytes = bytes.count { it.toInt() == 0 }
+            if (bytes.size >= 4 && nullBytes * 3 >= bytes.size) {
+                val utf16 = runCatching { String(bytes, Charsets.UTF_16BE) }.getOrNull().orEmpty()
+                val cleaned16 = sanitizeDecodedPdfString(utf16)
+                if (cleaned16.count { it.isLetterOrDigit() } >= 2 && !isLikelyGarbledPdfText(cleaned16)) {
+                    return cleaned16
                 }
-                if (singleMapped.count { it.isLetterOrDigit() } > cp1252.count { it.isLetterOrDigit() }) {
-                    return singleMapped
-                }
+                return ""
             }
-            return cp1252
+            return sanitizeDecodedPdfString(cp1252)
         }
 
         if (token.startsWith("<") && token.endsWith(">")) {
@@ -846,10 +1044,11 @@ object PdfLayoutExtractor {
                 paddedHex.substring(idx * 2, idx * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
             }
             if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+                return sanitizeDecodedPdfString(String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE))
             }
             if (cmap.isNotEmpty()) {
                 if (bytes.size % 2 == 0) {
+                    val totalGlyphs = (bytes.size / 2).coerceAtLeast(1)
                     val twoByteSb = StringBuilder()
                     var hits = 0
                     for (i in bytes.indices step 2) {
@@ -858,11 +1057,13 @@ object PdfLayoutExtractor {
                         if (mapped != null) {
                             twoByteSb.append(mapped)
                             hits++
-                        } else if (code in 32..126) {
-                            twoByteSb.append(code.toChar())
+                        } else if (code == 3) {
+                            twoByteSb.append(' ')
                         }
                     }
-                    if (hits > 0) return twoByteSb.toString()
+                    if (hits > 0 && hits * 3 >= totalGlyphs) {
+                        return sanitizeDecodedPdfString(twoByteSb.toString())
+                    }
                 }
                 val oneByteSb = StringBuilder()
                 var hits1 = 0
@@ -876,12 +1077,58 @@ object PdfLayoutExtractor {
                         oneByteSb.append(code.toChar())
                     }
                 }
-                if (hits1 > 0) return oneByteSb.toString()
+                if (hits1 > 0 && hits1 * 3 >= bytes.size.coerceAtLeast(1)) {
+                    return sanitizeDecodedPdfString(oneByteSb.toString())
+                }
             }
-            return String(bytes, Charsets.ISO_8859_1)
+            // Without CMap: reject raw Identity-H glyph-index binary blobs (\u0000\u001D...)
+            val evenZeroCount = (0 until bytes.size step 2).count { bytes[it].toInt() == 0 }
+            if (bytes.size >= 4 && bytes.size % 2 == 0 && evenZeroCount * 2 >= bytes.size / 2) {
+                return ""
+            }
+            val iso = sanitizeDecodedPdfString(String(bytes, Charsets.ISO_8859_1))
+            val printableLetters = iso.count { it.isLetterOrDigit() || it.isWhitespace() || it in ".,;:!?-()" }
+            return if (iso.isNotEmpty() && printableLetters * 4 >= iso.length * 3) iso else ""
         }
 
         return ""
+    }
+
+    fun isLikelyGarbledPdfText(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val tokens = Regex("\\S+").findAll(trimmed).map { it.value }.toList()
+        if (tokens.isEmpty()) return true
+        val nonWsCount = trimmed.count { !it.isWhitespace() }.coerceAtLeast(1)
+        val weirdControlOrRepl = trimmed.count {
+            it == '\uFFFD' || (it.code < 32 && it != '\n' && it != '\t' && it != '\r')
+        }
+        if (weirdControlOrRepl * 10 >= nonWsCount) return true
+
+        val letterCount = trimmed.count { it.isLetter() }
+        val symbolOnlyTokens = tokens.count { tok -> tok.none { it.isLetterOrDigit() } }
+        if (tokens.size >= 10 && symbolOnlyTokens * 2 >= tokens.size && letterCount < tokens.size) {
+            return true
+        }
+
+        if (tokens.size >= 8) {
+            val singleCharTokens = tokens.count { tok -> tok.length == 1 }
+            val realMultiWords = tokens.count { tok -> tok.count { it.isLetter() } >= 4 }
+            if (singleCharTokens * 100 >= tokens.size * 48 && realMultiWords * 5 < tokens.size) {
+                return true
+            }
+        }
+
+        if (letterCount >= 28) {
+            val vowels = trimmed.count {
+                it.lowercaseChar() in "aeiouyáéíóúâêôãõàüäëïö"
+            }
+            // Normal Portuguese/English/Spanish/French/German/Italian prose has ~35-50% vowels
+            if (vowels * 100 < letterCount * 14) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun parseLiteralPdfStringBytes(inner: String): ByteArray {
@@ -1029,4 +1276,75 @@ object PdfLayoutExtractor {
             null
         }
     }
+
+    private val POSTSCRIPT_GLYPH_TO_UNICODE = mapOf(
+        "space" to " ",
+        "exclam" to "!",
+        "quotedbl" to "\"",
+        "numbersign" to "#",
+        "dollar" to "$",
+        "percent" to "%",
+        "ampersand" to "&",
+        "quotesingle" to "'",
+        "quoteright" to "’",
+        "quoteleft" to "‘",
+        "quotedblleft" to "“",
+        "quotedblright" to "”",
+        "parenleft" to "(",
+        "parenright" to ")",
+        "comma" to ",",
+        "hyphen" to "-",
+        "endash" to "–",
+        "emdash" to "—",
+        "period" to ".",
+        "slash" to "/",
+        "colon" to ":",
+        "semicolon" to ";",
+        "question" to "?",
+        "at" to "@",
+        "aacute" to "á",
+        "agrave" to "à",
+        "acircumflex" to "â",
+        "atilde" to "ã",
+        "adieresis" to "ä",
+        "Aacute" to "Á",
+        "Agrave" to "À",
+        "Acircumflex" to "Â",
+        "Atilde" to "Ã",
+        "ccedilla" to "ç",
+        "Ccedilla" to "Ç",
+        "eacute" to "é",
+        "egrave" to "è",
+        "ecircumflex" to "ê",
+        "edieresis" to "ë",
+        "Eacute" to "É",
+        "Ecircumflex" to "Ê",
+        "iacute" to "í",
+        "igrave" to "ì",
+        "icircumflex" to "î",
+        "idieresis" to "ï",
+        "Iacute" to "Í",
+        "ntilde" to "ñ",
+        "Ntilde" to "Ñ",
+        "oacute" to "ó",
+        "ograve" to "ò",
+        "ocircumflex" to "ô",
+        "otilde" to "õ",
+        "odieresis" to "ö",
+        "Oacute" to "Ó",
+        "Ocircumflex" to "Ô",
+        "Otilde" to "Õ",
+        "uacute" to "ú",
+        "ugrave" to "ù",
+        "ucircumflex" to "û",
+        "udieresis" to "ü",
+        "Uacute" to "Ú",
+        "fi" to "fi",
+        "fl" to "fl",
+        "ff" to "ff",
+        "ffi" to "ffi",
+        "ffl" to "ffl",
+        "bullet" to "•",
+        "ellipsis" to "…"
+    )
 }

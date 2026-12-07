@@ -2096,18 +2096,121 @@ class LuminaViewModel(
         }
 
         if (mode == AudioNarrationMode.ORIGINAL) {
-            val textToRead = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
+            val rawTextToRead = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
                 chapter.translatedText
             } else {
                 chapter.contentText
             }
+            val needsPdfOcrForSpeech = !_showTranslatedChapter.value &&
+                book.format == "PDF" &&
+                !book.localFilePath.isNullOrBlank() &&
+                (
+                    rawTextToRead.isBlank() ||
+                        (rawTextToRead.startsWith("Página ") && rawTextToRead.contains("digitalizada")) ||
+                        com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(rawTextToRead)
+                    )
+
+            if (needsPdfOcrForSpeech && !forceStart && ttsManager.state.value.isPlaying && ttsManager.state.value.activeChapterId == chapter.id) {
+                ttsManager.togglePlayPause(
+                    chapterId = chapter.id,
+                    chapterText = rawTextToRead,
+                    offlineAudioPath = null,
+                    wordTimingsJson = null,
+                    startCharOffset = startCharOffset,
+                    mediaRanges = mediaRanges,
+                    forceStart = false,
+                    onChapterCompleted = onChapterDone
+                )
+                return
+            }
+
+            if (needsPdfOcrForSpeech) {
+                viewModelScope.launch {
+                    val pageIdx = if (chapter.pdfPageIndex >= 0) chapter.pdfPageIndex else chapter.chapterIndex
+                    val ocrLang = preferences.value.ocrLanguage
+                    _isImporting.value = true
+                    _events.emit(AppEvent.ShowMessage("Extraindo texto da pág. ${pageIdx + 1} ($ocrLang) para leitura em voz..."))
+                    val bmp = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val pdfFile = java.io.File(book.localFilePath ?: return@runCatching null)
+                            if (!pdfFile.exists()) return@runCatching null
+                            android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                                android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
+                                    if (pageIdx !in 0 until renderer.pageCount) return@runCatching null
+                                    renderer.openPage(pageIdx).use { page ->
+                                        val rawW = (page.width * 1.9f).coerceAtLeast(1f)
+                                        val rawH = (page.height * 1.9f).coerceAtLeast(1f)
+                                        val capScale = minOf(1f, 1650f / maxOf(rawW, rawH))
+                                        val w = (rawW * capScale).toInt().coerceIn(240, 1650)
+                                        val h = (rawH * capScale).toInt().coerceIn(240, 1650)
+                                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
+                                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                                            page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        }
+                                    }
+                                }
+                            }
+                        }.getOrNull()
+                    }
+                    if (bmp == null) {
+                        _isImporting.value = false
+                        _events.emit(AppEvent.ShowMessage("Não foi possível renderizar esta página PDF para OCR."))
+                        return@launch
+                    }
+                    val res = try {
+                        com.example.engine.OcrPdfEngine.recognizePdfPage(bmp, ocrLang)
+                    } finally {
+                        if (!bmp.isRecycled) runCatching { bmp.recycle() }
+                        _isImporting.value = false
+                    }
+                    val structured = res.getOrNull()
+                    val clean = structured?.cleanText
+                        ?.replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
+                        ?.trim()
+                        .orEmpty()
+                    if (clean.isBlank() || com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(clean)) {
+                        _events.emit(AppEvent.ShowMessage("Nenhum texto legível encontrado nesta página para leitura em voz."))
+                        return@launch
+                    }
+                    val updated = chapter.copy(
+                        title = if (chapter.title.startsWith("Página ")) "Página ${pageIdx + 1} (OCR $ocrLang)" else chapter.title,
+                        contentText = clean,
+                        pdfWordBoxesJson = encodePdfWordBoxesJson(structured?.wordBoxes.orEmpty()),
+                        pdfPageIndex = pageIdx
+                    )
+                    withContext(Dispatchers.IO) {
+                        dao.upsertChapter(updated)
+                    }
+                    ttsManager.togglePlayPause(
+                        chapterId = updated.id,
+                        chapterText = clean,
+                        offlineAudioPath = null,
+                        wordTimingsJson = null,
+                        startCharOffset = 0,
+                        mediaRanges = emptyList(),
+                        forceStart = true,
+                        onChapterCompleted = onChapterDone
+                    )
+                }
+                return
+            }
+
+            val effectiveStartOffset = if (
+                startCharOffset == 0 &&
+                !_showTranslatedChapter.value &&
+                ttsManager.state.value.activeChapterId != chapter.id
+            ) {
+                com.example.ui.screens.computeLeadingDuplicateTitleEndOffset(chapter.title, rawTextToRead)
+            } else {
+                startCharOffset
+            }
             val canUseOfflineForMedia = includeMediaRange == null || preferences.value.ttsReadFiguresAndTables
             ttsManager.togglePlayPause(
                 chapterId = chapter.id,
-                chapterText = textToRead,
+                chapterText = rawTextToRead,
                 offlineAudioPath = if (_showTranslatedChapter.value || !canUseOfflineForMedia) null else chapter.audioFilePath,
                 wordTimingsJson = if (_showTranslatedChapter.value || !canUseOfflineForMedia) null else chapter.wordTimingsJson,
-                startCharOffset = startCharOffset,
+                startCharOffset = effectiveStartOffset,
                 mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
                 forceStart = forceStart,
                 onChapterCompleted = onChapterDone

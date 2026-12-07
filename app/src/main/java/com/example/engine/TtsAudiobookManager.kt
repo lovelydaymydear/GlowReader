@@ -3338,21 +3338,13 @@ class TtsAudiobookManager(context: Context) {
         original: String,
         rules: List<PronunciationRule>
     ): SpokenTextMapping {
-        if (original.isEmpty() || rules.isEmpty()) {
-            val starts = IntArray(original.length) { it }
-            val ends = IntArray(original.length) { it + 1 }
-            return SpokenTextMapping(original, starts, ends)
+        if (original.isEmpty()) {
+            return SpokenTextMapping(original, IntArray(0), IntArray(0))
         }
 
         val sortedRules = rules
             .filter { it.original.isNotBlank() && it.replacement.isNotBlank() }
             .sortedByDescending { it.original.length }
-
-        if (sortedRules.isEmpty()) {
-            val starts = IntArray(original.length) { it }
-            val ends = IntArray(original.length) { it + 1 }
-            return SpokenTextMapping(original, starts, ends)
-        }
 
         val matches = mutableListOf<Triple<Int, Int, String>>()
         val occupied = BooleanArray(original.length)
@@ -3380,6 +3372,39 @@ class TtsAudiobookManager(context: Context) {
                     for (i in start until end) occupied[i] = true
                     matches.add(Triple(start, end, rule.replacement))
                 }
+            }
+        }
+
+        // Also coalesce split uppercase drop-caps (e.g. "I NTRODUÇÃO", "T ERAPIA", "C OGNITIVO")
+        // so TTS speaks the full word instead of spelling single letters, while mapping highlights back to the full visible span.
+        val dropCapRegex = Regex("""(?<![\p{L}\p{N}])([BCDFGHJKLMNPQRSTVWXZI])\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,})""")
+        for (m in dropCapRegex.findAll(original)) {
+            val lead = m.groupValues[1]
+            val tail = m.groupValues[2]
+            if (lead == "I") {
+                if (tail.length < 4) continue
+                val prefixWindow = original.substring((m.range.first - 16).coerceAtLeast(0), m.range.first).lowercase()
+                val looksLikeRomanContext = prefixWindow.endsWith("capítulo ") ||
+                    prefixWindow.endsWith("capitulo ") ||
+                    prefixWindow.endsWith("parte ") ||
+                    prefixWindow.endsWith("livro ") ||
+                    prefixWindow.endsWith("seção ") ||
+                    prefixWindow.endsWith("secao ") ||
+                    prefixWindow.endsWith("anexo ")
+                if (looksLikeRomanContext) continue
+            }
+            val start = m.range.first
+            val end = m.range.last + 1
+            var overlaps = false
+            for (i in start until end) {
+                if (occupied[i]) {
+                    overlaps = true
+                    break
+                }
+            }
+            if (!overlaps) {
+                for (i in start until end) occupied[i] = true
+                matches.add(Triple(start, end, "$lead$tail"))
             }
         }
 
