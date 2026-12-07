@@ -918,17 +918,19 @@ class DocumentConversionEngine(private val context: Context) {
                 medianPageLen in 1..2200 &&
                 !mostlyImageScans
 
-            val coalescedChapters = coalescePdfEpubPages(
-                bookId = bookId,
-                pages = cleanedPages,
-                maxMergedChars = 18_000,
-                shouldCoalesce = shouldCoalesce
+            val coalescedChapters = ArrayDeque(
+                coalescePdfEpubPages(
+                    bookId = bookId,
+                    pages = cleanedPages,
+                    maxMergedChars = 18_000,
+                    shouldCoalesce = shouldCoalesce
+                )
             )
             cleanedPages.clear()
 
             val chapters = ArrayList<ChapterEntity>(coalescedChapters.size)
             while (coalescedChapters.isNotEmpty() && chapters.size < maxChaptersPerBook) {
-                val ch = coalescedChapters.removeAt(0)
+                val ch = coalescedChapters.removeFirst()
                 if (ch.contentText.length > 32_000) {
                     val chHeadings = parseChapterHeadingsJson(ch.headingsJson)
                     val chMedia = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
