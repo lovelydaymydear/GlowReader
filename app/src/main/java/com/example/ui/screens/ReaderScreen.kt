@@ -1426,32 +1426,51 @@ fun ReaderScreen(
                                             onRemoveHighlightsInRange(chIdx, s, e)
                                         },
                                         onGoogleSearch = { q -> googleSearchQuery = q },
-                                        onTranslateSelection = { phrase ->
-                                            onTranslateSelectionInline(phrase, preferences.translationTargetLang)
-                                            val ch = chapters.firstOrNull { it.chapterIndex == displayChapter.chapterIndex } ?: currentChapter
+                                        onSearchInBook = { query ->
+                                            activeInnerTab = ReaderInnerTab.SEARCH
+                                            isReaderChromeHidden = false
+                                            onBookSearchQueryChange(query)
+                                        },
+                                        onOpenSelectionNote = { chIdx, startOff, endOff, phrase ->
+                                            val ch = chapters.firstOrNull { it.chapterIndex == chIdx } ?: currentChapter
                                             activeSelection = ActiveTextSelection(
                                                 chapterIndex = ch.chapterIndex,
                                                 chapterText = ch.contentText,
                                                 selectedText = phrase,
-                                                contextSentence = "",
-                                                startOffset = 0,
-                                                endOffset = phrase.length.coerceAtMost(ch.contentText.length),
-                                                anchorOffset = 0,
+                                                contextSentence = extractSentenceAround(ch.contentText, startOff),
+                                                startOffset = startOff.coerceIn(0, ch.contentText.length),
+                                                endOffset = endOff.coerceIn(startOff.coerceIn(0, ch.contentText.length), ch.contentText.length),
+                                                anchorOffset = startOff.coerceIn(0, ch.contentText.length),
+                                                scopeMode = SelectionScopeMode.SENTENCE,
+                                                openDictionaryImmediately = false
+                                            )
+                                        },
+                                        onTranslateSelection = { chIdx, startOff, endOff, phrase ->
+                                            onTranslateSelectionInline(phrase, preferences.translationTargetLang)
+                                            val ch = chapters.firstOrNull { it.chapterIndex == chIdx } ?: currentChapter
+                                            activeSelection = ActiveTextSelection(
+                                                chapterIndex = ch.chapterIndex,
+                                                chapterText = ch.contentText,
+                                                selectedText = phrase,
+                                                contextSentence = extractSentenceAround(ch.contentText, startOff),
+                                                startOffset = startOff.coerceIn(0, ch.contentText.length),
+                                                endOffset = endOff.coerceIn(startOff.coerceIn(0, ch.contentText.length), ch.contentText.length),
+                                                anchorOffset = startOff.coerceIn(0, ch.contentText.length),
                                                 scopeMode = SelectionScopeMode.SENTENCE,
                                                 openDictionaryImmediately = true
                                             )
                                         },
-                                        onLookupDictionary = { term, sentence ->
+                                        onLookupDictionary = { chIdx, startOff, endOff, term, sentence ->
                                             onLookupDictionary(term, sentence)
-                                            val ch = chapters.firstOrNull { it.chapterIndex == displayChapter.chapterIndex } ?: currentChapter
+                                            val ch = chapters.firstOrNull { it.chapterIndex == chIdx } ?: currentChapter
                                             activeSelection = ActiveTextSelection(
                                                 chapterIndex = ch.chapterIndex,
                                                 chapterText = ch.contentText,
                                                 selectedText = term,
                                                 contextSentence = sentence,
-                                                startOffset = 0,
-                                                endOffset = term.length.coerceAtMost(ch.contentText.length),
-                                                anchorOffset = 0,
+                                                startOffset = startOff.coerceIn(0, ch.contentText.length),
+                                                endOffset = endOff.coerceIn(startOff.coerceIn(0, ch.contentText.length), ch.contentText.length),
+                                                anchorOffset = startOff.coerceIn(0, ch.contentText.length),
                                                 scopeMode = SelectionScopeMode.WORD,
                                                 openDictionaryImmediately = true
                                             )
@@ -4946,8 +4965,10 @@ private fun PdfNormalViewer(
     onApplyPdfHighlight: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String, note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
     onRemovePdfHighlights: (chapterIndex: Int, startOffset: Int, endOffset: Int) -> Unit,
     onGoogleSearch: (String) -> Unit,
-    onTranslateSelection: (String) -> Unit,
-    onLookupDictionary: (term: String, sentence: String) -> Unit,
+    onSearchInBook: (String) -> Unit,
+    onOpenSelectionNote: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String) -> Unit,
+    onTranslateSelection: (chapterIndex: Int, startOffset: Int, endOffset: Int, phrase: String) -> Unit,
+    onLookupDictionary: (chapterIndex: Int, startOffset: Int, endOffset: Int, term: String, sentence: String) -> Unit,
     onEditPronunciation: (String) -> Unit,
     onListenFromPdfChar: (chapterIndex: Int, charOffset: Int) -> Unit,
     modifier: Modifier = Modifier
@@ -4966,9 +4987,11 @@ private fun PdfNormalViewer(
     var showOcrMenu by remember { mutableStateOf(false) }
     var showOcrTextView by remember(pdfPath) { mutableStateOf(false) }
     var awaitingOcrOnPage by remember(pdfPath) { mutableStateOf<Int?>(null) }
+    var switchToOcrTextOnFinish by remember(pdfPath) { mutableStateOf(true) }
     var sawOcrRunning by remember(pdfPath) { mutableStateOf(false) }
     var ocrBaselineText by remember(pdfPath) { mutableStateOf<String?>(null) }
     var copiedFeedback by remember(pdfPath, currentPageIndex) { mutableStateOf(false) }
+    var copiedSelectionFeedback by remember(pdfPath, currentPageIndex) { mutableStateOf(false) }
 
     // Pinch-to-zoom state
     var zoomScale by remember(pdfPath) { mutableFloatStateOf(1f) }
@@ -5128,29 +5151,40 @@ private fun PdfNormalViewer(
             sawOcrRunning = true
         }
     }
-    LaunchedEffect(isExtracting, pageChapter?.id, pageRawText, awaitingOcrOnPage, hasReadablePageText) {
+    LaunchedEffect(isExtracting, pageChapter?.id, pageRawText, awaitingOcrOnPage, hasReadablePageText, switchToOcrTextOnFinish) {
         val waitingPage = awaitingOcrOnPage ?: return@LaunchedEffect
         if (waitingPage == currentPageIndex && !isExtracting && hasReadablePageText &&
             (pageRawText != ocrBaselineText || sawOcrRunning)
         ) {
-            showOcrTextView = true
+            if (switchToOcrTextOnFinish) {
+                showOcrTextView = true
+            }
             awaitingOcrOnPage = null
             sawOcrRunning = false
         }
     }
 
-    fun triggerOcrForCurrentPage(lang: String, useAiVision: Boolean) {
-        awaitingOcrOnPage = currentPageIndex
+    fun triggerOcrForCurrentPage(
+        lang: String,
+        useAiVision: Boolean,
+        pageOverride: Int = currentPageIndex,
+        bitmapOverride: Bitmap? = null,
+        openTextViewAfter: Boolean = true
+    ) {
+        awaitingOcrOnPage = pageOverride
+        switchToOcrTextOnFinish = openTextViewAfter
         sawOcrRunning = false
-        ocrBaselineText = pageChapter?.contentText
-        val existingBmp = renderedBitmap?.takeIf { !it.isRecycled }
+        val targetCh = chapters.firstOrNull { it.pdfPageIndex == pageOverride } ?: chapters.getOrNull(pageOverride)
+        ocrBaselineText = targetCh?.contentText
+        val existingBmp = bitmapOverride?.takeIf { !it.isRecycled }
+            ?: if (pageOverride == currentPageIndex) renderedBitmap?.takeIf { !it.isRecycled } else pageCache.get(pageOverride)?.takeIf { !it.isRecycled }
         if (existingBmp != null) {
-            onExtractPageOcr(existingBmp, currentPageIndex, lang, useAiVision)
+            onExtractPageOcr(existingBmp, pageOverride, lang, useAiVision)
         } else {
             scope.launch {
-                val bmp = renderPdfPageBitmap(currentPageIndex)
+                val bmp = renderPdfPageBitmap(pageOverride)
                 if (bmp != null && !bmp.isRecycled) {
-                    onExtractPageOcr(bmp, currentPageIndex, lang, useAiVision)
+                    onExtractPageOcr(bmp, pageOverride, lang, useAiVision)
                 } else {
                     awaitingOcrOnPage = null
                 }
@@ -5686,7 +5720,7 @@ private fun PdfNormalViewer(
                                                 }
                                             )
                                         }
-                                        .pointerInput(bmp, pageBoxes, pIdx) {
+                                        .pointerInput(bmp, pageBoxes, pIdx, isExtracting) {
                                             detectDragGesturesAfterLongPress(
                                                 onDragStart = { pos ->
                                                     currentPageIndex = pIdx
@@ -5696,6 +5730,16 @@ private fun PdfNormalViewer(
                                                         dragAnchor = hit
                                                         selectedPdfStartIdx = hit
                                                         selectedPdfEndIdx = hit
+                                                        copiedSelectionFeedback = false
+                                                    } else if (pageBoxes.isEmpty() && !isExtracting) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        triggerOcrForCurrentPage(
+                                                            lang = preferences.ocrLanguage,
+                                                            useAiVision = false,
+                                                            pageOverride = pIdx,
+                                                            bitmapOverride = bmp,
+                                                            openTextViewAfter = false
+                                                        )
                                                     }
                                                 },
                                                 onDrag = { change, _ ->
@@ -5737,12 +5781,45 @@ private fun PdfNormalViewer(
                                         if (matchHl != null) {
                                             val (pos, boxSz) = boxRect(wb)
                                             val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
-                                            drawRoundRect(
-                                                color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(6f, 6f)
-                                            )
+                                            when (preferences.markStyleFor(matchHl.id)) {
+                                                HighlightMarkStyle.UNDERLINE,
+                                                HighlightMarkStyle.DOUBLE_UNDERLINE,
+                                                HighlightMarkStyle.DASHED_UNDERLINE,
+                                                HighlightMarkStyle.DOTTED_UNDERLINE,
+                                                HighlightMarkStyle.WAVY -> {
+                                                    drawLine(
+                                                        color = ink.swatch,
+                                                        start = Offset(pos.x, pos.y + boxSz.height),
+                                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height),
+                                                        strokeWidth = 4f
+                                                    )
+                                                }
+                                                HighlightMarkStyle.STRIKETHROUGH -> {
+                                                    drawLine(
+                                                        color = ink.swatch,
+                                                        start = Offset(pos.x, pos.y + boxSz.height * 0.52f),
+                                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height * 0.52f),
+                                                        strokeWidth = 4f
+                                                    )
+                                                }
+                                                HighlightMarkStyle.OUTLINE, HighlightMarkStyle.BRACKET_SIDE -> {
+                                                    drawRoundRect(
+                                                        color = ink.swatch,
+                                                        topLeft = pos,
+                                                        size = boxSz,
+                                                        cornerRadius = CornerRadius(6f, 6f),
+                                                        style = Stroke(width = 3f)
+                                                    )
+                                                }
+                                                else -> {
+                                                    drawRoundRect(
+                                                        color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
+                                                        topLeft = pos,
+                                                        size = boxSz,
+                                                        cornerRadius = CornerRadius(6f, 6f)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
 
@@ -5861,7 +5938,7 @@ private fun PdfNormalViewer(
                                         }
                                     )
                                 }
-                                .pointerInput(bmp, wordBoxes) {
+                                .pointerInput(bmp, wordBoxes, isExtracting) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { pos ->
                                             val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp, wordBoxes)
@@ -5870,6 +5947,16 @@ private fun PdfNormalViewer(
                                                 dragAnchorIdx = hitIdx
                                                 selectedPdfStartIdx = hitIdx
                                                 selectedPdfEndIdx = hitIdx
+                                                copiedSelectionFeedback = false
+                                            } else if (wordBoxes.isEmpty() && !isExtracting) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                triggerOcrForCurrentPage(
+                                                    lang = preferences.ocrLanguage,
+                                                    useAiVision = false,
+                                                    pageOverride = currentPageIndex,
+                                                    bitmapOverride = bmp,
+                                                    openTextViewAfter = false
+                                                )
                                             }
                                         },
                                         onDrag = { change, _ ->
@@ -6134,6 +6221,44 @@ private fun PdfNormalViewer(
                                 }
                             }
                         }
+
+                        preferences.customHighlightColors.forEach { custom ->
+                            val isUsed = overlappingPdfHighlights.any { it.colorKey.equals(custom.colorKey, ignoreCase = true) }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(custom.swatch)
+                                    .border(
+                                        width = if (isUsed) 2.dp else 1.dp,
+                                        color = if (isUsed) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.7f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        if (isUsed) {
+                                            onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
+                                        } else {
+                                            onApplyPdfHighlight(
+                                                ch.chapterIndex,
+                                                charRng.first,
+                                                charRng.second,
+                                                selectedPdfPhrase,
+                                                "",
+                                                custom.colorKey,
+                                                selectedPdfStyle
+                                            )
+                                        }
+                                        selectedPdfStartIdx = null
+                                        selectedPdfEndIdx = null
+                                        ocrSelectedCharRange = null
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isUsed) {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
                     }
 
                     Row(
@@ -6143,13 +6268,34 @@ private fun PdfNormalViewer(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         AssistChip(
-                            onClick = { onTranslateSelection(selectedPdfPhrase) },
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(selectedPdfPhrase))
+                                copiedSelectionFeedback = true
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (copiedSelectionFeedback) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            label = { Text(if (copiedSelectionFeedback) "Copiado" else "Copiar") },
+                            modifier = Modifier.testTag("pdf_selection_copy_chip")
+                        )
+                        AssistChip(
+                            onClick = {
+                                onTranslateSelection(ch.chapterIndex, charRng.first, charRng.second, selectedPdfPhrase)
+                            },
                             leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(15.dp)) },
                             label = { Text("Traduzir") }
                         )
                         AssistChip(
-                            onClick = { onLookupDictionary(selectedPdfPhrase, ch.contentText.take(240)) },
-                            leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            onClick = {
+                                val ctxSentence = extractSentenceAround(ch.contentText, charRng.first)
+                                    .ifBlank { ch.contentText.take(240) }
+                                onLookupDictionary(ch.chapterIndex, charRng.first, charRng.second, selectedPdfPhrase, ctxSentence)
+                            },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
                             label = { Text("Dicionário") }
                         )
                         AssistChip(
@@ -6163,6 +6309,27 @@ private fun PdfNormalViewer(
                             label = { Text("Ouvir daqui") }
                         )
                         AssistChip(
+                            onClick = {
+                                onOpenSelectionNote(ch.chapterIndex, charRng.first, charRng.second, selectedPdfPhrase)
+                                selectedPdfStartIdx = null
+                                selectedPdfEndIdx = null
+                                ocrSelectedCharRange = null
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Nota") },
+                            modifier = Modifier.testTag("pdf_selection_note_chip")
+                        )
+                        AssistChip(
+                            onClick = {
+                                onSearchInBook(selectedPdfPhrase)
+                                selectedPdfStartIdx = null
+                                selectedPdfEndIdx = null
+                                ocrSelectedCharRange = null
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("No livro") }
+                        )
+                        AssistChip(
                             onClick = { onGoogleSearch(selectedPdfPhrase) },
                             leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
                             label = { Text("Google") }
@@ -6171,6 +6338,18 @@ private fun PdfNormalViewer(
                             onClick = { onEditPronunciation(selectedPdfPhrase) },
                             leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp)) },
                             label = { Text("Pronúncia") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                if (showOcrTextView && pageRawText.isNotEmpty()) {
+                                    ocrSelectedCharRange = 0 until pageRawText.length
+                                } else if (wordBoxes.isNotEmpty()) {
+                                    selectedPdfStartIdx = 0
+                                    selectedPdfEndIdx = wordBoxes.lastIndex
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Tudo") }
                         )
                     }
                 }
