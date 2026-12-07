@@ -49,7 +49,9 @@ internal data class ParsedEpubPageRaw(
 
 internal class EpubArchiveAdapter private constructor(
     private val zipFile: ZipFile?,
-    private val inMemoryEntries: Map<String, ByteArray>?
+    private val inMemoryEntries: Map<String, ByteArray>?,
+    private val extractedTempDir: File? = null,
+    private val extractedFilesByEntry: Map<String, File>? = null
 ) : Closeable {
 
     val allPaths: List<String>
@@ -59,13 +61,13 @@ internal class EpubArchiveAdapter private constructor(
     private val baseLowerMap = HashMap<String, String>()
 
     init {
-        val rawNames = if (zipFile != null) {
-            zipFile.entries().asSequence()
+        val rawNames = when {
+            zipFile != null -> zipFile.entries().asSequence()
                 .filter { !it.isDirectory }
                 .map { it.name }
                 .toList()
-        } else {
-            inMemoryEntries?.keys?.toList().orEmpty()
+            extractedFilesByEntry != null -> extractedFilesByEntry.keys.toList()
+            else -> inMemoryEntries?.keys?.toList().orEmpty()
         }
         val normalizedNames = ArrayList<String>(rawNames.size)
         for (raw in rawNames) {
@@ -123,6 +125,11 @@ internal class EpubArchiveAdapter private constructor(
 
     fun readBytes(rawRelPath: String, maxBytes: Long = 24L * 1024L * 1024L): ByteArray? {
         val actualKey = resolveActualPath(rawRelPath) ?: return null
+        if (extractedFilesByEntry != null) {
+            val f = extractedFilesByEntry[actualKey] ?: return null
+            if (!f.exists() || f.length() > maxBytes) return null
+            return runCatching { f.readBytes() }.getOrNull()
+        }
         if (inMemoryEntries != null) {
             return inMemoryEntries[actualKey]?.takeIf { it.size.toLong() <= maxBytes }
         }
@@ -153,12 +160,14 @@ internal class EpubArchiveAdapter private constructor(
 
     fun entrySizeHint(rawPath: String): Long {
         val actual = resolveActualPath(rawPath) ?: return 0L
+        if (extractedFilesByEntry != null) return extractedFilesByEntry[actual]?.length() ?: 0L
         if (inMemoryEntries != null) return inMemoryEntries[actual]?.size?.toLong() ?: 0L
         return runCatching { zipFile?.getEntry(actual)?.size ?: 0L }.getOrDefault(0L)
     }
 
     override fun close() {
         runCatching { zipFile?.close() }
+        runCatching { extractedTempDir?.deleteRecursively() }
     }
 
     companion object {
@@ -167,35 +176,95 @@ internal class EpubArchiveAdapter private constructor(
             if (zfResult.isSuccess) {
                 return EpubArchiveAdapter(zfResult.getOrNull(), null)
             }
-            // Fallback for malformed ZIP central directories produced by some PDF->EPUB converters
-            val map = LinkedHashMap<String, ByteArray>()
-            val maxTotalBytes = 72L * 1024L * 1024L
-            var totalBytes = 0L
-            ZipInputStream(BufferedInputStream(FileInputStream(epubFile))).use { zis ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val entry = runCatching { zis.nextEntry }.getOrNull() ?: break
-                    if (!entry.isDirectory && entry.name.isNotBlank()) {
-                        val out = ByteArrayOutputStream()
-                        var entryTotal = 0L
-                        var overflow = false
-                        while (true) {
-                            val read = zis.read(buf)
-                            if (read <= 0) break
-                            entryTotal += read
-                            if (entryTotal > 32L * 1024L * 1024L || totalBytes + entryTotal > maxTotalBytes) {
-                                overflow = true
-                                break
+            // Fallback for malformed ZIP central directories: stream into a scoped temp folder on disk (<64 KB RAM)
+            val tempRootParent = epubFile.parentFile ?: runCatching { File(System.getProperty("java.io.tmpdir") ?: ".") }.getOrNull()
+            val tempDir = tempRootParent?.let { File(it, ".epub_tmp_${System.nanoTime()}").apply { mkdirs() } }
+            if (tempDir != null && tempDir.exists() && tempDir.isDirectory) {
+                val canonicalRoot = runCatching { tempDir.canonicalPath }.getOrNull()
+                val diskEntries = LinkedHashMap<String, File>()
+                val maxEntries = 5000
+                val maxSingleEntryBytes = 12L * 1024L * 1024L
+                var entryIdx = 0
+                val diskOk = runCatching {
+                    ZipInputStream(BufferedInputStream(FileInputStream(epubFile), 16 * 1024)).use { zis ->
+                        val buf = ByteArray(16 * 1024)
+                        while (entryIdx < maxEntries) {
+                            val entry = runCatching { zis.nextEntry }.getOrNull() ?: break
+                            if (!entry.isDirectory && entry.name.isNotBlank()) {
+                                val norm = normalizeZipPathStatic(entry.name)
+                                if (norm.isNotBlank() && !norm.startsWith("..")) {
+                                    val dest = File(tempDir, "e_${entryIdx++}")
+                                    val destCanonical = runCatching { dest.canonicalPath }.getOrNull()
+                                    if (canonicalRoot != null && destCanonical != null && destCanonical.startsWith(canonicalRoot)) {
+                                        var written = 0L
+                                        var overflow = false
+                                        dest.outputStream().buffered(8192).use { out ->
+                                            while (true) {
+                                                val read = zis.read(buf)
+                                                if (read <= 0) break
+                                                written += read
+                                                if (written > maxSingleEntryBytes) {
+                                                    overflow = true
+                                                    break
+                                                }
+                                                out.write(buf, 0, read)
+                                            }
+                                        }
+                                        if (!overflow && written > 0L) {
+                                            diskEntries[entry.name] = dest
+                                        } else {
+                                            runCatching { dest.delete() }
+                                        }
+                                    }
+                                }
                             }
-                            out.write(buf, 0, read)
-                        }
-                        if (!overflow) {
-                            val arr = out.toByteArray()
-                            totalBytes += arr.size
-                            map[entry.name] = arr
+                            runCatching { zis.closeEntry() }
                         }
                     }
-                    runCatching { zis.closeEntry() }
+                    true
+                }.getOrDefault(false)
+                if (diskOk && diskEntries.isNotEmpty()) {
+                    return EpubArchiveAdapter(
+                        zipFile = null,
+                        inMemoryEntries = null,
+                        extractedTempDir = tempDir,
+                        extractedFilesByEntry = diskEntries
+                    )
+                }
+                runCatching { tempDir.deleteRecursively() }
+            }
+
+            // Last-resort strictly capped in-memory fallback (max 12 MB total) for tiny archives
+            val map = LinkedHashMap<String, ByteArray>()
+            val maxTotalBytes = 12L * 1024L * 1024L
+            var totalBytes = 0L
+            runCatching {
+                ZipInputStream(BufferedInputStream(FileInputStream(epubFile))).use { zis ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val entry = runCatching { zis.nextEntry }.getOrNull() ?: break
+                        if (!entry.isDirectory && entry.name.isNotBlank()) {
+                            val out = ByteArrayOutputStream()
+                            var entryTotal = 0L
+                            var overflow = false
+                            while (true) {
+                                val read = zis.read(buf)
+                                if (read <= 0) break
+                                entryTotal += read
+                                if (entryTotal > 6L * 1024L * 1024L || totalBytes + entryTotal > maxTotalBytes) {
+                                    overflow = true
+                                    break
+                                }
+                                out.write(buf, 0, read)
+                            }
+                            if (!overflow) {
+                                val arr = out.toByteArray()
+                                totalBytes += arr.size
+                                map[entry.name] = arr
+                            }
+                        }
+                        runCatching { zis.closeEntry() }
+                    }
                 }
             }
             return EpubArchiveAdapter(null, map)
@@ -506,38 +575,138 @@ internal fun parseTocEntriesRobust(
     val clean = tocXml.removePrefix("\uFEFF")
 
     if (!isNavHtml) {
-        val navPointRegex = Regex(
-            """<navPoint\b[^>]*>([\s\S]*?)<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        )
-        for (m in navPointRegex.findAll(clean)) {
-            val labelRaw = Regex("""<text\b[^>]*>([\s\S]*?)</text>""", RegexOption.IGNORE_CASE)
-                .find(m.groupValues[1])?.groupValues?.getOrNull(1).orEmpty()
-            val label = DocumentConversionEngine.decodeHtmlEntitiesStatic(
-                labelRaw.replace(Regex("<[^>]+>"), " ")
-            ).replace(Regex("\\s+"), " ").trim()
-            val rawSrc = urlDecodeSafe(m.groupValues[2].trim())
-            val pathPart = normalizeZipPathStatic(tocDir + rawSrc.substringBefore('#'))
-            val fragPart = rawSrc.substringAfter('#', "").takeIf { it.isNotBlank() }
-            if (label.isNotBlank() && pathPart.isNotBlank()) {
-                out.add(EpubTocEntry(zipPath = pathPart, fragmentId = fragPart, label = label.take(140)))
+        // 1) Try XmlPullParser first (handles huge/nested NCX safely without regex backtracking)
+        val pullEntries = runCatching {
+            val list = ArrayList<EpubTocEntry>()
+            val factory = XmlPullParserFactory.newInstance()
+            val parser = factory.newPullParser()
+            parser.setInput(StringReader(clean))
+            var event = parser.eventType
+            val labelStack = ArrayDeque<StringBuilder>()
+            val srcStack = ArrayDeque<String>()
+            var inNavLabelText = false
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = parser.name?.lowercase().orEmpty()
+                        if (tag == "navpoint") {
+                            labelStack.addLast(StringBuilder())
+                            srcStack.addLast("")
+                        } else if (tag == "text" && labelStack.isNotEmpty()) {
+                            inNavLabelText = true
+                        } else if (tag == "content" && srcStack.isNotEmpty()) {
+                            val src = parser.getAttributeValue(null, "src").orEmpty()
+                            if (src.isNotBlank() && srcStack.last().isEmpty()) {
+                                srcStack.removeLast()
+                                srcStack.addLast(src)
+                            }
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inNavLabelText && labelStack.isNotEmpty()) {
+                            labelStack.last().append(parser.text.orEmpty())
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val tag = parser.name?.lowercase().orEmpty()
+                        if (tag == "text") {
+                            inNavLabelText = false
+                        } else if (tag == "navpoint" && labelStack.isNotEmpty() && srcStack.isNotEmpty()) {
+                            val labelRaw = labelStack.removeLast().toString()
+                            val rawSrc = urlDecodeSafe(srcStack.removeLast().trim())
+                            val label = DocumentConversionEngine.decodeHtmlEntitiesStatic(labelRaw)
+                                .replace(Regex("\\s+"), " ").trim()
+                            val pathPart = normalizeZipPathStatic(tocDir + rawSrc.substringBefore('#'))
+                            val fragPart = rawSrc.substringAfter('#', "").takeIf { it.isNotBlank() }
+                            if (label.isNotBlank() && pathPart.isNotBlank()) {
+                                list.add(EpubTocEntry(zipPath = pathPart, fragmentId = fragPart, label = label.take(140)))
+                            }
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+            list
+        }.getOrNull()
+        if (!pullEntries.isNullOrEmpty()) {
+            out.addAll(pullEntries)
+        } else {
+            // 2) Linear non-backtracking scanner for malformed NCX XML
+            var cursor = 0
+            val contentSrcRegex = Regex("""<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val textOpenRegex = Regex("""<text\b[^>]*>""", RegexOption.IGNORE_CASE)
+            while (cursor < clean.length && out.size < 4000) {
+                val npStart = clean.indexOf("<navPoint", startIndex = cursor, ignoreCase = true)
+                if (npStart < 0) break
+                val npTagEnd = clean.indexOf('>', startIndex = npStart)
+                if (npTagEnd < 0) break
+                val nextNp = clean.indexOf("<navPoint", startIndex = npTagEnd + 1, ignoreCase = true)
+                val npClose = clean.indexOf("</navPoint>", startIndex = npTagEnd + 1, ignoreCase = true)
+                val sliceEnd = listOfNotNull(
+                    nextNp.takeIf { it >= 0 },
+                    npClose.takeIf { it >= 0 },
+                    (npTagEnd + 4096).coerceAtMost(clean.length)
+                ).minOrNull() ?: clean.length
+                val chunk = clean.substring(npTagEnd + 1, sliceEnd)
+                val srcMatch = contentSrcRegex.find(chunk)
+                if (srcMatch != null) {
+                    val labelOpen = textOpenRegex.find(chunk)
+                    val labelRaw = if (labelOpen != null) {
+                        val tStart = labelOpen.range.last + 1
+                        val tClose = chunk.indexOf("</text>", startIndex = tStart, ignoreCase = true)
+                        if (tClose > tStart) chunk.substring(tStart, tClose) else ""
+                    } else ""
+                    val label = DocumentConversionEngine.decodeHtmlEntitiesStatic(
+                        labelRaw.replace(Regex("<[^>]+>"), " ")
+                    ).replace(Regex("\\s+"), " ").trim()
+                    val rawSrc = urlDecodeSafe(srcMatch.groupValues[1].trim())
+                    val pathPart = normalizeZipPathStatic(tocDir + rawSrc.substringBefore('#'))
+                    val fragPart = rawSrc.substringAfter('#', "").takeIf { it.isNotBlank() }
+                    if (label.isNotBlank() && pathPart.isNotBlank()) {
+                        out.add(EpubTocEntry(zipPath = pathPart, fragmentId = fragPart, label = label.take(140)))
+                    }
+                }
+                cursor = (npTagEnd + 1).coerceAtLeast(cursor + 1)
             }
         }
     }
 
     if (out.isEmpty()) {
-        val aRegex = Regex("""<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-        for (m in aRegex.findAll(clean)) {
-            val rawHref = urlDecodeSafe(m.groupValues[1].trim())
-            if (rawHref.startsWith("http", ignoreCase = true) || rawHref.startsWith("mailto:", ignoreCase = true)) continue
-            val label = DocumentConversionEngine.decodeHtmlEntitiesStatic(
-                m.groupValues[2].replace(Regex("<[^>]+>"), " ")
-            ).replace(Regex("\\s+"), " ").trim()
-            val pathPart = normalizeZipPathStatic(tocDir + rawHref.substringBefore('#'))
-            val fragPart = rawHref.substringAfter('#', "").takeIf { it.isNotBlank() }
-            if (label.isNotBlank() && pathPart.isNotBlank()) {
-                out.add(EpubTocEntry(zipPath = pathPart, fragmentId = fragPart, label = label.take(140)))
+        // Bounded linear <a href="...">...</a> scan (zero backtracking regex)
+        val hrefRegex = Regex("""\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        var cursor = 0
+        while (cursor < clean.length && out.size < 4000) {
+            val aStart = clean.indexOf("<a", startIndex = cursor, ignoreCase = true)
+            if (aStart < 0) break
+            val nextCh = clean.getOrNull(aStart + 2)
+            if (nextCh != null && !nextCh.isWhitespace() && nextCh != '>') {
+                cursor = aStart + 2
+                continue
             }
+            val aGt = clean.indexOf('>', startIndex = aStart)
+            if (aGt < 0) break
+            val aClose = clean.indexOf("</a>", startIndex = aGt + 1, ignoreCase = true)
+            if (aClose < 0 || aClose - aGt > 2048) {
+                cursor = aGt + 1
+                continue
+            }
+            val openAttrs = clean.substring(aStart + 2, aGt)
+            val rawHref = hrefRegex.find(openAttrs)?.groupValues?.getOrNull(1)?.trim()?.let { urlDecodeSafe(it) }.orEmpty()
+            if (rawHref.isNotBlank() &&
+                !rawHref.startsWith("http", ignoreCase = true) &&
+                !rawHref.startsWith("mailto:", ignoreCase = true)
+            ) {
+                val inner = clean.substring(aGt + 1, aClose)
+                val label = DocumentConversionEngine.decodeHtmlEntitiesStatic(
+                    inner.replace(Regex("<[^>]+>"), " ")
+                ).replace(Regex("\\s+"), " ").trim()
+                val pathPart = normalizeZipPathStatic(tocDir + rawHref.substringBefore('#'))
+                val fragPart = rawHref.substringAfter('#', "").takeIf { it.isNotBlank() }
+                if (label.isNotBlank() && pathPart.isNotBlank()) {
+                    out.add(EpubTocEntry(zipPath = pathPart, fragmentId = fragPart, label = label.take(140)))
+                }
+            }
+            cursor = aClose + 4
         }
     }
 
@@ -620,12 +789,23 @@ internal fun sliceHtmlByFragmentAnchors(
         .distinctBy { it.fragmentId }
     if (distinctAnchors.size < 2 || rawHtml.length < 18_000) return emptyList()
 
+    // Single linear O(N) scan across id="..." / name="..." attributes instead of N regex scans over giant HTML
+    val labelByFragLower = HashMap<String, String>(distinctAnchors.size)
+    distinctAnchors.forEach { a ->
+        val frag = a.fragmentId?.trim().orEmpty()
+        if (frag.isNotEmpty()) labelByFragLower.putIfAbsent(frag.lowercase(), a.label)
+    }
+
+    val attrRegex = Regex("""\b(?:id|name)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     val offsets = ArrayList<Pair<Int, String>>(distinctAnchors.size)
-    for (entry in distinctAnchors) {
-        val frag = entry.fragmentId ?: continue
-        val pattern = Regex("""<(?:[^>]+?\s)(?:id|name)\s*=\s*["']${Regex.escape(frag)}["'][^>]*>""", RegexOption.IGNORE_CASE)
-        val m = pattern.find(rawHtml) ?: continue
-        offsets.add(m.range.first to entry.label)
+    val matchedFrags = HashSet<String>()
+    for (m in attrRegex.findAll(rawHtml)) {
+        val valLower = m.groupValues[1].trim().lowercase()
+        val label = labelByFragLower[valLower] ?: continue
+        if (!matchedFrags.add(valLower)) continue
+        val tagStart = rawHtml.lastIndexOf('<', startIndex = m.range.first).coerceAtLeast(0)
+        offsets.add(tagStart to label)
+        if (offsets.size >= distinctAnchors.size) break
     }
     if (offsets.size < 2) return emptyList()
 

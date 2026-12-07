@@ -141,16 +141,16 @@ object PdfLayoutExtractor {
     private fun parseIndirectObjects(rawText: String, totalBytes: Int): Map<Int, PdfObjectInfo> {
         val map = LinkedHashMap<Int, PdfObjectInfo>()
         val objHeaderRegex = Regex("(?:^|\\r|\\n)\\s*(\\d+)\\s+(\\d+)\\s+obj\\b")
-        val matches = objHeaderRegex.findAll(rawText).toList()
 
-        for (i in matches.indices) {
-            val m = matches[i]
-            val objNum = m.groupValues[1].toIntOrNull() ?: continue
-            val bodyStart = m.range.last + 1
-            val nextStart = if (i + 1 < matches.size) matches[i + 1].range.first else rawText.length
-            val endObjIdx = rawText.indexOf("endobj", startIndex = bodyStart).let {
-                if (it in bodyStart until nextStart) it else nextStart
-            }
+        var prevObjNum = -1
+        var prevBodyStart = -1
+
+        fun finalizePrevious(nextStart: Int) {
+            if (prevObjNum < 0 || prevBodyStart < 0) return
+            val objNum = prevObjNum
+            val bodyStart = prevBodyStart
+            val rawEndObj = rawText.indexOf("endobj", startIndex = bodyStart)
+            val endObjIdx = if (rawEndObj in bodyStart until nextStart) rawEndObj else nextStart
             val scanLimit = min(endObjIdx, bodyStart + 16384)
             val headerProbe = rawText.substring(bodyStart, scanLimit)
             val streamKeywordIdx = findStreamKeyword(headerProbe)
@@ -165,7 +165,7 @@ object PdfLayoutExtractor {
                     dictPart.contains("/Length1", ignoreCase = true)
                 if (isHeavyBinaryStream) {
                     map[objNum] = PdfObjectInfo(objNum, dictPart)
-                    continue
+                    return
                 }
                 var dataStartInSlice = streamKeywordIdx + "stream".length
                 if (dataStartInSlice < headerProbe.length && headerProbe[dataStartInSlice] == '\r') dataStartInSlice++
@@ -194,6 +194,16 @@ object PdfLayoutExtractor {
                 map[objNum] = PdfObjectInfo(objNum, dictPart)
             }
         }
+
+        val maxObjects = 45_000
+        for (m in objHeaderRegex.findAll(rawText)) {
+            if (map.size >= maxObjects) break
+            val curObjNum = m.groupValues[1].toIntOrNull() ?: continue
+            finalizePrevious(m.range.first)
+            prevObjNum = curObjNum
+            prevBodyStart = m.range.last + 1
+        }
+        finalizePrevious(rawText.length)
         return map
     }
 
@@ -224,14 +234,23 @@ object PdfLayoutExtractor {
         val ordered = mutableListOf<PdfObjectInfo>()
         val visited = mutableSetOf<Int>()
 
+        fun extractBracketBodyAfterKey(text: String, key: String): String? {
+            val kIdx = text.indexOf(key)
+            if (kIdx < 0) return null
+            val open = text.indexOf('[', startIndex = kIdx + key.length)
+            if (open < 0 || open - (kIdx + key.length) > 16) return null
+            val close = text.indexOf(']', startIndex = open + 1)
+            if (close <= open) return null
+            return text.substring(open + 1, close)
+        }
+
         fun traverse(objNum: Int) {
-            if (!visited.add(objNum)) return
+            if (!visited.add(objNum) || visited.size > 10_000) return
             val obj = objects[objNum] ?: return
             val isPagesNode = Regex("/Type\\s*/Pages\\b").containsMatchIn(obj.header) ||
                 obj.header.contains("/Kids")
             if (isPagesNode && obj.header.contains("/Kids")) {
-                val kidsMatch = Regex("/Kids\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
-                    .find(obj.header)?.groupValues?.getOrNull(1).orEmpty()
+                val kidsMatch = extractBracketBodyAfterKey(obj.header, "/Kids").orEmpty()
                 Regex("(\\d+)\\s+\\d+\\s+R").findAll(kidsMatch).forEach { ref ->
                     ref.groupValues[1].toIntOrNull()?.let { traverse(it) }
                 }
@@ -279,10 +298,16 @@ object PdfLayoutExtractor {
 
         // Resolve /Contents streams
         val streamRefs = mutableListOf<Int>()
-        val arrayMatch = Regex("/Contents\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
-            .find(pageObj.header)
-        if (arrayMatch != null) {
-            Regex("(\\d+)\\s+\\d+\\s+R").findAll(arrayMatch.groupValues[1]).forEach { m ->
+        val contentsIdx = pageObj.header.indexOf("/Contents")
+        val arrayBody = if (contentsIdx >= 0) {
+            val open = pageObj.header.indexOf('[', startIndex = contentsIdx + 9)
+            if (open >= 0 && open - (contentsIdx + 9) <= 16) {
+                val close = pageObj.header.indexOf(']', startIndex = open + 1)
+                if (close > open) pageObj.header.substring(open + 1, close) else null
+            } else null
+        } else null
+        if (arrayBody != null) {
+            Regex("(\\d+)\\s+\\d+\\s+R").findAll(arrayBody).forEach { m ->
                 m.groupValues[1].toIntOrNull()?.let { streamRefs.add(it) }
             }
         } else {
@@ -307,11 +332,30 @@ object PdfLayoutExtractor {
         val visited = mutableSetOf<Int>()
         val fontRefs = mutableListOf<Int>()
 
+        fun extractDictAfterKey(text: String, key: String): String? {
+            val kIdx = text.indexOf(key)
+            if (kIdx < 0) return null
+            val open = text.indexOf("<<", startIndex = kIdx + key.length)
+            if (open < 0 || open - (kIdx + key.length) > 16) return null
+            var depth = 1
+            var i = open + 2
+            while (i + 1 < text.length && depth > 0) {
+                if (text[i] == '<' && text[i + 1] == '<') {
+                    depth++; i += 2
+                } else if (text[i] == '>' && text[i + 1] == '>') {
+                    depth--; i += 2
+                } else {
+                    i++
+                }
+            }
+            return if (depth == 0) text.substring(open + 2, i - 2) else null
+        }
+
         fun scanText(text: String, depth: Int) {
             if (depth > 3) return
-            val fontDictMatch = Regex("/Font\\s*<<([\\s\\S]*?)>>").find(text)
-            if (fontDictMatch != null) {
-                Regex("(\\d+)\\s+\\d+\\s+R").findAll(fontDictMatch.groupValues[1]).forEach { m ->
+            val fontDictBody = extractDictAfterKey(text, "/Font")
+            if (fontDictBody != null) {
+                Regex("(\\d+)\\s+\\d+\\s+R").findAll(fontDictBody).forEach { m ->
                     m.groupValues[1].toIntOrNull()?.let { fontRefs.add(it) }
                 }
             }
@@ -879,20 +923,30 @@ object PdfLayoutExtractor {
     private fun parseCMap(cmapText: String): Map<Int, String> {
         val map = HashMap<Int, String>()
 
-        val bfCharRegex = Regex("beginbfchar\\s+([\\s\\S]*?)\\s+endbfchar")
-        bfCharRegex.findAll(cmapText).forEach { block ->
-            val pairRegex = Regex("<([0-9a-fA-F]+)>\\s+<([0-9a-fA-F]+)>")
-            pairRegex.findAll(block.groupValues[1]).forEach { pair ->
+        fun forEachMarkerBlock(startTag: String, endTag: String, onBlock: (String) -> Unit) {
+            var cursor = 0
+            while (cursor < cmapText.length) {
+                val s = cmapText.indexOf(startTag, startIndex = cursor)
+                if (s < 0) break
+                val e = cmapText.indexOf(endTag, startIndex = s + startTag.length)
+                if (e < 0) break
+                onBlock(cmapText.substring(s + startTag.length, e))
+                cursor = e + endTag.length
+            }
+        }
+
+        val pairRegex = Regex("<([0-9a-fA-F]+)>\\s+<([0-9a-fA-F]+)>")
+        forEachMarkerBlock("beginbfchar", "endbfchar") { block ->
+            pairRegex.findAll(block).forEach { pair ->
                 val src = pair.groupValues[1].toIntOrNull(16) ?: return@forEach
                 val dst = hexToUtf16String(pair.groupValues[2])
                 if (dst.isNotEmpty()) map[src] = dst
             }
         }
 
-        val bfRangeRegex = Regex("beginbfrange\\s+([\\s\\S]*?)\\s+endbfrange")
-        bfRangeRegex.findAll(cmapText).forEach { block ->
-            val lineRegex = Regex("<([0-9a-fA-F]+)>\\s+<([0-9a-fA-F]+)>\\s+(?:<([0-9a-fA-F]+)>|\\[(.*?)\\])", RegexOption.DOT_MATCHES_ALL)
-            lineRegex.findAll(block.groupValues[1]).forEach { entry ->
+        val lineRegex = Regex("<([0-9a-fA-F]+)>\\s+<([0-9a-fA-F]+)>\\s+(?:<([0-9a-fA-F]+)>|\\[([^\\]]*)\\])")
+        forEachMarkerBlock("beginbfrange", "endbfrange") { block ->
+            lineRegex.findAll(block).forEach { entry ->
                 val startCode = entry.groupValues[1].toIntOrNull(16) ?: return@forEach
                 val endCode = entry.groupValues[2].toIntOrNull(16) ?: return@forEach
                 val singleDst = entry.groupValues[3]

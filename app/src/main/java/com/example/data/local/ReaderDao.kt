@@ -93,15 +93,46 @@ interface ReaderDao {
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
     suspend fun getChaptersForBook(bookId: String): List<ChapterEntity>
 
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId")
+    suspend fun getChapterCountForBook(bookId: String): Int
+
+    @Query(
+        "SELECT id, bookId, chapterIndex, title, SUBSTR(contentText, 1, 200000) AS contentText, " +
+            "sourceUrl, headingsJson, NULL AS translatedText, translatedLanguage, aiSummary, " +
+            "NULL AS aiKeyPointsJson, audioFilePath, NULL AS wordTimingsJson, mediaBlocksJson, " +
+            "NULL AS pdfWordBoxesJson, pdfPageIndex " +
+            "FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC LIMIT 1 OFFSET :offset"
+    )
+    suspend fun getChapterTruncatedFallback(bookId: String, offset: Int): ChapterEntity?
+
     suspend fun getChaptersForBookSafe(bookId: String, pageSize: Int = 12): List<ChapterEntity> {
+        val totalCount = runCatching { getChapterCountForBook(bookId) }.getOrDefault(0)
+        if (totalCount <= 0) return emptyList()
         val all = mutableListOf<ChapterEntity>()
         var offset = 0
-        while (true) {
-            val batch = getChaptersPage(bookId, pageSize, offset)
+        var currentBatchSize = pageSize.coerceAtLeast(1)
+        while (offset < totalCount) {
+            val batch = try {
+                getChaptersPage(bookId, currentBatchSize, offset)
+            } catch (_: Exception) {
+                if (currentBatchSize > 1) {
+                    currentBatchSize = (currentBatchSize / 2).coerceAtLeast(1)
+                    continue
+                }
+                val fallback = runCatching { getChapterTruncatedFallback(bookId, offset) }.getOrNull()
+                if (fallback != null) {
+                    listOf(fallback)
+                } else {
+                    offset++
+                    continue
+                }
+            }
             if (batch.isEmpty()) break
             all.addAll(batch)
-            if (batch.size < pageSize) break
             offset += batch.size
+            if (currentBatchSize < pageSize && batch.size == currentBatchSize) {
+                currentBatchSize = (currentBatchSize * 2).coerceAtMost(pageSize)
+            }
         }
         return all
     }

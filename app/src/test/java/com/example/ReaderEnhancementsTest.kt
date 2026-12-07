@@ -630,4 +630,116 @@ class ReaderEnhancementsTest {
         assertTrue(coalesced[0].contentText.contains("interrompida na troca de página e continua sem ponto final"))
         assertEquals("Capítulo 2", coalesced[1].title)
     }
+
+    @Test
+    fun buildSafeHeadingSpans_preventsOverlappingParagraphStylesOnSameLine() {
+        val text = "Título Principal Subtítulo\nCorpo do parágrafo.\nSeção 1.1\nOutro texto."
+        val headings = listOf(
+            com.example.data.local.ChapterHeading("Título Principal", charOffset = 0, level = 1),
+            com.example.data.local.ChapterHeading("Subtítulo", charOffset = 17, level = 2), // overlaps same line 0..26!
+            com.example.data.local.ChapterHeading("Meio", charOffset = 33, level = 3), // mid-line offset on line 27..47
+            com.example.data.local.ChapterHeading("Seção 1.1", charOffset = 48, level = 2)
+        )
+
+        val spans = com.example.ui.screens.buildSafeHeadingSpans(text, headings)
+        // Two non-overlapping spans (0..26 and 33..47, or 48..57): strictly disjoint and strictly increasing!
+        assertTrue(spans.size >= 2)
+        for (i in 1 until spans.size) {
+            assertTrue(
+                "Heading span ${spans[i]} must start strictly after previous end ${spans[i - 1].end}",
+                spans[i].start >= spans[i - 1].end
+            )
+        }
+        // Only line-start spans apply ParagraphStyle
+        val midLine = spans.firstOrNull { it.start == 33 }
+        if (midLine != null) {
+            assertFalse(midLine.applyParagraphStyle)
+        }
+        assertTrue(spans.first().applyParagraphStyle)
+    }
+
+    @Test
+    fun continuousReaderRows_flattensLargeConvertedChaptersAndMapsPositionsAccurately() {
+        val longPara = "Parágrafo de livro convertido do PDF com conteúdo extenso e formatado corretamente.\n\n".repeat(45)
+        val mediaLabel = "[Figura 1: Diagrama do capítulo]"
+        val fullText = "${longPara}$mediaLabel\n\nTexto após imagem."
+        val mediaBlock = com.example.data.local.ChapterMediaBlock(
+            id = "m_0",
+            type = com.example.data.local.ChapterMediaType.IMAGE,
+            anchorCharStart = longPara.length,
+            anchorCharEnd = longPara.length + mediaLabel.length,
+            caption = "Diagrama do capítulo"
+        )
+        val chapters = listOf(
+            com.example.data.local.ChapterEntity(
+                id = "bk_0",
+                bookId = "bk",
+                chapterIndex = 0,
+                title = "Capítulo 1",
+                contentText = fullText
+            ),
+            com.example.data.local.ChapterEntity(
+                id = "bk_1",
+                bookId = "bk",
+                chapterIndex = 1,
+                title = "Capítulo 2",
+                contentText = "Segundo capítulo curto."
+            )
+        )
+
+        val rows = com.example.ui.screens.buildContinuousReaderRows(
+            chapters = chapters,
+            showTranslatedChapter = false,
+            maxTextChunkChars = 1000,
+            mediaProvider = { ch -> if (ch.id == "bk_0") listOf(mediaBlock) else emptyList() }
+        )
+
+        val keys = rows.map { it.stableKey }
+        assertEquals("All continuous row keys must be unique", keys.distinct().size, keys.size)
+        assertTrue("Long chapter must be split into multiple TextChunks", rows.count { it is com.example.ui.screens.ContinuousReaderRow.TextChunk } >= 3)
+        assertEquals(1, rows.count { it is com.example.ui.screens.ContinuousReaderRow.MediaBlockRow })
+
+        val mediaRowIdx = com.example.ui.screens.findContinuousRowIndexForChapter(rows, chapterIndex = 0, charOffset = longPara.length + 2)
+        assertTrue(rows[mediaRowIdx] is com.example.ui.screens.ContinuousReaderRow.MediaBlockRow)
+
+        val ch1AudioIdx = com.example.ui.screens.findContinuousRowIndexForAudio(rows, chapterId = "bk_1", audioCharOffset = 5)
+        assertTrue(ch1AudioIdx >= 0)
+        assertEquals(1, rows[ch1AudioIdx].chapter.chapterIndex)
+
+        assertEquals(3, com.example.ui.screens.countWordsFast("  Segundo   capítulo\n\tcurto. "))
+        assertEquals(0, com.example.ui.screens.countWordsFast("   \n\t  "))
+    }
+
+    @Test
+    fun largeNestedNcxAndPdfDicts_parseWithoutStackOverflow() {
+        val giantNcx = buildString {
+            append("<ncx><navMap>")
+            repeat(500) { idx ->
+                append("<navPoint id=\"np_$idx\"><navLabel><text>Capítulo $idx — Título &amp; Texto</text></navLabel>")
+                append("<content src=\"page_$idx.xhtml#anchor_$idx\"/>")
+            }
+            repeat(500) {
+                append("</navPoint>")
+            }
+            append("</navMap></ncx>")
+        }
+        val entries = com.example.engine.parseTocEntriesRobust(giantNcx, tocDir = "OEBPS/", isNavHtml = false)
+        assertEquals(500, entries.size)
+        assertEquals("OEBPS/page_0.xhtml", entries.first().zipPath)
+        assertEquals("anchor_499", entries.last().fragmentId)
+
+        // Malformed / huge /Kids + /Font PDF snippet parses cleanly without regex stack overflow
+        val samplePdf = (
+            "%PDF-1.4\n" +
+                "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+                "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+                "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents [5 0 R] >>\nendobj\n" +
+                "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n" +
+                "5 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Ola PDF) Tj ET\nendstream\nendobj\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        val pages = com.example.engine.PdfLayoutExtractor.extractPages(samplePdf)
+        assertEquals(1, pages.size)
+        assertTrue(pages[0].cleanText.contains("Ola PDF"))
+    }
 }
+

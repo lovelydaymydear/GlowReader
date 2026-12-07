@@ -814,12 +814,14 @@ class LuminaViewModel(
             try {
                 val result = conversionEngine.importFromUri(uri)
                 result.onSuccess { bundle ->
-                    withContext(Dispatchers.IO) {
+                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                         dao.upsertBook(bundle.book)
-                        bundle.chapters.chunked(20).forEach { dao.upsertChapters(it) }
+                        bundle.chapters.chunked(10).forEach { batch ->
+                            dao.upsertChapters(batch)
+                        }
                     }
                     if (isCloudSyncEnabled) {
-                        cloudSync.syncNewBook(bundle.book)
+                        runCatching { cloudSync.syncNewBook(bundle.book) }
                     }
                     _activeBookId.value = bundle.book.id
                     _geminiChatMessages.value = emptyList()
@@ -1042,27 +1044,29 @@ class LuminaViewModel(
     private fun scheduleAutoBookOrganization(bookId: String) {
         autoOrganizeJob?.cancel()
         autoOrganizeJob = viewModelScope.launch {
-            val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
-            val chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
-            if (chapters.isEmpty()) return@launch
+            runCatching {
+                val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
+                val chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
+                if (chapters.isEmpty()) return@launch
 
-            // 1. Always publish deterministic chapter + subchapter hierarchy immediately
-            val deterministic = withContext(Dispatchers.Default) {
-                buildDeterministicSmartIndex(chapters)
-            }
-            if (_activeBookId.value == bookId) {
-                _smartIndexState.value = AiTaskState.Success(deterministic)
-            }
+                // 1. Always publish deterministic chapter + subchapter hierarchy immediately
+                val deterministic = withContext(Dispatchers.Default) {
+                    buildDeterministicSmartIndex(chapters)
+                }
+                if (_activeBookId.value == bookId) {
+                    _smartIndexState.value = AiTaskState.Success(deterministic)
+                }
 
-            if (chapters.size > 200) return@launch
-            val prefs = preferences.value
-            if (!prefs.autoOrganizeOnImport || !organizedBookIds.add(bookId)) return@launch
+                val totalChars = chapters.sumOf { it.contentText.length }
+                if (chapters.size > 120 || totalChars > 1_200_000) return@launch
+                val prefs = preferences.value
+                if (!prefs.autoOrganizeOnImport || !organizedBookIds.add(bookId)) return@launch
 
-            // Deterministic local normalization only (zero background AI calls; AI is strictly manual)
-            val prioritized = buildList {
-                chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
-                chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
-            }.take(15)
+                // Deterministic local normalization only (zero background AI calls; AI is strictly manual)
+                val prioritized = buildList {
+                    chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
+                    chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
+                }.take(15)
 
             var anyChapterUpdated = false
             for (ch in prioritized) {
@@ -1098,6 +1102,10 @@ class LuminaViewModel(
                 val updatedChapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
                 val refreshed = withContext(Dispatchers.Default) { buildDeterministicSmartIndex(updatedChapters) }
                 _smartIndexState.value = AiTaskState.Success(refreshed)
+            }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Background book organization skipped", err)
             }
         }
     }
