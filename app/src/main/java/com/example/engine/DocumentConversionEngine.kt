@@ -108,7 +108,7 @@ class DocumentConversionEngine(private val context: Context) {
             throw e
         } catch (t: Throwable) {
             if (t is OutOfMemoryError) {
-                System.gc()
+                runCatching { System.gc() }
             }
             Result.failure(if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Erro ao abrir arquivo."))
         }
@@ -755,7 +755,7 @@ class DocumentConversionEngine(private val context: Context) {
                 }
                 val anchors = tocAnchorsByActualPath[path].orEmpty()
                 if (allowFragmentSlicing && anchors.size >= 2) {
-                    val raw = archive.readText(path, maxBytes = 6L * 1024L * 1024L)
+                    val raw = archive.readText(path, maxBytes = 5L * 1024L * 1024L)
                     val slices = sliceHtmlByFragmentAnchors(raw, anchors)
                     if (slices.size >= 2) {
                         slices.forEach { (sliceTitle, sliceHtml) ->
@@ -771,7 +771,7 @@ class DocumentConversionEngine(private val context: Context) {
 
             val sampleSnippets = workUnits.take(6).map { unit ->
                 if (unit.isImageOnly) ""
-                else (unit.preloadedHtml ?: archive.readText(unit.zipPath, maxBytes = 64_000L)).take(6_000)
+                else (unit.preloadedHtml ?: archive.readText(unit.zipPath, maxBytes = 48_000L)).take(6_000)
             }
             val isLikelyPdfEpub = opfMeta != null && isLikelyPdfConvertedEpub(
                 opfMeta = opfMeta,
@@ -779,28 +779,28 @@ class DocumentConversionEngine(private val context: Context) {
                 sampleHtmlSnippets = sampleSnippets
             )
 
-            val rawPages = ArrayList<ParsedEpubPageRaw>(workUnits.size.coerceAtMost(2500))
+            val rawPages = ArrayList<ParsedEpubPageRaw>(workUnits.size.coerceAtMost(1800))
             var firstExtractedImagePath: String? = null
             var extractedBookImagesCount = 0
-            val maxChaptersPerBook = 2500
-            val maxImagesPerBook = 400
+            val maxChaptersPerBook = 1800
+            val maxImagesPerBook = 250
             var truncatedByHeap = false
 
             for ((idx, unit) in workUnits.withIndex()) {
                 if (rawPages.size >= maxChaptersPerBook) break
                 val preloaded = unit.preloadedHtml
-                unit.preloadedHtml = null // Allow GC of large sliced HTML strings as soon as consumed
+                unit.preloadedHtml = null
 
                 val freeHeap = availableHeapBytes()
-                if (freeHeap < 16L * 1024L * 1024L && rawPages.isNotEmpty()) {
-                    System.gc()
-                    if (availableHeapBytes() < 14L * 1024L * 1024L) {
+                if (freeHeap < 20L * 1024L * 1024L && rawPages.isNotEmpty()) {
+                    runCatching { System.gc() }
+                    if (availableHeapBytes() < 16L * 1024L * 1024L) {
                         truncatedByHeap = true
                         break
                     }
                 }
 
-                val entryTextCap = if (freeHeap < 64L * 1024L * 1024L) 3L * 1024L * 1024L else 8L * 1024L * 1024L
+                val entryTextCap = if (freeHeap < 80L * 1024L * 1024L) 2L * 1024L * 1024L else 6L * 1024L * 1024L
                 val rawHtml = if (unit.isImageOnly) {
                     val fileName = unit.zipPath.substringAfterLast('/')
                     "<img src=\"$fileName\" alt=\"Página ${idx + 1}\"/>"
@@ -816,11 +816,11 @@ class DocumentConversionEngine(private val context: Context) {
                         rawHtml
                     }
                     val htmlDir = unit.zipPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
-                    val extractedTitle = extractHeadingFromHtml(workingHtml.take(24_000))
-                    val remainingImageBudget = if (availableHeapBytes() < 32L * 1024L * 1024L) {
+                    val extractedTitle = extractHeadingFromHtml(workingHtml.take(20_000))
+                    val remainingImageBudget = if (availableHeapBytes() < 40L * 1024L * 1024L) {
                         0
                     } else {
-                        (maxImagesPerBook - extractedBookImagesCount).coerceIn(0, 24)
+                        (maxImagesPerBook - extractedBookImagesCount).coerceIn(0, 16)
                     }
                     val parsed = htmlToReadableTextHeadingsAndMedia(
                         html = workingHtml,
@@ -861,7 +861,7 @@ class DocumentConversionEngine(private val context: Context) {
                         )
                     }
                 } catch (_: OutOfMemoryError) {
-                    System.gc()
+                    runCatching { System.gc() }
                     if (rawPages.isNotEmpty()) {
                         truncatedByHeap = true
                         break
@@ -926,9 +926,9 @@ class DocumentConversionEngine(private val context: Context) {
             )
             cleanedPages.clear()
 
-            val chapters = mutableListOf<ChapterEntity>()
-            for (ch in coalescedChapters) {
-                if (chapters.size >= maxChaptersPerBook) break
+            val chapters = ArrayList<ChapterEntity>(coalescedChapters.size)
+            while (coalescedChapters.isNotEmpty() && chapters.size < maxChaptersPerBook) {
+                val ch = coalescedChapters.removeAt(0)
                 if (ch.contentText.length > 32_000) {
                     val chHeadings = parseChapterHeadingsJson(ch.headingsJson)
                     val chMedia = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
@@ -976,14 +976,14 @@ class DocumentConversionEngine(private val context: Context) {
                         val low = k.lowercase()
                         (low.endsWith(".jpg") || low.endsWith(".jpeg") ||
                             low.endsWith(".png") || low.endsWith(".webp")) &&
-                            archive.entrySizeHint(k) in 1L..(6L * 1024L * 1024L)
+                            archive.entrySizeHint(k) in 1L..(5L * 1024L * 1024L)
                     }
                     .sortedByDescending { k ->
                         val bonus = if (k.contains("cover", ignoreCase = true) || k.contains("capa", ignoreCase = true)) 10_000_000L else 0L
                         bonus + archive.entrySizeHint(k).coerceAtLeast(0L)
                     }
                     .firstOrNull()
-                    ?.let { archive.readBytes(it, maxBytes = 6L * 1024L * 1024L) }
+                    ?.let { archive.readBytes(it, maxBytes = 5L * 1024L * 1024L) }
             }.getOrNull()
 
             if (candidateCoverBytes != null) {
@@ -993,7 +993,7 @@ class DocumentConversionEngine(private val context: Context) {
             } else if (firstExtractedImagePath != null) {
                 runCatching {
                     val f = File(firstExtractedImagePath!!)
-                    if (f.exists() && f.length() in 1L..(4L * 1024L * 1024L)) {
+                    if (f.exists() && f.length() in 1L..(3L * 1024L * 1024L)) {
                         val bytes = f.readBytes()
                         val (cPath, cHex) = saveCoverBytesAndSampleColor(bookId, bytes)
                         coverImagePath = cPath
