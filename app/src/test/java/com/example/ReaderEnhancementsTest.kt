@@ -476,4 +476,158 @@ class ReaderEnhancementsTest {
         // Final word stays within Burst 2 (~1500ms) and does not drift into trailing silence
         assertTrue("Last word end=${timings[3].endMs}", timings[3].endMs <= 1550L)
     }
+
+    @Test
+    fun epubCompatibility_parsesUrlEncodedBackslashWindows1252AndNcxFromTempZip() {
+        val tempEpub = java.io.File.createTempFile("pdf_converted_", ".epub")
+        try {
+            val containerXml = "\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+                "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n" +
+                "  <rootfiles><rootfile full-path=\"OEBPS\\content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>\n" +
+                "</container>"
+
+            val opfXml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Manual T&amp;eacute;cnico PDF</dc:title>
+                    <dc:creator>Conversor Calibre</dc:creator>
+                    <meta name="generator" content="calibre pdftohtml 2.0"/>
+                    <meta property="rendition:layout">pre-paginated</meta>
+                  </metadata>
+                  <manifest>
+                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                    <item id="p1" href="Cap%201%20-%20Intro.htm" media-type="text/html"/>
+                    <item id="p2" href="page_2.svg" media-type="image/svg+xml"/>
+                    <item id="p3" href="scan_3.jpg" media-type="image/jpeg"/>
+                  </manifest>
+                  <spine toc="ncx">
+                    <itemref idref="p1"/>
+                    <itemref idref="p2"/>
+                    <itemref idref="p3"/>
+                  </spine>
+                </package>
+            """.trimIndent()
+
+            val ncxXml = """
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                  <navMap>
+                    <navPoint id="n1"><navLabel><text>Introdução PDF</text></navLabel><content src="Cap%201%20-%20Intro.htm"/></navPoint>
+                  </navMap>
+                </ncx>
+            """.trimIndent()
+
+            val win1252Html = "<html><head><meta charset=\"windows-1252\"></head>" +
+                "<body><p>Atenção: edição convertida com coração e ação!</p></body></html>"
+
+            java.util.zip.ZipOutputStream(java.io.FileOutputStream(tempEpub)).use { zos ->
+                fun add(name: String, bytes: ByteArray) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(bytes)
+                    zos.closeEntry()
+                }
+                add("META-INF/container.xml", containerXml.toByteArray(Charsets.UTF_8))
+                add("OEBPS/content.opf", opfXml.toByteArray(Charsets.UTF_8))
+                add("OEBPS/toc.ncx", ncxXml.toByteArray(Charsets.UTF_8))
+                add("OEBPS/Cap 1 - Intro.htm", win1252Html.toByteArray(java.nio.charset.Charset.forName("windows-1252")))
+                add("OEBPS/page_2.svg", "<svg><text>Página dois em SVG</text></svg>".toByteArray(Charsets.UTF_8))
+                add("OEBPS/scan_3.jpg", byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))
+            }
+
+            com.example.engine.EpubArchiveAdapter.open(tempEpub).use { archive ->
+                val container = archive.readText("META-INF/container.xml")
+                val rawOpfPath = com.example.engine.parseContainerOpfPathRobust(container)!!
+                val opfPath = archive.resolveActualPath(rawOpfPath)!!
+                assertEquals("OEBPS/content.opf", opfPath)
+
+                val opfMeta = com.example.engine.parseOpfMetadataRobust(archive.readText(opfPath))
+                assertTrue(opfMeta.isPrePaginated)
+                assertEquals("Conversor Calibre", opfMeta.author)
+                assertEquals(3, opfMeta.spineHrefs.size)
+                assertTrue(opfMeta.spineImageHrefs.contains("scan_3.jpg"))
+
+                val p1Actual = archive.resolveActualPath("OEBPS/" + opfMeta.spineHrefs[0])!!
+                val decoded = archive.readText(p1Actual)
+                assertTrue(decoded.contains("Atenção: edição convertida com coração e ação!"))
+                assertFalse(decoded.contains("\uFFFD"))
+
+                val ncxEntries = com.example.engine.parseTocEntriesRobust(
+                    archive.readText("OEBPS/" + opfMeta.tocNcxHref!!),
+                    tocDir = "OEBPS/",
+                    isNavHtml = false
+                )
+                assertEquals(1, ncxEntries.size)
+                assertEquals("Introdução PDF", ncxEntries[0].label)
+
+                assertTrue(
+                    com.example.engine.isLikelyPdfConvertedEpub(
+                        opfMeta = opfMeta,
+                        resolvedSpinePaths = listOf(p1Actual, "OEBPS/page_2.svg", "OEBPS/scan_3.jpg"),
+                        sampleHtmlSnippets = listOf(decoded)
+                    )
+                )
+            }
+        } finally {
+            tempEpub.delete()
+        }
+    }
+
+    @Test
+    fun epubCompatibility_normalizesPdfHtmlSlicesFragmentsAndCoalescesPages() {
+        val rawHtml = """
+            <div class="pf w0 h0" style="background-image: url('bg/page1.png');">
+              <div class="t">Palavra<span class="_ _0"></span>separada</div>
+              <svg><text>Linha um</text><text>Linha dois</text></svg>
+            </div>
+        """.trimIndent()
+        val pre = com.example.engine.normalizePdfConvertedHtmlPrePass(rawHtml)
+        assertFalse(pre.contains("class=\"_ _0\""))
+        assertTrue(pre.contains("<img src=\"bg/page1.png\""))
+        assertTrue(pre.contains("</text>\n<br/>\n"))
+
+        val filler = "Texto longo de exemplo para testar a divisão monolítica de PDF convertido em ePub. ".repeat(140)
+        val monoHtml = "<html><body>" +
+            "<h1 id=\"sec1\">Parte 1</h1><p>$filler</p>" +
+            "<h1 id=\"sec2\">Parte 2</h1><p>$filler</p>" +
+            "<h1 id=\"sec3\">Parte 3</h1><p>$filler</p>" +
+            "</body></html>"
+        val sliced = com.example.engine.sliceHtmlByFragmentAnchors(
+            monoHtml,
+            listOf(
+                com.example.engine.EpubTocEntry("book.html", "sec1", "Parte 1"),
+                com.example.engine.EpubTocEntry("book.html", "sec2", "Parte 2"),
+                com.example.engine.EpubTocEntry("book.html", "sec3", "Parte 3")
+            )
+        )
+        assertEquals(3, sliced.size)
+        assertEquals("Parte 2", sliced[1].first)
+        assertTrue(sliced[1].second.contains("id=\"sec2\""))
+
+        val rawPages = listOf(
+            "Minha Obra Rara\nCapítulo 1\nEsta frase foi interrom-\n1",
+            "Minha Obra Rara\npida na troca de página e continua\n2",
+            "Minha Obra Rara\nsem ponto final até terminar aqui.\n3",
+            "Minha Obra Rara\nCapítulo 2\nOutro capítulo começa agora.\n4"
+        )
+        val noise = com.example.engine.detectRepeatingPdfHeadersFooters(rawPages)
+        assertTrue("Minha Obra Rara" in noise)
+        val cleanedTexts = rawPages.map { com.example.engine.stripRunningHeaderFooterFromText(it, noise) }
+        assertFalse(cleanedTexts[0].startsWith("Minha Obra Rara"))
+
+        val coalesced = com.example.engine.coalescePdfEpubPages(
+            bookId = "b_pdf",
+            pages = listOf(
+                com.example.engine.ParsedEpubPageRaw(0, "p1.html", "", "Capítulo 1", "Esta frase foi interrom-", emptyList(), emptyList()),
+                com.example.engine.ParsedEpubPageRaw(1, "p2.html", "", null, "pida na troca de página e continua", emptyList(), emptyList()),
+                com.example.engine.ParsedEpubPageRaw(2, "p3.html", "", null, "sem ponto final até terminar aqui.", emptyList(), emptyList()),
+                com.example.engine.ParsedEpubPageRaw(3, "p4.html", "", "Capítulo 2", "Outro capítulo começa agora.", emptyList(), emptyList())
+            ),
+            maxMergedChars = 18_000,
+            shouldCoalesce = true
+        )
+        assertEquals(2, coalesced.size)
+        assertEquals("Capítulo 1", coalesced[0].title)
+        assertTrue(coalesced[0].contentText.contains("interrompida na troca de página e continua sem ponto final"))
+        assertEquals("Capítulo 2", coalesced[1].title)
+    }
 }

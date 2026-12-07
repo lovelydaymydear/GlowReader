@@ -17,6 +17,8 @@ import com.example.data.local.ChapterMediaType
 import com.example.data.local.encodeChapterHeadingsJson
 import com.example.data.local.encodeChapterMediaBlocksJson
 import com.example.data.local.encodePdfWordBoxesJson
+import com.example.data.local.parseChapterHeadingsJson
+import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.data.remote.GeminiReaderService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -629,128 +631,179 @@ class DocumentConversionEngine(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun parseEpub(bookId: String, epubFile: File, fallbackTitle: String): ConvertedBookBundle {
-        ZipFile(epubFile).use { zip ->
-            val entryList = zip.entries().asSequence()
-                .filter { !it.isDirectory }
-                .toList()
-            val entryByName = HashMap<String, ZipEntry>(entryList.size * 2 + 1)
-            val entryByLowerName = HashMap<String, ZipEntry>(entryList.size * 2 + 1)
-            val entryByBaseName = HashMap<String, ZipEntry>(entryList.size * 2 + 1)
-            for (entry in entryList) {
-                entryByName[entry.name] = entry
-                val low = entry.name.lowercase()
-                entryByLowerName.putIfAbsent(low, entry)
-                val base = low.substringAfterLast('/')
-                entryByBaseName.putIfAbsent(base, entry)
-            }
-
-            fun readEntryBytes(entry: ZipEntry?, maxBytes: Long = 10L * 1024L * 1024L): ByteArray? {
-                if (entry == null || entry.size > maxBytes) return null
-                return runCatching {
-                    zip.getInputStream(entry).use { stream ->
-                        val buffer = ByteArrayOutputStream()
-                        val chunk = ByteArray(8192)
-                        var total = 0L
-                        while (true) {
-                            val read = stream.read(chunk)
-                            if (read <= 0) break
-                            total += read
-                            if (total > maxBytes) return@runCatching null
-                            buffer.write(chunk, 0, read)
-                        }
-                        buffer.toByteArray()
-                    }
-                }.getOrNull()
-            }
-
-            fun findZipEntry(rawRelPath: String): ZipEntry? {
-                val clean = rawRelPath.substringBefore('#').substringBefore('?')
-                val normalized = normalizeZipPath(clean)
-                val normLow = normalized.lowercase()
-                val cleanLow = clean.lowercase()
-                return entryByName[normalized]
-                    ?: entryByName[clean]
-                    ?: entryByLowerName[normLow]
-                    ?: entryByLowerName[cleanLow]
-                    ?: entryList.firstOrNull { it.name.endsWith("/$clean", ignoreCase = true) }
-                    ?: entryByBaseName[cleanLow.substringAfterLast('/')]
-            }
-
+    internal fun parseEpub(bookId: String, epubFile: File, fallbackTitle: String): ConvertedBookBundle {
+        EpubArchiveAdapter.open(epubFile).use { archive ->
             val zipLookup: (String) -> ByteArray? = { rawRelPath ->
-                readEntryBytes(findZipEntry(rawRelPath), maxBytes = 6L * 1024L * 1024L)
+                archive.readBytes(rawRelPath, maxBytes = 12L * 1024L * 1024L)
             }
 
-            val containerEntry = entryByName["META-INF/container.xml"]
-                ?: entryByLowerName["meta-inf/container.xml"]
-            val containerXml = readEntryBytes(containerEntry, maxBytes = 1024L * 1024L)?.toString(Charsets.UTF_8)
-            val opfPath = containerXml?.let { parseContainerOpfPath(it) }
-                ?: entryList.firstOrNull { it.name.endsWith(".opf", ignoreCase = true) }?.name
+            val containerXml = archive.readText("META-INF/container.xml", maxBytes = 1024L * 1024L)
+            val opfPath = parseContainerOpfPathRobust(containerXml)?.let { archive.resolveActualPath(it) }
+                ?: archive.allPaths.firstOrNull { it.endsWith(".opf", ignoreCase = true) }
 
             val opfDir = opfPath?.substringBeforeLast('/', "")?.let { if (it.isEmpty()) "" else "$it/" } ?: ""
-            val opfEntry = opfPath?.let { p ->
-                entryByName[p] ?: entryByLowerName[p.lowercase()]
-            }
-            val opfXml = readEntryBytes(opfEntry, maxBytes = 4L * 1024L * 1024L)?.toString(Charsets.UTF_8)
+            val opfXml = opfPath?.let { archive.readText(it, maxBytes = 8L * 1024L * 1024L) }.orEmpty()
 
-            var title = fallbackTitle
-            var author = "Autor desconhecido"
-            val spinePaths = mutableListOf<String>()
-            var opfCoverHref: String? = null
+            val opfMeta = if (opfXml.isNotBlank()) parseOpfMetadataRobust(opfXml) else null
+            val title = opfMeta?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle
+            val author = opfMeta?.author?.takeIf { it.isNotBlank() } ?: "Autor desconhecido"
 
-            if (opfXml != null) {
-                val parsedOpf = parseOpf(opfXml)
-                if (parsedOpf.title.isNotBlank()) title = parsedOpf.title
-                if (parsedOpf.author.isNotBlank()) author = parsedOpf.author
-                opfCoverHref = parsedOpf.coverHref
-                parsedOpf.spineHrefs.forEach { href ->
-                    val resolved = normalizeZipPath(opfDir + href)
-                    val matched = entryByName[resolved]?.name
-                        ?: entryByLowerName[resolved.lowercase()]?.name
-                    if (matched != null) {
-                        spinePaths.add(matched)
+            val resolvedSpinePaths = ArrayList<String>()
+            val resolvedImageSpinePaths = HashSet<String>()
+            val seenSpineActual = HashSet<String>()
+
+            if (opfMeta != null) {
+                for (href in opfMeta.spineHrefs) {
+                    val pathOnly = href.substringBefore('#').substringBefore('?')
+                    val actual = archive.resolveActualPath(opfDir + pathOnly)
+                        ?: archive.resolveActualPath(pathOnly)
+                    if (actual != null && seenSpineActual.add(actual)) {
+                        resolvedSpinePaths.add(actual)
+                        if (href in opfMeta.spineImageHrefs) {
+                            resolvedImageSpinePaths.add(actual)
+                        }
                     }
                 }
             }
 
-            if (spinePaths.isEmpty()) {
-                spinePaths.addAll(
-                    entryList
-                        .map { it.name }
-                        .filter {
-                            it.endsWith(".xhtml", true) ||
-                                it.endsWith(".html", true) ||
-                                it.endsWith(".htm", true)
-                        }
-                        .sorted()
-                )
+            if (resolvedSpinePaths.isEmpty()) {
+                val htmlLike = archive.allPaths
+                    .filter { p ->
+                        val low = p.lowercase()
+                        (low.endsWith(".xhtml") || low.endsWith(".html") ||
+                            low.endsWith(".htm") || low.endsWith(".xht") || low.endsWith(".svg")) &&
+                            !low.endsWith("nav.xhtml") && !low.endsWith("toc.xhtml")
+                    }
+                    .sorted()
+                htmlLike.forEach { rawP ->
+                    val actual = archive.resolveActualPath(rawP) ?: rawP
+                    if (seenSpineActual.add(actual)) resolvedSpinePaths.add(actual)
+                }
             }
 
-            val chapters = mutableListOf<ChapterEntity>()
+            if (resolvedSpinePaths.isEmpty()) {
+                val imagePages = archive.allPaths
+                    .filter { p ->
+                        val low = p.lowercase()
+                        (low.endsWith(".jpg") || low.endsWith(".jpeg") ||
+                            low.endsWith(".png") || low.endsWith(".webp")) &&
+                            !low.contains("cover") && !low.contains("capa")
+                    }
+                    .sorted()
+                imagePages.forEach { rawP ->
+                    val actual = archive.resolveActualPath(rawP) ?: rawP
+                    if (seenSpineActual.add(actual)) {
+                        resolvedSpinePaths.add(actual)
+                        resolvedImageSpinePaths.add(actual)
+                    }
+                }
+            }
+
+            val navActualPath = opfMeta?.navHref?.let {
+                archive.resolveActualPath(opfDir + it) ?: archive.resolveActualPath(it)
+            }
+            val ncxActualPath = opfMeta?.tocNcxHref?.let {
+                archive.resolveActualPath(opfDir + it) ?: archive.resolveActualPath(it)
+            } ?: archive.allPaths.firstOrNull { it.endsWith(".ncx", ignoreCase = true) }
+
+            val tocEntries = buildList {
+                if (navActualPath != null) {
+                    val navDir = navActualPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                    addAll(parseTocEntriesRobust(archive.readText(navActualPath, 4L * 1024L * 1024L), navDir, isNavHtml = true))
+                }
+                if (isEmpty() && ncxActualPath != null) {
+                    val ncxDir = ncxActualPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                    addAll(parseTocEntriesRobust(archive.readText(ncxActualPath, 4L * 1024L * 1024L), ncxDir, isNavHtml = false))
+                }
+            }
+
+            val tocTitleByActualPath = HashMap<String, String>()
+            val tocAnchorsByActualPath = HashMap<String, MutableList<EpubTocEntry>>()
+            for (entry in tocEntries) {
+                val actual = archive.resolveActualPath(entry.zipPath) ?: continue
+                if (entry.fragmentId.isNullOrBlank()) {
+                    tocTitleByActualPath.putIfAbsent(actual, entry.label)
+                } else {
+                    tocAnchorsByActualPath.getOrPut(actual) { mutableListOf() }.add(entry)
+                    tocTitleByActualPath.putIfAbsent(actual, entry.label)
+                }
+            }
+
+            data class SpineWorkUnit(
+                val zipPath: String,
+                val tocTitle: String?,
+                val preloadedHtml: String? = null,
+                val isImageOnly: Boolean = false
+            )
+
+            val workUnits = ArrayList<SpineWorkUnit>(resolvedSpinePaths.size)
+            val allowFragmentSlicing = resolvedSpinePaths.size <= 3
+            for (path in resolvedSpinePaths) {
+                val isImgOnly = path in resolvedImageSpinePaths
+                if (isImgOnly) {
+                    workUnits.add(SpineWorkUnit(zipPath = path, tocTitle = tocTitleByActualPath[path], isImageOnly = true))
+                    continue
+                }
+                val anchors = tocAnchorsByActualPath[path].orEmpty()
+                if (allowFragmentSlicing && anchors.size >= 2) {
+                    val raw = archive.readText(path, maxBytes = 32L * 1024L * 1024L)
+                    val slices = sliceHtmlByFragmentAnchors(raw, anchors)
+                    if (slices.size >= 2) {
+                        slices.forEach { (sliceTitle, sliceHtml) ->
+                            workUnits.add(SpineWorkUnit(zipPath = path, tocTitle = sliceTitle, preloadedHtml = sliceHtml))
+                        }
+                    } else {
+                        workUnits.add(SpineWorkUnit(zipPath = path, tocTitle = tocTitleByActualPath[path], preloadedHtml = raw))
+                    }
+                } else {
+                    workUnits.add(SpineWorkUnit(zipPath = path, tocTitle = tocTitleByActualPath[path]))
+                }
+            }
+
+            val sampleSnippets = workUnits.take(6).map { unit ->
+                if (unit.isImageOnly) ""
+                else (unit.preloadedHtml ?: archive.readText(unit.zipPath, maxBytes = 96_000L)).take(6_000)
+            }
+            val isLikelyPdfEpub = opfMeta != null && isLikelyPdfConvertedEpub(
+                opfMeta = opfMeta,
+                resolvedSpinePaths = resolvedSpinePaths,
+                sampleHtmlSnippets = sampleSnippets
+            )
+
+            val rawPages = ArrayList<ParsedEpubPageRaw>(workUnits.size)
             var firstExtractedImagePath: String? = null
             var extractedBookImagesCount = 0
             val maxChaptersPerBook = 2500
-            val maxImagesPerBook = 220
+            val maxImagesPerBook = 800
 
-            for ((idx, path) in spinePaths.withIndex()) {
-                if (chapters.size >= maxChaptersPerBook) break
-                val rawHtml = readEntryBytes(entryByName[path], maxBytes = 4L * 1024L * 1024L)
-                    ?.toString(Charsets.UTF_8)
-                    .orEmpty()
+            for ((idx, unit) in workUnits.withIndex()) {
+                if (rawPages.size >= maxChaptersPerBook) break
+                val rawHtml = if (unit.isImageOnly) {
+                    val fileName = unit.zipPath.substringAfterLast('/')
+                    "<img src=\"$fileName\" alt=\"Página ${idx + 1}\"/>"
+                } else {
+                    unit.preloadedHtml ?: archive.readText(unit.zipPath, maxBytes = 32L * 1024L * 1024L)
+                }
                 if (rawHtml.isEmpty()) continue
 
                 runCatching {
-                    val htmlDir = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
-                    val extractedTitle = extractHeadingFromHtml(rawHtml.take(24_000))
+                    val workingHtml = if (isLikelyPdfEpub && !unit.isImageOnly) {
+                        normalizePdfConvertedHtmlPrePass(rawHtml)
+                    } else {
+                        rawHtml
+                    }
+                    val htmlDir = unit.zipPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                    val extractedTitle = extractHeadingFromHtml(workingHtml.take(24_000))
                     val remainingImageBudget = (maxImagesPerBook - extractedBookImagesCount).coerceIn(0, 32)
                     val parsed = htmlToReadableTextHeadingsAndMedia(
-                        html = rawHtml,
+                        html = workingHtml,
                         bookId = bookId,
                         chapterKey = "ch$idx",
                         zipEntryLookup = zipLookup,
                         zipHtmlDir = htmlDir,
                         baseUrl = null,
-                        maxImagesToExtract = remainingImageBudget
+                        maxImagesToExtract = remainingImageBudget,
+                        isPdfOrOcr = isLikelyPdfEpub
                     )
                     extractedBookImagesCount += parsed.mediaBlocks.count { !it.localImagePath.isNullOrBlank() }
                     if (firstExtractedImagePath == null) {
@@ -758,78 +811,129 @@ class DocumentConversionEngine(private val context: Context) {
                     }
                     val safeExtractedTitle = extractedTitle
                         .replace(Regex("\\[\\[?GLOW_[A-Za-z0-9_:]*\\]\\]?", RegexOption.IGNORE_CASE), "")
-                        .replace(Regex("(?i)\\[glow(?:_[a-z0-9_:]+)?\\]"), "")
+                        .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
                         .trim()
                     val cleanText = normalizeAndOrganizeBookText(
                         parsed.text.ifBlank { parsed.mediaBlocks.joinToString("\n\n") { it.caption } },
-                        isPdfOrOcr = false
+                        isPdfOrOcr = isLikelyPdfEpub
                     )
                     val remappedMedia = remapMediaBlocksToText(cleanText, parsed.mediaBlocks)
                     val detectedHeadings = mergeHeadings(parsed.headings, extractSubchapterHeadings(cleanText))
-                    if (cleanText.length > 20 || remappedMedia.isNotEmpty()) {
-                        if (cleanText.length > 32_000) {
-                            val slices = splitTextWithHeadingsAndMediaIntoChapters(
+                    val minAcceptLen = if (isLikelyPdfEpub) 2 else 12
+                    if (cleanText.length >= minAcceptLen || remappedMedia.isNotEmpty()) {
+                        rawPages.add(
+                            ParsedEpubPageRaw(
+                                spineIndex = idx,
+                                zipPath = unit.zipPath,
+                                pageTitle = safeExtractedTitle,
+                                tocTitle = unit.tocTitle?.takeIf { it.isNotBlank() },
                                 text = cleanText,
                                 headings = detectedHeadings,
-                                mediaBlocks = remappedMedia,
-                                defaultPrefix = safeExtractedTitle.ifBlank { "Capítulo" },
-                                maxCharsPerChapter = 24_000
+                                mediaBlocks = remappedMedia
                             )
-                            for (slice in slices) {
-                                if (chapters.size >= maxChaptersPerBook) break
-                                val chIdx = chapters.size
-                                chapters.add(
-                                    ChapterEntity(
-                                        id = "${bookId}_$chIdx",
-                                        bookId = bookId,
-                                        chapterIndex = chIdx,
-                                        title = slice.title.ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
-                                        contentText = slice.content,
-                                        headingsJson = encodeChapterHeadingsJson(slice.headings),
-                                        mediaBlocksJson = encodeChapterMediaBlocksJson(slice.mediaBlocks)
-                                    )
-                                )
-                            }
-                        } else {
-                            val chIdx = chapters.size
-                            chapters.add(
-                                ChapterEntity(
-                                    id = "${bookId}_$chIdx",
-                                    bookId = bookId,
-                                    chapterIndex = chIdx,
-                                    title = safeExtractedTitle.ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
-                                    contentText = cleanText,
-                                    headingsJson = encodeChapterHeadingsJson(detectedHeadings),
-                                    mediaBlocksJson = encodeChapterMediaBlocksJson(remappedMedia)
-                                )
-                            )
-                        }
+                        )
                     }
                 }.onFailure { err ->
-                    Log.w("DocumentConversionEngine", "Skipped problematic EPUB entry $path", err)
+                    Log.w("DocumentConversionEngine", "Skipped problematic EPUB entry ${unit.zipPath}", err)
+                }
+            }
+
+            val cleanedPages = if (isLikelyPdfEpub && rawPages.size >= 4) {
+                val repeating = detectRepeatingPdfHeadersFooters(rawPages.map { it.text })
+                if (repeating.isEmpty()) {
+                    rawPages
+                } else {
+                    rawPages.map { page ->
+                        val stripped = stripRunningHeaderFooterFromText(page.text, repeating)
+                        if (stripped == page.text) {
+                            page
+                        } else {
+                            page.copy(
+                                text = stripped,
+                                headings = extractSubchapterHeadings(stripped),
+                                mediaBlocks = remapMediaBlocksToText(stripped, page.mediaBlocks)
+                            )
+                        }
+                    }.filter { it.text.isNotBlank() || it.mediaBlocks.isNotEmpty() }
+                }
+            } else {
+                rawPages
+            }
+
+            val textLengths = cleanedPages.map { it.text.length }.sorted()
+            val medianPageLen = textLengths.getOrNull(textLengths.size / 2) ?: 0
+            val imageHeavyPages = cleanedPages.count { it.mediaBlocks.isNotEmpty() && it.text.length < 180 }
+            val mostlyImageScans = cleanedPages.isNotEmpty() && imageHeavyPages > cleanedPages.size / 2
+            val shouldCoalesce = isLikelyPdfEpub &&
+                cleanedPages.size >= 6 &&
+                medianPageLen in 1..2200 &&
+                !mostlyImageScans
+
+            val coalescedChapters = coalescePdfEpubPages(
+                bookId = bookId,
+                pages = cleanedPages,
+                maxMergedChars = 18_000,
+                shouldCoalesce = shouldCoalesce
+            )
+
+            val chapters = mutableListOf<ChapterEntity>()
+            for (ch in coalescedChapters) {
+                if (chapters.size >= maxChaptersPerBook) break
+                if (ch.contentText.length > 32_000) {
+                    val chHeadings = parseChapterHeadingsJson(ch.headingsJson)
+                    val chMedia = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+                    val slices = splitTextWithHeadingsAndMediaIntoChapters(
+                        text = ch.contentText,
+                        headings = chHeadings,
+                        mediaBlocks = chMedia,
+                        defaultPrefix = ch.title.ifBlank { "Capítulo" },
+                        maxCharsPerChapter = 24_000
+                    )
+                    for (slice in slices) {
+                        if (chapters.size >= maxChaptersPerBook) break
+                        val chIdx = chapters.size
+                        chapters.add(
+                            ChapterEntity(
+                                id = "${bookId}_$chIdx",
+                                bookId = bookId,
+                                chapterIndex = chIdx,
+                                title = slice.title.ifBlank { "Capítulo ${chIdx + 1}" }.take(140),
+                                contentText = slice.content,
+                                headingsJson = encodeChapterHeadingsJson(slice.headings),
+                                mediaBlocksJson = encodeChapterMediaBlocksJson(slice.mediaBlocks)
+                            )
+                        )
+                    }
+                } else {
+                    val chIdx = chapters.size
+                    chapters.add(
+                        ch.copy(
+                            id = "${bookId}_$chIdx",
+                            chapterIndex = chIdx
+                        )
+                    )
                 }
             }
 
             var coverImagePath: String? = null
             var sampledHex: String? = null
             val candidateCoverBytes = runCatching {
-                opfCoverHref?.let { href ->
-                    val resolved = normalizeZipPath(opfDir + href)
+                opfMeta?.coverHref?.let { href ->
+                    val resolved = normalizeZipPathStatic(opfDir + href)
                     zipLookup(resolved) ?: zipLookup(href)
-                } ?: entryList
-                    .filter { entry ->
-                        val k = entry.name
-                        (k.endsWith(".jpg", true) || k.endsWith(".jpeg", true) ||
-                            k.endsWith(".png", true) || k.endsWith(".webp", true)) &&
-                            entry.size in 1L..(8L * 1024L * 1024L)
+                } ?: archive.allPaths
+                    .filter { k ->
+                        val low = k.lowercase()
+                        (low.endsWith(".jpg") || low.endsWith(".jpeg") ||
+                            low.endsWith(".png") || low.endsWith(".webp")) &&
+                            archive.entrySizeHint(k) in 1L..(10L * 1024L * 1024L)
                     }
-                    .sortedByDescending { entry ->
-                        val k = entry.name
+                    .sortedByDescending { k ->
                         val bonus = if (k.contains("cover", ignoreCase = true) || k.contains("capa", ignoreCase = true)) 10_000_000L else 0L
-                        bonus + entry.size.coerceAtLeast(0L)
+                        bonus + archive.entrySizeHint(k).coerceAtLeast(0L)
                     }
                     .firstOrNull()
-                    ?.let { readEntryBytes(it, maxBytes = 8L * 1024L * 1024L) }
+                    ?.let { archive.readBytes(it, maxBytes = 10L * 1024L * 1024L) }
             }.getOrNull()
 
             if (candidateCoverBytes != null) {
@@ -969,8 +1073,9 @@ class DocumentConversionEngine(private val context: Context) {
 
             val extractedPages = if (pdfFile.length() > 0) {
                 runCatching {
-                    val bytes = readFilePrefixSafely(pdfFile, 12L * 1024L * 1024L)
-                    if (bytes != null) PdfLayoutExtractor.extractPages(bytes, maxPages = 350) else emptyList()
+                    val maxPdfBytes = if (hasComfortableHeapForBytes(48L * 1024L * 1024L)) 48L * 1024L * 1024L else 18L * 1024L * 1024L
+                    val bytes = readFilePrefixSafely(pdfFile, maxPdfBytes)
+                    if (bytes != null) PdfLayoutExtractor.extractPages(bytes, maxPages = 1000) else emptyList()
                 }.getOrDefault(emptyList()).associateBy { it.pageIndex }
             } else {
                 emptyMap()
@@ -980,7 +1085,7 @@ class DocumentConversionEngine(private val context: Context) {
             val convertedPages = mutableListOf<ChapterEntity>()
             pfd.use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
-                    val total = renderer.pageCount.coerceAtMost(300)
+                    val total = renderer.pageCount.coerceAtMost(1000)
                     for (pageIdx in 0 until total) {
                         onProgress(pageIdx + 1, total)
                         val existing = existingChapters.firstOrNull { it.pdfPageIndex == pageIdx }
@@ -1392,123 +1497,6 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun decompressPalmDocLz77(src: ByteArray): ByteArray = decompressPalmDocLz77Static(src)
-
-    private data class OpfMetadata(
-        val title: String,
-        val author: String,
-        val spineHrefs: List<String>,
-        val coverHref: String?
-    )
-
-    private fun parseContainerOpfPath(xml: String): String? {
-        return try {
-            val factory = XmlPullParserFactory.newInstance()
-            val parser = factory.newPullParser()
-            parser.setInput(StringReader(xml))
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "rootfile") {
-                    val path = parser.getAttributeValue(null, "full-path")
-                    if (!path.isNullOrBlank()) return path
-                }
-                event = parser.next()
-            }
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseOpf(xml: String): OpfMetadata {
-        var title = ""
-        var author = ""
-        var coverMetaId: String? = null
-        var coverHref: String? = null
-        val manifest = mutableMapOf<String, String>()
-        val allManifestHrefs = mutableMapOf<String, String>()
-        val spineIds = mutableListOf<String>()
-
-        try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(StringReader(xml))
-            var event = parser.eventType
-            var currentTag = ""
-            while (event != XmlPullParser.END_DOCUMENT) {
-                when (event) {
-                    XmlPullParser.START_TAG -> {
-                        currentTag = parser.name.lowercase()
-                        when (currentTag) {
-                            "meta" -> {
-                                val metaName = parser.getAttributeValue(null, "name").orEmpty()
-                                val metaContent = parser.getAttributeValue(null, "content").orEmpty()
-                                if (metaName.equals("cover", ignoreCase = true) && metaContent.isNotBlank()) {
-                                    coverMetaId = metaContent
-                                }
-                            }
-                            "item" -> {
-                                val id = parser.getAttributeValue(null, "id")
-                                val href = parser.getAttributeValue(null, "href")
-                                val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
-                                val properties = parser.getAttributeValue(null, "properties").orEmpty()
-                                if (!id.isNullOrBlank() && !href.isNullOrBlank()) {
-                                    allManifestHrefs[id] = href
-                                    if (properties.contains("cover-image", ignoreCase = true) ||
-                                        (mediaType.startsWith("image/", ignoreCase = true) &&
-                                            id.contains("cover", ignoreCase = true))
-                                    ) {
-                                        coverHref = href
-                                    }
-                                    if (mediaType.contains("html") || href.endsWith("html", true)) {
-                                        manifest[id] = href
-                                    }
-                                }
-                            }
-                            "itemref" -> {
-                                val idref = parser.getAttributeValue(null, "idref")
-                                if (!idref.isNullOrBlank()) spineIds.add(idref)
-                            }
-                        }
-                    }
-                    XmlPullParser.TEXT -> {
-                        val text = parser.text?.trim().orEmpty()
-                        if (text.isNotBlank()) {
-                            if (currentTag == "title" && title.isBlank()) title = text
-                            if (currentTag == "creator" && author.isBlank()) author = text
-                        }
-                    }
-                    XmlPullParser.END_TAG -> currentTag = ""
-                }
-                event = parser.next()
-            }
-        } catch (_: Exception) {
-        }
-
-        if (coverHref == null && coverMetaId != null) {
-            coverHref = allManifestHrefs[coverMetaId]
-        }
-
-        return OpfMetadata(
-            title = title,
-            author = author,
-            spineHrefs = spineIds.mapNotNull { manifest[it] },
-            coverHref = coverHref
-        )
-    }
-
-    private fun normalizeZipPath(path: String): String {
-        val parts = path.split('/').filter { it.isNotEmpty() && it != "." }
-        val stack = mutableListOf<String>()
-        for (p in parts) {
-            if (p == "..") {
-                if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
-            } else {
-                stack.add(p)
-            }
-        }
-        return stack.joinToString("/")
-    }
 
     private fun normalizeInputUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
@@ -2166,7 +2154,8 @@ class DocumentConversionEngine(private val context: Context) {
         zipEntryLookup: ((String) -> ByteArray?)?,
         zipHtmlDir: String,
         baseUrl: String?,
-        maxImagesToExtract: Int = 36
+        maxImagesToExtract: Int = 36,
+        isPdfOrOcr: Boolean = false
     ): HtmlExtractedContent {
         var working = stripBlockLinear(
             stripBlockLinear(
@@ -2439,7 +2428,7 @@ class DocumentConversionEngine(private val context: Context) {
                 sb.append(sanitized)
             }
         }
-        val finalText = normalizeAndOrganizeBookText(sb.toString().trim(), isPdfOrOcr = false)
+        val finalText = normalizeAndOrganizeBookText(sb.toString().trim(), isPdfOrOcr = isPdfOrOcr)
         val remappedMedia = remapMediaBlocksToText(finalText, mediaBlocks)
         val finalHeadings = mergeHeadings(headings, extractSubchapterHeadings(finalText))
         return HtmlExtractedContent(
@@ -2587,8 +2576,8 @@ class DocumentConversionEngine(private val context: Context) {
                     }
                 }
                 zipEntryLookup != null -> {
-                    val cleanSrc = src.substringBefore('#').substringBefore('?')
-                    val resolved = normalizeZipPath(zipHtmlDir + cleanSrc)
+                    val cleanSrc = urlDecodeSafe(src).replace('\\', '/').substringBefore('#').substringBefore('?')
+                    val resolved = normalizeZipPathStatic(zipHtmlDir + cleanSrc)
                     zipEntryLookup(resolved) ?: zipEntryLookup(cleanSrc)
                 }
                 baseUrl != null -> {
