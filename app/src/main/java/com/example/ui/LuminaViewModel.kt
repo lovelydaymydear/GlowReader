@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -61,6 +60,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -446,11 +446,13 @@ class LuminaViewModel(
     private fun seedStarterIfEmpty() {
         viewModelScope.launch {
             runCatching {
-                val list = dao.observeBooks().first()
+                val list = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                 if (list.isEmpty()) {
                     val starter = conversionEngine.createStarterPortugueseBook()
-                    dao.upsertBook(starter.book)
-                    starter.chapters.chunked(30).forEach { dao.upsertChapters(it) }
+                    withContext(Dispatchers.IO) {
+                        dao.upsertBook(starter.book)
+                        starter.chapters.chunked(20).forEach { dao.upsertChapters(it) }
+                    }
                     _activeBookId.value = starter.book.id
                     if (isCloudSyncEnabled) {
                         cloudSync.syncNewBook(starter.book)
@@ -469,15 +471,15 @@ class LuminaViewModel(
         if (!isCloudSyncEnabled) return
         viewModelScope.launch {
             runCatching {
-                val localBooks = dao.observeBooks().first()
+                val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                 for (b in localBooks) {
                     cloudSync.syncNewBook(b)
                 }
-                val localHighlights = dao.observeAllHighlights().first()
+                val localHighlights = withContext(Dispatchers.IO) { dao.observeAllHighlights().first() }
                 for (hl in localHighlights) {
                     cloudSync.saveHighlight(hl)
                 }
-                val localBookmarks = dao.observeAllBookmarks().first()
+                val localBookmarks = withContext(Dispatchers.IO) { dao.observeAllBookmarks().first() }
                 for (bm in localBookmarks) {
                     cloudSync.saveBookmark(bm)
                 }
@@ -525,21 +527,23 @@ class LuminaViewModel(
                 }
                 .collect { result ->
                     result.getOrNull()?.forEach { ch ->
-                        dao.upsertHighlight(
-                            HighlightEntity(
-                                id = ch.id,
-                                bookId = ch.bookId,
-                                bookTitle = ch.bookTitle,
-                                chapterIndex = ch.chapterIndex.toInt(),
-                                chapterTitle = ch.chapterTitle,
-                                startOffset = ch.startOffset.toInt(),
-                                endOffset = ch.endOffset.toInt(),
-                                selectedText = ch.selectedText,
-                                noteText = ch.noteText,
-                                colorKey = ch.colorKey,
-                                createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                        withContext(Dispatchers.IO) {
+                            dao.upsertHighlight(
+                                HighlightEntity(
+                                    id = ch.id,
+                                    bookId = ch.bookId,
+                                    bookTitle = ch.bookTitle,
+                                    chapterIndex = ch.chapterIndex.toInt(),
+                                    chapterTitle = ch.chapterTitle,
+                                    startOffset = ch.startOffset.toInt(),
+                                    endOffset = ch.endOffset.toInt(),
+                                    selectedText = ch.selectedText,
+                                    noteText = ch.noteText,
+                                    colorKey = ch.colorKey,
+                                    createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                )
                             )
-                        )
+                        }
                     }
                 }
         }
@@ -557,53 +561,57 @@ class LuminaViewModel(
                 }
                 .collect { result ->
                     result.getOrNull()?.forEach { cb ->
-                        dao.upsertBookmark(
-                            BookmarkEntity(
-                                id = cb.id,
-                                bookId = cb.bookId,
-                                chapterIndex = cb.chapterIndex.toInt(),
-                                charOffset = cb.charOffset.toInt(),
-                                title = cb.title,
-                                snippet = cb.snippet,
-                                smart = cb.smart,
-                                createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                        withContext(Dispatchers.IO) {
+                            dao.upsertBookmark(
+                                BookmarkEntity(
+                                    id = cb.id,
+                                    bookId = cb.bookId,
+                                    chapterIndex = cb.chapterIndex.toInt(),
+                                    charOffset = cb.charOffset.toInt(),
+                                    title = cb.title,
+                                    snippet = cb.snippet,
+                                    smart = cb.smart,
+                                    createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                )
                             )
-                        )
+                        }
                     }
                 }
         }
     }
 
     private suspend fun reconcileCloudBooks(cloudBooks: List<CloudBook>) {
-        for (cb in cloudBooks) {
-            val local = dao.getBookById(cb.id)
-            val cloudLastRead = cb.lastReadAt?.toDate()?.time ?: 0L
-            if (local == null) {
-                dao.upsertBook(
-                    BookEntity(
-                        id = cb.id,
-                        title = cb.title,
-                        author = cb.author,
-                        format = cb.format,
-                        coverColorHex = cb.coverColorHex,
-                        sourceUrl = cb.sourceUrl,
-                        collectionTag = cb.collectionTag,
-                        totalChapters = cb.totalChapters.toInt().coerceAtLeast(1),
-                        currentChapterIndex = cb.currentChapterIndex.toInt(),
-                        currentCharOffset = cb.currentCharOffset.toInt(),
-                        progressPercent = cb.progressPercent,
-                        isOfflineAvailable = false,
-                        lastReadAtMillis = cloudLastRead
+        withContext(Dispatchers.IO) {
+            for (cb in cloudBooks) {
+                val local = dao.getBookById(cb.id)
+                val cloudLastRead = cb.lastReadAt?.toDate()?.time ?: 0L
+                if (local == null) {
+                    dao.upsertBook(
+                        BookEntity(
+                            id = cb.id,
+                            title = cb.title,
+                            author = cb.author,
+                            format = cb.format,
+                            coverColorHex = cb.coverColorHex,
+                            sourceUrl = cb.sourceUrl,
+                            collectionTag = cb.collectionTag,
+                            totalChapters = cb.totalChapters.toInt().coerceAtLeast(1),
+                            currentChapterIndex = cb.currentChapterIndex.toInt(),
+                            currentCharOffset = cb.currentCharOffset.toInt(),
+                            progressPercent = cb.progressPercent,
+                            isOfflineAvailable = false,
+                            lastReadAtMillis = cloudLastRead
+                        )
                     )
-                )
-            } else if (cloudLastRead > local.lastReadAtMillis + 2000L) {
-                dao.updateProgress(
-                    bookId = local.id,
-                    chapterIndex = cb.currentChapterIndex.toInt().coerceIn(0, (local.totalChapters - 1).coerceAtLeast(0)),
-                    charOffset = cb.currentCharOffset.toInt(),
-                    progress = cb.progressPercent,
-                    timestamp = cloudLastRead
-                )
+                } else if (cloudLastRead > local.lastReadAtMillis + 2000L) {
+                    dao.updateProgress(
+                        bookId = local.id,
+                        chapterIndex = cb.currentChapterIndex.toInt().coerceIn(0, (local.totalChapters - 1).coerceAtLeast(0)),
+                        charOffset = cb.currentCharOffset.toInt(),
+                        progress = cb.progressPercent,
+                        timestamp = cloudLastRead
+                    )
+                }
             }
         }
     }
@@ -620,17 +628,17 @@ class LuminaViewModel(
                     val updatedChapters = bundle.chapters.mapIndexed { idx, ch ->
                         ch.copy(id = "${book.id}_$idx", bookId = book.id)
                     }
-                    withContext(Dispatchers.IO) {
-                        updatedChapters.chunked(20).forEach { dao.upsertChapters(it) }
-                    }
-                    dao.upsertBook(
-                        book.copy(
-                            totalChapters = updatedChapters.size,
-                            isOfflineAvailable = true,
-                            coverImagePath = bundle.book.coverImagePath ?: book.coverImagePath,
-                            coverColorHex = bundle.book.coverColorHex
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        updatedChapters.chunked(10).forEach { dao.upsertChapters(it) }
+                        dao.upsertBook(
+                            book.copy(
+                                totalChapters = updatedChapters.size,
+                                isOfflineAvailable = true,
+                                coverImagePath = bundle.book.coverImagePath ?: book.coverImagePath,
+                                coverColorHex = bundle.book.coverColorHex
+                            )
                         )
-                    )
+                    }
                     chapters = updatedChapters
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage("Modo nuvem: conecte-se para baixar '${book.title}' (${err.localizedMessage})."))
@@ -638,7 +646,7 @@ class LuminaViewModel(
             }
 
             if (book.newChaptersCount > 0) {
-                dao.clearNewChaptersBadge(bookId)
+                withContext(Dispatchers.IO) { dao.clearNewChaptersBadge(bookId) }
             }
 
             val resolvedChapterIdx: Int
@@ -650,9 +658,11 @@ class LuminaViewModel(
                 resolvedOffset = (targetCharOffset ?: 0).coerceAtLeast(0)
                 val listPos = chapters.indexOfFirst { it.chapterIndex == resolvedChapterIdx }.takeIf { it >= 0 } ?: 0
                 val progress = if (chapters.isEmpty()) 0.0 else (listPos + 1).toDouble() / chapters.size
-                dao.updateProgress(bookId, resolvedChapterIdx, resolvedOffset, progress, System.currentTimeMillis())
+                withContext(Dispatchers.IO) {
+                    dao.updateProgress(bookId, resolvedChapterIdx, resolvedOffset, progress, System.currentTimeMillis())
+                }
                 if (isCloudSyncEnabled) {
-                    cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress)
+                    runCatching { cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress) }
                 }
             } else {
                 resolvedChapterIdx = book.currentChapterIndex
@@ -730,9 +740,11 @@ class LuminaViewModel(
             .coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         viewModelScope.launch {
-            dao.updateProgress(book.id, targetChapter.chapterIndex, safeOffset, progress, now)
+            withContext(Dispatchers.IO) {
+                dao.updateProgress(book.id, targetChapter.chapterIndex, safeOffset, progress, now)
+            }
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, targetChapter.chapterIndex, safeOffset, progress)
+                runCatching { cloudSync.updateReadingProgress(book.id, targetChapter.chapterIndex, safeOffset, progress) }
             }
         }
     }
@@ -814,28 +826,40 @@ class LuminaViewModel(
             try {
                 val result = conversionEngine.importFromUri(uri)
                 result.onSuccess { bundle ->
-                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                        dao.upsertBook(bundle.book)
+                    val savedBook = bundle.book.copy(
+                        totalChapters = bundle.chapters.size.coerceAtLeast(1),
+                        isOfflineAvailable = true
+                    )
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        dao.upsertBook(savedBook)
                         bundle.chapters.chunked(10).forEach { batch ->
                             dao.upsertChapters(batch)
                         }
                     }
                     if (isCloudSyncEnabled) {
-                        runCatching { cloudSync.syncNewBook(bundle.book) }
+                        runCatching { cloudSync.syncNewBook(savedBook) }
                     }
-                    _activeBookId.value = bundle.book.id
+                    _activeBookId.value = savedBook.id
                     _geminiChatMessages.value = emptyList()
-                    _events.emit(AppEvent.ShowMessage("Livro '${bundle.book.title}' importado e salvo offline!"))
-                    _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
-                    if (bundle.book.format == "PDF") {
-                        _pendingPdfModeChoiceBookId.value = bundle.book.id
+                    _events.emit(AppEvent.ShowMessage("Livro '${savedBook.title}' importado e salvo offline!"))
+                    _events.emit(AppEvent.OpenBookInReader(savedBook.id))
+                    if (savedBook.format == "PDF") {
+                        _pendingPdfModeChoiceBookId.value = savedBook.id
                     }
-                    scheduleAutoBookOrganization(bundle.book.id)
+                    if (bundle.chapters.size <= 120) {
+                        scheduleAutoBookOrganization(savedBook.id)
+                    }
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao importar documento."))
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (oom: OutOfMemoryError) {
+                Log.e(TAG, "OutOfMemoryError during file import", oom)
+                runCatching { System.gc() }
+                _events.emit(
+                    AppEvent.ShowMessage("Memória insuficiente para processar este ficheiro grande. Tente um ficheiro menor ou convertido.")
+                )
             } catch (t: Throwable) {
                 Log.e(TAG, "Unexpected error saving imported file", t)
                 _events.emit(AppEvent.ShowMessage(t.localizedMessage ?: "Erro ao importar documento grande."))
@@ -863,12 +887,12 @@ class LuminaViewModel(
                 _webImportProgress.value = null
             }
             result.onSuccess { bundle ->
-                withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO + NonCancellable) {
                     dao.upsertBook(bundle.book)
-                    bundle.chapters.chunked(20).forEach { dao.upsertChapters(it) }
+                    bundle.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
                 if (isCloudSyncEnabled) {
-                    cloudSync.syncNewBook(bundle.book)
+                    runCatching { cloudSync.syncNewBook(bundle.book) }
                 }
                 _activeBookId.value = bundle.book.id
                 _geminiChatMessages.value = emptyList()
@@ -889,7 +913,7 @@ class LuminaViewModel(
 
     fun toggleAutoUpdateChapters(bookId: String, enabled: Boolean) {
         viewModelScope.launch {
-            dao.updateAutoUpdateChapters(bookId, enabled)
+            withContext(Dispatchers.IO) { dao.updateAutoUpdateChapters(bookId, enabled) }
             _events.emit(
                 AppEvent.ShowMessage(
                     if (enabled) "Atualização automática de capítulos ativada."
@@ -901,7 +925,7 @@ class LuminaViewModel(
 
     fun checkUpdatesForBook(bookId: String, silentIfNone: Boolean = false) {
         viewModelScope.launch {
-            val book = dao.getBookById(bookId) ?: return@launch
+            val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             if (book.sourceUrl.isNullOrBlank()) {
                 if (!silentIfNone) _events.emit(AppEvent.ShowMessage("Este livro não tem link web vinculado."))
                 return@launch
@@ -911,39 +935,40 @@ class LuminaViewModel(
             val res = conversionEngine.fetchNewChaptersForBook(book, existing)
             _isCheckingUpdates.value = false
             res.onSuccess { update ->
-                if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
-                    dao.updateBookCover(
-                        bookId = book.id,
-                        coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
-                        coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
-                    )
+                withContext(Dispatchers.IO) {
+                    if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
+                        dao.updateBookCover(
+                            bookId = book.id,
+                            coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
+                            coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
+                        )
+                    }
+                    if (update.newChapters.isNotEmpty()) {
+                        update.newChapters.chunked(20).forEach { dao.upsertChapters(it) }
+                        val newTotal = existing.size + update.newChapters.size
+                        dao.updateNewChaptersInfo(
+                            bookId = book.id,
+                            totalChapters = newTotal,
+                            newChaptersCount = book.newChaptersCount + update.newChapters.size,
+                            lastCheckedAtMillis = update.checkedAtMillis
+                        )
+                    } else {
+                        dao.updateNewChaptersInfo(
+                            bookId = book.id,
+                            totalChapters = existing.size.coerceAtLeast(1),
+                            newChaptersCount = book.newChaptersCount,
+                            lastCheckedAtMillis = update.checkedAtMillis
+                        )
+                    }
                 }
                 if (update.newChapters.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        update.newChapters.chunked(20).forEach { dao.upsertChapters(it) }
-                    }
-                    val newTotal = existing.size + update.newChapters.size
-                    dao.updateNewChaptersInfo(
-                        bookId = book.id,
-                        totalChapters = newTotal,
-                        newChaptersCount = book.newChaptersCount + update.newChapters.size,
-                        lastCheckedAtMillis = update.checkedAtMillis
-                    )
                     _events.emit(
                         AppEvent.ShowMessage(
                             "+${update.newChapters.size} novo(s) capítulo(s) adicionado(s) em '${book.title}'!"
                         )
                     )
-                } else {
-                    dao.updateNewChaptersInfo(
-                        bookId = book.id,
-                        totalChapters = existing.size.coerceAtLeast(1),
-                        newChaptersCount = book.newChaptersCount,
-                        lastCheckedAtMillis = update.checkedAtMillis
-                    )
-                    if (!silentIfNone) {
-                        _events.emit(AppEvent.ShowMessage("Nenhum capítulo novo encontrado em '${book.title}'."))
-                    }
+                } else if (!silentIfNone) {
+                    _events.emit(AppEvent.ShowMessage("Nenhum capítulo novo encontrado em '${book.title}'."))
                 }
             }.onFailure { err ->
                 if (!silentIfNone) {
@@ -955,7 +980,9 @@ class LuminaViewModel(
 
     fun checkAllAutoUpdateFics(silentIfNone: Boolean = false) {
         viewModelScope.launch {
-            val candidates = dao.observeBooks().first().filter { !it.sourceUrl.isNullOrBlank() && it.autoUpdateChapters }
+            val candidates = withContext(Dispatchers.IO) {
+                dao.observeBooks().first().filter { !it.sourceUrl.isNullOrBlank() && it.autoUpdateChapters }
+            }
             if (candidates.isEmpty()) {
                 if (!silentIfNone) _events.emit(AppEvent.ShowMessage("Nenhum livro com atualização automática ativa."))
                 return@launch
@@ -967,32 +994,32 @@ class LuminaViewModel(
                 val existing = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(book.id) }
                 val res = conversionEngine.fetchNewChaptersForBook(book, existing)
                 res.onSuccess { update ->
-                    if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
-                        dao.updateBookCover(
-                            bookId = book.id,
-                            coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
-                            coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
-                        )
-                    }
-                    if (update.newChapters.isNotEmpty()) {
-                        withContext(Dispatchers.IO) {
-                            update.newChapters.chunked(20).forEach { dao.upsertChapters(it) }
+                    withContext(Dispatchers.IO) {
+                        if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
+                            dao.updateBookCover(
+                                bookId = book.id,
+                                coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
+                                coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
+                            )
                         }
-                        dao.updateNewChaptersInfo(
-                            bookId = book.id,
-                            totalChapters = existing.size + update.newChapters.size,
-                            newChaptersCount = book.newChaptersCount + update.newChapters.size,
-                            lastCheckedAtMillis = update.checkedAtMillis
-                        )
-                        totalAdded += update.newChapters.size
-                        updatedBooks++
-                    } else {
-                        dao.updateNewChaptersInfo(
-                            bookId = book.id,
-                            totalChapters = existing.size.coerceAtLeast(1),
-                            newChaptersCount = book.newChaptersCount,
-                            lastCheckedAtMillis = update.checkedAtMillis
-                        )
+                        if (update.newChapters.isNotEmpty()) {
+                            update.newChapters.chunked(20).forEach { dao.upsertChapters(it) }
+                            dao.updateNewChaptersInfo(
+                                bookId = book.id,
+                                totalChapters = existing.size + update.newChapters.size,
+                                newChaptersCount = book.newChaptersCount + update.newChapters.size,
+                                lastCheckedAtMillis = update.checkedAtMillis
+                            )
+                            totalAdded += update.newChapters.size
+                            updatedBooks++
+                        } else {
+                            dao.updateNewChaptersInfo(
+                                bookId = book.id,
+                                totalChapters = existing.size.coerceAtLeast(1),
+                                newChaptersCount = book.newChaptersCount,
+                                lastCheckedAtMillis = update.checkedAtMillis
+                            )
+                        }
                     }
                 }
             }
@@ -1027,13 +1054,13 @@ class LuminaViewModel(
 
     fun generateSmartCover(bookId: String, styleSeed: Int? = null) {
         viewModelScope.launch {
-            val book = dao.getBookById(bookId) ?: return@launch
+            val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             val seed = styleSeed ?: ((System.currentTimeMillis() and 0xFFFF).toInt())
             val (path, hex) = withContext(Dispatchers.IO) {
                 conversionEngine.generateSmartCoverForBook(book, styleSeed = seed)
             }
             if (path != null) {
-                dao.updateBookCover(book.id, path, hex ?: book.coverColorHex)
+                withContext(Dispatchers.IO) { dao.updateBookCover(book.id, path, hex ?: book.coverColorHex) }
                 _events.emit(AppEvent.ShowMessage("Capa inteligente criada para '${book.title}'!"))
             } else {
                 _events.emit(AppEvent.ShowMessage("Não foi possível gerar a capa inteligente."))
@@ -1049,7 +1076,6 @@ class LuminaViewModel(
                 val chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
                 if (chapters.isEmpty()) return@launch
 
-                // 1. Always publish deterministic chapter + subchapter hierarchy immediately
                 val deterministic = withContext(Dispatchers.Default) {
                     buildDeterministicSmartIndex(chapters)
                 }
@@ -1062,128 +1088,51 @@ class LuminaViewModel(
                 val prefs = preferences.value
                 if (!prefs.autoOrganizeOnImport || !organizedBookIds.add(bookId)) return@launch
 
-                // Deterministic local normalization only (zero background AI calls; AI is strictly manual)
                 val prioritized = buildList {
                     chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
                     chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
                 }.take(15)
 
-            var anyChapterUpdated = false
-            for (ch in prioritized) {
-                if (ch.contentText.startsWith("Página ${ch.chapterIndex + 1} (digitalizada")) continue
-                val mediaBlocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                val detText = if (mediaBlocks.isEmpty()) {
-                    DocumentConversionEngine.normalizeAndOrganizeBookText(
-                        ch.contentText,
-                        isPdfOrOcr = book.format.equals("PDF", ignoreCase = true)
-                    )
-                } else {
-                    ch.contentText
-                }
-                val existingHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
-                val mergedHeadings = DocumentConversionEngine.mergeHeadings(
-                    existingHeadings,
-                    DocumentConversionEngine.extractSubchapterHeadings(detText)
-                )
-                if (detText != ch.contentText || mergedHeadings.size > existingHeadings.size) {
-                    withContext(Dispatchers.IO) {
-                        dao.upsertChapter(
-                            ch.copy(
-                                contentText = detText,
-                                headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings)
-                            )
+                var anyChapterUpdated = false
+                for (ch in prioritized) {
+                    if (ch.contentText.startsWith("Página ${ch.chapterIndex + 1} (digitalizada")) continue
+                    val mediaBlocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+                    val detText = if (mediaBlocks.isEmpty()) {
+                        DocumentConversionEngine.normalizeAndOrganizeBookText(
+                            ch.contentText,
+                            isPdfOrOcr = book.format.equals("PDF", ignoreCase = true)
                         )
+                    } else {
+                        ch.contentText
                     }
-                    anyChapterUpdated = true
+                    val existingHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                    val mergedHeadings = DocumentConversionEngine.mergeHeadings(
+                        existingHeadings,
+                        DocumentConversionEngine.extractSubchapterHeadings(detText)
+                    )
+                    if (detText != ch.contentText || mergedHeadings.size > existingHeadings.size) {
+                        withContext(Dispatchers.IO) {
+                            dao.upsertChapter(
+                                ch.copy(
+                                    contentText = detText,
+                                    headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings)
+                                )
+                            )
+                        }
+                        anyChapterUpdated = true
+                    }
                 }
-            }
 
-            if (anyChapterUpdated && _activeBookId.value == bookId) {
-                val updatedChapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
-                val refreshed = withContext(Dispatchers.Default) { buildDeterministicSmartIndex(updatedChapters) }
-                _smartIndexState.value = AiTaskState.Success(refreshed)
-            }
+                if (anyChapterUpdated && _activeBookId.value == bookId) {
+                    val updatedChapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
+                    val refreshed = withContext(Dispatchers.Default) { buildDeterministicSmartIndex(updatedChapters) }
+                    _smartIndexState.value = AiTaskState.Success(refreshed)
+                }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Background book organization skipped", err)
             }
         }
-    }
-
-    private suspend fun repairChapterInternal(
-        chapter: ChapterEntity,
-        mediaBlocks: List<com.example.data.local.ChapterMediaBlock>
-    ): ChapterEntity? {
-        val tokenized = StringBuilder()
-        val placeholders = mutableListOf<Pair<Int, String>>()
-        val originalSpans = mutableListOf<String>()
-        var cursor = 0
-        mediaBlocks.forEachIndexed { idx, block ->
-            val s = block.anchorCharStart.coerceIn(cursor, chapter.contentText.length)
-            val e = block.anchorCharEnd.coerceIn(s, chapter.contentText.length)
-            if (s > cursor) tokenized.append(chapter.contentText.substring(cursor, s))
-            tokenized.append("\n\n[[M_$idx]]\n\n")
-            val spanText = chapter.contentText.substring(s, e)
-                .ifBlank { "[${block.caption.ifBlank { "Figura" }}]" }
-            originalSpans.add(spanText)
-            placeholders.add(idx to (block.caption.ifBlank { block.altText }.ifBlank { "Figura ${idx + 1}" }))
-            cursor = e
-        }
-        if (cursor < chapter.contentText.length) tokenized.append(chapter.contentText.substring(cursor))
-
-        val repaired = geminiService.repairAndOrganizeChapterWithAi(
-            chapterTitle = chapter.title,
-            chapterText = tokenized.toString(),
-            mediaPlaceholders = placeholders
-        ).getOrNull() ?: return null
-
-        val working = repaired.cleanedText
-        val updatedBlocks = mediaBlocks.toMutableList()
-        val finalContent = StringBuilder()
-        val markerRegex = Regex("\\[\\[M_(\\d+)\\]\\]")
-        var pos = 0
-        val foundIndices = mutableSetOf<Int>()
-        for (m in markerRegex.findAll(working)) {
-            val idx = m.groupValues[1].toIntOrNull()
-            finalContent.append(working.substring(pos, m.range.first))
-            if (idx != null && idx in updatedBlocks.indices) {
-                foundIndices.add(idx)
-                val anchorStart = finalContent.length
-                val spanText = originalSpans[idx]
-                finalContent.append(spanText)
-                val anchorEnd = finalContent.length
-                updatedBlocks[idx] = updatedBlocks[idx].copy(anchorCharStart = anchorStart, anchorCharEnd = anchorEnd)
-            }
-            pos = m.range.last + 1
-        }
-        finalContent.append(working.substring(pos))
-        updatedBlocks.indices.filterNot { it in foundIndices }.forEach { idx ->
-            if (finalContent.isNotEmpty() && !finalContent.endsWith("\n")) finalContent.append("\n\n")
-            val anchorStart = finalContent.length
-            val spanText = originalSpans[idx]
-            finalContent.append(spanText)
-            val anchorEnd = finalContent.length
-            updatedBlocks[idx] = updatedBlocks[idx].copy(anchorCharStart = anchorStart, anchorCharEnd = anchorEnd)
-        }
-
-        val newContent = finalContent.toString().replace(Regex("\\n{3,}"), "\n\n").trim()
-        val oldHeadings = com.example.data.local.parseChapterHeadingsJson(chapter.headingsJson)
-        val remappedOld = oldHeadings.mapNotNull { h ->
-            val found = newContent.indexOf(h.title, ignoreCase = true)
-            if (found >= 0) h.copy(charOffset = found) else null
-        }
-        val mergedHeadings = DocumentConversionEngine.mergeHeadings(
-            remappedOld,
-            DocumentConversionEngine.extractSubchapterHeadings(newContent)
-        )
-        return chapter.copy(
-            title = repaired.cleanedTitle.ifBlank { chapter.title }.take(140),
-            contentText = newContent,
-            mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
-            headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings),
-            audioFilePath = null,
-            wordTimingsJson = null
-        )
     }
 
     private fun buildDeterministicSmartIndex(chapters: List<ChapterEntity>): List<SmartIndexEntry> {
@@ -1237,9 +1186,9 @@ class LuminaViewModel(
 
     fun updateBookCollection(bookId: String, tag: String) {
         viewModelScope.launch {
-            dao.updateCollectionTag(bookId, tag)
+            withContext(Dispatchers.IO) { dao.updateCollectionTag(bookId, tag) }
             if (isCloudSyncEnabled) {
-                cloudSync.updateBookCollection(bookId, tag)
+                runCatching { cloudSync.updateBookCollection(bookId, tag) }
             }
         }
     }
@@ -1250,12 +1199,14 @@ class LuminaViewModel(
                 ttsManager.stopAllPlayback()
                 _activeBookId.value = null
             }
-            dao.deleteHighlightsForBook(bookId)
-            dao.deleteBookmarksForBook(bookId)
-            dao.deleteChaptersForBook(bookId)
-            dao.deleteBookById(bookId)
+            withContext(Dispatchers.IO) {
+                dao.deleteHighlightsForBook(bookId)
+                dao.deleteBookmarksForBook(bookId)
+                dao.deleteChaptersForBook(bookId)
+                dao.deleteBookById(bookId)
+            }
             if (isCloudSyncEnabled) {
-                cloudSync.deleteBook(bookId)
+                runCatching { cloudSync.deleteBook(bookId) }
             }
             _events.emit(AppEvent.ShowMessage("Livro removido da biblioteca."))
         }
@@ -1273,9 +1224,11 @@ class LuminaViewModel(
         val cleanTag = collectionTag.trim().ifBlank { "Todos" }
         val cleanHex = coverColorHex.trim().ifBlank { "#1B2238" }
         viewModelScope.launch {
-            dao.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
+            withContext(Dispatchers.IO) {
+                dao.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
+            }
             if (isCloudSyncEnabled) {
-                cloudSync.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
+                runCatching { cloudSync.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex) }
             }
             _events.emit(AppEvent.ShowMessage("Detalhes do livro atualizados!"))
         }
@@ -1298,9 +1251,11 @@ class LuminaViewModel(
         _translationState.value = AiTaskState.Idle
 
         viewModelScope.launch {
-            dao.updateProgress(book.id, resolvedIdx, safeOffset, progress, now)
+            withContext(Dispatchers.IO) {
+                dao.updateProgress(book.id, resolvedIdx, safeOffset, progress, now)
+            }
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress)
+                runCatching { cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress) }
             }
         }
     }
@@ -1317,9 +1272,11 @@ class LuminaViewModel(
         val progress = ((listIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         viewModelScope.launch {
-            dao.updateProgress(book.id, resolvedIdx, 0, progress, now)
+            withContext(Dispatchers.IO) {
+                dao.updateProgress(book.id, resolvedIdx, 0, progress, now)
+            }
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, resolvedIdx, 0, progress)
+                runCatching { cloudSync.updateReadingProgress(book.id, resolvedIdx, 0, progress) }
             }
         }
     }
@@ -1327,7 +1284,7 @@ class LuminaViewModel(
     fun togglePdfReflow(enabled: Boolean) {
         val book = activeBook.value ?: return
         viewModelScope.launch {
-            dao.updatePdfReflowMode(book.id, enabled)
+            withContext(Dispatchers.IO) { dao.updatePdfReflowMode(book.id, enabled) }
         }
     }
 
@@ -1339,12 +1296,12 @@ class LuminaViewModel(
         _pendingPdfModeChoiceBookId.value = null
         viewModelScope.launch {
             if (convertToEpubWithImages) {
-                dao.updatePdfReflowMode(bookId, true)
+                withContext(Dispatchers.IO) { dao.updatePdfReflowMode(bookId, true) }
                 if (_activeBookId.value == bookId) {
                     convertActivePdfToEpub(useAiForScannedPages = false)
                 }
             } else {
-                dao.updatePdfReflowMode(bookId, reflowMode)
+                withContext(Dispatchers.IO) { dao.updatePdfReflowMode(bookId, reflowMode) }
             }
         }
     }
@@ -1398,9 +1355,11 @@ class LuminaViewModel(
                     pdfWordBoxesJson = encodePdfWordBoxesJson(structured.wordBoxes),
                     pdfPageIndex = pageNumber
                 )
-                dao.upsertChapter(updated)
-                if (switchToReflowAfter) {
-                    dao.updatePdfReflowMode(book.id, true)
+                withContext(Dispatchers.IO) {
+                    dao.upsertChapter(updated)
+                    if (switchToReflowAfter) {
+                        dao.updatePdfReflowMode(book.id, true)
+                    }
                 }
                 _events.emit(AppEvent.ShowMessage("OCR ($ocrLanguage) concluído: texto e palavras prontos para destaque e voz!"))
             }.onFailure { err ->
@@ -1442,13 +1401,13 @@ class LuminaViewModel(
             _isConvertingPdfToEpub.value = false
 
             res.onSuccess { converted ->
-                withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO + NonCancellable) {
                     dao.upsertBook(converted.book)
                     dao.deleteChaptersForBook(book.id)
-                    converted.chapters.chunked(20).forEach { dao.upsertChapters(it) }
+                    converted.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
                 if (isCloudSyncEnabled) {
-                    cloudSync.syncNewBook(converted.book)
+                    runCatching { cloudSync.syncNewBook(converted.book) }
                 }
                 _events.emit(AppEvent.ShowMessage("PDF convertido para Reflow com ${converted.chapters.size} páginas e imagens preservadas!"))
             }.onFailure { err ->
@@ -1471,11 +1430,12 @@ class LuminaViewModel(
         val sliceText = if (endOff > startOff) chapter.contentText.substring(startOff, endOff).trim() else ""
 
         if (endOff > startOff && sliceText.isNotEmpty()) {
-            // Switch active reading chapter if triggered from another chapter in continuous view
             if (book.currentChapterIndex != chapter.chapterIndex) {
                 val progress = ((chapter.chapterIndex + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
                 viewModelScope.launch {
-                    dao.updateProgress(book.id, chapter.chapterIndex, startOff, progress, System.currentTimeMillis())
+                    withContext(Dispatchers.IO) {
+                        dao.updateProgress(book.id, chapter.chapterIndex, startOff, progress, System.currentTimeMillis())
+                    }
                 }
             }
             if (_showTranslatedChapter.value) {
@@ -1490,7 +1450,6 @@ class LuminaViewModel(
             return
         }
 
-        // Fallback when media block has no text anchor slice in chapter content
         val spokenText = buildString {
             val aiDesc = block.aiDescription?.trim().orEmpty()
             val caption = block.caption.trim()
@@ -1538,7 +1497,7 @@ class LuminaViewModel(
 
         viewModelScope.launch {
             _describingMediaId.value = mediaBlockId
-            val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val bmp = withContext(Dispatchers.IO) {
                 com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(imgPath, 1024, 1024)
             }
             if (bmp == null) {
@@ -1576,14 +1535,16 @@ class LuminaViewModel(
                         else -> b
                     }
                 }
-                dao.upsertChapter(
-                    chapter.copy(
-                        contentText = updatedContent,
-                        mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
-                        audioFilePath = null,
-                        wordTimingsJson = null
+                withContext(Dispatchers.IO) {
+                    dao.upsertChapter(
+                        chapter.copy(
+                            contentText = updatedContent,
+                            mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
+                            audioFilePath = null,
+                            wordTimingsJson = null
+                        )
                     )
-                )
+                }
                 _events.emit(AppEvent.ShowMessage("Descrição adicionada para leitura em voz alta!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível descrever a figura."))
@@ -1603,7 +1564,6 @@ class LuminaViewModel(
         viewModelScope.launch {
             _isRepairingReflow.value = true
             try {
-                // Tokenize media anchors so AI fixes surrounding broken lines without dropping figures/tables
                 val tokenized = StringBuilder()
                 val placeholders = mutableListOf<Pair<Int, String>>()
                 val originalSpans = mutableListOf<String>()
@@ -1631,7 +1591,6 @@ class LuminaViewModel(
                     mediaPlaceholders = placeholders
                 )
                 res.onSuccess { repairedObj ->
-                    // Rehydrate [[M_idx]] markers back with updated anchorCharStart/anchorCharEnd
                     var working = repairedObj.cleanedText
                     val updatedBlocks = mediaBlocks.toMutableList()
                     val finalContent = StringBuilder()
@@ -1656,7 +1615,6 @@ class LuminaViewModel(
                     }
                     finalContent.append(working.substring(pos))
 
-                    // Append any media block the model omitted so nothing is ever lost
                     updatedBlocks.indices.filterNot { it in foundIndices }.forEach { idx ->
                         if (finalContent.isNotEmpty() && !finalContent.endsWith("\n")) {
                             finalContent.append("\n\n")
@@ -1675,7 +1633,6 @@ class LuminaViewModel(
                         .replace(Regex("\\n{3,}"), "\n\n")
                         .trim()
 
-                    // Remap existing heading offsets into the cleaned text and add detected subchapters
                     val oldHeadings = com.example.data.local.parseChapterHeadingsJson(chapter.headingsJson)
                     val remappedHeadings = oldHeadings.mapNotNull { h ->
                         val found = newContent.indexOf(h.title, ignoreCase = true)
@@ -1686,16 +1643,18 @@ class LuminaViewModel(
                         DocumentConversionEngine.extractSubchapterHeadings(newContent)
                     )
 
-                    dao.upsertChapter(
-                        chapter.copy(
-                            title = repairedObj.cleanedTitle.ifBlank { chapter.title }.take(140),
-                            contentText = newContent,
-                            mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
-                            headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings),
-                            audioFilePath = null,
-                            wordTimingsJson = null
+                    withContext(Dispatchers.IO) {
+                        dao.upsertChapter(
+                            chapter.copy(
+                                title = repairedObj.cleanedTitle.ifBlank { chapter.title }.take(140),
+                                contentText = newContent,
+                                mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
+                                headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings),
+                                audioFilePath = null,
+                                wordTimingsJson = null
+                            )
                         )
-                    )
+                    }
                     _events.emit(AppEvent.ShowMessage("Título, texto e objetos organizados com IA!"))
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao organizar o capítulo com IA."))
@@ -1736,11 +1695,11 @@ class LuminaViewModel(
             colorKey = colorKey
         )
         viewModelScope.launch {
-            dao.upsertHighlight(hl)
+            withContext(Dispatchers.IO) { dao.upsertHighlight(hl) }
             prefsStore.setHighlightMarkStyle(id, markStyle)
             prefsStore.setDefaultHighlightStyle(markStyle)
             if (isCloudSyncEnabled) {
-                cloudSync.saveHighlight(hl)
+                runCatching { cloudSync.saveHighlight(hl) }
                 _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo e sincronizado!"))
             } else {
                 _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo offline!"))
@@ -1756,12 +1715,14 @@ class LuminaViewModel(
     ) {
         viewModelScope.launch {
             val current = allHighlights.value.firstOrNull { it.id == highlightId } ?: return@launch
-            dao.upsertHighlight(current.copy(noteText = noteText, colorKey = colorKey))
+            withContext(Dispatchers.IO) {
+                dao.upsertHighlight(current.copy(noteText = noteText, colorKey = colorKey))
+            }
             if (markStyle != null) {
                 prefsStore.setHighlightMarkStyle(highlightId, markStyle)
             }
             if (isCloudSyncEnabled) {
-                cloudSync.updateHighlight(highlightId, noteText, colorKey)
+                runCatching { cloudSync.updateHighlight(highlightId, noteText, colorKey) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação atualizada."))
         }
@@ -1769,10 +1730,10 @@ class LuminaViewModel(
 
     fun deleteHighlight(highlightId: String) {
         viewModelScope.launch {
-            dao.deleteHighlightById(highlightId)
+            withContext(Dispatchers.IO) { dao.deleteHighlightById(highlightId) }
             prefsStore.removeHighlightMarkStyle(highlightId)
             if (isCloudSyncEnabled) {
-                cloudSync.deleteHighlight(highlightId)
+                runCatching { cloudSync.deleteHighlight(highlightId) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação removida."))
         }
@@ -1789,10 +1750,10 @@ class LuminaViewModel(
         if (targets.isEmpty()) return
         viewModelScope.launch {
             targets.forEach { hl ->
-                dao.deleteHighlightById(hl.id)
+                withContext(Dispatchers.IO) { dao.deleteHighlightById(hl.id) }
                 prefsStore.removeHighlightMarkStyle(hl.id)
                 if (isCloudSyncEnabled) {
-                    cloudSync.deleteHighlight(hl.id)
+                    runCatching { cloudSync.deleteHighlight(hl.id) }
                 }
             }
             _events.emit(
@@ -1817,9 +1778,9 @@ class LuminaViewModel(
             smart = false
         )
         viewModelScope.launch {
-            dao.upsertBookmark(bm)
+            withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
             if (isCloudSyncEnabled) {
-                cloudSync.saveBookmark(bm)
+                runCatching { cloudSync.saveBookmark(bm) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação salva!"))
         }
@@ -1841,9 +1802,9 @@ class LuminaViewModel(
             smart = true
         )
         viewModelScope.launch {
-            dao.upsertBookmark(bm)
+            withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
             if (isCloudSyncEnabled) {
-                cloudSync.saveBookmark(bm)
+                runCatching { cloudSync.saveBookmark(bm) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação inteligente adicionada!"))
         }
@@ -1851,9 +1812,9 @@ class LuminaViewModel(
 
     fun deleteBookmark(bookmarkId: String) {
         viewModelScope.launch {
-            dao.deleteBookmarkById(bookmarkId)
+            withContext(Dispatchers.IO) { dao.deleteBookmarkById(bookmarkId) }
             if (isCloudSyncEnabled) {
-                cloudSync.deleteBookmark(bookmarkId)
+                runCatching { cloudSync.deleteBookmark(bookmarkId) }
             }
         }
     }
@@ -1867,12 +1828,14 @@ class LuminaViewModel(
             res.onSuccess { insight ->
                 _smartInsightState.value = AiTaskState.Success(insight)
                 val keyPointsJson = JSONArray(insight.keyPoints).toString()
-                dao.upsertChapter(
-                    chapter.copy(
-                        aiSummary = insight.summary,
-                        aiKeyPointsJson = keyPointsJson
+                withContext(Dispatchers.IO) {
+                    dao.upsertChapter(
+                        chapter.copy(
+                            aiSummary = insight.summary,
+                            aiKeyPointsJson = keyPointsJson
+                        )
                     )
-                )
+                }
             }.onFailure { err ->
                 _smartInsightState.value = AiTaskState.Error(
                     err.localizedMessage ?: "Falha na análise inteligente."
@@ -1911,12 +1874,14 @@ class LuminaViewModel(
                     val finalText = accumulated.toString().trim()
                     if (finalText.isNotBlank()) {
                         _translationState.value = AiTaskState.Success(finalText)
-                        dao.upsertChapter(
-                            chapter.copy(
-                                translatedText = finalText,
-                                translatedLanguage = targetLang
+                        withContext(Dispatchers.IO) {
+                            dao.upsertChapter(
+                                chapter.copy(
+                                    translatedText = finalText,
+                                    translatedLanguage = targetLang
+                                )
                             )
-                        )
+                        }
                         return@launch
                     }
                 } catch (e: CancellationException) {
@@ -1932,16 +1897,17 @@ class LuminaViewModel(
                 }
             }
 
-            // Direct Google Translate web endpoint (works reliably without API key)
             val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang)
             webRes.onSuccess { finalText ->
                 _translationState.value = AiTaskState.Success(finalText)
-                dao.upsertChapter(
-                    chapter.copy(
-                        translatedText = finalText,
-                        translatedLanguage = targetLang
+                withContext(Dispatchers.IO) {
+                    dao.upsertChapter(
+                        chapter.copy(
+                            translatedText = finalText,
+                            translatedLanguage = targetLang
+                        )
                     )
-                )
+                }
             }.onFailure { err ->
                 _translationState.value = AiTaskState.Error(
                     err.localizedMessage ?: "Não foi possível traduzir este capítulo."
@@ -2019,7 +1985,6 @@ class LuminaViewModel(
                 }
             }
 
-            // Multi-source dictionary fallback (Dicio / Priberam / Wikcionário + Google Tradutor)
             val fallbackRes = OnlineTranslatorFallback.lookupDefinition(
                 term = term,
                 contextSentence = contextSentence,
@@ -2038,7 +2003,7 @@ class LuminaViewModel(
 
     fun setCustomBookCoverFromUri(bookId: String, uri: Uri) {
         viewModelScope.launch {
-            val book = dao.getBookById(bookId) ?: return@launch
+            val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             val savedPath = withContext(Dispatchers.IO) {
                 runCatching {
                     val appCtx = conversionEngine.appContext
@@ -2055,7 +2020,7 @@ class LuminaViewModel(
                 }.getOrNull()
             }
             if (savedPath != null) {
-                dao.updateBookCover(book.id, savedPath, book.coverColorHex)
+                withContext(Dispatchers.IO) { dao.updateBookCover(book.id, savedPath, book.coverColorHex) }
                 _events.emit(AppEvent.ShowMessage("Capa personalizada aplicada com sucesso!"))
             } else {
                 _events.emit(AppEvent.ShowMessage("Não foi possível carregar a imagem do dispositivo."))
@@ -2066,7 +2031,7 @@ class LuminaViewModel(
     fun setCustomBookCoverFromUrl(bookId: String, imageUrl: String) {
         if (imageUrl.isBlank()) return
         viewModelScope.launch {
-            val book = dao.getBookById(bookId) ?: return@launch
+            val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             val savedPath = withContext(Dispatchers.IO) {
                 runCatching {
                     val appCtx = conversionEngine.appContext
@@ -2090,7 +2055,7 @@ class LuminaViewModel(
                 }.getOrNull()
             }
             if (savedPath != null) {
-                dao.updateBookCover(book.id, savedPath, book.coverColorHex)
+                withContext(Dispatchers.IO) { dao.updateBookCover(book.id, savedPath, book.coverColorHex) }
                 _events.emit(AppEvent.ShowMessage("Capa baixada da web aplicada com sucesso!"))
             } else {
                 _events.emit(AppEvent.ShowMessage("Não foi possível baixar a imagem da URL informada."))
@@ -2189,12 +2154,14 @@ class LuminaViewModel(
                 val resolvedTrans = translated
                 if (!resolvedTrans.isNullOrBlank()) {
                     _translationState.value = AiTaskState.Success(resolvedTrans)
-                    dao.upsertChapter(
-                        chapter.copy(
-                            translatedText = resolvedTrans,
-                            translatedLanguage = targetLang
+                    withContext(Dispatchers.IO) {
+                        dao.upsertChapter(
+                            chapter.copy(
+                                translatedText = resolvedTrans,
+                                translatedLanguage = targetLang
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -2227,16 +2194,18 @@ class LuminaViewModel(
     private fun advanceToNextChapterAndContinueAudio(nextIdx: Int) {
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
-        val nextChapter = chapters.firstOrNull { it.chapterIndex == nextIdx } ?: return
+        chapters.firstOrNull { it.chapterIndex == nextIdx } ?: return
         val progress = ((nextIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         _showTranslatedChapter.value = false
         _smartInsightState.value = AiTaskState.Idle
         _translationState.value = AiTaskState.Idle
         viewModelScope.launch {
-            dao.updateProgress(book.id, nextIdx, 0, progress, now)
+            withContext(Dispatchers.IO) {
+                dao.updateProgress(book.id, nextIdx, 0, progress, now)
+            }
             if (isCloudSyncEnabled) {
-                cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress)
+                runCatching { cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress) }
             }
             togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = nextIdx)
         }
@@ -2391,12 +2360,14 @@ class LuminaViewModel(
                         .map { it.anchorCharStart..it.anchorCharEnd }
                     val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
                     res.onSuccess { (audioPath, timingsJson) ->
-                        dao.upsertChapter(
-                            ch.copy(
-                                audioFilePath = audioPath,
-                                wordTimingsJson = timingsJson
+                        withContext(Dispatchers.IO) {
+                            dao.upsertChapter(
+                                ch.copy(
+                                    audioFilePath = audioPath,
+                                    wordTimingsJson = timingsJson
+                                )
                             )
-                        )
+                        }
                         successCount++
                     }
                 }
@@ -2449,7 +2420,9 @@ class LuminaViewModel(
                             .map { it.anchorCharStart..it.anchorCharEnd }
                         val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
                         res.onSuccess { (audioPath, timingsJson) ->
-                            dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
+                            withContext(Dispatchers.IO) {
+                                dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
+                            }
                             wavFiles.add(java.io.File(audioPath))
                         }
                     }
@@ -2524,7 +2497,9 @@ class LuminaViewModel(
                             .map { it.anchorCharStart..it.anchorCharEnd }
                         val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
                         res.onSuccess { (audioPath, timingsJson) ->
-                            dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
+                            withContext(Dispatchers.IO) {
+                                dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
+                            }
                             chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, java.io.File(audioPath)))
                         }
                     }
