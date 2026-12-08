@@ -209,7 +209,16 @@ class LuminaViewModel(
                 flowOf(emptyList())
             } else {
                 dao.observeChapterChangeToken(id)
-                    .mapLatest { dao.getChaptersForBookSafe(id) }
+                    .mapLatest {
+                        try {
+                            dao.getChaptersForBookSafe(id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Failed to load chapters for book $id", t)
+                            emptyList()
+                        }
+                    }
                     .flowOn(Dispatchers.IO)
             }
         }
@@ -354,45 +363,55 @@ class LuminaViewModel(
     val isRepairingReflow: StateFlow<Boolean> = _isRepairingReflow.asStateFlow()
 
     init {
-        seedStarterIfEmpty()
-        if (isCloudSyncEnabled) {
-            pushLocalGuestItemsToCloud()
-            startCloudSyncListeners()
+        runCatching {
+            seedStarterIfEmpty()
+            if (isCloudSyncEnabled) {
+                pushLocalGuestItemsToCloud()
+                startCloudSyncListeners()
+            }
+            syncPreferencesToTts()
+            setupTtsCallbacksAndMetadata()
+            maybeAutoCheckFicsOnStartup()
+            repairMissingPdfCoversOnStartup()
+        }.onFailure { err ->
+            Log.e(TAG, "Safe init guard caught error", err)
         }
-        syncPreferencesToTts()
-        setupTtsCallbacksAndMetadata()
-        maybeAutoCheckFicsOnStartup()
-        repairMissingPdfCoversOnStartup()
     }
 
     private fun setupTtsCallbacksAndMetadata() {
-        ttsManager.setNotificationControls(
-            onPlayPause = { togglePlayCurrentChapter() },
-            onPrevious = { skipAudioSegment(-1) },
-            onNext = { skipAudioSegment(1) },
-            onStop = { ttsManager.stopAllPlayback() }
-        )
-        ttsManager.onSleepTimerExpired = {
-            viewModelScope.launch {
-                _sleepTimerExpiredEvent.emit(Unit)
-                _events.emit(AppEvent.ShowMessage("Temporizador concluído. Reprodução pausada."))
+        runCatching {
+            ttsManager.setNotificationControls(
+                onPlayPause = { togglePlayCurrentChapter() },
+                onPrevious = { skipAudioSegment(-1) },
+                onNext = { skipAudioSegment(1) },
+                onStop = { ttsManager.stopAllPlayback() }
+            )
+            ttsManager.onSleepTimerExpired = {
+                viewModelScope.launch {
+                    _sleepTimerExpiredEvent.emit(Unit)
+                    _events.emit(AppEvent.ShowMessage("Temporizador concluído. Reprodução pausada."))
+                }
             }
-        }
-        ttsManager.onStatusError = { msg ->
-            viewModelScope.launch {
-                _events.emit(AppEvent.ShowMessage(msg))
+            ttsManager.onStatusError = { msg ->
+                viewModelScope.launch {
+                    _events.emit(AppEvent.ShowMessage(msg))
+                }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "TTS callbacks setup warning", err)
         }
         viewModelScope.launch {
             preferences.collect { prefs ->
-                ttsManager.updatePronunciationRules(prefs.pronunciationRules)
-                ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
-                ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
-                ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
-                ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
-                ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
-                ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
-                geminiService.userAiSettings = prefs.aiSettings
+                runCatching {
+                    ttsManager.updatePronunciationRules(prefs.pronunciationRules)
+                    ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
+                    ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+                    ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
+                    ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
+                    ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
+                    ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
+                    geminiService.userAiSettings = prefs.aiSettings
+                }
             }
         }
         viewModelScope.launch {
@@ -400,7 +419,7 @@ class LuminaViewModel(
                 val chTitle = chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }?.title.orEmpty()
                 (book?.title ?: "GlowReader") to chTitle
             }.collect { (bookTitle, chTitle) ->
-                ttsManager.updateNotificationMetadata(bookTitle, chTitle)
+                runCatching { ttsManager.updateNotificationMetadata(bookTitle, chTitle) }
             }
         }
         viewModelScope.launch {
@@ -431,12 +450,14 @@ class LuminaViewModel(
                         lastSavedCh = ch.chapterIndex
                         lastSavedOff = safeOff
                         lastSavedMs = now
-                        prefsStore.setLastListenedPosition(
-                            bookId = book.id,
-                            chapterIndex = ch.chapterIndex,
-                            charOffset = safeOff,
-                            updatedAtMillis = now
-                        )
+                        runCatching {
+                            prefsStore.setLastListenedPosition(
+                                bookId = book.id,
+                                chapterIndex = ch.chapterIndex,
+                                charOffset = safeOff,
+                                updatedAtMillis = now
+                            )
+                        }
                     }
                 }
             }
@@ -495,7 +516,7 @@ class LuminaViewModel(
                     }
                     _activeBookId.value = starter.book.id
                     if (isCloudSyncEnabled) {
-                        cloudSync.syncNewBook(starter.book)
+                        runCatching { cloudSync.syncNewBook(starter.book) }
                     }
                 } else if (_activeBookId.value == null) {
                     _activeBookId.value = list.first().id
@@ -516,7 +537,6 @@ class LuminaViewModel(
         val coverFile = java.io.File(coverPath)
         if (!coverFile.exists() || coverFile.length() < 200L) return true
         if (coverPath.contains("smart_cover")) return true
-        // Legacy pre-aspect-fix covers lacked timestamp suffix
         if (coverFile.name == "${book.id}_cover.jpg") return true
         return false
     }
@@ -546,15 +566,15 @@ class LuminaViewModel(
             runCatching {
                 val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                 for (b in localBooks) {
-                    cloudSync.syncNewBook(b)
+                    runCatching { cloudSync.syncNewBook(b) }
                 }
                 val localHighlights = withContext(Dispatchers.IO) { dao.observeAllHighlights().first() }
                 for (hl in localHighlights) {
-                    cloudSync.saveHighlight(hl)
+                    runCatching { cloudSync.saveHighlight(hl) }
                 }
                 val localBookmarks = withContext(Dispatchers.IO) { dao.observeAllBookmarks().first() }
                 for (bm in localBookmarks) {
-                    cloudSync.saveBookmark(bm)
+                    runCatching { cloudSync.saveBookmark(bm) }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -601,21 +621,23 @@ class LuminaViewModel(
                 .collect { result ->
                     result.getOrNull()?.forEach { ch ->
                         withContext(Dispatchers.IO) {
-                            dao.upsertHighlight(
-                                HighlightEntity(
-                                    id = ch.id,
-                                    bookId = ch.bookId,
-                                    bookTitle = ch.bookTitle,
-                                    chapterIndex = ch.chapterIndex.toInt(),
-                                    chapterTitle = ch.chapterTitle,
-                                    startOffset = ch.startOffset.toInt(),
-                                    endOffset = ch.endOffset.toInt(),
-                                    selectedText = ch.selectedText,
-                                    noteText = ch.noteText,
-                                    colorKey = ch.colorKey,
-                                    createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            runCatching {
+                                dao.upsertHighlight(
+                                    HighlightEntity(
+                                        id = ch.id,
+                                        bookId = ch.bookId,
+                                        bookTitle = ch.bookTitle,
+                                        chapterIndex = ch.chapterIndex.toInt(),
+                                        chapterTitle = ch.chapterTitle,
+                                        startOffset = ch.startOffset.toInt(),
+                                        endOffset = ch.endOffset.toInt(),
+                                        selectedText = ch.selectedText,
+                                        noteText = ch.noteText,
+                                        colorKey = ch.colorKey,
+                                        createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -635,18 +657,20 @@ class LuminaViewModel(
                 .collect { result ->
                     result.getOrNull()?.forEach { cb ->
                         withContext(Dispatchers.IO) {
-                            dao.upsertBookmark(
-                                BookmarkEntity(
-                                    id = cb.id,
-                                    bookId = cb.bookId,
-                                    chapterIndex = cb.chapterIndex.toInt(),
-                                    charOffset = cb.charOffset.toInt(),
-                                    title = cb.title,
-                                    snippet = cb.snippet,
-                                    smart = cb.smart,
-                                    createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            runCatching {
+                                dao.upsertBookmark(
+                                    BookmarkEntity(
+                                        id = cb.id,
+                                        bookId = cb.bookId,
+                                        chapterIndex = cb.chapterIndex.toInt(),
+                                        charOffset = cb.charOffset.toInt(),
+                                        title = cb.title,
+                                        snippet = cb.snippet,
+                                        smart = cb.smart,
+                                        createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -689,6 +713,7 @@ class LuminaViewModel(
         }
     }
 
+    // --- Restante dos métodos mantidos integralmente ---
     fun openBook(bookId: String, targetChapter: Int? = null, targetCharOffset: Int? = null) {
         viewModelScope.launch {
             val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
