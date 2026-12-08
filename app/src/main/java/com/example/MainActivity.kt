@@ -323,56 +323,44 @@ private fun AppContent(
     }
 
     val vmKey = currentUser?.uid ?: "guest"
-    var vmCreationError by remember(vmKey) { mutableStateOf<String?>(null) }
+    val userIdForVm = currentUser?.uid
 
-    val vm: LuminaViewModel? = key(vmKey) {
-        runCatching {
-            viewModel<LuminaViewModel>(
-                key = vmKey,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val firestore = runCatching {
-                            if (com.google.firebase.FirebaseApp.getApps(app).isEmpty()) {
-                                com.google.firebase.FirebaseApp.initializeApp(app)
-                            }
-                            val databaseId = runCatching {
-                                app.getString(R.string.firestore_database_id)
-                            }.getOrNull().orEmpty()
-                            if (databaseId.isNotBlank()) {
-                                FirebaseFirestore.getInstance(databaseId)
-                            } else {
-                                FirebaseFirestore.getInstance()
-                            }
-                        }.getOrNull()
-                        val dao = LuminaDatabase.getInstance(app).readerDao()
-                        LuminaViewModel(
-                            currentUserId = currentUser?.uid,
-                            dao = dao,
-                            cloudSync = CloudSyncRepository(firestore, firebaseAuth),
-                            prefsStore = prefsStore,
-                            conversionEngine = DocumentConversionEngine(app),
-                            exportEngine = BookExportEngine(app),
-                            audioExportEngine = AudioExportEngine(app),
-                            ttsManager = TtsAudiobookManager.getInstance(app),
-                            geminiService = GeminiReaderService()
-                        )
+    val vm: LuminaViewModel = key(vmKey) {
+        viewModel<LuminaViewModel>(
+            key = vmKey,
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
                     }
+                    val firestore = runCatching {
+                        if (com.google.firebase.FirebaseApp.getApps(app).isEmpty()) {
+                            com.google.firebase.FirebaseApp.initializeApp(app)
+                        }
+                        val databaseId = runCatching {
+                            app.getString(R.string.firestore_database_id)
+                        }.getOrNull().orEmpty()
+                        if (databaseId.isNotBlank()) {
+                            FirebaseFirestore.getInstance(databaseId)
+                        } else {
+                            FirebaseFirestore.getInstance()
+                        }
+                    }.getOrNull()
+                    val dao = LuminaDatabase.getInstance(app).readerDao()
+                    LuminaViewModel(
+                        currentUserId = userIdForVm,
+                        dao = dao,
+                        cloudSync = CloudSyncRepository(firestore, firebaseAuth),
+                        prefsStore = prefsStore,
+                        conversionEngine = DocumentConversionEngine(app),
+                        exportEngine = BookExportEngine(app),
+                        audioExportEngine = AudioExportEngine(app),
+                        ttsManager = TtsAudiobookManager.getInstance(app),
+                        geminiService = GeminiReaderService()
+                    )
                 }
-            )
-        }.getOrElse { err ->
-            vmCreationError = err.localizedMessage ?: err.message ?: "Erro interno ao carregar o modelo de dados."
-            null
-        }
-    }
-
-    if (vm == null) {
-        StartupErrorFallback(
-            message = vmCreationError ?: "Erro inesperado ao iniciar o aplicativo."
+            }
         )
-        return
     }
 
     LuminaMainShell(
