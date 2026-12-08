@@ -72,7 +72,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -177,10 +176,12 @@ class MainActivity : ComponentActivity() {
         runCatching { parseIncomingIntent(intent) }
 
         setContent {
-            val prefsStore = remember(applicationContext) { ReaderPreferencesStore(applicationContext) }
-            val prefs by prefsStore.preferences.collectAsStateWithLifecycle(
+            val prefsStore = remember(applicationContext) {
+                runCatching { ReaderPreferencesStore(applicationContext) }.getOrNull()
+            }
+            val prefs by (prefsStore?.preferences?.collectAsStateWithLifecycle(
                 initialValue = ReaderPreferences()
-            )
+            ) ?: remember { mutableStateOf(ReaderPreferences()) })
             var activeBookCoverHex by remember { mutableStateOf<String?>(null) }
 
             LuminaLeitorTheme(
@@ -195,16 +196,22 @@ class MainActivity : ComponentActivity() {
                 uiIconScale = prefs.uiIconScale,
                 activeBookCoverHex = activeBookCoverHex
             ) {
-                AppContent(
-                    prefsStore = prefsStore,
-                    pendingExternalUri = pendingExternalUri,
-                    pendingSharedUrl = pendingSharedUrl,
-                    onActiveBookCoverHexChange = { activeBookCoverHex = it },
-                    onConsumeIncoming = {
-                        pendingExternalUri = null
-                        pendingSharedUrl = null
-                    }
-                )
+                if (prefsStore != null) {
+                    AppContent(
+                        prefsStore = prefsStore,
+                        pendingExternalUri = pendingExternalUri,
+                        pendingSharedUrl = pendingSharedUrl,
+                        onActiveBookCoverHexChange = { activeBookCoverHex = it },
+                        onConsumeIncoming = {
+                            pendingExternalUri = null
+                            pendingSharedUrl = null
+                        }
+                    )
+                } else {
+                    StartupErrorFallback(
+                        message = "Não foi possível inicializar as preferências do aplicativo."
+                    )
+                }
             }
         }
     }
@@ -234,6 +241,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StartupErrorFallback(message: String) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "Falha ao iniciar o leitor",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
     }
 }
@@ -276,59 +310,81 @@ private fun AppContent(
     LaunchedEffect(firebaseAuth, credentialManager) {
         val cm = credentialManager ?: return@LaunchedEffect
         if (firebaseAuth != null) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = cm,
-                onAuthSuccess = { currentUser = runCatching { firebaseAuth.currentUser }.getOrNull() },
-                onUnauthenticated = {},
-                scope = scope
-            )
+            runCatching {
+                attemptAutoSignIn(
+                    context = context,
+                    credentialManager = cm,
+                    onAuthSuccess = { currentUser = runCatching { firebaseAuth.currentUser }.getOrNull() },
+                    onUnauthenticated = {},
+                    scope = scope
+                )
+            }
         }
     }
 
     val vmKey = currentUser?.uid ?: "guest"
-    key(vmKey) {
-        val vm: LuminaViewModel = viewModel(
-            key = vmKey,
-            factory = viewModelFactory {
-                initializer {
-                    val app = checkNotNull(this[APPLICATION_KEY]) {
-                        "APPLICATION_KEY missing from CreationExtras"
-                    }
-                    val firestore = runCatching {
-                        if (com.google.firebase.FirebaseApp.getApps(app).isEmpty()) {
-                            com.google.firebase.FirebaseApp.initializeApp(app)
-                        }
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        FirebaseFirestore.getInstance(databaseId)
-                    }.getOrNull()
-                    val dao = LuminaDatabase.getInstance(app).readerDao()
-                    LuminaViewModel(
-                        currentUserId = currentUser?.uid,
-                        dao = dao,
-                        cloudSync = CloudSyncRepository(firestore, firebaseAuth),
-                        prefsStore = prefsStore,
-                        conversionEngine = DocumentConversionEngine(app),
-                        exportEngine = BookExportEngine(app),
-                        audioExportEngine = AudioExportEngine(app),
-                        ttsManager = TtsAudiobookManager.getInstance(app),
-                        geminiService = GeminiReaderService()
-                    )
-                }
-            }
-        )
+    var vmCreationError by remember(vmKey) { mutableStateOf<String?>(null) }
 
-        LuminaMainShell(
-            isSignedIn = currentUser != null,
-            userEmail = currentUser?.email,
-            onRequestSignIn = { showOptionalSignInSheet = true },
-            viewModel = vm,
-            pendingExternalUri = pendingExternalUri,
-            pendingSharedUrl = pendingSharedUrl,
-            onActiveBookCoverHexChange = onActiveBookCoverHexChange,
-            onConsumeIncoming = onConsumeIncoming
-        )
+    val vm: LuminaViewModel? = key(vmKey) {
+        runCatching {
+            viewModel<LuminaViewModel>(
+                key = vmKey,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val firestore = runCatching {
+                            if (com.google.firebase.FirebaseApp.getApps(app).isEmpty()) {
+                                com.google.firebase.FirebaseApp.initializeApp(app)
+                            }
+                            val databaseId = runCatching {
+                                app.getString(R.string.firestore_database_id)
+                            }.getOrNull().orEmpty()
+                            if (databaseId.isNotBlank()) {
+                                FirebaseFirestore.getInstance(databaseId)
+                            } else {
+                                FirebaseFirestore.getInstance()
+                            }
+                        }.getOrNull()
+                        val dao = LuminaDatabase.getInstance(app).readerDao()
+                        LuminaViewModel(
+                            currentUserId = currentUser?.uid,
+                            dao = dao,
+                            cloudSync = CloudSyncRepository(firestore, firebaseAuth),
+                            prefsStore = prefsStore,
+                            conversionEngine = DocumentConversionEngine(app),
+                            exportEngine = BookExportEngine(app),
+                            audioExportEngine = AudioExportEngine(app),
+                            ttsManager = TtsAudiobookManager.getInstance(app),
+                            geminiService = GeminiReaderService()
+                        )
+                    }
+                }
+            )
+        }.getOrElse { err ->
+            vmCreationError = err.localizedMessage ?: err.message ?: "Erro interno ao carregar o modelo de dados."
+            null
+        }
     }
+
+    if (vm == null) {
+        StartupErrorFallback(
+            message = vmCreationError ?: "Erro inesperado ao iniciar o aplicativo."
+        )
+        return
+    }
+
+    LuminaMainShell(
+        isSignedIn = currentUser != null,
+        userEmail = currentUser?.email,
+        onRequestSignIn = { showOptionalSignInSheet = true },
+        viewModel = vm,
+        pendingExternalUri = pendingExternalUri,
+        pendingSharedUrl = pendingSharedUrl,
+        onActiveBookCoverHexChange = onActiveBookCoverHexChange,
+        onConsumeIncoming = onConsumeIncoming
+    )
 
     if (showOptionalSignInSheet) {
         OptionalGoogleSignInSheet(
