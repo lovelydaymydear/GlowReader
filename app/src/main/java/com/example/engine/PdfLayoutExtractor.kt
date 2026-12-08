@@ -15,6 +15,12 @@ data class ExtractedPdfPage(
     val hasImageObjects: Boolean
 )
 
+data class PdfOutlineBookmark(
+    val title: String,
+    val pageIndex: Int,
+    val level: Int
+)
+
 /**
  * Pure-Kotlin PDF content & layout extractor supporting:
  * - Indirect object table resolution (including /ToUnicode CMaps and /Pages -> /Page tree traversal)
@@ -49,15 +55,14 @@ object PdfLayoutExtractor {
         val approxWidthPt: Float
     )
 
-    fun extractPagesFromFile(
+    private fun readPdfBudgetBytes(
         pdfFile: java.io.File,
-        maxBudgetBytes: Long = 5L * 1024L * 1024L,
-        maxPages: Int = 140
-    ): List<ExtractedPdfPage> {
-        if (!pdfFile.exists() || pdfFile.length() <= 0L) return emptyList()
+        maxBudgetBytes: Long
+    ): ByteArray {
+        if (!pdfFile.exists() || pdfFile.length() <= 0L) return ByteArray(0)
         val fileLen = pdfFile.length()
         val safeBudget = maxBudgetBytes.coerceIn(512L * 1024L, 12L * 1024L * 1024L)
-        val bytes = if (fileLen <= safeBudget) {
+        return if (fileLen <= safeBudget) {
             pdfFile.inputStream().use { input ->
                 val cap = fileLen.toInt()
                 val buf = ByteArray(cap)
@@ -99,6 +104,96 @@ object PdfLayoutExtractor {
                 out
             }
         }
+    }
+
+    fun extractOutlinesFromFile(
+        pdfFile: java.io.File,
+        maxBudgetBytes: Long = 8L * 1024L * 1024L
+    ): List<PdfOutlineBookmark> {
+        val bytes = readPdfBudgetBytes(pdfFile, maxBudgetBytes)
+        if (bytes.isEmpty()) return emptyList()
+        return extractOutlines(bytes)
+    }
+
+    fun extractOutlines(pdfBytes: ByteArray): List<PdfOutlineBookmark> {
+        if (pdfBytes.isEmpty()) return emptyList()
+        val rawText = String(pdfBytes, Charsets.ISO_8859_1)
+        val objects = parseIndirectObjects(rawText, pdfBytes.size).toMutableMap()
+        unpackObjStmObjects(objects, pdfBytes)
+
+        val catalog = objects.values.firstOrNull {
+            Regex("/Type\\s*/Catalog\\b").containsMatchIn(it.header)
+        } ?: return emptyList()
+
+        val pageObjs = resolveOrderedPageObjects(objects)
+        if (pageObjs.isEmpty()) return emptyList()
+        val pageObjToIdx = HashMap<Int, Int>(pageObjs.size)
+        pageObjs.forEachIndexed { idx, obj -> pageObjToIdx[obj.objNum] = idx }
+
+        val namedDests = collectNamedDestinations(catalog, objects, pageObjToIdx)
+
+        val outlinesRef = Regex("/Outlines\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(catalog.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val outlinesRootHeader = outlinesRef?.let { objects[it]?.header }
+            ?: if (catalog.header.contains("/Outlines")) catalog.header else null
+        if (outlinesRootHeader.isNullOrBlank()) return emptyList()
+
+        val firstRef = Regex("/First\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(outlinesRootHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: return emptyList()
+
+        val result = mutableListOf<PdfOutlineBookmark>()
+        val visitedNodes = HashSet<Int>()
+        val seenPerPage = HashSet<Pair<Int, String>>()
+
+        fun walkOutline(nodeObjNum: Int?, level: Int) {
+            var cursor = nodeObjNum
+            while (cursor != null && result.size < 1500) {
+                if (!visitedNodes.add(cursor)) break
+                val node = objects[cursor] ?: break
+                val titleToken = extractPdfStringTokenAfterKey(node.header, "/Title")
+                val decodedTitle = titleToken?.let { decodeOutlineTitleToken(it) }.orEmpty()
+                if (decodedTitle.isNotBlank()) {
+                    val pageIdx = resolveOutlineDestinationPageIndex(
+                        nodeHeader = node.header,
+                        objects = objects,
+                        pageObjToIdx = pageObjToIdx,
+                        namedDests = namedDests
+                    )
+                    if (pageIdx != null && pageIdx in pageObjs.indices) {
+                        val key = pageIdx to decodedTitle.lowercase()
+                        if (seenPerPage.add(key)) {
+                            result.add(
+                                PdfOutlineBookmark(
+                                    title = decodedTitle.take(140),
+                                    pageIndex = pageIdx,
+                                    level = level.coerceIn(1, 3)
+                                )
+                            )
+                        }
+                    }
+                }
+                val childFirst = Regex("/First\\s+(\\d+)\\s+\\d+\\s+R")
+                    .find(node.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (childFirst != null && level < 4) {
+                    walkOutline(childFirst, level + 1)
+                }
+                cursor = Regex("/Next\\s+(\\d+)\\s+\\d+\\s+R")
+                    .find(node.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            }
+        }
+
+        walkOutline(firstRef, level = 1)
+        return result
+    }
+
+    fun extractPagesFromFile(
+        pdfFile: java.io.File,
+        maxBudgetBytes: Long = 5L * 1024L * 1024L,
+        maxPages: Int = 140
+    ): List<ExtractedPdfPage> {
+        val bytes = readPdfBudgetBytes(pdfFile, maxBudgetBytes)
+        if (bytes.isEmpty()) return emptyList()
         return extractPages(bytes, maxPages = maxPages)
     }
 
@@ -421,7 +516,7 @@ object PdfLayoutExtractor {
             }
         }
 
-        val streams = streamRefs.take(8).mapNotNull { refId ->
+        val streams = streamRefs.distinct().take(8).mapNotNull { refId ->
             val raw = objects[refId]?.sliceStream(pdfBytes) ?: return@mapNotNull null
             val bytes = tryInflate(raw, maxOutputBytes = 512 * 1024) ?: raw
             String(bytes, Charsets.ISO_8859_1)
@@ -628,7 +723,7 @@ object PdfLayoutExtractor {
                 if (lastEndX != null) {
                     val gap = run.xPt - lastEndX
                     val needsTabSpacer = gap > max(20f, run.fontSizePt * 1.45f)
-                    val needsSpace = gap > max(2.8f, run.fontSizePt * 0.28f)
+                    val needsSpace = gap > max(3.3f, run.fontSizePt * 0.34f)
                     if (needsTabSpacer && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
                         lineTextBuilder.append("  ")
                     } else if (needsSpace && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
@@ -693,7 +788,8 @@ object PdfLayoutExtractor {
             }
         }
 
-        val extractedText = com.example.ui.screens.repairSpacedUppercaseDropCaps(sb.toString().trim())
+        val collapsedText = collapseSpacedGlyphRuns(sb.toString().trim())
+        val extractedText = com.example.ui.screens.repairSpacedUppercaseDropCaps(collapsedText)
         if (extractedText.isBlank() || isLikelyGarbledPdfText(extractedText)) {
             return ExtractedPdfPage(
                 pageIndex = pageIndex,
@@ -850,7 +946,7 @@ object PdfLayoutExtractor {
                                 sb.append(decodePdfTextOperand(part, activeMap))
                             } else {
                                 val kern = part.toFloatOrNull() ?: 0f
-                                if (kern <= -260f && sb.isNotEmpty() && !sb.endsWith(" ")) {
+                                if (kern <= -330f && sb.isNotEmpty() && !sb.endsWith(" ")) {
                                     sb.append(' ')
                                 }
                                 kerningOffsetPts += (-kern / 1000f) * effFont
@@ -1347,4 +1443,188 @@ object PdfLayoutExtractor {
         "bullet" to "•",
         "ellipsis" to "…"
     )
+
+    internal fun collapseSpacedGlyphRuns(input: String): String {
+        if (input.length < 7) return input
+        return input.replace(
+            Regex("""(?<![\p{L}\p{N}])(\p{Lu}(?:\s+\p{Lu}){3,})(?![\p{L}\p{N}])""")
+        ) { m ->
+            m.value.filter { !it.isWhitespace() }
+        }
+    }
+
+    private fun extractPdfStringTokenAfterKey(header: String, key: String): String? {
+        val kIdx = Regex("${Regex.escape(key)}(?=[\\s(<])").find(header)?.range?.first ?: return null
+        var i = kIdx + key.length
+        while (i < header.length && header[i].isWhitespace()) i++
+        if (i >= header.length) return null
+        return when (header[i]) {
+            '(' -> {
+                val start = i++
+                var depth = 1
+                while (i < header.length && depth > 0) {
+                    val c = header[i]
+                    if (c == '\\') {
+                        i += 2
+                    } else {
+                        if (c == '(') depth++ else if (c == ')') depth--
+                        i++
+                    }
+                }
+                header.substring(start, i.coerceAtMost(header.length))
+            }
+            '<' -> {
+                val start = i++
+                while (i < header.length && header[i] != '>') i++
+                if (i < header.length) i++
+                header.substring(start, i.coerceAtMost(header.length))
+            }
+            else -> null
+        }
+    }
+
+    private fun decodeOutlineTitleToken(token: String): String {
+        val decoded = when {
+            token.startsWith("(") && token.endsWith(")") && token.length >= 2 -> {
+                val bytes = parseLiteralPdfStringBytes(token.substring(1, token.length - 1))
+                when {
+                    bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                        String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+                    bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                        String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+                    else -> runCatching { String(bytes, Charset.forName("windows-1252")) }
+                        .getOrElse { String(bytes, Charsets.ISO_8859_1) }
+                }
+            }
+            token.startsWith("<") && token.endsWith(">") && token.length >= 2 -> {
+                val hex = token.substring(1, token.length - 1).replace(Regex("\\s+"), "")
+                val padded = if (hex.length % 2 == 1) "${hex}0" else hex
+                val bytes = ByteArray(padded.length / 2) { idx ->
+                    padded.substring(idx * 2, idx * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
+                }
+                if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                    String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+                } else {
+                    String(bytes, Charset.forName("windows-1252"))
+                }
+            }
+            else -> ""
+        }
+        val clean = sanitizeDecodedPdfString(decoded)
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return com.example.ui.screens.repairSpacedUppercaseDropCaps(collapseSpacedGlyphRuns(clean))
+    }
+
+    private fun collectNamedDestinations(
+        catalog: PdfObjectInfo,
+        objects: Map<Int, PdfObjectInfo>,
+        pageObjToIdx: Map<Int, Int>
+    ): Map<String, Int> {
+        val result = HashMap<String, Int>()
+
+        val destsObjId = Regex("/Dests\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(catalog.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (destsObjId != null) {
+            objects[destsObjId]?.header?.let { h ->
+                Regex("/([^\\s/\\[\\]<>()]+)\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").findAll(h).forEach { m ->
+                    val pageIdx = m.groupValues[2].toIntOrNull()?.let { pageObjToIdx[it] }
+                    if (pageIdx != null) result[m.groupValues[1]] = pageIdx
+                }
+                Regex("/([^\\s/\\[\\]<>()]+)\\s+(\\d+)\\s+\\d+\\s+R").findAll(h).forEach { m ->
+                    val targetObj = m.groupValues[2].toIntOrNull()?.let { objects[it] }
+                    val pageObj = targetObj?.header?.let {
+                        Regex("\\[\\s*(\\d+)\\s+\\d+\\s+R").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    }
+                    val pageIdx = pageObj?.let { pageObjToIdx[it] }
+                    if (pageIdx != null) result[m.groupValues[1]] = pageIdx
+                }
+            }
+        }
+
+        val namesDictId = Regex("/Names\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(catalog.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val namesRootHeader = namesDictId?.let { objects[it]?.header } ?: catalog.header
+        val destsTreeId = Regex("/Dests\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(namesRootHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        if (destsTreeId != null && destsTreeId != destsObjId) {
+            val visited = HashSet<Int>()
+            val queue = ArrayDeque<Int>()
+            queue.add(destsTreeId)
+            while (queue.isNotEmpty() && visited.size < 96) {
+                val id = queue.removeFirst()
+                if (!visited.add(id)) continue
+                val nodeHeader = objects[id]?.header ?: continue
+                Regex("/Kids\\s*\\[([^\\]]*)\\]").find(nodeHeader)?.groupValues?.getOrNull(1)?.let { kids ->
+                    Regex("(\\d+)\\s+\\d+\\s+R").findAll(kids).forEach { m ->
+                        m.groupValues[1].toIntOrNull()?.let { queue.add(it) }
+                    }
+                }
+                Regex("\\(([^)]{1,120})\\)\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").findAll(nodeHeader).forEach { m ->
+                    val pageIdx = m.groupValues[2].toIntOrNull()?.let { pageObjToIdx[it] }
+                    if (pageIdx != null) result[m.groupValues[1]] = pageIdx
+                }
+                Regex("\\(([^)]{1,120})\\)\\s+(\\d+)\\s+\\d+\\s+R").findAll(nodeHeader).forEach { m ->
+                    val destObj = m.groupValues[2].toIntOrNull()?.let { objects[it] }
+                    val pageObj = destObj?.header?.let {
+                        Regex("\\[\\s*(\\d+)\\s+\\d+\\s+R").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    }
+                    val pageIdx = pageObj?.let { pageObjToIdx[it] }
+                    if (pageIdx != null) result[m.groupValues[1]] = pageIdx
+                }
+            }
+        }
+        return result
+    }
+
+    private fun resolveOutlineDestinationPageIndex(
+        nodeHeader: String,
+        objects: Map<Int, PdfObjectInfo>,
+        pageObjToIdx: Map<Int, Int>,
+        namedDests: Map<String, Int>
+    ): Int? {
+        fun resolveSpec(specContainer: String): Int? {
+            Regex("/(?:Dest|D)\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").find(specContainer)?.groupValues?.getOrNull(1)
+                ?.toIntOrNull()?.let { objNum -> pageObjToIdx[objNum] }?.let { return it }
+
+            Regex("/(?:Dest|D)\\s+(\\d+)\\s+\\d+\\s+R").find(specContainer)?.groupValues?.getOrNull(1)
+                ?.toIntOrNull()?.let { destObjId ->
+                    val destHeader = objects[destObjId]?.header
+                    val pageNum = destHeader?.let {
+                        Regex("\\[\\s*(\\d+)\\s+\\d+\\s+R").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    }
+                    pageNum?.let { pageObjToIdx[it] }?.let { return it }
+                }
+
+            val namedParen = extractPdfStringTokenAfterKey(specContainer, "/Dest")
+                ?: extractPdfStringTokenAfterKey(specContainer, "/D")
+            if (namedParen != null) {
+                val key = decodeOutlineTitleToken(namedParen)
+                namedDests[key]?.let { return it }
+                val rawInner = if (namedParen.startsWith("(") && namedParen.endsWith(")")) {
+                    namedParen.substring(1, namedParen.length - 1)
+                } else namedParen
+                namedDests[rawInner]?.let { return it }
+            }
+
+            Regex("/(?:Dest|D)\\s*/([^\\s/\\[\\]<>()]+)").find(specContainer)?.groupValues?.getOrNull(1)
+                ?.let { key -> namedDests[key]?.let { return it } }
+
+            return null
+        }
+
+        resolveSpec(nodeHeader)?.let { return it }
+
+        val actionRef = Regex("/A\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(nodeHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (actionRef != null) {
+            objects[actionRef]?.header?.let { actionHeader ->
+                resolveSpec(actionHeader)?.let { return it }
+            }
+        }
+        return null
+    }
 }

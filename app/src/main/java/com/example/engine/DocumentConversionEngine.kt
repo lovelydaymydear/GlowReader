@@ -1072,6 +1072,18 @@ class DocumentConversionEngine(private val context: Context) {
         val coverHex = totalRendererPages.third
         val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(2000)
 
+        val pdfOutlines = if (fileLen > 0L) {
+            runCatching {
+                PdfLayoutExtractor.extractOutlinesFromFile(
+                    pdfFile = pdfFile,
+                    maxBudgetBytes = maxOf(maxBudgetBytes, 8L * 1024L * 1024L)
+                )
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val outlinesByPage = pdfOutlines.groupBy { it.pageIndex }
+
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
         val chapters = (0 until pageCount).map { pageIdx ->
             val extracted = extractedByPage[pageIdx]
@@ -1080,8 +1092,17 @@ class DocumentConversionEngine(private val context: Context) {
                 ?.takeIf { !PdfLayoutExtractor.isLikelyGarbledPdfText(it) }
             val pageText = rawPageText?.takeIf { it.isNotBlank() }
                 ?: "Página ${pageIdx + 1} (digitalizada ou sem camada de texto). Use o menu 'OCR' acima para extrair o texto em Português ou outro idioma, ou converta para Reflow."
-            val pageHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
-            val detectedTitle = pageHeadings.firstOrNull { it.charOffset < 120 }?.title
+            val outlineBookmarks = outlinesByPage[pageIdx].orEmpty()
+            val outlineHeadings = outlineBookmarks.map { bm ->
+                ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
+            }
+            val textHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
+            val pageHeadings = mergeHeadings(outlineHeadings, textHeadings)
+            val outlinePrimaryTitle = outlineBookmarks.firstOrNull { it.level == 1 }?.title
+                ?: outlineBookmarks.firstOrNull()?.title
+            val textPrimaryTitle = textHeadings.firstOrNull { it.level == 1 && it.charOffset < 360 }?.title
+                ?: textHeadings.firstOrNull { it.charOffset < 220 }?.title
+            val detectedTitle = outlinePrimaryTitle ?: textPrimaryTitle
             val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.take(380)
             ChapterEntity(
                 id = "${bookId}_$pageIdx",
@@ -1116,6 +1137,65 @@ class DocumentConversionEngine(private val context: Context) {
             isOfflineAvailable = true
         )
         return ConvertedBookBundle(book, chapters)
+    }
+
+    suspend fun repairPdfChaptersFromOutlinesIfNeeded(
+        book: BookEntity,
+        existingChapters: List<ChapterEntity>
+    ): List<ChapterEntity>? = withContext(Dispatchers.IO) {
+        if (!book.format.equals("PDF", ignoreCase = true) || existingChapters.size < 4) return@withContext null
+        val pdfFile = book.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            ?: return@withContext null
+
+        val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
+        val genericCount = existingChapters.count { genericPageRegex.matches(it.title.trim()) }
+        if (genericCount * 100 < existingChapters.size * 75) {
+            return@withContext null
+        }
+
+        val outlines = runCatching {
+            PdfLayoutExtractor.extractOutlinesFromFile(pdfFile, maxBudgetBytes = 10L * 1024L * 1024L)
+        }.getOrDefault(emptyList())
+        val outlinesByPage = outlines.groupBy { it.pageIndex }
+
+        var changedAny = false
+        val updated = existingChapters.map { ch ->
+            val pageIdx = ch.pdfPageIndex ?: ch.chapterIndex
+            val pageOutlines = outlinesByPage[pageIdx].orEmpty()
+            val outlineHeadings = pageOutlines.map { bm ->
+                ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
+            }
+            val currentHeadings = parseChapterHeadingsJson(ch.headingsJson)
+            val fallbackHeadings = if (outlineHeadings.isEmpty() && currentHeadings.isEmpty()) {
+                extractSubchapterHeadings(ch.contentText)
+            } else {
+                currentHeadings
+            }
+            val mergedHeadings = mergeHeadings(outlineHeadings, fallbackHeadings)
+            val candidateTitle = pageOutlines.firstOrNull { it.level == 1 }?.title
+                ?: pageOutlines.firstOrNull()?.title
+                ?: mergedHeadings.firstOrNull { it.level == 1 && it.charOffset < 360 }?.title
+                ?: mergedHeadings.firstOrNull { it.charOffset < 220 }?.title
+
+            val isGenericTitle = genericPageRegex.matches(ch.title.trim())
+            val newTitle = if (isGenericTitle && !candidateTitle.isNullOrBlank()) {
+                candidateTitle.take(120)
+            } else {
+                ch.title
+            }
+            val newHeadingsJson = if (mergedHeadings.size > currentHeadings.size) {
+                encodeChapterHeadingsJson(mergedHeadings)
+            } else {
+                ch.headingsJson
+            }
+            if (newTitle != ch.title || newHeadingsJson != ch.headingsJson) {
+                changedAny = true
+                ch.copy(title = newTitle, headingsJson = newHeadingsJson)
+            } else {
+                ch
+            }
+        }
+        return@withContext if (changedAny) updated else null
     }
 
     suspend fun convertPdfToEpubBundle(
@@ -1281,26 +1361,87 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
+    fun ensurePdfCoverRendered(book: BookEntity): Pair<String, String>? {
+        val localPath = book.localFilePath ?: return null
+        val pdfFile = File(localPath)
+        if (!pdfFile.exists() || !pdfFile.canRead()) return null
+        val (_, renderedPath, hex) = countAndRenderPdfCover(book.id, pdfFile)
+        if (renderedPath.isNullOrBlank()) return null
+        return renderedPath to (hex ?: book.coverColorHex)
+    }
+
+    private fun isBitmapMostlyBlankWhite(bmp: Bitmap): Boolean {
+        val w = bmp.width.coerceAtLeast(1)
+        val h = bmp.height.coerceAtLeast(1)
+        val stepX = maxOf(1, w / 16)
+        val stepY = maxOf(1, h / 20)
+        var total = 0
+        var nearWhite = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bmp.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                if (r > 246 && g > 246 && b > 246) nearWhite++
+                total++
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && (nearWhite.toFloat() / total.toFloat()) > 0.985f
+    }
+
+    private fun renderPdfPageToBitmap(page: PdfRenderer.Page): Bitmap {
+        val srcW = page.width.coerceAtLeast(1)
+        val srcH = page.height.coerceAtLeast(1)
+        val maxTargetDim = 840f
+        val minTargetDim = 420f
+        val scaleDown = minOf(maxTargetDim / srcW, maxTargetDim / srcH)
+        val scale = if (maxOf(srcW, srcH) * scaleDown < minTargetDim) {
+            minTargetDim / maxOf(srcW, srcH)
+        } else {
+            scaleDown
+        }
+        val outW = (srcW * scale).toInt().coerceIn(240, 960)
+        val outH = (srcH * scale).toInt().coerceIn(240, 1280)
+        val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        created.eraseColor(Color.WHITE)
+        page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        return created
+    }
+
     private fun countAndRenderPdfCover(bookId: String, pdfFile: File): Triple<Int, String?, String?> {
         return runCatching {
             ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
                     val pageCount = renderer.pageCount
                     if (pageCount <= 0) return@runCatching Triple(0, null, null)
-                    val bmp = renderer.openPage(0).use { page ->
-                        val created = Bitmap.createBitmap(
-                            page.width.coerceIn(240, 480),
-                            page.height.coerceIn(320, 640),
-                            Bitmap.Config.RGB_565
-                        )
-                        created.eraseColor(Color.WHITE)
-                        page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        created
+                    var bmp = renderer.openPage(0).use { page -> renderPdfPageToBitmap(page) }
+                    if (isBitmapMostlyBlankWhite(bmp) && pageCount > 1) {
+                        val page1Bmp = runCatching {
+                            renderer.openPage(1).use { page -> renderPdfPageToBitmap(page) }
+                        }.getOrNull()
+                        if (page1Bmp != null) {
+                            if (!isBitmapMostlyBlankWhite(page1Bmp)) {
+                                bmp.recycle()
+                                bmp = page1Bmp
+                            } else {
+                                page1Bmp.recycle()
+                            }
+                        }
                     }
                     try {
-                        val dest = File(coversDir, "${bookId}_cover.jpg")
+                        coversDir.listFiles()?.forEach { old ->
+                            if (old.name.startsWith("${bookId}_cover")) {
+                                runCatching { old.delete() }
+                            }
+                        }
+                        val dest = File(coversDir, "${bookId}_cover_${System.currentTimeMillis()}.jpg")
                         FileOutputStream(dest).use { out ->
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
                         }
                         val hex = extractDominantHexFromBitmap(bmp)
                         Triple(pageCount, dest.absolutePath, hex)
@@ -3448,7 +3589,7 @@ class DocumentConversionEngine(private val context: Context) {
             val lines = text.split('\n')
 
             val markdownRegex = Regex("^(#{1,4})\\s+(.+)$")
-            val level1Regex = Regex("^(?:cap[ií]tulo|chapter|cap\\.|livro|book|parte|part|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o)(?:\\s+[0-9ivxlcdm]+.*)?$", RegexOption.IGNORE_CASE)
+            val level1Regex = Regex("^(?:cap[ií]tulo|chapter|cap\\.|livro|book|parte|part|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o|pref[áa]cio|sum[áa]rio|apresenta[çc][ãa]o|agradecimentos|bibliografia|refer[êe]ncias|ap[êe]ndice|anexo)(?:\\s+[0-9ivxlcdm]+.*|[\\s.:\\-–—]+.*)?$", RegexOption.IGNORE_CASE)
             val numberedSubRegex = Regex("^(\\d+(?:\\.\\d+){1,3})\\s+(.{2,90})$")
             val level2Regex = Regex("^(?:se[çc][ãa]o|section|subcap[ií]tulo|cena|ato|t[oó]pico|ap[êe]ndice|anexo)\\s+[0-9ivxlcdm]+.*$", RegexOption.IGNORE_CASE)
 

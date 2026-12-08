@@ -1344,6 +1344,23 @@ fun SmartIndexAndChaptersSheet(
         chapterDurationsSec.values.sum()
     }
 
+    val hasGenericPages = remember(chapters) {
+        chapters.any { Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE).matches(it.title.trim()) }
+    }
+    val realTitledChapters = remember(chapters) {
+        val pageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
+        chapters.filter { ch ->
+            !pageRegex.matches(ch.title.trim()) || parseChapterHeadingsJson(ch.headingsJson).isNotEmpty()
+        }
+    }
+    val canFilterChaptersOnly = hasGenericPages && realTitledChapters.isNotEmpty()
+    var showChaptersOnly by remember(book.id, canFilterChaptersOnly) {
+        mutableStateOf(canFilterChaptersOnly && realTitledChapters.size >= 2)
+    }
+    val displayedChapters = remember(chapters, realTitledChapters, showChaptersOnly, canFilterChaptersOnly) {
+        if (canFilterChaptersOnly && showChaptersOnly) realTitledChapters else chapters
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1395,7 +1412,7 @@ fun SmartIndexAndChaptersSheet(
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                     modifier = Modifier.testTag("tab_index_structure")
                 ) {
-                    Text("Índice & Títulos", maxLines = 1)
+                    Text("Capítulos", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 SegmentedButton(
                     selected = activeTab == 1,
@@ -1404,12 +1421,33 @@ fun SmartIndexAndChaptersSheet(
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("tab_index_smart_ai")
                 ) {
-                    Text("Índice Inteligente", maxLines = 1)
+                    Text("IA Índice", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
             if (activeTab == 0) {
-                chapters.forEach { ch ->
+                if (canFilterChaptersOnly) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = showChaptersOnly,
+                            onClick = { showChaptersOnly = true },
+                            label = { Text("Capítulos (${realTitledChapters.size})", maxLines = 1) },
+                            modifier = Modifier.testTag("filter_chapters_only_chip")
+                        )
+                        FilterChip(
+                            selected = !showChaptersOnly,
+                            onClick = { showChaptersOnly = false },
+                            label = { Text("Todas as Páginas (${chapters.size})", maxLines = 1) },
+                            modifier = Modifier.testTag("filter_all_pages_chip")
+                        )
+                    }
+                }
+
+                displayedChapters.forEach { ch ->
                     val isCurrent = ch.chapterIndex == currentChapterIndex
                     val headings = remember(ch.id, ch.headingsJson) {
                         parseChapterHeadingsJson(ch.headingsJson)
@@ -1712,10 +1750,19 @@ fun SmartIndexAndChaptersSheet(
     }
 }
 
-private fun estimateChapterTtsSeconds(text: String, speechRate: Float): Int {
-    val words = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+internal fun estimateChapterTtsSeconds(text: String, speechRate: Float): Int {
+    if (text.isBlank()) return 15
+    val collapsed = text.replace(
+        Regex("""(?<![\p{L}\p{N}])(\p{L}(?:[ \t]+\p{L}){3,})(?![\p{L}\p{N}])""")
+    ) { m ->
+        m.value.filter { !it.isWhitespace() }
+    }
+    val rawWords = collapsed.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    val nonWsChars = collapsed.count { !it.isWhitespace() }
+    val charBasedWords = (nonWsChars / 4.4f).roundToInt().coerceAtLeast(1)
+    val effectiveWords = rawWords.coerceAtMost((charBasedWords * 1.35f).roundToInt().coerceAtLeast(16))
     val safeRate = speechRate.coerceIn(0.5f, 3.0f)
-    return (words / (2.583f * safeRate)).roundToInt().coerceAtLeast(15)
+    return (effectiveWords / (2.583f * safeRate)).roundToInt().coerceAtLeast(15)
 }
 
 private fun formatTtsDurationPt(seconds: Int): String {

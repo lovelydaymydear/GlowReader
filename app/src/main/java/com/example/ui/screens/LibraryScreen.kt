@@ -127,6 +127,7 @@ import com.example.ui.components.LibrarySearchForMode
 import com.example.ui.components.LibraryStatsForMode
 import com.example.ui.components.gridColumnCount
 import com.example.ui.components.renderBooksForLayoutMode
+import com.example.ui.sheets.InAppGoogleSearchSheet
 import com.example.ui.theme.AmbientGlowBackdrop
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
@@ -193,6 +194,7 @@ fun LibraryScreen(
     var showLayoutPickerSheet by remember { mutableStateOf(false) }
     var tagDialogBook by remember { mutableStateOf<BookEntity?>(null) }
     var editDialogBook by remember { mutableStateOf<BookEntity?>(null) }
+    var googleCoverPickerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     val hasWebOrFicBooks = remember(books) { books.any { !it.sourceUrl.isNullOrBlank() } }
 
     val collectionTags = remember(books) {
@@ -747,12 +749,15 @@ fun LibraryScreen(
                         }
                         androidx.compose.material3.OutlinedButton(
                             onClick = {
-                                val query = Uri.encode("${titleInput.ifBlank { book.title }} ${authorInput.ifBlank { book.author }} capa livro")
-                                val searchIntent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://www.google.com/search?tbm=isch&q=$query")
-                                )
-                                runCatching { context.startActivity(searchIntent) }
+                                val rawQuery = listOf(
+                                    titleInput.ifBlank { book.title },
+                                    authorInput.ifBlank { book.author }.takeUnless {
+                                        it.equals("Documento PDF", ignoreCase = true) ||
+                                            it.equals("Autor desconhecido", ignoreCase = true)
+                                    }.orEmpty(),
+                                    "capa livro"
+                                ).filter { it.isNotBlank() }.joinToString(" ")
+                                googleCoverPickerTarget = book.id to rawQuery
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -839,6 +844,19 @@ fun LibraryScreen(
             onSelectMode = { mode -> onLibraryLayoutChange(mode) },
             onSelectColumns = onLibraryGridColumnsChange,
             onDismiss = { showLayoutPickerSheet = false }
+        )
+    }
+
+    googleCoverPickerTarget?.let { (targetBookId, searchQ) ->
+        InAppGoogleSearchSheet(
+            initialQuery = searchQ,
+            coverPickerMode = true,
+            onSelectCoverImageUrl = { pickedImageUrl ->
+                onSetCustomCoverFromUrl(targetBookId, pickedImageUrl)
+                googleCoverPickerTarget = null
+                editDialogBook = null
+            },
+            onDismiss = { googleCoverPickerTarget = null }
         )
     }
 }
@@ -1078,9 +1096,9 @@ internal fun BookCoverArt(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.28f),
+                                Color.Black.copy(alpha = 0.14f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = if (showTitleOverlay) 0.72f else 0.18f)
+                                Color.Black.copy(alpha = 0.16f)
                             )
                         )
                     )
@@ -1210,7 +1228,7 @@ internal fun BookCoverArt(
                 }
             }
 
-            if (showTitleOverlay) {
+            if (showTitleOverlay && coverBitmap == null) {
                 if (!compact) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -1228,7 +1246,7 @@ internal fun BookCoverArt(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else if (coverBitmap == null) {
+                } else {
                     Text(
                         text = initials,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),

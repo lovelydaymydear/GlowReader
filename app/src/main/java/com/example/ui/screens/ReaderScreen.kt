@@ -54,6 +54,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bedtime
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
@@ -503,8 +506,8 @@ fun ReaderScreen(
         }
     }
 
-    val isContinuousMode = preferences.readingMode == ReaderReadingMode.CONTINUOUS_VERTICAL &&
-        !(book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank())
+    val isPdfNormalMode = book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()
+    val isContinuousMode = preferences.readingMode == ReaderReadingMode.CONTINUOUS_VERTICAL && !isPdfNormalMode
 
     val continuousRows = remember(isContinuousMode, chapters, showTranslatedChapter) {
         if (isContinuousMode) {
@@ -529,7 +532,30 @@ fun ReaderScreen(
     )
     val isUserDraggingScroll by scrollState.interactionSource.collectIsDraggedAsState()
     val isUserDraggingLazy by lazyListState.interactionSource.collectIsDraggedAsState()
-    var suppressPositionSyncUntilMs by remember(book.id) { mutableLongStateOf(0L) }
+    var suppressPositionSyncUntilMs by remember(book.id) { mutableLongStateOf(System.currentTimeMillis() + 1800L) }
+    var pdfCurrentPageIdx by remember(book.id) {
+        mutableIntStateOf(((currentChapter.pdfPageIndex.takeIf { it >= 0 }) ?: currentChapter.chapterIndex).coerceAtLeast(0))
+    }
+    var userBrowsingAwayFromTts by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
+    var scrollInteractionTick by remember(book.id) { mutableIntStateOf(0) }
+    var narrationPillDismissed by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
+
+    LaunchedEffect(currentChapter.id, isPdfNormalMode) {
+        if (isPdfNormalMode) {
+            val expectedPage = ((currentChapter.pdfPageIndex.takeIf { it >= 0 }) ?: currentChapter.chapterIndex).coerceAtLeast(0)
+            pdfCurrentPageIdx = expectedPage
+        }
+    }
+
+    LaunchedEffect(isUserDraggingScroll, isUserDraggingLazy) {
+        if (isUserDraggingScroll || isUserDraggingLazy) {
+            if (audioState.isPlaying) {
+                userBrowsingAwayFromTts = true
+            }
+            scrollInteractionTick++
+            narrationPillDismissed = false
+        }
+    }
 
     var readingViewportTopInRoot by remember { mutableFloatStateOf(0f) }
     var readingViewportHeightPx by remember { mutableFloatStateOf(0f) }
@@ -552,6 +578,8 @@ fun ReaderScreen(
     LaunchedEffect(audioState.isPlaying) {
         if (audioState.isPlaying) {
             isAutoScrolling = false
+        } else {
+            userBrowsingAwayFromTts = false
         }
     }
 
@@ -616,7 +644,7 @@ fun ReaderScreen(
         activeInnerTab
     ) {
         if (!audioState.isPlaying || activeInnerTab != ReaderInnerTab.READ) return@LaunchedEffect
-        if (isUserDraggingScroll || isUserDraggingLazy) return@LaunchedEffect
+        if (isUserDraggingScroll || isUserDraggingLazy || userBrowsingAwayFromTts) return@LaunchedEffect
         val activeChId = audioState.activeChapterId ?: return@LaunchedEffect
 
         if (isContinuousMode && continuousRows.isNotEmpty()) {
@@ -824,7 +852,10 @@ fun ReaderScreen(
         }
     )
 
-    LaunchedEffect(book.id, isContinuousMode) {
+    LaunchedEffect(book.id, isContinuousMode, isPdfNormalMode, preferences.audiobookPlayerMode, activeInnerTab) {
+        if (isPdfNormalMode || preferences.audiobookPlayerMode || activeInnerTab != ReaderInnerTab.READ) {
+            return@LaunchedEffect
+        }
         var lastSavedCh = -1
         var lastSavedOff = -1
         snapshotFlow { latestChapterIndex to latestCharOffset }
@@ -841,9 +872,101 @@ fun ReaderScreen(
             }
     }
 
-    DisposableEffect(book.id) {
+    DisposableEffect(book.id, isPdfNormalMode) {
         onDispose {
-            latestSavePosition(latestChapterIndex, latestCharOffset)
+            if (!isPdfNormalMode && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
+                latestSavePosition(latestChapterIndex, latestCharOffset)
+            }
+        }
+    }
+
+    val currentAudioLineMidYInRoot = remember(
+        activeTtsTextLayout,
+        activeTtsLayoutCoords,
+        activeTtsMediaCoords,
+        activeTtsLayoutChapterId,
+        audioState.activeChapterId,
+        activeAudioRange,
+        activeTtsGlobalOffset,
+        scrollState.value,
+        lazyListState.firstVisibleItemIndex,
+        lazyListState.firstVisibleItemScrollOffset
+    ) {
+        if (activeTtsLayoutChapterId != audioState.activeChapterId) null
+        else {
+            val range = activeAudioRange
+            val layout = activeTtsTextLayout
+            val coords = activeTtsLayoutCoords
+            val mediaCoords = activeTtsMediaCoords?.takeIf { it.isAttached }
+            val textLen = layout?.layoutInput?.text?.length ?: 0
+            when {
+                range != null && layout != null && coords != null && coords.isAttached &&
+                    textLen > 0 && layout.lineCount > 0 &&
+                    range.first in activeTtsGlobalOffset until (activeTtsGlobalOffset + textLen) -> {
+                    runCatching {
+                        val localOffset = (range.first - activeTtsGlobalOffset).coerceIn(0, textLen - 1)
+                        val line = layout.getLineForOffset(localOffset).coerceIn(0, layout.lineCount - 1)
+                        val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
+                        coords.localToRoot(Offset(0f, lineMidLocalY)).y
+                    }.getOrNull()
+                }
+                mediaCoords != null -> runCatching {
+                    mediaCoords.localToRoot(Offset(0f, mediaCoords.size.height * 0.35f)).y
+                }.getOrNull()
+                else -> null
+            }
+        }
+    }
+
+    val visibleContinuousIndices by remember(isContinuousMode, continuousRows.size) {
+        derivedStateOf {
+            if (!isContinuousMode || continuousRows.isEmpty()) 0 to 0
+            else {
+                val items = lazyListState.layoutInfo.visibleItemsInfo
+                if (items.isEmpty()) {
+                    val f = lazyListState.firstVisibleItemIndex.coerceIn(0, continuousRows.lastIndex)
+                    f to f
+                } else {
+                    items.first().index to items.last().index
+                }
+            }
+        }
+    }
+
+    val narrationReturnDirection = computeNarrationReturnIndicator(
+        isAudioPlaying = audioState.isPlaying,
+        activeAudioChapterId = audioState.activeChapterId,
+        chapters = chapters,
+        currentReadingChapterIndex = if (isContinuousMode) visibleContinuousChapterIdx else currentChapter.chapterIndex,
+        isContinuousMode = isContinuousMode,
+        continuousRows = continuousRows,
+        firstVisibleContinuousRow = visibleContinuousIndices.first,
+        lastVisibleContinuousRow = visibleContinuousIndices.second,
+        activeAudioCharOffset = activeAudioRange?.first,
+        isPdfNormalMode = isPdfNormalMode,
+        currentPdfPageIndex = pdfCurrentPageIdx,
+        sameChapterLineMidYInRoot = currentAudioLineMidYInRoot,
+        viewportTopInRoot = readingViewportTopInRoot,
+        viewportHeightPx = readingViewportHeightPx
+    )
+
+    LaunchedEffect(narrationReturnDirection) {
+        if (narrationReturnDirection == null && userBrowsingAwayFromTts) {
+            delay(900L)
+            if (!isUserDraggingScroll && !isUserDraggingLazy) {
+                userBrowsingAwayFromTts = false
+            }
+        }
+    }
+
+    var showNarrationPillTransient by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
+    LaunchedEffect(narrationReturnDirection, scrollInteractionTick, narrationPillDismissed, audioState.isPlaying) {
+        if (narrationReturnDirection != null && !narrationPillDismissed && audioState.isPlaying) {
+            showNarrationPillTransient = true
+            delay(6500L)
+            showNarrationPillTransient = false
+        } else {
+            showNarrationPillTransient = false
         }
     }
 
@@ -1410,6 +1533,11 @@ fun ReaderScreen(
                                         isExtracting = isImporting,
                                         isConvertingPdfToEpub = isConvertingPdfToEpub,
                                         onPageChanged = { pageIdx ->
+                                            if (pageIdx != pdfCurrentPageIdx) {
+                                                pdfCurrentPageIdx = pageIdx
+                                                scrollInteractionTick++
+                                                narrationPillDismissed = false
+                                            }
                                             val matchCh = chapters.firstOrNull { it.pdfPageIndex == pageIdx } ?: chapters.getOrNull(pageIdx)
                                             if (matchCh != null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
                                                 onSaveReadingPosition(matchCh.chapterIndex, 0)
@@ -2053,6 +2181,108 @@ fun ReaderScreen(
                             )
                         }
                     }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = activeInnerTab == ReaderInnerTab.READ &&
+                            !preferences.audiobookPlayerMode &&
+                            !isAudiobookFullActive &&
+                            showNarrationPillTransient &&
+                            narrationReturnDirection != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .then(if (isReaderChromeHidden && !hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
+                            .padding(end = 12.dp, bottom = 10.dp)
+                    ) {
+                        val targetAudioCh = chapters.firstOrNull { it.id == audioState.activeChapterId }
+                        val targetAudioOffset = (audioState.activeWordRange ?: audioState.activeSegmentRange)?.first?.coerceAtLeast(0) ?: 0
+                        val directionIcon = if (narrationReturnDirection == NarrationReturnDirection.UP) {
+                            Icons.Rounded.ArrowUpward
+                        } else {
+                            Icons.Rounded.ArrowDownward
+                        }
+                        Surface(
+                            color = theme.glassSurfaceStrong.copy(alpha = 0.90f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            if (targetAudioCh != null) {
+                                                userBrowsingAwayFromTts = false
+                                                narrationPillDismissed = false
+                                                showNarrationPillTransient = false
+                                                suppressPositionSyncUntilMs = System.currentTimeMillis() + 1000L
+                                                onJumpToLocation(targetAudioCh.chapterIndex, targetAudioOffset)
+                                                if (isContinuousMode && continuousRows.isNotEmpty()) {
+                                                    val targetRowIdx = findContinuousRowIndexForAudio(
+                                                        rows = continuousRows,
+                                                        chapterId = targetAudioCh.id,
+                                                        audioCharOffset = targetAudioOffset
+                                                    ).coerceIn(0, continuousRows.lastIndex)
+                                                    scope.launch {
+                                                        runCatching { lazyListState.animateScrollToItem(targetRowIdx) }
+                                                    }
+                                                } else if (!isPdfNormalMode && targetAudioCh.id == currentChapter.id && scrollState.maxValue > 0) {
+                                                    val frac = (targetAudioOffset.toFloat() / targetAudioCh.contentText.length.coerceAtLeast(1).toFloat())
+                                                        .coerceIn(0f, 1f)
+                                                    scope.launch {
+                                                        scrollState.animateScrollTo((scrollState.maxValue * frac).roundToInt())
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                                        .testTag("return_to_narration_btn")
+                                ) {
+                                    Icon(
+                                        directionIcon,
+                                        contentDescription = "Voltar ao trecho narrado",
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Icon(
+                                        Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Narração",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = theme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clickable {
+                                            narrationPillDismissed = true
+                                            showNarrationPillTransient = false
+                                        }
+                                        .padding(start = 4.dp, end = 10.dp, top = 12.dp, bottom = 12.dp)
+                                        .testTag("dismiss_narration_pill_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Ocultar atalho de narração",
+                                        tint = theme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Bottom Dock (Selection Panel + Compact Player Progress Dock)
@@ -2199,7 +2429,15 @@ fun ReaderScreen(
                                     }
                                 }
                             },
-                            onTogglePlayPause = { onTogglePlayPause(0, displayChapter.chapterIndex) },
+                            onTogglePlayPause = {
+                                val resumeOffset = when {
+                                    audioState.activeChapterId == displayChapter.id -> 0
+                                    displayChapter.chapterIndex == book.currentChapterIndex && book.currentCharOffset > 60 -> book.currentCharOffset
+                                    latestCharOffset > 60 -> latestCharOffset
+                                    else -> 0
+                                }
+                                onTogglePlayPause(resumeOffset, displayChapter.chapterIndex)
+                            },
                             onSkipPrev = { onSkipSegment(-1) },
                             onSkipNext = { onSkipSegment(1) },
                             onOpenSleepTimer = { showSleepTimerSheet = true },
@@ -5044,15 +5282,18 @@ private fun PdfNormalViewer(
         }
     }
 
-    // Auto-follow TTS active page when speaking PDF in normal view
+    // Auto-follow TTS active page sequentially when close to narrated page (do not yank if user scrolled far ahead)
     LaunchedEffect(audioState.activeChapterId, chapters, isVerticalContinuous) {
         val activeId = audioState.activeChapterId ?: return@LaunchedEffect
         val activeCh = chapters.firstOrNull { it.id == activeId } ?: return@LaunchedEffect
         val targetPage = if (activeCh.pdfPageIndex >= 0) activeCh.pdfPageIndex else activeCh.chapterIndex
         if (targetPage in 0 until pageCount.coerceAtLeast(1) && targetPage != currentPageIndex) {
-            currentPageIndex = targetPage
-            if (isVerticalContinuous) {
-                pdfLazyState.animateScrollToItem(targetPage)
+            val isNearSequentialPage = kotlin.math.abs(currentPageIndex - targetPage) <= 1
+            if (isNearSequentialPage) {
+                currentPageIndex = targetPage
+                if (isVerticalContinuous) {
+                    pdfLazyState.animateScrollToItem(targetPage)
+                }
             }
         }
     }
@@ -6411,4 +6652,63 @@ private fun PdfNormalViewer(
             }
         }
     }
+}
+
+internal enum class NarrationReturnDirection {
+    UP,
+    DOWN
+}
+
+internal fun computeNarrationReturnIndicator(
+    isAudioPlaying: Boolean,
+    activeAudioChapterId: String?,
+    chapters: List<ChapterEntity>,
+    currentReadingChapterIndex: Int,
+    isContinuousMode: Boolean,
+    continuousRows: List<ContinuousReaderRow>,
+    firstVisibleContinuousRow: Int,
+    lastVisibleContinuousRow: Int,
+    activeAudioCharOffset: Int?,
+    isPdfNormalMode: Boolean,
+    currentPdfPageIndex: Int,
+    sameChapterLineMidYInRoot: Float?,
+    viewportTopInRoot: Float,
+    viewportHeightPx: Float
+): NarrationReturnDirection? {
+    if (!isAudioPlaying || activeAudioChapterId.isNullOrBlank() || chapters.isEmpty()) return null
+    val audioCh = chapters.firstOrNull { it.id == activeAudioChapterId } ?: return null
+
+    if (isPdfNormalMode) {
+        val audioPage = if (audioCh.pdfPageIndex >= 0) audioCh.pdfPageIndex else audioCh.chapterIndex
+        return when {
+            audioPage < currentPdfPageIndex -> NarrationReturnDirection.UP
+            audioPage > currentPdfPageIndex -> NarrationReturnDirection.DOWN
+            else -> null
+        }
+    }
+
+    if (isContinuousMode && continuousRows.isNotEmpty()) {
+        val audioRowIdx = findContinuousRowIndexForAudio(
+            rows = continuousRows,
+            chapterId = activeAudioChapterId,
+            audioCharOffset = activeAudioCharOffset
+        )
+        if (audioRowIdx < 0) return null
+        if (audioRowIdx < firstVisibleContinuousRow) return NarrationReturnDirection.UP
+        if (audioRowIdx > lastVisibleContinuousRow) return NarrationReturnDirection.DOWN
+        if (sameChapterLineMidYInRoot != null && viewportHeightPx > 0f) {
+            if (sameChapterLineMidYInRoot < viewportTopInRoot - 36f) return NarrationReturnDirection.UP
+            if (sameChapterLineMidYInRoot > viewportTopInRoot + viewportHeightPx + 36f) return NarrationReturnDirection.DOWN
+        }
+        return null
+    }
+
+    if (audioCh.chapterIndex < currentReadingChapterIndex) return NarrationReturnDirection.UP
+    if (audioCh.chapterIndex > currentReadingChapterIndex) return NarrationReturnDirection.DOWN
+
+    if (sameChapterLineMidYInRoot != null && viewportHeightPx > 0f) {
+        if (sameChapterLineMidYInRoot < viewportTopInRoot - 36f) return NarrationReturnDirection.UP
+        if (sameChapterLineMidYInRoot > viewportTopInRoot + viewportHeightPx + 36f) return NarrationReturnDirection.DOWN
+    }
+    return null
 }

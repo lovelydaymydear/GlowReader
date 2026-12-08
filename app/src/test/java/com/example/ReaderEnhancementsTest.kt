@@ -852,6 +852,257 @@ class ReaderEnhancementsTest {
         val normalPortuguese = "A terapia cognitivo-comportamental ajuda o paciente a identificar pensamentos automáticos com clareza."
         assertFalse(com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(normalPortuguese))
     }
+
+    @Test
+    fun coverUrlResolver_unwrapsSearchUrlsDataUrisAndHtmlMetaTags() {
+        val googleImgres = "https://www.google.com/imgres?imgurl=https%3A%2F%2Fcdn.example.com%2Fcover.jpg&imgrefurl=https%3A%2F%2Fexample.com"
+        assertEquals(
+            "https://cdn.example.com/cover.jpg",
+            com.example.engine.CoverUrlResolver.normalizeUrlInput(googleImgres)
+        )
+
+        val googleUrl = "https://www.google.com/url?q=https%3A%2F%2Fimages.example.org%2Fbook.png"
+        assertEquals(
+            "https://images.example.org/book.png",
+            com.example.engine.CoverUrlResolver.normalizeUrlInput(googleUrl)
+        )
+
+        val bingUrl = "https://www.bing.com/images/search?mediaurl=https%3A%2F%2Fimg.host%2Fcapa.webp"
+        assertEquals(
+            "https://img.host/capa.webp",
+            com.example.engine.CoverUrlResolver.unwrapImageSearchUrl(bingUrl)
+        )
+
+        val dataUri = "data:image/png;base64,iVBORw0KGgo="
+        val decoded = com.example.engine.CoverUrlResolver.decodeDataUriBytes(dataUri)
+        assertTrue(decoded != null)
+        assertEquals(8, decoded!!.size)
+        assertNull(com.example.engine.CoverUrlResolver.decodeDataUriBytes("https://example.com/a.jpg"))
+
+        val html = """
+            <html><head>
+              <meta property="og:image" content="https://cdn.livros.pt/capa-principal.jpg" />
+              <meta name="twitter:image" content="/assets/alt-cover.png" />
+            </head><body>
+              <img src="/assets/logo.png" class="logo" width="24" height="24" />
+              <img src="https://cdn.livros.pt/extra.jpg" width="400" height="600" />
+            </body></html>
+        """.trimIndent()
+        val candidates = com.example.engine.CoverUrlResolver.extractCoverImageCandidatesFromHtml(
+            html,
+            "https://livros.pt/livro/1"
+        )
+        assertTrue(candidates.contains("https://cdn.livros.pt/capa-principal.jpg"))
+        assertTrue(candidates.contains("https://livros.pt/assets/alt-cover.png"))
+        assertFalse(candidates.any { it.contains("logo.png") })
+    }
+
+    @Test
+    fun onlineTtsSanitizer_cleansControlCharsAndFiltersPunctuationOnly() {
+        val raw = "\u0000<speak>Olá,\t\r mundo!\uFFFD</speak>"
+        val clean = com.example.engine.TtsAudiobookManager.sanitizeTextForOnlineTts(raw)
+        assertFalse(clean.contains('<'))
+        assertFalse(clean.contains('>'))
+        assertFalse(clean.contains('\u0000'))
+        assertTrue(clean.contains("Olá"))
+        assertTrue(com.example.engine.TtsAudiobookManager.hasSpeakableContent(clean))
+
+        assertFalse(com.example.engine.TtsAudiobookManager.hasSpeakableContent("... --- *** !!!"))
+        assertTrue(com.example.engine.TtsAudiobookManager.hasSpeakableContent("Capítulo 2"))
+    }
+
+    @Test
+    fun pdfLayoutExtractor_extractsOutlinesWithUtf16BeAndDestPages() {
+        val outlinePdf = """
+            %PDF-1.4
+            1 0 obj
+            << /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>
+            endobj
+            2 0 obj
+            << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+            endobj
+            3 0 obj
+            << /Type /Page /Parent 2 0 R >>
+            endobj
+            4 0 obj
+            << /Type /Page /Parent 2 0 R >>
+            endobj
+            5 0 obj
+            << /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>
+            endobj
+            6 0 obj
+            << /Title (Capítulo 1: Introdução) /Parent 5 0 R /Next 7 0 R /First 8 0 R /Dest [3 0 R /Fit] >>
+            endobj
+            7 0 obj
+            << /Title <FEFF00430061007000ED00740075006C006F00200032> /Parent 5 0 R /Prev 6 0 R /Dest [4 0 R /XYZ 0 700 0] >>
+            endobj
+            8 0 obj
+            << /Title (Subseção 1.1) /Parent 6 0 R /Dest [3 0 R /Fit] >>
+            endobj
+            %%EOF
+        """.trimIndent().toByteArray(Charsets.ISO_8859_1)
+
+        val outlines = com.example.engine.PdfLayoutExtractor.extractOutlines(outlinePdf)
+        assertEquals(3, outlines.size)
+        assertEquals("Capítulo 1: Introdução", outlines[0].title)
+        assertEquals(0, outlines[0].pageIndex)
+        assertEquals(1, outlines[0].level)
+
+        assertEquals("Subseção 1.1", outlines[1].title)
+        assertEquals(0, outlines[1].pageIndex)
+        assertEquals(2, outlines[1].level)
+
+        assertEquals("Capítulo 2", outlines[2].title)
+        assertEquals(1, outlines[2].pageIndex)
+        assertEquals(1, outlines[2].level)
+
+        val spaced = "I N T R O D U Ç Ã O   C O G N I T I V A"
+        val collapsed = com.example.engine.PdfLayoutExtractor.collapseSpacedGlyphRuns(spaced)
+        assertFalse(collapsed.contains("I N T"))
+    }
+
+    @Test
+    fun estimateChapterTtsSeconds_preventsSpacedGlyphInflationAndScalesByRate() {
+        val spacedPage = (1..200).joinToString("\n") { "P A L A V R A" }
+        val secondsNormal = com.example.ui.sheets.estimateChapterTtsSeconds(spacedPage, 1.0f)
+        // 200 words at ~2.58 words/sec -> ~77s instead of inflated 1400 single-letter tokens (~542s)
+        assertTrue("Expected between 45s and 140s, got $secondsNormal", secondsNormal in 45..140)
+
+        val normalWords = (1..300).joinToString(" ") { "leitura" }
+        val sec1x = com.example.ui.sheets.estimateChapterTtsSeconds(normalWords, 1.0f)
+        val sec2x = com.example.ui.sheets.estimateChapterTtsSeconds(normalWords, 2.0f)
+        assertTrue("Expected 2x rate to be faster ($sec2x < $sec1x)", sec2x < sec1x)
+    }
+
+    @Test
+    fun resolveMostRecentPosition_prefersNewestReadOrListenedTimestamp() {
+        val listenedOlder = com.example.data.local.BookListenedPosition(
+            bookId = "book1",
+            chapterIndex = 8,
+            charOffset = 450,
+            updatedAtMillis = 1000L
+        )
+        val pickRead = com.example.data.local.ReaderPreferencesStore.resolveMostRecentPosition(
+            readChapterIndex = 3,
+            readCharOffset = 120,
+            readUpdatedAtMillis = 2000L,
+            listened = listenedOlder
+        )
+        assertEquals(3 to 120, pickRead)
+
+        val listenedNewer = listenedOlder.copy(updatedAtMillis = 5000L)
+        val pickListened = com.example.data.local.ReaderPreferencesStore.resolveMostRecentPosition(
+            readChapterIndex = 3,
+            readCharOffset = 120,
+            readUpdatedAtMillis = 2000L,
+            listened = listenedNewer
+        )
+        assertEquals(8 to 450, pickListened)
+    }
+
+    @Test
+    fun narrationReturnIndicator_computesDirectionsForContinuousChapterAndPdfModes() {
+        val ch0 = com.example.data.local.ChapterEntity(
+            id = "c0", bookId = "b1", chapterIndex = 0, title = "Cap 1", contentText = "Um ".repeat(200), pdfPageIndex = 0
+        )
+        val ch1 = com.example.data.local.ChapterEntity(
+            id = "c1", bookId = "b1", chapterIndex = 1, title = "Cap 2", contentText = "Dois ".repeat(200), pdfPageIndex = 1
+        )
+        val ch2 = com.example.data.local.ChapterEntity(
+            id = "c2", bookId = "b1", chapterIndex = 2, title = "Cap 3", contentText = "Três ".repeat(200), pdfPageIndex = 2
+        )
+        val chapters = listOf(ch0, ch1, ch2)
+
+        // By-chapter mode: listening to ch0 while reading ch2 -> UP
+        assertEquals(
+            com.example.ui.screens.NarrationReturnDirection.UP,
+            com.example.ui.screens.computeNarrationReturnIndicator(
+                isAudioPlaying = true,
+                activeAudioChapterId = "c0",
+                chapters = chapters,
+                currentReadingChapterIndex = 2,
+                isContinuousMode = false,
+                continuousRows = emptyList(),
+                firstVisibleContinuousRow = 0,
+                lastVisibleContinuousRow = 0,
+                activeAudioCharOffset = 0,
+                isPdfNormalMode = false,
+                currentPdfPageIndex = 0,
+                sameChapterLineMidYInRoot = null,
+                viewportTopInRoot = 0f,
+                viewportHeightPx = 1000f
+            )
+        )
+
+        // PDF normal mode: listening to page 2 while viewing page 0 -> DOWN
+        assertEquals(
+            com.example.ui.screens.NarrationReturnDirection.DOWN,
+            com.example.ui.screens.computeNarrationReturnIndicator(
+                isAudioPlaying = true,
+                activeAudioChapterId = "c2",
+                chapters = chapters,
+                currentReadingChapterIndex = 0,
+                isContinuousMode = false,
+                continuousRows = emptyList(),
+                firstVisibleContinuousRow = 0,
+                lastVisibleContinuousRow = 0,
+                activeAudioCharOffset = 0,
+                isPdfNormalMode = true,
+                currentPdfPageIndex = 0,
+                sameChapterLineMidYInRoot = null,
+                viewportTopInRoot = 0f,
+                viewportHeightPx = 1000f
+            )
+        )
+
+        // Continuous mode: rows at 0..4, audio at row 4 while viewing 0..1 -> DOWN
+        val rows = listOf(
+            com.example.ui.screens.ContinuousReaderRow.Header("h0", 0, ch0),
+            com.example.ui.screens.ContinuousReaderRow.TextChunk("t0", 0, ch0, ch0.contentText, false, 0, ch0.contentText.length),
+            com.example.ui.screens.ContinuousReaderRow.Header("h1", 1, ch1),
+            com.example.ui.screens.ContinuousReaderRow.TextChunk("t1", 1, ch1, ch1.contentText, false, 0, ch1.contentText.length),
+            com.example.ui.screens.ContinuousReaderRow.TextChunk("t2", 2, ch2, ch2.contentText, false, 0, ch2.contentText.length)
+        )
+        assertEquals(
+            com.example.ui.screens.NarrationReturnDirection.DOWN,
+            com.example.ui.screens.computeNarrationReturnIndicator(
+                isAudioPlaying = true,
+                activeAudioChapterId = "c2",
+                chapters = chapters,
+                currentReadingChapterIndex = 0,
+                isContinuousMode = true,
+                continuousRows = rows,
+                firstVisibleContinuousRow = 0,
+                lastVisibleContinuousRow = 1,
+                activeAudioCharOffset = 10,
+                isPdfNormalMode = false,
+                currentPdfPageIndex = 0,
+                sameChapterLineMidYInRoot = null,
+                viewportTopInRoot = 0f,
+                viewportHeightPx = 1000f
+            )
+        )
+
+        // When audio paused -> null
+        assertNull(
+            com.example.ui.screens.computeNarrationReturnIndicator(
+                isAudioPlaying = false,
+                activeAudioChapterId = "c2",
+                chapters = chapters,
+                currentReadingChapterIndex = 0,
+                isContinuousMode = true,
+                continuousRows = rows,
+                firstVisibleContinuousRow = 0,
+                lastVisibleContinuousRow = 1,
+                activeAudioCharOffset = 10,
+                isPdfNormalMode = false,
+                currentPdfPageIndex = 0,
+                sameChapterLineMidYInRoot = null,
+                viewportTopInRoot = 0f,
+                viewportHeightPx = 1000f
+            )
+        )
+    }
 }
 
 

@@ -110,6 +110,13 @@ data class PronunciationRule(
     val matchCase: Boolean = false
 )
 
+data class BookListenedPosition(
+    val bookId: String,
+    val chapterIndex: Int,
+    val charOffset: Int,
+    val updatedAtMillis: Long
+)
+
 enum class AiProviderOption(
     val labelPt: String,
     val shortLabel: String,
@@ -266,7 +273,8 @@ data class ReaderPreferences(
     val ocrLanguage: String = "Português",
     val preferredTranslatorEngine: String = "AUTO",
     val preferredDictionarySource: String = "AUTO",
-    val aiSettings: UserAiSettings = UserAiSettings()
+    val aiSettings: UserAiSettings = UserAiSettings(),
+    val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap()
 ) {
     fun markStyleFor(highlightId: String): HighlightMarkStyle {
         highlightMarkStyles[highlightId]?.let { return it }
@@ -341,6 +349,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
+        val LAST_LISTENED_POSITIONS_JSON = stringPreferencesKey("last_listened_positions_json")
     }
 
     private val appContext: Context = context.applicationContext
@@ -483,7 +492,8 @@ class ReaderPreferencesStore(private val context: Context) {
             ocrLanguage = prefs[Keys.OCR_LANGUAGE]?.takeIf { it.isNotBlank() } ?: "Português",
             preferredTranslatorEngine = prefs[Keys.PREFERRED_TRANSLATOR_ENGINE]?.takeIf { it.isNotBlank() } ?: "AUTO",
             preferredDictionarySource = prefs[Keys.PREFERRED_DICTIONARY_SOURCE]?.takeIf { it.isNotBlank() } ?: "AUTO",
-            aiSettings = aiSettings
+            aiSettings = aiSettings,
+            lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON])
         )
     }
 
@@ -938,9 +948,93 @@ class ReaderPreferencesStore(private val context: Context) {
         }.getOrDefault(emptyMap())
     }
 
+    suspend fun setLastListenedPosition(
+        bookId: String,
+        chapterIndex: Int,
+        charOffset: Int,
+        updatedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        if (bookId.isBlank()) return
+        context.readerDataStore.edit { prefs ->
+            val current = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]).toMutableMap()
+            current[bookId] = BookListenedPosition(
+                bookId = bookId,
+                chapterIndex = chapterIndex.coerceAtLeast(0),
+                charOffset = charOffset.coerceAtLeast(0),
+                updatedAtMillis = updatedAtMillis
+            )
+            val trimmed = if (current.size > 200) {
+                current.values
+                    .sortedByDescending { it.updatedAtMillis }
+                    .take(200)
+                    .associateBy { it.bookId }
+            } else {
+                current
+            }
+            prefs[Keys.LAST_LISTENED_POSITIONS_JSON] = encodeListenedPositionsJson(trimmed)
+        }
+    }
+
     private fun encodeStringMapJson(map: Map<String, String>): String {
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
         return obj.toString()
+    }
+
+    companion object {
+        fun parseListenedPositionsJson(raw: String?): Map<String, BookListenedPosition> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                buildMap {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val bookId = keys.next()
+                        val item = obj.optJSONObject(bookId) ?: continue
+                        val chIdx = item.optInt("ch", -1)
+                        val off = item.optInt("off", 0)
+                        val ts = item.optLong("ts", 0L)
+                        if (bookId.isNotBlank() && chIdx >= 0) {
+                            put(
+                                bookId,
+                                BookListenedPosition(
+                                    bookId = bookId,
+                                    chapterIndex = chIdx,
+                                    charOffset = off.coerceAtLeast(0),
+                                    updatedAtMillis = ts
+                                )
+                            )
+                        }
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
+
+        fun encodeListenedPositionsJson(map: Map<String, BookListenedPosition>): String {
+            val obj = JSONObject()
+            map.forEach { (bookId, pos) ->
+                obj.put(
+                    bookId,
+                    JSONObject().apply {
+                        put("ch", pos.chapterIndex.coerceAtLeast(0))
+                        put("off", pos.charOffset.coerceAtLeast(0))
+                        put("ts", pos.updatedAtMillis)
+                    }
+                )
+            }
+            return obj.toString()
+        }
+
+        fun resolveMostRecentPosition(
+            readChapterIndex: Int,
+            readCharOffset: Int,
+            readUpdatedAtMillis: Long,
+            listened: BookListenedPosition?
+        ): Pair<Int, Int> {
+            if (listened != null && listened.updatedAtMillis > readUpdatedAtMillis) {
+                return listened.chapterIndex.coerceAtLeast(0) to listened.charOffset.coerceAtLeast(0)
+            }
+            return readChapterIndex.coerceAtLeast(0) to readCharOffset.coerceAtLeast(0)
+        }
     }
 }

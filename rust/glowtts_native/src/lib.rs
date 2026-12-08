@@ -5,6 +5,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use edge_tts_rust::{EdgeTtsClient, SpeakOptions, SynthesisEvent};
 use futures_util::StreamExt;
@@ -299,8 +300,16 @@ fn for_each_webm_frame(
     Ok(())
 }
 
+fn sanitize_edge_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t' || *c == ' ')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 fn spawn_synthesis_worker(
-    request_id: String,
+    _request_id: String,
     session: Arc<SynthesisSession>,
     text: String,
     voice: String,
@@ -309,6 +318,12 @@ fn spawn_synthesis_worker(
     pitch: String,
 ) {
     thread::spawn(move || {
+        let sanitized_text = sanitize_edge_text(&text);
+        if sanitized_text.is_empty() {
+            session.finish();
+            return;
+        }
+
         let audio_buffer = Arc::new(AudioBuffer::new());
         let decoder_session = Arc::clone(&session);
         let decoder_buffer = Arc::clone(&audio_buffer);
@@ -420,40 +435,98 @@ fn spawn_synthesis_worker(
             }
         });
 
-        let network_session = Arc::clone(&session);
-        let network_buffer = Arc::clone(&audio_buffer);
-        let network_result = TOKIO_RUNTIME.block_on(async move {
-            let client = shared_client()?;
-            let mut stream = client
-                .stream(
-                    text,
-                    SpeakOptions {
-                        voice,
-                        rate,
-                        volume,
-                        pitch,
-                        ..SpeakOptions::default()
-                    },
-                )
-                .await
-                .map_err(|e| e.to_string())?;
+        let mut last_network_error: Option<String> = None;
+        let mut received_audio_bytes = false;
 
-            while let Some(event) = stream.next().await {
-                if network_session.stopped.load(Ordering::SeqCst) {
+        for attempt in 0u64..3u64 {
+            if session.stopped.load(Ordering::SeqCst) {
+                last_network_error = None;
+                break;
+            }
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(180 * attempt));
+                if session.stopped.load(Ordering::SeqCst) {
+                    last_network_error = None;
                     break;
                 }
-                match event.map_err(|e| e.to_string())? {
-                    SynthesisEvent::Audio(chunk) => network_buffer.push(&chunk),
-                    SynthesisEvent::Boundary(_) => {}
+            }
+
+            let network_session = Arc::clone(&session);
+            let network_buffer = Arc::clone(&audio_buffer);
+            let text_arg = sanitized_text.clone();
+            let voice_arg = voice.clone();
+            let rate_arg = rate.clone();
+            let volume_arg = volume.clone();
+            let pitch_arg = pitch.clone();
+            let use_fresh_client = attempt > 0 || shared_client().is_err();
+
+            let attempt_res: Result<bool, (String, bool)> = TOKIO_RUNTIME.block_on(async move {
+                let owned_client: Option<EdgeTtsClient> = if use_fresh_client {
+                    Some(EdgeTtsClient::new().map_err(|e| (e.to_string(), false))?)
+                } else {
+                    None
+                };
+                let client: &EdgeTtsClient = match owned_client.as_ref() {
+                    Some(c) => c,
+                    None => shared_client().map_err(|e| (e, false))?,
+                };
+
+                let mut stream = client
+                    .stream(
+                        text_arg,
+                        SpeakOptions {
+                            voice: voice_arg,
+                            rate: rate_arg,
+                            volume: volume_arg,
+                            pitch: pitch_arg,
+                            ..SpeakOptions::default()
+                        },
+                    )
+                    .await
+                    .map_err(|e| (e.to_string(), false))?;
+
+                let mut got_audio = false;
+                while let Some(event) = stream.next().await {
+                    if network_session.stopped.load(Ordering::SeqCst) {
+                        return Ok(got_audio);
+                    }
+                    match event.map_err(|e| (e.to_string(), got_audio))? {
+                        SynthesisEvent::Audio(chunk) => {
+                            if !chunk.is_empty() {
+                                got_audio = true;
+                                network_buffer.push(&chunk);
+                            }
+                        }
+                        SynthesisEvent::Boundary(_) => {}
+                    }
+                }
+                if !got_audio && !network_session.stopped.load(Ordering::SeqCst) {
+                    return Err(("Empty audio stream from Edge TTS".to_string(), false));
+                }
+                Ok(got_audio)
+            });
+
+            match attempt_res {
+                Ok(got_audio) => {
+                    received_audio_bytes = got_audio;
+                    last_network_error = None;
+                    break;
+                }
+                Err((err, got_partial_audio)) => {
+                    last_network_error = Some(err);
+                    if got_partial_audio {
+                        received_audio_bytes = true;
+                        break;
+                    }
                 }
             }
-            Ok::<(), String>(())
-        });
+        }
 
-        if let Err(error) = network_result {
+        if let Some(error) = last_network_error {
             audio_buffer.fail(error.clone());
             session.fail(error);
         } else {
+            let _ = received_audio_bytes;
             audio_buffer.close();
         }
 
@@ -485,13 +558,32 @@ pub extern "system" fn Java_com_exemplo_edgetts_native_EdgeTtsNative_nativeListV
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let result = TOKIO_RUNTIME.block_on(async move {
-        let voices = shared_client()?
-            .list_voices()
-            .await
-            .map_err(|e| e.to_string())?;
-        serde_json::to_string(&voices).map_err(|e| e.to_string())
-    });
+    let mut result: Result<String, String> = Err("Voice list unavailable".to_string());
+    for attempt in 0u64..2u64 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(160));
+        }
+        let use_fresh = attempt > 0 || shared_client().is_err();
+        result = TOKIO_RUNTIME.block_on(async move {
+            let owned_client: Option<EdgeTtsClient> = if use_fresh {
+                Some(EdgeTtsClient::new().map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
+            let client: &EdgeTtsClient = match owned_client.as_ref() {
+                Some(c) => c,
+                None => shared_client()?,
+            };
+            let voices = client
+                .list_voices()
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_string(&voices).map_err(|e| e.to_string())
+        });
+        if result.is_ok() {
+            break;
+        }
+    }
 
     into_java_string(
         &mut env,

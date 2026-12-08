@@ -39,6 +39,7 @@ import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.BookExportEngine
+import com.example.engine.CoverUrlResolver
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.NoteAudioItem
 import com.example.engine.NotesAudioUiState
@@ -361,6 +362,7 @@ class LuminaViewModel(
         syncPreferencesToTts()
         setupTtsCallbacksAndMetadata()
         maybeAutoCheckFicsOnStartup()
+        repairMissingPdfCoversOnStartup()
     }
 
     private fun setupTtsCallbacksAndMetadata() {
@@ -399,6 +401,44 @@ class LuminaViewModel(
                 (book?.title ?: "GlowReader") to chTitle
             }.collect { (bookTitle, chTitle) ->
                 ttsManager.updateNotificationMetadata(bookTitle, chTitle)
+            }
+        }
+        viewModelScope.launch {
+            var lastSavedBookId = ""
+            var lastSavedCh = -1
+            var lastSavedOff = -1
+            var lastSavedMs = 0L
+            var wasPlaying = false
+            ttsManager.state.collect { st ->
+                val book = activeBook.value
+                val chapters = activeChapters.value
+                val chId = st.activeChapterId
+                val ch = if (book != null && chId != null) {
+                    chapters.firstOrNull { it.id == chId }
+                } else null
+                val rawOff = (st.activeWordRange ?: st.activeSegmentRange)?.first
+                val now = System.currentTimeMillis()
+                val stoppedNow = wasPlaying && !st.isPlaying
+                wasPlaying = st.isPlaying
+
+                if (book != null && ch != null && rawOff != null && (st.isPlaying || stoppedNow)) {
+                    val safeOff = rawOff.coerceIn(0, ch.contentText.length.coerceAtLeast(0))
+                    val chChanged = book.id != lastSavedBookId || ch.chapterIndex != lastSavedCh
+                    val movedEnough = kotlin.math.abs(safeOff - lastSavedOff) >= 18
+                    val dueByTime = (now - lastSavedMs) >= 2400L
+                    if (chChanged || stoppedNow || (movedEnough && dueByTime)) {
+                        lastSavedBookId = book.id
+                        lastSavedCh = ch.chapterIndex
+                        lastSavedOff = safeOff
+                        lastSavedMs = now
+                        prefsStore.setLastListenedPosition(
+                            bookId = book.id,
+                            chapterIndex = ch.chapterIndex,
+                            charOffset = safeOff,
+                            updatedAtMillis = now
+                        )
+                    }
+                }
             }
         }
     }
@@ -463,6 +503,39 @@ class LuminaViewModel(
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 Log.e(TAG, "Failed to seed starter book", err)
+            }
+        }
+    }
+
+    private fun isPdfCoverNeedsRepair(book: BookEntity): Boolean {
+        if (!book.format.equals("PDF", ignoreCase = true)) return false
+        val localPdf = book.localFilePath ?: return false
+        if (!java.io.File(localPdf).exists()) return false
+        val coverPath = book.coverImagePath
+        if (coverPath.isNullOrBlank()) return true
+        val coverFile = java.io.File(coverPath)
+        if (!coverFile.exists() || coverFile.length() < 200L) return true
+        if (coverPath.contains("smart_cover")) return true
+        // Legacy pre-aspect-fix covers lacked timestamp suffix
+        if (coverFile.name == "${book.id}_cover.jpg") return true
+        return false
+    }
+
+    private fun repairMissingPdfCoversOnStartup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val allBooks = dao.observeBooks().first()
+                for (b in allBooks) {
+                    if (isPdfCoverNeedsRepair(b)) {
+                        val repaired = conversionEngine.ensurePdfCoverRendered(b)
+                        if (repaired != null) {
+                            dao.updateBookCover(b.id, repaired.first, repaired.second)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Background PDF cover repair skipped", err)
             }
         }
     }
@@ -649,6 +722,24 @@ class LuminaViewModel(
                 withContext(Dispatchers.IO) { dao.clearNewChaptersBadge(bookId) }
             }
 
+            if (isPdfCoverNeedsRepair(book)) {
+                withContext(Dispatchers.IO) {
+                    conversionEngine.ensurePdfCoverRendered(book)?.let { (cPath, cHex) ->
+                        dao.updateBookCover(book.id, cPath, cHex)
+                    }
+                }
+            }
+
+            val repairedPdfChapters = withContext(Dispatchers.IO) {
+                conversionEngine.repairPdfChaptersFromOutlinesIfNeeded(book, chapters)
+            }
+            if (repairedPdfChapters != null) {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    repairedPdfChapters.chunked(20).forEach { dao.upsertChapters(it) }
+                }
+                chapters = repairedPdfChapters
+            }
+
             val resolvedChapterIdx: Int
             val resolvedOffset: Int
             if (targetChapter != null) {
@@ -665,21 +756,48 @@ class LuminaViewModel(
                     runCatching { cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress) }
                 }
             } else {
-                resolvedChapterIdx = book.currentChapterIndex
-                resolvedOffset = book.currentCharOffset.coerceAtLeast(0)
+                val listenedPos = runCatching {
+                    prefsStore.preferences.first().lastListenedPositions[bookId]
+                }.getOrNull()
+                val (pickedCh, pickedOff) = ReaderPreferencesStore.resolveMostRecentPosition(
+                    readChapterIndex = book.currentChapterIndex,
+                    readCharOffset = book.currentCharOffset,
+                    readUpdatedAtMillis = book.lastReadAtMillis,
+                    listened = listenedPos
+                )
+                val matched = chapters.firstOrNull { it.chapterIndex == pickedCh }
+                    ?: chapters.getOrNull(pickedCh.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)))
+                resolvedChapterIdx = matched?.chapterIndex ?: pickedCh.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                resolvedOffset = pickedOff.coerceAtLeast(0)
+                if (resolvedChapterIdx != book.currentChapterIndex || resolvedOffset != book.currentCharOffset) {
+                    val listPos = chapters.indexOfFirst { it.chapterIndex == resolvedChapterIdx }.takeIf { it >= 0 } ?: 0
+                    val progress = if (chapters.isEmpty()) 0.0 else (listPos + 1).toDouble() / chapters.size
+                    withContext(Dispatchers.IO) {
+                        dao.updateProgress(
+                            bookId,
+                            resolvedChapterIdx,
+                            resolvedOffset,
+                            progress,
+                            maxOf(book.lastReadAtMillis, listenedPos?.updatedAtMillis ?: 0L)
+                        )
+                    }
+                }
             }
 
             val targetCh = chapters.firstOrNull { it.chapterIndex == resolvedChapterIdx }
                 ?: chapters.getOrNull(resolvedChapterIdx.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)))
+            val targetListIdx = chapters.indexOfFirst { it.chapterIndex == (targetCh?.chapterIndex ?: resolvedChapterIdx) }
+                .takeIf { it >= 0 } ?: 0
             if (targetCh != null && resolvedOffset > 0 && targetCh.contentText.isNotEmpty()) {
                 val ratio = (resolvedOffset.toFloat() / targetCh.contentText.length.toFloat()).coerceIn(0f, 1f)
                 _pendingScrollRatio.value = ratio
                 _pendingScrollTarget.value = PendingScrollTarget(targetCh.chapterIndex, resolvedOffset, ratio)
+            } else if (targetChapter != null || targetListIdx > 0 || resolvedChapterIdx > 0) {
+                _pendingScrollRatio.value = 0f
+                _pendingScrollTarget.value = PendingScrollTarget(targetCh?.chapterIndex ?: resolvedChapterIdx, 0, 0f)
             } else {
                 _pendingScrollRatio.value = null
-                _pendingScrollTarget.value = if (targetChapter != null) {
-                    PendingScrollTarget(targetCh?.chapterIndex ?: resolvedChapterIdx, 0, 0f)
-                } else null
+                _pendingScrollTarget.value = null
             }
 
             if (_activeBookId.value != bookId) {
@@ -1261,6 +1379,7 @@ class LuminaViewModel(
     }
 
     fun updateContinuousVisibleChapter(chapterIndex: Int) {
+        if (_pendingScrollTarget.value != null) return
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         if (chapters.isEmpty()) return
@@ -2032,33 +2151,25 @@ class LuminaViewModel(
         if (imageUrl.isBlank()) return
         viewModelScope.launch {
             val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
-            val savedPath = withContext(Dispatchers.IO) {
+            val savedResult = withContext(Dispatchers.IO) {
                 runCatching {
                     val appCtx = conversionEngine.appContext
-                    val client = okhttp3.OkHttpClient()
-                    val req = okhttp3.Request.Builder()
-                        .url(imageUrl.trim())
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-                        .build()
-                    val resp = client.newCall(req).execute()
-                    if (!resp.isSuccessful) return@runCatching null
-                    val bytes = resp.body?.bytes()?.takeIf { it.size <= 12 * 1024 * 1024 } ?: return@runCatching null
-                    val bmp = com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1024, 1024)
-                        ?: return@runCatching null
                     val coversDir = java.io.File(appCtx.filesDir, "custom_covers").apply { mkdirs() }
-                    val destFile = java.io.File(coversDir, "cover_${bookId}_${System.currentTimeMillis()}.jpg")
-                    destFile.outputStream().use { out ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                    }
-                    bmp.recycle()
-                    destFile.absolutePath
+                    CoverUrlResolver.downloadAndSaveCover(
+                        coversDir = coversDir,
+                        bookId = bookId,
+                        rawUrlInput = imageUrl,
+                        fallbackHex = book.coverColorHex
+                    )
                 }.getOrNull()
             }
-            if (savedPath != null) {
-                withContext(Dispatchers.IO) { dao.updateBookCover(book.id, savedPath, book.coverColorHex) }
-                _events.emit(AppEvent.ShowMessage("Capa baixada da web aplicada com sucesso!"))
+            if (savedResult != null) {
+                withContext(Dispatchers.IO) {
+                    dao.updateBookCover(book.id, savedResult.coverPath, savedResult.coverColorHex)
+                }
+                _events.emit(AppEvent.ShowMessage("Capa aplicada com sucesso!"))
             } else {
-                _events.emit(AppEvent.ShowMessage("Não foi possível baixar a imagem da URL informada."))
+                _events.emit(AppEvent.ShowMessage("Não foi possível carregar a imagem da URL ou página informada."))
             }
         }
     }
