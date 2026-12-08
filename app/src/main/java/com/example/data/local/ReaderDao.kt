@@ -99,7 +99,7 @@ interface ReaderDao {
     @Query(
         "SELECT id, bookId, chapterIndex, title, SUBSTR(contentText, 1, 200000) AS contentText, " +
             "sourceUrl, headingsJson, NULL AS translatedText, translatedLanguage, aiSummary, " +
-            "NULL AS aiKeyPointsJson, audioFilePath, NULL AS wordTimingsJson, mediaBlocksJson, " +
+            "NULL AS aiKeyPointsJson, audioFilePath, NULL AS wordTimingsJson, NULL AS mediaBlocksJson, " +
             "NULL AS pdfWordBoxesJson, pdfPageIndex " +
             "FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC LIMIT 1 OFFSET :offset"
     )
