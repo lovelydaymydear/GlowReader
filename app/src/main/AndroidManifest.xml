@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        Confirme que o atributo `package` no <manifest> (ou no build.gradle namespace)
+        corresponde ao pacote base onde estão .MainActivity e .engine.TtsPlaybackService.
+        Se estiverem em outro pacote, use o nome completo (ex.: com.exemplo.app.MainActivity).
+    -->
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -37,7 +44,8 @@
         android:theme="@style/Theme.LuminaLeitor"
         android:largeHeap="true"
         android:hardwareAccelerated="true"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        tools:targetApi="35">
 
         <service
             android:name=".engine.TtsPlaybackService"
