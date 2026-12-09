@@ -96,8 +96,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,7 +134,11 @@ import com.example.ui.theme.AmbientGlowBackdrop
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.safeProgressFraction
+import com.example.ui.theme.safeProgressPercent
 import com.example.ui.theme.scaledIconSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -868,7 +874,7 @@ internal fun SleekBookProgressBar(
     trackColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val clamped = progress.coerceIn(0f, 1f)
+    val clamped = safeProgressFraction(progress)
     Box(
         modifier = modifier
             .clip(CircleShape)
@@ -892,7 +898,7 @@ private fun ContinueReadingHeroCard(
     onResume: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
     Card(
         shape = RoundedCornerShape(26.dp),
         border = BorderStroke(1.2.dp, theme.glowPrimary.copy(alpha = 0.55f)),
@@ -985,7 +991,7 @@ private fun ContinueReadingHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SleekBookProgressBar(
-                        progress = book.progressPercent.toFloat(),
+                        progress = safeProgressFraction(book.progressPercent),
                         color = theme.primary,
                         trackColor = theme.onBackground.copy(alpha = 0.22f),
                         modifier = Modifier
@@ -1035,11 +1041,15 @@ internal fun BookCoverArt(
         runCatching { Color(android.graphics.Color.parseColor(book.coverColorHex)) }
             .getOrDefault(Color(0xFF1B2238))
     }
-    val coverBitmap = remember(book.coverImagePath) {
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, book.coverImagePath) {
         val path = book.coverImagePath
-        if (!path.isNullOrBlank()) {
-            com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(path, 512, 720)?.asImageBitmap()
-        } else null
+        value = if (!path.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(path, 512, 720)?.asImageBitmap()
+            }
+        } else {
+            null
+        }
     }
     val formatTint = when (book.format.uppercase()) {
         "PDF" -> Color(0xFFF43F5E)
@@ -1083,9 +1093,10 @@ internal fun BookCoverArt(
                 } else Modifier
             )
     ) {
-        if (coverBitmap != null) {
+        val decodedCover = coverBitmap
+        if (decodedCover != null) {
             Image(
-                bitmap = coverBitmap,
+                bitmap = decodedCover,
                 contentDescription = "Capa de ${book.title}",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1275,7 +1286,7 @@ internal fun BookGridCoverCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         shape = RoundedCornerShape(22.dp),
@@ -1403,7 +1414,7 @@ internal fun BookGridCoverCard(
                     }
                     if (showProgress) {
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = theme.outline.copy(alpha = 0.22f),
                             modifier = Modifier
@@ -1438,7 +1449,7 @@ internal fun BookListGlassCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         shape = RoundedCornerShape(22.dp),
@@ -1522,7 +1533,7 @@ internal fun BookListGlassCard(
                         modifier = Modifier.padding(top = 2.dp)
                     ) {
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = theme.outline.copy(alpha = 0.22f),
                             modifier = Modifier
@@ -1584,7 +1595,7 @@ internal fun BookCompactShelfCard(
     onDelete: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Surface(
         onClick = onClick,
@@ -1627,7 +1638,7 @@ internal fun BookCompactShelfCard(
                 if (showProgress) {
                     Spacer(modifier = Modifier.height(5.dp))
                     SleekBookProgressBar(
-                        progress = book.progressPercent.toFloat(),
+                        progress = safeProgressFraction(book.progressPercent),
                         color = theme.primary,
                         trackColor = theme.outline.copy(alpha = 0.22f),
                         modifier = Modifier

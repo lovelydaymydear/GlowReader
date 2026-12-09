@@ -104,6 +104,10 @@ import com.example.engine.SleepTimerUiState
 import com.example.ui.BatchDownloadState
 import com.example.ui.screens.BookCoverArt
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.safeFiniteCoerced
+import com.example.ui.theme.safeProgressFraction
+import com.example.ui.theme.safeProgressPercent
+import com.example.ui.theme.safeRoundToInt
 import com.example.ui.theme.scaledIconSize
 import kotlin.math.PI
 import kotlin.math.abs
@@ -192,7 +196,7 @@ fun AudiobookPlayerScreen(
         (audioState.isPlaying || audioState.totalSegments > 0)
     val isPlaying = isThisChapterActive && audioState.isPlaying
     val progressFraction = if (isThisChapterActive) {
-        audioState.currentProgressFraction.coerceIn(0f, 1f)
+        safeProgressFraction(audioState.currentProgressFraction)
     } else 0f
 
     val chapterIdxPos = allChapters.indexOfFirst { it.chapterIndex == chapter.chapterIndex }.coerceAtLeast(0)
@@ -210,8 +214,8 @@ fun AudiobookPlayerScreen(
             audioState.remainingDurationSec
         } else {
             val words = chapter.contentText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-            val rate = preferences.ttsSpeechRate.coerceIn(0.6f, 2.5f)
-            ((words * (1f - progressFraction)) / (2.55f * rate)).roundToInt().coerceAtLeast(10)
+            val rate = preferences.ttsSpeechRate.safeFiniteCoerced(1.0f, 0.6f, 2.5f)
+            ((words * (1f - progressFraction)) / (2.55f * rate)).safeRoundToInt(10).coerceAtLeast(10)
         }
     }
 
@@ -717,7 +721,7 @@ private fun VinylStudioPlayerSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${(progressFraction * 100).roundToInt()}%",
+                        text = "${safeProgressPercent(progressFraction)}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.onSurfaceVariant
                     )
@@ -909,7 +913,7 @@ private fun LyricStagePlayerSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${(progressFraction * 100).roundToInt()}% ouvido",
+                        text = "${safeProgressPercent(progressFraction)}% ouvido",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.onSurfaceVariant
                     )
@@ -1039,7 +1043,7 @@ private fun WaveSpectrumPlayerSection(
                 val maxH = size.height * 0.78f
                 val startX = 8.dp.toPx()
                 val centerY = size.height / 2f
-                val activeCutoff = (progressFraction * barCount).roundToInt()
+                val activeCutoff = (safeProgressFraction(progressFraction) * barCount).safeRoundToInt(0)
 
                 for (i in 0 until barCount) {
                     val baseAmp = 0.25f + 0.65f * abs(sin(i * 0.42f + activePhase))
@@ -1073,7 +1077,7 @@ private fun WaveSpectrumPlayerSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${(progressFraction * 100).roundToInt()}% • ${formatPlayerDuration(remainingSec)}",
+                    text = "${safeProgressPercent(progressFraction)}% • ${formatPlayerDuration(remainingSec)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = theme.onSurfaceVariant
                 )
@@ -1182,7 +1186,7 @@ private fun MinimalZenPlayerSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${(progressFraction * 100).roundToInt()}%",
+                        text = "${safeProgressPercent(progressFraction)}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.onSurfaceVariant
                     )
@@ -1734,15 +1738,15 @@ fun PersistentAudioMiniPlayer(
     val subtitle = if (isNotesMode) {
         "Nota ${notesAudioState.currentIndex + 1}/${notesAudioState.totalCount.coerceAtLeast(1)} • ${notesAudioState.currentText}"
     } else {
-        val pct = (audioState.currentProgressFraction * 100).roundToInt()
-        "${activeBook?.title ?: "Audiolivro"} • $pct% • ${String.format("%.2g", audioState.speechRate)}x"
+        val pct = safeProgressPercent(audioState.currentProgressFraction)
+        "${activeBook?.title ?: "Audiolivro"} • $pct% • ${String.format("%.2g", audioState.speechRate.safeFiniteCoerced(1.0f, 0.5f, 2.5f))}x"
     }
     val playing = if (isNotesMode) notesAudioState.isPlaying else audioState.isPlaying
     val progress = if (isNotesMode) {
         val total = notesAudioState.totalCount.coerceAtLeast(1)
-        ((notesAudioState.currentIndex + 1).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        safeProgressFraction((notesAudioState.currentIndex + 1).toFloat() / total.toFloat())
     } else {
-        audioState.currentProgressFraction.coerceIn(0f, 1f)
+        safeProgressFraction(audioState.currentProgressFraction)
     }
 
     Surface(

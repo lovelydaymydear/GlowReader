@@ -67,6 +67,8 @@ import com.example.ui.BatchDownloadState
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.PlayerVisualStyle
+import com.example.ui.theme.safeProgressFraction
+import com.example.ui.theme.safeProgressPercent
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -345,13 +347,15 @@ fun ModernAudiobookDock(
     val hasOfflineAudio = !chapter.audioFilePath.isNullOrBlank() && File(chapter.audioFilePath).exists()
     val isThisChapterAudio = audioState.activeChapterId == chapter.id
     val isPlaying = audioState.isPlaying && isThisChapterAudio
-    val displayProgress = if (isThisChapterAudio && (audioState.isPlaying || audioState.totalSegments > 0)) {
-        audioState.currentProgressFraction
-    } else {
-        chapterScrollFraction
-    }.coerceIn(0f, 1f)
+    val displayProgress = safeProgressFraction(
+        if (isThisChapterAudio && (audioState.isPlaying || audioState.totalSegments > 0)) {
+            audioState.currentProgressFraction
+        } else {
+            chapterScrollFraction
+        }
+    )
 
-    val bookPct = (bookProgressFraction * 100).roundToInt()
+    val bookPct = safeProgressPercent(bookProgressFraction)
     val positionLabel = if (isThisChapterAudio && audioState.totalSegments > 0) {
         "Cap. ${chapterIndex + 1}/$totalChapters • Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments}"
     } else {

@@ -20,6 +20,7 @@ import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.UiFontOption
+import com.example.ui.theme.safeFiniteCoerced
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -432,14 +433,14 @@ class ReaderPreferencesStore(private val context: Context) {
             themeMode = theme,
             accentColor = accent,
             fontOption = font,
-            fontSizeSp = prefs[Keys.FONT_SIZE] ?: 18f,
-            lineHeightMultiplier = prefs[Keys.LINE_HEIGHT] ?: 1.55f,
-            letterSpacingSp = prefs[Keys.LETTER_SPACING] ?: 0f,
-            paragraphSpacingDp = prefs[Keys.PARAGRAPH_SPACING] ?: 14f,
-            horizontalPaddingDp = prefs[Keys.HORIZONTAL_PADDING] ?: 22f,
+            fontSizeSp = prefs[Keys.FONT_SIZE].safeFiniteCoerced(18f, 13f, 30f),
+            lineHeightMultiplier = prefs[Keys.LINE_HEIGHT].safeFiniteCoerced(1.55f, 1.2f, 2.2f),
+            letterSpacingSp = prefs[Keys.LETTER_SPACING].safeFiniteCoerced(0f, -0.5f, 2.5f),
+            paragraphSpacingDp = prefs[Keys.PARAGRAPH_SPACING].safeFiniteCoerced(14f, 2f, 48f),
+            horizontalPaddingDp = prefs[Keys.HORIZONTAL_PADDING].safeFiniteCoerced(22f, 12f, 44f),
             textAlign = align,
             isBoldText = prefs[Keys.BOLD_TEXT] ?: false,
-            autoScrollSpeed = prefs[Keys.AUTOSCROLL_SPEED] ?: 1.0f,
+            autoScrollSpeed = prefs[Keys.AUTOSCROLL_SPEED].safeFiniteCoerced(1.0f, 0.4f, 3.0f),
             audioNarrationMode = narrationMode,
             readingMode = readingMode,
             readerLayoutStyle = readerLayoutStyle,
@@ -465,7 +466,7 @@ class ReaderPreferencesStore(private val context: Context) {
             underlineHighlightIds = legacyUnderlineIds,
             highlightMarkStyles = parsedStyles,
             defaultHighlightStyle = defaultStyle,
-            highlightOpacity = prefs[Keys.HIGHLIGHT_OPACITY] ?: 0.78f,
+            highlightOpacity = prefs[Keys.HIGHLIGHT_OPACITY].safeFiniteCoerced(0.78f, 0.25f, 1.0f),
             customHighlightColors = customColors,
             ttsEnginePackage = prefs[Keys.TTS_ENGINE]?.takeIf { it.isNotBlank() },
             ttsVoiceName = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() },
@@ -478,10 +479,10 @@ class ReaderPreferencesStore(private val context: Context) {
             ttsDialogueVoiceEnabled = prefs[Keys.TTS_DIALOGUE_VOICE_ENABLED] ?: false,
             androidDialogueVoiceName = prefs[Keys.ANDROID_DIALOGUE_VOICE]?.takeIf { it.isNotBlank() },
             uiFontOption = uiFontOption,
-            uiFontScale = (prefs[Keys.UI_FONT_SCALE] ?: 1.0f).coerceIn(0.80f, 1.40f),
-            uiIconScale = (prefs[Keys.UI_ICON_SCALE] ?: 1.0f).coerceIn(0.75f, 1.45f),
-            ttsSpeechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
-            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+            uiFontScale = prefs[Keys.UI_FONT_SCALE].safeFiniteCoerced(1.0f, 0.80f, 1.40f),
+            uiIconScale = prefs[Keys.UI_ICON_SCALE].safeFiniteCoerced(1.0f, 0.75f, 1.45f),
+            ttsSpeechRate = prefs[Keys.TTS_RATE].safeFiniteCoerced(1.0f, 0.5f, 2.5f),
+            ttsPitch = prefs[Keys.TTS_PITCH].safeFiniteCoerced(1.0f, 0.6f, 1.6f),
             ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
             translationTargetLang = prefs[Keys.TRANSLATION_LANG] ?: "Português",
             pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
@@ -510,23 +511,23 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setFontSize(sizeSp: Float) {
-        context.readerDataStore.edit { it[Keys.FONT_SIZE] = sizeSp.coerceIn(13f, 30f) }
+        context.readerDataStore.edit { it[Keys.FONT_SIZE] = sizeSp.safeFiniteCoerced(18f, 13f, 30f) }
     }
 
     suspend fun setLineHeight(multiplier: Float) {
-        context.readerDataStore.edit { it[Keys.LINE_HEIGHT] = multiplier.coerceIn(1.2f, 2.2f) }
+        context.readerDataStore.edit { it[Keys.LINE_HEIGHT] = multiplier.safeFiniteCoerced(1.55f, 1.2f, 2.2f) }
     }
 
     suspend fun setLetterSpacing(spacingSp: Float) {
-        context.readerDataStore.edit { it[Keys.LETTER_SPACING] = spacingSp.coerceIn(-0.5f, 2.5f) }
+        context.readerDataStore.edit { it[Keys.LETTER_SPACING] = spacingSp.safeFiniteCoerced(0f, -0.5f, 2.5f) }
     }
 
     suspend fun setParagraphSpacing(spacingDp: Float) {
-        context.readerDataStore.edit { it[Keys.PARAGRAPH_SPACING] = spacingDp.coerceIn(2f, 48f) }
+        context.readerDataStore.edit { it[Keys.PARAGRAPH_SPACING] = spacingDp.safeFiniteCoerced(14f, 2f, 48f) }
     }
 
     suspend fun setHorizontalPadding(paddingDp: Float) {
-        context.readerDataStore.edit { it[Keys.HORIZONTAL_PADDING] = paddingDp.coerceIn(12f, 44f) }
+        context.readerDataStore.edit { it[Keys.HORIZONTAL_PADDING] = paddingDp.safeFiniteCoerced(22f, 12f, 44f) }
     }
 
     suspend fun setTextAlign(align: ReaderTextAlign) {
@@ -538,7 +539,7 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setAutoScrollSpeed(speed: Float) {
-        context.readerDataStore.edit { it[Keys.AUTOSCROLL_SPEED] = speed.coerceIn(0.4f, 3.0f) }
+        context.readerDataStore.edit { it[Keys.AUTOSCROLL_SPEED] = speed.safeFiniteCoerced(1.0f, 0.4f, 3.0f) }
     }
 
     suspend fun setAudioNarrationMode(mode: AudioNarrationMode) {
@@ -678,7 +679,7 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setHighlightOpacity(opacity: Float) {
-        context.readerDataStore.edit { it[Keys.HIGHLIGHT_OPACITY] = opacity.coerceIn(0.25f, 1.0f) }
+        context.readerDataStore.edit { it[Keys.HIGHLIGHT_OPACITY] = opacity.safeFiniteCoerced(0.78f, 0.25f, 1.0f) }
     }
 
     suspend fun addCustomHighlightColor(customColor: CustomHighlightColor) {
@@ -744,19 +745,19 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setUiFontScale(scale: Float) {
-        context.readerDataStore.edit { it[Keys.UI_FONT_SCALE] = scale.coerceIn(0.80f, 1.40f) }
+        context.readerDataStore.edit { it[Keys.UI_FONT_SCALE] = scale.safeFiniteCoerced(1.0f, 0.80f, 1.40f) }
     }
 
     suspend fun setUiIconScale(scale: Float) {
-        context.readerDataStore.edit { it[Keys.UI_ICON_SCALE] = scale.coerceIn(0.75f, 1.45f) }
+        context.readerDataStore.edit { it[Keys.UI_ICON_SCALE] = scale.safeFiniteCoerced(1.0f, 0.75f, 1.45f) }
     }
 
     suspend fun setTtsRate(rate: Float) {
-        context.readerDataStore.edit { it[Keys.TTS_RATE] = rate.coerceIn(0.5f, 2.5f) }
+        context.readerDataStore.edit { it[Keys.TTS_RATE] = rate.safeFiniteCoerced(1.0f, 0.5f, 2.5f) }
     }
 
     suspend fun setTtsPitch(pitch: Float) {
-        context.readerDataStore.edit { it[Keys.TTS_PITCH] = pitch.coerceIn(0.6f, 1.6f) }
+        context.readerDataStore.edit { it[Keys.TTS_PITCH] = pitch.safeFiniteCoerced(1.0f, 0.6f, 1.6f) }
     }
 
     suspend fun setTranslationLanguage(language: String) {

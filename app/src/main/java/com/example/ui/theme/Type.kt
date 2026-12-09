@@ -59,7 +59,7 @@ fun buildAppTypography(
     uiFontOption: UiFontOption = UiFontOption.SYSTEM_DEFAULT,
     uiFontScale: Float = 1.0f
 ): Typography {
-    val s = uiFontScale.coerceIn(0.80f, 1.40f)
+    val s = uiFontScale.safeFiniteCoerced(1.0f, 0.80f, 1.40f)
     val displayFamily = if (uiFontOption == UiFontOption.SYSTEM_DEFAULT) LoraFontFamily else uiFontOption.fontFamily
     val uiFamily = uiFontOption.fontFamily
     val monoOrUi = if (uiFontOption == UiFontOption.SYSTEM_DEFAULT) JetBrainsMonoFontFamily else uiFontOption.fontFamily

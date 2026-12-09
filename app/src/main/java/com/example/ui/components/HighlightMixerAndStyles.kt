@@ -84,6 +84,7 @@ import com.example.ui.theme.HighlightMarkStyle
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.colorToHexRgb
 import com.example.ui.theme.mixHighlightColors
+import com.example.ui.theme.safeProgressPercent
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -538,7 +539,7 @@ fun HighlightColorAndMixerCard(
 
             // Highlight Transparency / Intensity slider
             Text(
-                text = "Intensidade & Transparência (${(highlightOpacity * 100).roundToInt()}%)",
+                text = "Intensidade & Transparência (${safeProgressPercent(highlightOpacity)}%)",
                 style = MaterialTheme.typography.labelLarge
             )
             Slider(
@@ -698,7 +699,7 @@ fun HighlightColorAndMixerCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Proporção da mistura (${(mixFraction * 100).roundToInt()}%)",
+                    text = "Proporção da mistura (${safeProgressPercent(mixFraction)}%)",
                     style = MaterialTheme.typography.labelLarge
                 )
                 Row(

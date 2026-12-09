@@ -71,6 +71,8 @@ import com.example.data.local.ReaderPreferences
 import com.example.ui.screens.BookCoverArt
 import com.example.ui.screens.SleekBookProgressBar
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.safeProgressFraction
+import com.example.ui.theme.safeProgressPercent
 import com.example.ui.theme.scaledIconSize
 import kotlin.math.roundToInt
 
@@ -522,7 +524,7 @@ fun LibraryHeroForMode(
     onResume: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     when (mode) {
         LibraryLayoutMode.MINIMAL_INDEX,
@@ -578,7 +580,7 @@ fun LibraryHeroForMode(
                             overflow = TextOverflow.Ellipsis
                         )
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = theme.outline.copy(alpha = 0.25f),
                             modifier = Modifier
@@ -657,7 +659,7 @@ fun LibraryHeroForMode(
                             overflow = TextOverflow.Ellipsis
                         )
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = theme.outline.copy(alpha = 0.28f),
                             modifier = Modifier
@@ -761,7 +763,7 @@ fun LibraryHeroForMode(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             SleekBookProgressBar(
-                                progress = book.progressPercent.toFloat(),
+                                progress = safeProgressFraction(book.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.onBackground.copy(alpha = 0.22f),
                                 modifier = Modifier

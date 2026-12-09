@@ -133,6 +133,7 @@ import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.UiFontOption
 import com.example.ui.theme.deriveBookCoverAccents
 import com.example.ui.theme.deriveBookCoverPalette
+import com.example.ui.theme.safeRoundToInt
 import com.example.ui.theme.scaledIconSize
 import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlinx.coroutines.launch
@@ -485,7 +486,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Tamanho do texto: ${preferences.fontSizeSp.roundToInt()} sp",
+                                text = "Tamanho do texto: ${preferences.fontSizeSp.safeRoundToInt(18)} sp",
                                 style = MaterialTheme.typography.labelLarge
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -530,7 +531,7 @@ fun SettingsScreen(
                         )
 
                         Text(
-                            text = "Espaçamento entre parágrafos: ${preferences.paragraphSpacingDp.roundToInt()} dp",
+                            text = "Espaçamento entre parágrafos: ${preferences.paragraphSpacingDp.safeRoundToInt(14)} dp",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Slider(
@@ -541,7 +542,7 @@ fun SettingsScreen(
                         )
 
                         Text(
-                            text = "Margens laterais: ${preferences.horizontalPaddingDp.roundToInt()} dp",
+                            text = "Margens laterais: ${preferences.horizontalPaddingDp.safeRoundToInt(22)} dp",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Slider(
@@ -888,7 +889,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "Tamanho das letras do App: ${(preferences.uiFontScale * 100).roundToInt()}%",
+                            text = "Tamanho das letras do App: ${(preferences.uiFontScale * 100).safeRoundToInt(100)}%",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Slider(
@@ -899,7 +900,7 @@ fun SettingsScreen(
                         )
 
                         Text(
-                            text = "Tamanho dos ícones do App: ${(preferences.uiIconScale * 100).roundToInt()}%",
+                            text = "Tamanho dos ícones do App: ${(preferences.uiIconScale * 100).safeRoundToInt(100)}%",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Slider(

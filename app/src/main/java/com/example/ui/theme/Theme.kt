@@ -171,7 +171,7 @@ val LocalReaderTheme = staticCompositionLocalOf {
 val LocalUiIconScale = staticCompositionLocalOf { 1.0f }
 
 @Composable
-fun scaledIconSize(base: Dp): Dp = base * LocalUiIconScale.current
+fun scaledIconSize(base: Dp): Dp = base * LocalUiIconScale.current.safeFiniteCoerced(1.0f, 0.75f, 1.45f)
 
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
@@ -204,7 +204,7 @@ fun LuminaLeitorTheme(
     val dynamicTypography = remember(uiFontOption, uiFontScale) {
         buildAppTypography(uiFontOption, uiFontScale)
     }
-    val clampedIconScale = uiIconScale.coerceIn(0.75f, 1.45f)
+    val clampedIconScale = uiIconScale.safeFiniteCoerced(1.0f, 0.75f, 1.45f)
 
     val colorScheme = if (resolved.isDark) {
         darkColorScheme(

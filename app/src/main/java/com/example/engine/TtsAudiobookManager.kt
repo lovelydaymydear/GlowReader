@@ -18,6 +18,7 @@ import android.speech.tts.Voice
 import android.util.Log
 import com.example.data.local.PronunciationRule
 import com.exemplo.edgetts.native.EdgeTtsNative
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -160,7 +161,13 @@ private data class PreparedOnlineSegment(
 class TtsAudiobookManager(context: Context) {
 
     private val context: Context = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, throwable ->
+                Log.e(TAG, "Uncaught coroutine exception in TtsAudiobookManager", throwable)
+            }
+    )
     private val msClient = MicrosoftTtsClient(this.context)
     private var tts: TextToSpeech? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -292,8 +299,10 @@ class TtsAudiobookManager(context: Context) {
     val notesAudioState: StateFlow<NotesAudioUiState> = _notesAudioState.asStateFlow()
 
     init {
-        initEngine(enginePackage = null)
-        refreshMicrosoftVoices(silent = true)
+        runCatching { initEngine(enginePackage = null) }
+            .onFailure { Log.e(TAG, "Deferred/failed initial TTS setup", it) }
+        runCatching { refreshMicrosoftVoices(silent = true) }
+            .onFailure { Log.w(TAG, "Initial Microsoft voice catalog refresh skipped", it) }
     }
 
     private fun clearNativePrefetchCache() {
@@ -1306,8 +1315,8 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun setSpeechRate(rate: Float) {
-        val clamped = rate.coerceIn(0.5f, 2.5f)
-        tts?.setSpeechRate(clamped)
+        val clamped = if (rate.isFinite()) rate.coerceIn(0.5f, 2.5f) else 1.0f
+        runCatching { tts?.setSpeechRate(clamped) }
         prefetchedMsSegments.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && _state.value.isOfflineAudioMode) {
             mediaPlayer?.let { mp ->
@@ -1320,8 +1329,8 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun setPitch(pitch: Float) {
-        val clamped = pitch.coerceIn(0.6f, 1.6f)
-        tts?.setPitch(clamped)
+        val clamped = if (pitch.isFinite()) pitch.coerceIn(0.6f, 1.6f) else 1.0f
+        runCatching { tts?.setPitch(clamped) }
         prefetchedMsSegments.clear()
         _state.update { it.copy(pitch = clamped) }
     }

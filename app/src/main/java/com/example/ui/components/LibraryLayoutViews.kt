@@ -105,6 +105,8 @@ import com.example.ui.screens.BookGridCoverCard
 import com.example.ui.screens.BookListGlassCard
 import com.example.ui.screens.SleekBookProgressBar
 import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.safeProgressFraction
+import com.example.ui.theme.safeProgressPercent
 import com.example.ui.theme.scaledIconSize
 import kotlin.math.roundToInt
 
@@ -605,7 +607,7 @@ private fun Bookshelf3DRow(
                 val book = books.getOrNull(slot)
                 if (book != null) {
                     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-                    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+                    val pct = safeProgressPercent(book.progressPercent)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -664,7 +666,7 @@ private fun Bookshelf3DRow(
                         if (showProgress) {
                             Spacer(modifier = Modifier.height(4.dp))
                             SleekBookProgressBar(
-                                progress = book.progressPercent.toFloat(),
+                                progress = safeProgressFraction(book.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.outline.copy(alpha = 0.28f),
                                 modifier = Modifier
@@ -731,7 +733,7 @@ private fun EditorialHeroIssueCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         shape = RoundedCornerShape(24.dp),
@@ -829,7 +831,7 @@ private fun EditorialHeroIssueCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SleekBookProgressBar(
-                                progress = book.progressPercent.toFloat(),
+                                progress = safeProgressFraction(book.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.outline.copy(alpha = 0.25f),
                                 modifier = Modifier
@@ -866,7 +868,7 @@ private fun EditorialIssueRowCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Surface(
         onClick = onClick,
@@ -916,7 +918,7 @@ private fun EditorialIssueRowCard(
                 )
                 if (showProgress) {
                     SleekBookProgressBar(
-                        progress = book.progressPercent.toFloat(),
+                        progress = safeProgressFraction(book.progressPercent),
                         color = theme.primary,
                         trackColor = theme.outline.copy(alpha = 0.22f),
                         modifier = Modifier
@@ -975,7 +977,7 @@ private fun BentoMosaicBookTile(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         onClick = onClick,
@@ -1066,7 +1068,7 @@ private fun BentoMosaicBookTile(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SleekBookProgressBar(
-                                progress = book.progressPercent.toFloat(),
+                                progress = safeProgressFraction(book.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.outline.copy(alpha = 0.25f),
                                 modifier = Modifier
@@ -1151,7 +1153,7 @@ private fun BentoMosaicBookTile(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             SleekBookProgressBar(
-                                progress = book.progressPercent.toFloat(),
+                                progress = safeProgressFraction(book.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.outline.copy(alpha = 0.25f),
                                 modifier = Modifier
@@ -1193,7 +1195,7 @@ private fun CarouselShowcaseSection(
         ) {
             items(books, key = { "car_${it.id}" }) { book ->
                 var menuExpanded by remember(book.id) { mutableStateOf(false) }
-                val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+                val pct = safeProgressPercent(book.progressPercent)
                 Card(
                     onClick = { onBookClick(book) },
                     shape = RoundedCornerShape(26.dp),
@@ -1274,7 +1276,7 @@ private fun CarouselShowcaseSection(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SleekBookProgressBar(
-                                    progress = book.progressPercent.toFloat(),
+                                    progress = safeProgressFraction(book.progressPercent),
                                     color = theme.primary,
                                     trackColor = theme.outline.copy(alpha = 0.25f),
                                     modifier = Modifier
@@ -1330,7 +1332,7 @@ private fun PosterGalleryBookCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         onClick = onClick,
@@ -1420,7 +1422,7 @@ private fun PosterGalleryBookCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = Color.White.copy(alpha = 0.28f),
                             modifier = Modifier
@@ -1456,7 +1458,7 @@ private fun ArchivalLedgerCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
     val spineColor = remember(book.coverColorHex) {
         runCatching { Color(android.graphics.Color.parseColor(book.coverColorHex)) }
             .getOrDefault(Color(0xFF0F766E))
@@ -1728,7 +1730,7 @@ private fun MiniGridBookTile(
     onEdit: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1765,7 +1767,7 @@ private fun MiniGridBookTile(
         }
         if (showProgress) {
             SleekBookProgressBar(
-                progress = book.progressPercent.toFloat(),
+                progress = safeProgressFraction(book.progressPercent),
                 color = theme.primary,
                 trackColor = theme.outline.copy(alpha = 0.22f),
                 modifier = Modifier
@@ -1801,7 +1803,7 @@ private fun TimelineFeedBookCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Row(
         modifier = Modifier
@@ -1874,7 +1876,7 @@ private fun TimelineFeedBookCard(
                     if (showProgress) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SleekBookProgressBar(
-                                progress = book.progressPercent.toFloat(),
+                                progress = safeProgressFraction(book.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.outline.copy(alpha = 0.25f),
                                 modifier = Modifier
@@ -1924,7 +1926,7 @@ private fun WaterfallBookCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         onClick = onClick,
@@ -1999,7 +2001,7 @@ private fun WaterfallBookCard(
                 if (showProgress) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = theme.outline.copy(alpha = 0.25f),
                             modifier = Modifier
@@ -2030,7 +2032,7 @@ private fun MediaAudioStyleBookCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         onClick = onClick,
@@ -2090,7 +2092,7 @@ private fun MediaAudioStyleBookCard(
                 if (showProgress) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SleekBookProgressBar(
-                            progress = book.progressPercent.toFloat(),
+                            progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,
                             trackColor = theme.outline.copy(alpha = 0.25f),
                             modifier = Modifier
@@ -2139,7 +2141,7 @@ private fun NeonCyberBookCard(
 ) {
     val theme = LocalReaderTheme.current
     var menuExpanded by remember(book.id) { mutableStateOf(false) }
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
 
     Card(
         onClick = onClick,
@@ -2197,7 +2199,7 @@ private fun NeonCyberBookCard(
             if (showProgress) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SleekBookProgressBar(
-                        progress = book.progressPercent.toFloat(),
+                        progress = safeProgressFraction(book.progressPercent),
                         color = theme.primary,
                         trackColor = theme.outline.copy(alpha = 0.30f),
                         modifier = Modifier
@@ -2224,7 +2226,7 @@ private fun StackedDeckShowcaseSection(
     var deckIndex by remember(books) { mutableStateOf(0) }
     val safeIdx = deckIndex.coerceIn(0, (books.size - 1).coerceAtLeast(0))
     val currentBook = books.getOrNull(safeIdx) ?: return
-    val pct = (currentBook.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(currentBook.progressPercent)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
@@ -2276,7 +2278,7 @@ private fun StackedDeckShowcaseSection(
                         Text(currentBook.author, style = MaterialTheme.typography.bodyMedium, color = theme.onSurfaceVariant)
                         if (showProgress) {
                             SleekBookProgressBar(
-                                progress = currentBook.progressPercent.toFloat(),
+                                progress = safeProgressFraction(currentBook.progressPercent),
                                 color = theme.primary,
                                 trackColor = theme.outline.copy(alpha = 0.25f),
                                 modifier = Modifier
@@ -2312,7 +2314,7 @@ private fun MinimalIndexRow(
     onEdit: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2381,7 +2383,7 @@ private fun TagShelfRowSection(
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(books, key = { "ts_${tagName}_${it.id}" }) { book ->
-                val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+                val pct = safeProgressPercent(book.progressPercent)
                 Column(
                     modifier = Modifier
                         .width(114.dp)
@@ -2422,7 +2424,7 @@ private fun ZenPaperBookCard(
     onEdit: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val pct = (book.progressPercent * 100).roundToInt().coerceIn(0, 100)
+    val pct = safeProgressPercent(book.progressPercent)
     Surface(
         onClick = { if (isEditMode) onEdit() else onClick() },
         color = theme.surface.copy(alpha = 0.85f),
@@ -2462,7 +2464,7 @@ private fun ZenPaperBookCard(
                 )
                 if (showProgress) {
                     SleekBookProgressBar(
-                        progress = book.progressPercent.toFloat(),
+                        progress = safeProgressFraction(book.progressPercent),
                         color = theme.primary.copy(alpha = 0.8f),
                         trackColor = theme.outline.copy(alpha = 0.2f),
                         modifier = Modifier

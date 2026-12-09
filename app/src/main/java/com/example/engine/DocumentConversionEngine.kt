@@ -1361,12 +1361,56 @@ class DocumentConversionEngine(private val context: Context) {
         }
     }
 
+    private fun safePdfCoverMarkerKey(bookId: String): String =
+        bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "book" }
+
+    private fun pdfCoverAttemptFile(bookId: String): File =
+        File(coversDir, "${safePdfCoverMarkerKey(bookId)}.pdf_cover_attempt")
+
+    private fun pdfCoverQuarantineFile(bookId: String): File =
+        File(coversDir, "${safePdfCoverMarkerKey(bookId)}.pdf_cover_quarantined")
+
+    fun isPdfCoverQuarantined(bookId: String): Boolean {
+        val quarantine = pdfCoverQuarantineFile(bookId)
+        if (quarantine.exists()) return true
+        val attempt = pdfCoverAttemptFile(bookId)
+        if (attempt.exists()) {
+            // Prior launch terminated abruptly inside native PdfRenderer for this book.
+            runCatching { quarantine.writeText(System.currentTimeMillis().toString()) }
+            runCatching { attempt.delete() }
+            return true
+        }
+        return false
+    }
+
+    fun markPdfCoverQuarantined(bookId: String) {
+        runCatching { pdfCoverQuarantineFile(bookId).writeText(System.currentTimeMillis().toString()) }
+        runCatching { pdfCoverAttemptFile(bookId).delete() }
+    }
+
+    fun generateSmartFallbackCover(book: BookEntity): Pair<String, String>? {
+        return runCatching {
+            val (path, hex) = SmartCoverGenerator(context).generateCover(
+                bookId = book.id,
+                title = book.title,
+                author = book.author,
+                format = book.format,
+                collectionTag = book.collectionTag
+            )
+            if (path.isNullOrBlank()) null else path to (hex ?: book.coverColorHex)
+        }.getOrNull()
+    }
+
     fun ensurePdfCoverRendered(book: BookEntity): Pair<String, String>? {
+        if (isPdfCoverQuarantined(book.id)) return null
         val localPath = book.localFilePath ?: return null
         val pdfFile = File(localPath)
-        if (!pdfFile.exists() || !pdfFile.canRead()) return null
+        if (!pdfFile.exists() || !pdfFile.canRead() || pdfFile.length() <= 0L) return null
         val (_, renderedPath, hex) = countAndRenderPdfCover(book.id, pdfFile)
-        if (renderedPath.isNullOrBlank()) return null
+        if (renderedPath.isNullOrBlank()) {
+            markPdfCoverQuarantined(book.id)
+            return null
+        }
         return renderedPath to (hex ?: book.coverColorHex)
     }
 
@@ -1414,43 +1458,63 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun countAndRenderPdfCover(bookId: String, pdfFile: File): Triple<Int, String?, String?> {
-        return runCatching {
-            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    val pageCount = renderer.pageCount
-                    if (pageCount <= 0) return@runCatching Triple(0, null, null)
-                    var bmp = renderer.openPage(0).use { page -> renderPdfPageToBitmap(page) }
-                    if (isBitmapMostlyBlankWhite(bmp) && pageCount > 1) {
-                        val page1Bmp = runCatching {
-                            renderer.openPage(1).use { page -> renderPdfPageToBitmap(page) }
-                        }.getOrNull()
-                        if (page1Bmp != null) {
-                            if (!isBitmapMostlyBlankWhite(page1Bmp)) {
-                                bmp.recycle()
-                                bmp = page1Bmp
-                            } else {
-                                page1Bmp.recycle()
+        if (isPdfCoverQuarantined(bookId)) {
+            return Triple(0, null, null)
+        }
+        val attempt = pdfCoverAttemptFile(bookId)
+        runCatching {
+            FileOutputStream(attempt).use { fos ->
+                fos.write(System.currentTimeMillis().toString().toByteArray())
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+        }
+        var succeeded = false
+        return try {
+            runCatching {
+                ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val pageCount = renderer.pageCount
+                        if (pageCount <= 0) return@runCatching Triple(0, null, null)
+                        var bmp = renderer.openPage(0).use { page -> renderPdfPageToBitmap(page) }
+                        if (isBitmapMostlyBlankWhite(bmp) && pageCount > 1) {
+                            val page1Bmp = runCatching {
+                                renderer.openPage(1).use { page -> renderPdfPageToBitmap(page) }
+                            }.getOrNull()
+                            if (page1Bmp != null) {
+                                if (!isBitmapMostlyBlankWhite(page1Bmp)) {
+                                    bmp.recycle()
+                                    bmp = page1Bmp
+                                } else {
+                                    page1Bmp.recycle()
+                                }
                             }
                         }
-                    }
-                    try {
-                        coversDir.listFiles()?.forEach { old ->
-                            if (old.name.startsWith("${bookId}_cover")) {
-                                runCatching { old.delete() }
+                        try {
+                            coversDir.listFiles()?.forEach { old ->
+                                if (old.name.startsWith("${bookId}_cover")) {
+                                    runCatching { old.delete() }
+                                }
                             }
+                            val dest = File(coversDir, "${bookId}_cover_${System.currentTimeMillis()}.jpg")
+                            FileOutputStream(dest).use { out ->
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                            }
+                            val hex = extractDominantHexFromBitmap(bmp)
+                            succeeded = true
+                            Triple(pageCount, dest.absolutePath, hex)
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
-                        val dest = File(coversDir, "${bookId}_cover_${System.currentTimeMillis()}.jpg")
-                        FileOutputStream(dest).use { out ->
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
-                        }
-                        val hex = extractDominantHexFromBitmap(bmp)
-                        Triple(pageCount, dest.absolutePath, hex)
-                    } finally {
-                        if (!bmp.isRecycled) bmp.recycle()
                     }
                 }
+            }.getOrDefault(Triple(0, null, null))
+        } finally {
+            runCatching { attempt.delete() }
+            if (!succeeded) {
+                markPdfCoverQuarantined(bookId)
             }
-        }.getOrDefault(Triple(0, null, null))
+        }
     }
 
     private fun parseMobi(bookId: String, mobiFile: File, fallbackTitle: String): ConvertedBookBundle {

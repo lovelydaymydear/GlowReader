@@ -134,6 +134,9 @@ import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.deriveBookCoverAccents
 import com.example.ui.theme.deriveBookCoverPalette
+import com.example.ui.theme.safeProgressFraction
+import com.example.ui.theme.safeProgressPercent
+import com.example.ui.theme.safeRoundToInt
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -856,7 +859,7 @@ fun ReaderDefinitionsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Tamanho do texto: ${preferences.fontSizeSp.roundToInt()} sp",
+                            text = "Tamanho do texto: ${preferences.fontSizeSp.safeRoundToInt(18)} sp",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -901,7 +904,7 @@ fun ReaderDefinitionsTab(
                     )
 
                     Text(
-                        text = "Espaçamento entre parágrafos: ${preferences.paragraphSpacingDp.roundToInt()} dp",
+                        text = "Espaçamento entre parágrafos: ${preferences.paragraphSpacingDp.safeRoundToInt(14)} dp",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Slider(
@@ -941,7 +944,7 @@ fun ReaderDefinitionsTab(
                     }
 
                     Text(
-                        text = "Margens laterais: ${preferences.horizontalPaddingDp.roundToInt()} dp",
+                        text = "Margens laterais: ${preferences.horizontalPaddingDp.safeRoundToInt(22)} dp",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Slider(
@@ -1449,11 +1452,11 @@ fun BatchAudioDownloadSheet(
                         val headerText = if (batchDownloadState.isDownloading && batchDownloadState.totalCount > 1) {
                             "Baixando capítulo ${batchDownloadState.completedCount + 1} de ${batchDownloadState.totalCount}: ${batchDownloadState.currentChapterTitle}"
                         } else {
-                            "Sintetizando áudio ${(audioState.downloadProgress * 100).roundToInt()}%..."
+                            "Sintetizando áudio ${safeProgressPercent(audioState.downloadProgress)}%..."
                         }
                         Text(headerText, style = MaterialTheme.typography.labelLarge)
                         LinearProgressIndicator(
-                            progress = { audioState.downloadProgress.coerceIn(0f, 1f) },
+                            progress = { safeProgressFraction(audioState.downloadProgress) },
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedButton(

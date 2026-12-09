@@ -530,6 +530,7 @@ class LuminaViewModel(
 
     private fun isPdfCoverNeedsRepair(book: BookEntity): Boolean {
         if (!book.format.equals("PDF", ignoreCase = true)) return false
+        if (conversionEngine.isPdfCoverQuarantined(book.id)) return false
         val localPdf = book.localFilePath ?: return false
         if (!java.io.File(localPdf).exists()) return false
         val coverPath = book.coverImagePath
@@ -544,12 +545,28 @@ class LuminaViewModel(
     private fun repairMissingPdfCoversOnStartup() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                kotlinx.coroutines.delay(1500L)
                 val allBooks = dao.observeBooks().first()
                 for (b in allBooks) {
+                    if (conversionEngine.isPdfCoverQuarantined(b.id)) {
+                        val existingFile = b.coverImagePath?.let { java.io.File(it) }
+                        if (existingFile == null || !existingFile.exists() || existingFile.length() < 200L) {
+                            val fallback = conversionEngine.generateSmartFallbackCover(b)
+                            if (fallback != null) {
+                                dao.updateBookCover(b.id, fallback.first, fallback.second)
+                            }
+                        }
+                        continue
+                    }
                     if (isPdfCoverNeedsRepair(b)) {
                         val repaired = conversionEngine.ensurePdfCoverRendered(b)
                         if (repaired != null) {
                             dao.updateBookCover(b.id, repaired.first, repaired.second)
+                        } else {
+                            val fallback = conversionEngine.generateSmartFallbackCover(b)
+                            if (fallback != null) {
+                                dao.updateBookCover(b.id, fallback.first, fallback.second)
+                            }
                         }
                     }
                 }
@@ -695,7 +712,7 @@ class LuminaViewModel(
                             totalChapters = cb.totalChapters.toInt().coerceAtLeast(1),
                             currentChapterIndex = cb.currentChapterIndex.toInt(),
                             currentCharOffset = cb.currentCharOffset.toInt(),
-                            progressPercent = cb.progressPercent,
+                            progressPercent = if (cb.progressPercent.isFinite()) cb.progressPercent.coerceIn(0.0, 1.0) else 0.0,
                             isOfflineAvailable = false,
                             lastReadAtMillis = cloudLastRead
                         )
@@ -705,7 +722,7 @@ class LuminaViewModel(
                         bookId = local.id,
                         chapterIndex = cb.currentChapterIndex.toInt().coerceIn(0, (local.totalChapters - 1).coerceAtLeast(0)),
                         charOffset = cb.currentCharOffset.toInt(),
-                        progress = cb.progressPercent,
+                        progress = if (cb.progressPercent.isFinite()) cb.progressPercent.coerceIn(0.0, 1.0) else 0.0,
                         timestamp = cloudLastRead
                     )
                 }
