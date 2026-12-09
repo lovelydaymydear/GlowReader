@@ -118,6 +118,19 @@ data class BookListenedPosition(
     val updatedAtMillis: Long
 )
 
+data class BookVoiceProfile(
+    val bookId: String,
+    val ttsUseMicrosoftOnline: Boolean,
+    val ttsOnlineBackend: String = "RUST",
+    val ttsEnginePackage: String? = null,
+    val ttsVoiceName: String? = null,
+    val msNarrationVoiceShortName: String = "pt-BR-FranciscaNeural",
+    val msDialogueVoiceShortName: String = "pt-BR-AntonioNeural",
+    val ttsDialogueVoiceEnabled: Boolean = false,
+    val androidDialogueVoiceName: String? = null,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 enum class AiProviderOption(
     val labelPt: String,
     val shortLabel: String,
@@ -275,7 +288,8 @@ data class ReaderPreferences(
     val preferredTranslatorEngine: String = "AUTO",
     val preferredDictionarySource: String = "AUTO",
     val aiSettings: UserAiSettings = UserAiSettings(),
-    val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap()
+    val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap(),
+    val bookVoiceProfiles: Map<String, BookVoiceProfile> = emptyMap()
 ) {
     fun markStyleFor(highlightId: String): HighlightMarkStyle {
         highlightMarkStyles[highlightId]?.let { return it }
@@ -351,6 +365,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
         val LAST_LISTENED_POSITIONS_JSON = stringPreferencesKey("last_listened_positions_json")
+        val BOOK_VOICE_PROFILES_JSON = stringPreferencesKey("book_voice_profiles_json")
     }
 
     private val appContext: Context = context.applicationContext
@@ -494,7 +509,8 @@ class ReaderPreferencesStore(private val context: Context) {
             preferredTranslatorEngine = prefs[Keys.PREFERRED_TRANSLATOR_ENGINE]?.takeIf { it.isNotBlank() } ?: "AUTO",
             preferredDictionarySource = prefs[Keys.PREFERRED_DICTIONARY_SOURCE]?.takeIf { it.isNotBlank() } ?: "AUTO",
             aiSettings = aiSettings,
-            lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON])
+            lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
+            bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
         )
     }
 
@@ -976,6 +992,42 @@ class ReaderPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveVoiceProfileForBook(profile: BookVoiceProfile) {
+        if (profile.bookId.isBlank()) return
+        context.readerDataStore.edit { prefs ->
+            val current = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON]).toMutableMap()
+            current[profile.bookId] = profile.copy(
+                ttsOnlineBackend = if (profile.ttsOnlineBackend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+            )
+            val trimmed = if (current.size > 200) {
+                current.values
+                    .sortedByDescending { it.updatedAtMillis }
+                    .take(200)
+                    .associateBy { it.bookId }
+            } else {
+                current
+            }
+            prefs[Keys.BOOK_VOICE_PROFILES_JSON] = encodeBookVoiceProfilesJson(trimmed)
+        }
+    }
+
+    suspend fun applyVoiceProfileGlobally(profile: BookVoiceProfile) {
+        val cleanBackend = if (profile.ttsOnlineBackend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.TTS_USE_MICROSOFT_ONLINE] = profile.ttsUseMicrosoftOnline
+            prefs[Keys.TTS_ONLINE_BACKEND] = cleanBackend
+            if (profile.ttsEnginePackage.isNullOrBlank()) prefs.remove(Keys.TTS_ENGINE)
+            else prefs[Keys.TTS_ENGINE] = profile.ttsEnginePackage
+            if (profile.ttsVoiceName.isNullOrBlank()) prefs.remove(Keys.TTS_VOICE)
+            else prefs[Keys.TTS_VOICE] = profile.ttsVoiceName
+            prefs[Keys.MS_NARRATION_VOICE] = profile.msNarrationVoiceShortName.ifBlank { "pt-BR-FranciscaNeural" }
+            prefs[Keys.MS_DIALOGUE_VOICE] = profile.msDialogueVoiceShortName.ifBlank { "pt-BR-AntonioNeural" }
+            prefs[Keys.TTS_DIALOGUE_VOICE_ENABLED] = profile.ttsDialogueVoiceEnabled
+            if (profile.androidDialogueVoiceName.isNullOrBlank()) prefs.remove(Keys.ANDROID_DIALOGUE_VOICE)
+            else prefs[Keys.ANDROID_DIALOGUE_VOICE] = profile.androidDialogueVoiceName
+        }
+    }
+
     private fun encodeStringMapJson(map: Map<String, String>): String {
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
@@ -1036,6 +1088,59 @@ class ReaderPreferencesStore(private val context: Context) {
                 return listened.chapterIndex.coerceAtLeast(0) to listened.charOffset.coerceAtLeast(0)
             }
             return readChapterIndex.coerceAtLeast(0) to readCharOffset.coerceAtLeast(0)
+        }
+
+        fun parseBookVoiceProfilesJson(raw: String?): Map<String, BookVoiceProfile> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                buildMap {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val bookId = keys.next()
+                        val item = obj.optJSONObject(bookId) ?: continue
+                        if (bookId.isBlank()) continue
+                        val backendRaw = item.optString("backend", "RUST")
+                        val backend = if (backendRaw.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+                        put(
+                            bookId,
+                            BookVoiceProfile(
+                                bookId = bookId,
+                                ttsUseMicrosoftOnline = item.optBoolean("online", false),
+                                ttsOnlineBackend = backend,
+                                ttsEnginePackage = item.optString("enginePkg").takeIf { it.isNotBlank() },
+                                ttsVoiceName = item.optString("androidVoice").takeIf { it.isNotBlank() },
+                                msNarrationVoiceShortName = item.optString("msNar").ifBlank { "pt-BR-FranciscaNeural" },
+                                msDialogueVoiceShortName = item.optString("msDia").ifBlank { "pt-BR-AntonioNeural" },
+                                ttsDialogueVoiceEnabled = item.optBoolean("diaEnabled", false),
+                                androidDialogueVoiceName = item.optString("androidDiaVoice").takeIf { it.isNotBlank() },
+                                updatedAtMillis = item.optLong("ts", 0L)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
+
+        fun encodeBookVoiceProfilesJson(map: Map<String, BookVoiceProfile>): String {
+            val obj = JSONObject()
+            map.forEach { (bookId, profile) ->
+                obj.put(
+                    bookId,
+                    JSONObject().apply {
+                        put("online", profile.ttsUseMicrosoftOnline)
+                        put("backend", profile.ttsOnlineBackend)
+                        put("enginePkg", profile.ttsEnginePackage.orEmpty())
+                        put("androidVoice", profile.ttsVoiceName.orEmpty())
+                        put("msNar", profile.msNarrationVoiceShortName)
+                        put("msDia", profile.msDialogueVoiceShortName)
+                        put("diaEnabled", profile.ttsDialogueVoiceEnabled)
+                        put("androidDiaVoice", profile.androidDialogueVoiceName.orEmpty())
+                        put("ts", profile.updatedAtMillis)
+                    }
+                )
+            }
+            return obj.toString()
         }
     }
 }

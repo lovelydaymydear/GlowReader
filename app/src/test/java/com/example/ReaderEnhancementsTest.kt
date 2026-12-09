@@ -1103,6 +1103,38 @@ class ReaderEnhancementsTest {
             )
         )
     }
+
+    @Test
+    fun extractSubchapterHeadings_mergesTwoLineChapterTitleAndCollapsesSpacedCaps() {
+        val raw = """
+            C A P Í T U L O  3
+            A Arquitetura do Pensamento
+
+            Conteúdo principal do capítulo começando logo abaixo.
+        """.trimIndent()
+
+        val headings = DocumentConversionEngine.extractSubchapterHeadings(raw)
+        assertTrue(
+            "Expected merged two-line chapter heading, got: $headings",
+            headings.any { it.title.contains("CAPÍTULO 3") && it.title.contains("A Arquitetura do Pensamento") }
+        )
+    }
+
+    @Test
+    fun coverUrlResolver_extractsSrcsetCandidates() {
+        val html = """
+            <html><body>
+              <img src="https://example.com/thumb.jpg"
+                   srcset="https://example.com/cover-400.jpg 400w, https://example.com/cover-1200.jpg 1200w"
+                   width="300" height="450" />
+            </body></html>
+        """.trimIndent()
+        val candidates = com.example.engine.CoverUrlResolver.extractCoverImageCandidatesFromHtml(
+            html,
+            "https://example.com/book"
+        )
+        assertTrue(candidates.contains("https://example.com/cover-1200.jpg"))
+    }
 }
 
 

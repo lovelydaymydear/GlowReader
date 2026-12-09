@@ -121,26 +121,26 @@ impl AudioBuffer {
     }
 
     fn push(&self, bytes: &[u8]) {
-        let mut state = self.state.lock().expect("audio state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.data.push_copy(bytes);
         self.condvar.notify_all();
     }
 
     fn close(&self) {
-        let mut state = self.state.lock().expect("audio state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         self.condvar.notify_all();
     }
 
     fn fail(&self, error: String) {
-        let mut state = self.state.lock().expect("audio state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.error = Some(error);
         state.closed = true;
         self.condvar.notify_all();
     }
 
     fn peek_format(&self, stopped: &AtomicBool) -> Result<AudioCodec, String> {
-        let mut state = self.state.lock().expect("audio state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if stopped.load(Ordering::SeqCst) {
                 return Ok(AudioCodec::Mp3);
@@ -162,7 +162,7 @@ impl AudioBuffer {
             if state.closed {
                 return Ok(AudioCodec::Mp3);
             }
-            state = self.condvar.wait(state).expect("audio condvar poisoned");
+            state = self.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -174,7 +174,7 @@ struct BlockingAudioReader {
 
 impl Read for BlockingAudioReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let mut state = self.buffer.state.lock().expect("audio state poisoned");
+        let mut state = self.buffer.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if self.stopped.load(Ordering::SeqCst) {
                 return Ok(0);
@@ -188,7 +188,7 @@ impl Read for BlockingAudioReader {
             if state.closed {
                 return Ok(0);
             }
-            state = self.buffer.condvar.wait(state).expect("audio condvar poisoned");
+            state = self.buffer.condvar.wait(state).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -219,19 +219,19 @@ impl SynthesisSession {
     }
 
     fn push_pcm(&self, bytes: &[u8]) {
-        let mut state = self.pcm_state.lock().expect("pcm state poisoned");
+        let mut state = self.pcm_state.lock().unwrap_or_else(|e| e.into_inner());
         state.data.push_copy(bytes);
         self.pcm_condvar.notify_all();
     }
 
     fn finish(&self) {
-        let mut state = self.pcm_state.lock().expect("pcm state poisoned");
+        let mut state = self.pcm_state.lock().unwrap_or_else(|e| e.into_inner());
         state.finished = true;
         self.pcm_condvar.notify_all();
     }
 
     fn fail(&self, error: String) {
-        let mut state = self.pcm_state.lock().expect("pcm state poisoned");
+        let mut state = self.pcm_state.lock().unwrap_or_else(|e| e.into_inner());
         state.error = Some(error);
         state.finished = true;
         self.pcm_condvar.notify_all();
@@ -243,11 +243,23 @@ impl SynthesisSession {
     }
 
     fn last_error(&self) -> Option<String> {
-        self.pcm_state.lock().expect("pcm state poisoned").error.clone()
+        self.pcm_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error
+            .clone()
+    }
+
+    fn is_reclaimable(&self) -> bool {
+        if self.stopped.load(Ordering::SeqCst) {
+            return true;
+        }
+        let state = self.pcm_state.lock().unwrap_or_else(|e| e.into_inner());
+        state.finished && state.data.is_empty()
     }
 
     fn read_pcm(&self, max_bytes: usize) -> Option<Vec<u8>> {
-        let mut state = self.pcm_state.lock().expect("pcm state poisoned");
+        let mut state = self.pcm_state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if !state.data.is_empty() {
                 return state.data.take_chunk(max_bytes);
@@ -255,23 +267,33 @@ impl SynthesisSession {
             if state.finished || self.stopped.load(Ordering::SeqCst) {
                 return None;
             }
-            state = self.pcm_condvar.wait(state).expect("pcm condvar poisoned");
+            state = self.pcm_condvar.wait(state).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
 
 fn session(request_id: &str) -> Option<Arc<SynthesisSession>> {
-    SESSIONS.lock().expect("session map poisoned").get(request_id).cloned()
+    SESSIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(request_id)
+        .cloned()
 }
 
 fn insert_session(request_id: String, session: Arc<SynthesisSession>) -> Result<(), String> {
-    let mut sessions = SESSIONS.lock().expect("session map poisoned");
+    let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if sessions.len() > 24 {
+        sessions.retain(|_, s| !s.is_reclaimable());
+    }
     sessions.insert(request_id, session);
     Ok(())
 }
 
 fn remove_session(request_id: &str) -> Option<Arc<SynthesisSession>> {
-    SESSIONS.lock().expect("session map poisoned").remove(request_id)
+    SESSIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(request_id)
 }
 
 fn shared_client() -> Result<&'static EdgeTtsClient, String> {
@@ -438,13 +460,18 @@ fn spawn_synthesis_worker(
         let mut last_network_error: Option<String> = None;
         let mut received_audio_bytes = false;
 
-        for attempt in 0u64..3u64 {
+        for attempt in 0u64..4u64 {
             if session.stopped.load(Ordering::SeqCst) {
                 last_network_error = None;
                 break;
             }
             if attempt > 0 {
-                thread::sleep(Duration::from_millis(180 * attempt));
+                let backoff_ms = match attempt {
+                    1 => 220,
+                    2 => 520,
+                    _ => 920,
+                };
+                thread::sleep(Duration::from_millis(backoff_ms));
                 if session.stopped.load(Ordering::SeqCst) {
                     last_network_error = None;
                     break;
@@ -471,8 +498,9 @@ fn spawn_synthesis_worker(
                     None => shared_client().map_err(|e| (e, false))?,
                 };
 
-                let mut stream = client
-                    .stream(
+                let mut stream = tokio::time::timeout(
+                    Duration::from_secs(14),
+                    client.stream(
                         text_arg,
                         SpeakOptions {
                             voice: voice_arg,
@@ -481,15 +509,23 @@ fn spawn_synthesis_worker(
                             pitch: pitch_arg,
                             ..SpeakOptions::default()
                         },
-                    )
-                    .await
-                    .map_err(|e| (e.to_string(), false))?;
+                    ),
+                )
+                .await
+                .map_err(|_| ("Edge TTS connection timeout".to_string(), false))?
+                .map_err(|e| (e.to_string(), false))?;
 
                 let mut got_audio = false;
-                while let Some(event) = stream.next().await {
+                loop {
                     if network_session.stopped.load(Ordering::SeqCst) {
                         return Ok(got_audio);
                     }
+                    let next_item = tokio::time::timeout(Duration::from_secs(12), stream.next())
+                        .await
+                        .map_err(|_| ("Edge TTS chunk timeout".to_string(), got_audio))?;
+                    let Some(event) = next_item else {
+                        break;
+                    };
                     match event.map_err(|e| (e.to_string(), got_audio))? {
                         SynthesisEvent::Audio(chunk) => {
                             if !chunk.is_empty() {
@@ -559,9 +595,9 @@ pub extern "system" fn Java_com_exemplo_edgetts_native_EdgeTtsNative_nativeListV
     _class: JClass<'_>,
 ) -> jstring {
     let mut result: Result<String, String> = Err("Voice list unavailable".to_string());
-    for attempt in 0u64..2u64 {
+    for attempt in 0u64..3u64 {
         if attempt > 0 {
-            thread::sleep(Duration::from_millis(160));
+            thread::sleep(Duration::from_millis(220 * attempt));
         }
         let use_fresh = attempt > 0 || shared_client().is_err();
         result = TOKIO_RUNTIME.block_on(async move {
@@ -574,9 +610,9 @@ pub extern "system" fn Java_com_exemplo_edgetts_native_EdgeTtsNative_nativeListV
                 Some(c) => c,
                 None => shared_client()?,
             };
-            let voices = client
-                .list_voices()
+            let voices = tokio::time::timeout(Duration::from_secs(12), client.list_voices())
                 .await
+                .map_err(|_| "Voice list timeout".to_string())?
                 .map_err(|e| e.to_string())?;
             serde_json::to_string(&voices).map_err(|e| e.to_string())
         });

@@ -1076,7 +1076,7 @@ class DocumentConversionEngine(private val context: Context) {
             runCatching {
                 PdfLayoutExtractor.extractOutlinesFromFile(
                     pdfFile = pdfFile,
-                    maxBudgetBytes = maxOf(maxBudgetBytes, 8L * 1024L * 1024L)
+                    maxBudgetBytes = maxOf(maxBudgetBytes, 12L * 1024L * 1024L)
                 )
             }.getOrDefault(emptyList())
         } else {
@@ -1085,7 +1085,7 @@ class DocumentConversionEngine(private val context: Context) {
         val outlinesByPage = pdfOutlines.groupBy { it.pageIndex }
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
-        val chapters = (0 until pageCount).map { pageIdx ->
+        val initialChapters = (0 until pageCount).map { pageIdx ->
             val extracted = extractedByPage[pageIdx]
             val rawPageText = extracted?.cleanText?.takeIf { it.isNotBlank() }
                 ?.let { normalizeAndOrganizeBookText(it, isPdfOrOcr = true) }
@@ -1100,8 +1100,8 @@ class DocumentConversionEngine(private val context: Context) {
             val pageHeadings = mergeHeadings(outlineHeadings, textHeadings)
             val outlinePrimaryTitle = outlineBookmarks.firstOrNull { it.level == 1 }?.title
                 ?: outlineBookmarks.firstOrNull()?.title
-            val textPrimaryTitle = textHeadings.firstOrNull { it.level == 1 && it.charOffset < 360 }?.title
-                ?: textHeadings.firstOrNull { it.charOffset < 220 }?.title
+            val textPrimaryTitle = textHeadings.firstOrNull { it.level == 1 && it.charOffset < 420 }?.title
+                ?: textHeadings.firstOrNull { it.charOffset < 280 }?.title
             val detectedTitle = outlinePrimaryTitle ?: textPrimaryTitle
             val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.take(380)
             ChapterEntity(
@@ -1115,6 +1115,7 @@ class DocumentConversionEngine(private val context: Context) {
                 pdfPageIndex = pageIdx
             )
         }
+        val chapters = enrichPdfChaptersWithPrintedToc(initialChapters)
 
         val resolvedCoverPath = coverPath ?: SmartCoverGenerator(context).generateCover(
             bookId = bookId,
@@ -1145,37 +1146,39 @@ class DocumentConversionEngine(private val context: Context) {
     ): List<ChapterEntity>? = withContext(Dispatchers.IO) {
         if (!book.format.equals("PDF", ignoreCase = true) || existingChapters.size < 4) return@withContext null
         val pdfFile = book.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-            ?: return@withContext null
 
         val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
         val genericCount = existingChapters.count { genericPageRegex.matches(it.title.trim()) }
-        if (genericCount * 100 < existingChapters.size * 75) {
+        if (genericCount * 100 < existingChapters.size * 35) {
             return@withContext null
         }
 
-        val outlines = runCatching {
-            PdfLayoutExtractor.extractOutlinesFromFile(pdfFile, maxBudgetBytes = 10L * 1024L * 1024L)
-        }.getOrDefault(emptyList())
+        val outlines = if (pdfFile != null) {
+            val outlineBudget = if (hasComfortableHeapForBytes(14L * 1024L * 1024L)) 14L * 1024L * 1024L else 8L * 1024L * 1024L
+            runCatching {
+                PdfLayoutExtractor.extractOutlinesFromFile(pdfFile, maxBudgetBytes = outlineBudget)
+            }.getOrDefault(emptyList())
+        } else emptyList()
         val outlinesByPage = outlines.groupBy { it.pageIndex }
 
         var changedAny = false
-        val updated = existingChapters.map { ch ->
-            val pageIdx = ch.pdfPageIndex ?: ch.chapterIndex
+        val outlineAndTextUpdated = existingChapters.map { ch ->
+            val pageIdx = if (ch.pdfPageIndex >= 0) ch.pdfPageIndex else ch.chapterIndex
             val pageOutlines = outlinesByPage[pageIdx].orEmpty()
             val outlineHeadings = pageOutlines.map { bm ->
                 ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
             }
             val currentHeadings = parseChapterHeadingsJson(ch.headingsJson)
-            val fallbackHeadings = if (outlineHeadings.isEmpty() && currentHeadings.isEmpty()) {
+            val fallbackHeadings = if (outlineHeadings.isEmpty()) {
                 extractSubchapterHeadings(ch.contentText)
             } else {
                 currentHeadings
             }
-            val mergedHeadings = mergeHeadings(outlineHeadings, fallbackHeadings)
+            val mergedHeadings = mergeHeadings(outlineHeadings, if (fallbackHeadings.isNotEmpty()) fallbackHeadings else currentHeadings)
             val candidateTitle = pageOutlines.firstOrNull { it.level == 1 }?.title
                 ?: pageOutlines.firstOrNull()?.title
-                ?: mergedHeadings.firstOrNull { it.level == 1 && it.charOffset < 360 }?.title
-                ?: mergedHeadings.firstOrNull { it.charOffset < 220 }?.title
+                ?: mergedHeadings.firstOrNull { it.level == 1 && it.charOffset < 420 }?.title
+                ?: mergedHeadings.firstOrNull { it.charOffset < 280 }?.title
 
             val isGenericTitle = genericPageRegex.matches(ch.title.trim())
             val newTitle = if (isGenericTitle && !candidateTitle.isNullOrBlank()) {
@@ -1195,7 +1198,11 @@ class DocumentConversionEngine(private val context: Context) {
                 ch
             }
         }
-        return@withContext if (changedAny) updated else null
+        val finalUpdated = enrichPdfChaptersWithPrintedToc(outlineAndTextUpdated)
+        if (finalUpdated != outlineAndTextUpdated) {
+            changedAny = true
+        }
+        return@withContext if (changedAny) finalUpdated else null
     }
 
     suspend fun convertPdfToEpubBundle(
@@ -1438,19 +1445,32 @@ class DocumentConversionEngine(private val context: Context) {
         return total > 0 && (nearWhite.toFloat() / total.toFloat()) > 0.985f
     }
 
+    private fun isValidPdfHeader(pdfFile: File): Boolean {
+        if (!pdfFile.exists() || !pdfFile.canRead() || pdfFile.length() < 16L) return false
+        return runCatching {
+            pdfFile.inputStream().use { ins ->
+                val buf = ByteArray(1024)
+                val read = ins.read(buf)
+                if (read <= 0) return@use false
+                val head = String(buf, 0, read, Charsets.ISO_8859_1)
+                head.contains("%PDF-")
+            }
+        }.getOrDefault(false)
+    }
+
     private fun renderPdfPageToBitmap(page: PdfRenderer.Page): Bitmap {
         val srcW = page.width.coerceAtLeast(1)
         val srcH = page.height.coerceAtLeast(1)
-        val maxTargetDim = 840f
-        val minTargetDim = 420f
+        val maxTargetDim = 720f
+        val minTargetDim = 320f
         val scaleDown = minOf(maxTargetDim / srcW, maxTargetDim / srcH)
         val scale = if (maxOf(srcW, srcH) * scaleDown < minTargetDim) {
             minTargetDim / maxOf(srcW, srcH)
         } else {
             scaleDown
         }
-        val outW = (srcW * scale).toInt().coerceIn(240, 960)
-        val outH = (srcH * scale).toInt().coerceIn(240, 1280)
+        val outW = (srcW * scale).toInt().coerceIn(200, 720)
+        val outH = (srcH * scale).toInt().coerceIn(200, 960)
         val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         created.eraseColor(Color.WHITE)
         page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -1458,7 +1478,7 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     private fun countAndRenderPdfCover(bookId: String, pdfFile: File): Triple<Int, String?, String?> {
-        if (isPdfCoverQuarantined(bookId)) {
+        if (isPdfCoverQuarantined(bookId) || !isValidPdfHeader(pdfFile)) {
             return Triple(0, null, null)
         }
         val attempt = pdfCoverAttemptFile(bookId)
@@ -3646,6 +3666,126 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
+        private fun normalizeSpacedTitleLine(raw: String): String {
+            val cleaned = com.example.ui.screens.cleanChapterDisplayTitle(raw)
+            val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.size < 4) return cleaned
+            val out = mutableListOf<String>()
+            var idx = 0
+            while (idx < tokens.size) {
+                var end = idx
+                while (end < tokens.size && tokens[end].length == 1 && tokens[end][0].isLetter() && tokens[end][0].isUpperCase()) {
+                    end++
+                }
+                val runLen = end - idx
+                if (runLen >= 3) {
+                    out.add(tokens.subList(idx, end).joinToString(""))
+                    idx = end
+                } else {
+                    out.add(tokens[idx])
+                    idx++
+                }
+            }
+            return out.joinToString(" ").trim()
+        }
+
+        fun enrichPdfChaptersWithPrintedToc(chapters: List<ChapterEntity>): List<ChapterEntity> {
+            if (chapters.size < 6) return chapters
+            val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
+            val titledCount = chapters.count { !genericPageRegex.matches(it.title.trim()) }
+            if (titledCount >= maxOf(6, chapters.size / 6)) return chapters
+
+            val tocKeywords = Regex("(sum[áa]rio|conte[úu]do|[íi]ndice|table of contents|contents)", RegexOption.IGNORE_CASE)
+            val tocEntryRegex = Regex("^(.{3,95}?)\\s*(?:\\.{2,}|_{2,}|\\s{2,})\\s*(\\d{1,4})\\s*$")
+            val compactTocRegex = Regex("^((?:cap[ií]tulo|chapter|cap\\.?|parte|part|se[çc][ãa]o|ap[êe]ndice|\\d+\\.?).{2,85}?)\\s+(\\d{1,4})\\s*$", RegexOption.IGNORE_CASE)
+
+            val parsedEntries = mutableListOf<Pair<String, Int>>()
+            val tocPageIndices = HashSet<Int>()
+            var insideToc = false
+            val scanLimit = minOf(chapters.size, 28)
+            for (i in 0 until scanLimit) {
+                val txt = chapters[i].contentText
+                if (txt.isBlank()) continue
+                val firstLines = txt.lineSequence().take(6).joinToString(" ") { normalizeSpacedTitleLine(it) }
+                val pageLooksLikeTocHeader = tocKeywords.containsMatchIn(firstLines)
+                if (pageLooksLikeTocHeader) {
+                    insideToc = true
+                    tocPageIndices.add(i)
+                }
+                if (!insideToc && i > 12) continue
+
+                var matchesOnPage = 0
+                for (rawLine in txt.lineSequence()) {
+                    val line = normalizeSpacedTitleLine(rawLine)
+                    if (line.length < 5 || line.length > 115) continue
+                    val m = tocEntryRegex.matchEntire(line) ?: compactTocRegex.matchEntire(line)
+                    if (m != null) {
+                        val entryTitle = m.groupValues[1].trim().trimEnd('.', '·', '-', '–', ' ')
+                        val printedPage = m.groupValues[2].toIntOrNull() ?: continue
+                        if (entryTitle.length >= 3 && printedPage in 1..chapters.size + 40 &&
+                            !genericPageRegex.matches(entryTitle)
+                        ) {
+                            parsedEntries.add(entryTitle to printedPage)
+                            matchesOnPage++
+                        }
+                    }
+                }
+                if (matchesOnPage >= 1) {
+                    tocPageIndices.add(i)
+                }
+                if (insideToc && !pageLooksLikeTocHeader && matchesOnPage == 0 && parsedEntries.size >= 3) {
+                    break
+                }
+            }
+
+            if (parsedEntries.size < 2) return chapters
+
+            // Calibrate physical chapterIndex offset against printed page numbers using actual chapter pages (excluding TOC pages)
+            var detectedOffset = 0
+            for ((tocTitle, printedPage) in parsedEntries.take(8)) {
+                val cleanKey = tocTitle.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+                if (cleanKey.length < 6) continue
+                val needlePrefix = cleanKey.take(24)
+                val matchIdx = chapters.indexOfFirst { ch ->
+                    val idx = ch.chapterIndex
+                    if (idx in tocPageIndices) return@indexOfFirst false
+                    if (idx < printedPage - 2 || idx > chapters.lastIndex) return@indexOfFirst false
+                    val headText = ch.contentText.lineSequence()
+                        .take(12)
+                        .joinToString(" ") { normalizeSpacedTitleLine(it) }
+                        .take(450)
+                        .lowercase()
+                        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+                    headText.contains(needlePrefix)
+                }
+                if (matchIdx >= 0) {
+                    detectedOffset = (matchIdx - (printedPage - 1)).coerceIn(-10, 40)
+                    break
+                }
+            }
+
+            val tocByChapterIdx = LinkedHashMap<Int, String>()
+            for ((tocTitle, printedPage) in parsedEntries) {
+                val targetIdx = (printedPage - 1 + detectedOffset)
+                if (targetIdx in chapters.indices) {
+                    tocByChapterIdx.putIfAbsent(targetIdx, tocTitle.take(120))
+                }
+            }
+            if (tocByChapterIdx.isEmpty()) return chapters
+
+            return chapters.map { ch ->
+                val tocTitle = tocByChapterIdx[ch.chapterIndex]
+                if (tocTitle != null && genericPageRegex.matches(ch.title.trim())) {
+                    val existing = parseChapterHeadingsJson(ch.headingsJson)
+                    val merged = mergeHeadings(listOf(ChapterHeading(tocTitle, 0, 1)), existing)
+                    ch.copy(
+                        title = tocTitle,
+                        headingsJson = encodeChapterHeadingsJson(merged)
+                    )
+                } else ch
+            }
+        }
+
         fun extractSubchapterHeadings(text: String): List<ChapterHeading> {
             if (text.isBlank()) return emptyList()
             val out = mutableListOf<ChapterHeading>()
@@ -3653,13 +3793,16 @@ class DocumentConversionEngine(private val context: Context) {
             val lines = text.split('\n')
 
             val markdownRegex = Regex("^(#{1,4})\\s+(.+)$")
-            val level1Regex = Regex("^(?:cap[ií]tulo|chapter|cap\\.|livro|book|parte|part|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o|pref[áa]cio|sum[áa]rio|apresenta[çc][ãa]o|agradecimentos|bibliografia|refer[êe]ncias|ap[êe]ndice|anexo)(?:\\s+[0-9ivxlcdm]+.*|[\\s.:\\-–—]+.*)?$", RegexOption.IGNORE_CASE)
-            val numberedSubRegex = Regex("^(\\d+(?:\\.\\d+){1,3})\\s+(.{2,90})$")
+            val standaloneChapterRegex = Regex("^(?:cap[ií]tulo|chapter|cap\\.?|parte|part|livro|book|se[çc][ãa]o|ap[êe]ndice|anexo)\\s+[0-9ivxlcdm]+\\.?$", RegexOption.IGNORE_CASE)
+            val level1Regex = Regex("^(?:cap[ií]tulo|chapter|cap\\.|livro|book|parte|part|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o|pref[áa]cio|sum[áa]rio|conte[úu]do|apresenta[çc][ãa]o|agradecimentos|bibliografia|refer[êe]ncias|ap[êe]ndice|anexo)(?:\\s+[0-9ivxlcdm]+.*|[\\s.:\\-–—]+.*)?$", RegexOption.IGNORE_CASE)
+            val numberedSubRegex = Regex("^(\\d+(?:\\.\\d+){0,3})\\.?\\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ].{2,88})$")
             val level2Regex = Regex("^(?:se[çc][ãa]o|section|subcap[ií]tulo|cena|ato|t[oó]pico|ap[êe]ndice|anexo)\\s+[0-9ivxlcdm]+.*$", RegexOption.IGNORE_CASE)
 
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.length in 3..95 &&
+            var i = 0
+            while (i < lines.size) {
+                val rawLine = lines[i]
+                val trimmed = normalizeSpacedTitleLine(rawLine)
+                if (trimmed.length in 3..98 &&
                     !trimmed.startsWith("[") &&
                     !trimmed.endsWith(",") &&
                     !trimmed.endsWith(";")
@@ -3669,16 +3812,41 @@ class DocumentConversionEngine(private val context: Context) {
                         val lvl = mdMatch.groupValues[1].length.coerceIn(1, 3)
                         val title = mdMatch.groupValues[2].trim()
                         if (title.isNotEmpty()) out.add(ChapterHeading(title = title, charOffset = offset, level = lvl))
-                    } else if (level1Regex.matches(trimmed) && !trimmed.endsWith(".")) {
-                        out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 1))
+                    } else if (standaloneChapterRegex.matches(trimmed)) {
+                        var combined = trimmed.trimEnd('.')
+                        var j = i + 1
+                        while (j < lines.size && j <= i + 2) {
+                            val nextTrimmed = normalizeSpacedTitleLine(lines[j])
+                            if (nextTrimmed.isNotBlank()) {
+                                if (nextTrimmed.length in 3..90 &&
+                                    !nextTrimmed.endsWith(",") &&
+                                    !nextTrimmed.endsWith(";") &&
+                                    !standaloneChapterRegex.matches(nextTrimmed)
+                                ) {
+                                    combined = "$combined — $nextTrimmed"
+                                }
+                                break
+                            }
+                            j++
+                        }
+                        out.add(ChapterHeading(title = combined.take(120), charOffset = offset, level = 1))
+                    } else if (level1Regex.matches(trimmed) && (trimmed.length <= 72 || !trimmed.endsWith("."))) {
+                        out.add(ChapterHeading(title = trimmed.take(120), charOffset = offset, level = 1))
                     } else {
                         val numMatch = numberedSubRegex.matchEntire(trimmed)
-                        if (numMatch != null) {
-                            val dots = numMatch.groupValues[1].count { it == '.' }
-                            val lvl = if (dots >= 2) 3 else 2
-                            out.add(ChapterHeading(title = trimmed, charOffset = offset, level = lvl))
+                        if (numMatch != null && !trimmed.endsWith(".")) {
+                            val numToken = numMatch.groupValues[1]
+                            val dots = numToken.count { it == '.' }
+                            val lvl = when {
+                                dots == 0 -> 1
+                                dots == 1 -> 2
+                                else -> 3
+                            }
+                            if (dots > 0 || numToken.toIntOrNull()?.let { it in 1..60 } == true) {
+                                out.add(ChapterHeading(title = trimmed.take(120), charOffset = offset, level = lvl))
+                            }
                         } else if (level2Regex.matches(trimmed)) {
-                            out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 2))
+                            out.add(ChapterHeading(title = trimmed.take(120), charOffset = offset, level = 2))
                         } else if (trimmed.length in 5..55 &&
                             trimmed.count { it.isLetter() } >= 4 &&
                             trimmed.filter { it.isLetter() }.all { it.isUpperCase() } &&
@@ -3688,7 +3856,8 @@ class DocumentConversionEngine(private val context: Context) {
                         }
                     }
                 }
-                offset += line.length + 1
+                offset += rawLine.length + 1
+                i++
             }
             return out
         }

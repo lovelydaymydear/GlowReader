@@ -160,8 +160,11 @@ object CoverUrlResolver {
             if (cls.contains("logo") || cls.contains("icon") || alt.contains("logo")) return@forEach
             addCandidate(img.attr("abs:data-iurl"))
             addCandidate(img.attr("abs:data-src"))
+            img.attr("srcset").split(',').lastOrNull()?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.let { srcsetUrl ->
+                addCandidate(srcsetUrl)
+            }
             addCandidate(img.attr("abs:src"))
-            if (candidates.size >= 8) return@forEach
+            if (candidates.size >= 10) return@forEach
         }
 
         return candidates.toList()
@@ -197,13 +200,7 @@ object CoverUrlResolver {
         }
     }
 
-    private fun decodeBitmapFromUrlOrPage(targetUrl: String, allowHtmlFallback: Boolean): Bitmap? {
-        if (targetUrl.startsWith("data:image/", ignoreCase = true)) {
-            val bytes = decodeDataUriBytes(targetUrl) ?: return null
-            if (bytes.size > 12 * 1024 * 1024) return null
-            return SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1024, 1024)
-        }
-
+    private fun executeCoverRequest(targetUrl: String, includeReferer: Boolean): okhttp3.Response? {
         val origin = runCatching {
             val uri = URI(targetUrl)
             "${uri.scheme ?: "https"}://${uri.host}"
@@ -212,14 +209,26 @@ object CoverUrlResolver {
         val reqBuilder = Request.Builder()
             .url(targetUrl)
             .header("User-Agent", MOBILE_USER_AGENT)
-            .header("Accept", "image/avif,image/webp,image/png,image/jpeg,text/html;q=0.9,*/*;q=0.8")
+            .header("Accept", "image/webp,image/png,image/jpeg,text/html;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
-        if (!origin.isNullOrBlank()) {
+        if (includeReferer && !origin.isNullOrBlank()) {
             reqBuilder.header("Referer", "$origin/")
         }
+        return runCatching { httpClient.newCall(reqBuilder.build()).execute() }.getOrNull()
+    }
 
-        val response = runCatching { httpClient.newCall(reqBuilder.build()).execute() }.getOrNull()
-            ?: return null
+    private fun decodeBitmapFromUrlOrPage(targetUrl: String, allowHtmlFallback: Boolean): Bitmap? {
+        if (targetUrl.startsWith("data:image/", ignoreCase = true)) {
+            val bytes = decodeDataUriBytes(targetUrl) ?: return null
+            if (bytes.size > 12 * 1024 * 1024) return null
+            return SafeBitmapDecoder.decodeSampledBitmapFromBytes(bytes, 1024, 1024)
+        }
+
+        var response = executeCoverRequest(targetUrl, includeReferer = true) ?: return null
+        if (!response.isSuccessful && (response.code == 400 || response.code == 401 || response.code == 403)) {
+            response.close()
+            response = executeCoverRequest(targetUrl, includeReferer = false) ?: return null
+        }
 
         response.use { resp ->
             if (!resp.isSuccessful) return null
@@ -241,7 +250,7 @@ object CoverUrlResolver {
             if (allowHtmlFallback && (contentType.contains("text/html") || looksLikeHtml(bytes))) {
                 val html = String(bytes, StandardCharsets.UTF_8)
                 val htmlCandidates = extractCoverImageCandidatesFromHtml(html, finalUrl)
-                for (candidate in htmlCandidates.take(4)) {
+                for (candidate in htmlCandidates.take(5)) {
                     if (candidate == targetUrl || candidate == finalUrl) continue
                     decodeBitmapFromUrlOrPage(candidate, allowHtmlFallback = false)?.let { return it }
                 }

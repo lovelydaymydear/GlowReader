@@ -10,6 +10,7 @@ import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
+import com.example.data.local.BookVoiceProfile
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.HighlightEntity
@@ -504,6 +505,37 @@ class LuminaViewModel(
         }
     }
 
+    private fun applyVoiceProfileToTtsManager(profile: BookVoiceProfile) {
+        ttsManager.setOnlineBackend(profile.ttsOnlineBackend)
+        ttsManager.setEngineSource(profile.ttsUseMicrosoftOnline)
+        ttsManager.setMicrosoftVoices(profile.msNarrationVoiceShortName, profile.msDialogueVoiceShortName)
+        ttsManager.setDialogueVoiceConfig(profile.ttsDialogueVoiceEnabled, profile.androidDialogueVoiceName)
+        val currentEnginePkg = ttsManager.state.value.activeEnginePackage
+        if (!profile.ttsEnginePackage.isNullOrBlank() && profile.ttsEnginePackage != currentEnginePkg) {
+            ttsManager.initEngine(profile.ttsEnginePackage, profile.ttsVoiceName)
+        } else if (!profile.ttsVoiceName.isNullOrBlank()) {
+            ttsManager.selectVoice(profile.ttsVoiceName)
+        }
+    }
+
+    private suspend fun saveActiveBookVoiceProfileSnapshot(overrideTransform: (BookVoiceProfile) -> BookVoiceProfile) {
+        val current = prefsStore.preferences.first()
+        val targetBookId = _activeBookId.value ?: return
+        val base = BookVoiceProfile(
+            bookId = targetBookId,
+            ttsUseMicrosoftOnline = current.ttsUseMicrosoftOnline,
+            ttsOnlineBackend = current.ttsOnlineBackend,
+            ttsEnginePackage = current.ttsEnginePackage,
+            ttsVoiceName = current.ttsVoiceName,
+            msNarrationVoiceShortName = current.msNarrationVoiceShortName,
+            msDialogueVoiceShortName = current.msDialogueVoiceShortName,
+            ttsDialogueVoiceEnabled = current.ttsDialogueVoiceEnabled,
+            androidDialogueVoiceName = current.androidDialogueVoiceName,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        prefsStore.saveVoiceProfileForBook(overrideTransform(base))
+    }
+
     private fun seedStarterIfEmpty() {
         viewModelScope.launch {
             runCatching {
@@ -519,7 +551,13 @@ class LuminaViewModel(
                         runCatching { cloudSync.syncNewBook(starter.book) }
                     }
                 } else if (_activeBookId.value == null) {
-                    _activeBookId.value = list.first().id
+                    val initialBookId = list.first().id
+                    _activeBookId.value = initialBookId
+                    val prefs = prefsStore.preferences.first()
+                    prefs.bookVoiceProfiles[initialBookId]?.let { savedVoice ->
+                        prefsStore.applyVoiceProfileGlobally(savedVoice)
+                        applyVoiceProfileToTtsManager(savedVoice)
+                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -528,7 +566,7 @@ class LuminaViewModel(
         }
     }
 
-    private fun isPdfCoverNeedsRepair(book: BookEntity): Boolean {
+    private fun isPdfCoverNeedsRepair(book: BookEntity, includeSmartCoverUpgrade: Boolean = false): Boolean {
         if (!book.format.equals("PDF", ignoreCase = true)) return false
         if (conversionEngine.isPdfCoverQuarantined(book.id)) return false
         val localPdf = book.localFilePath ?: return false
@@ -537,15 +575,14 @@ class LuminaViewModel(
         if (coverPath.isNullOrBlank()) return true
         val coverFile = java.io.File(coverPath)
         if (!coverFile.exists() || coverFile.length() < 200L) return true
-        if (coverPath.contains("smart_cover")) return true
-        if (coverFile.name == "${book.id}_cover.jpg") return true
+        if (includeSmartCoverUpgrade && coverPath.contains("smart_cover")) return true
         return false
     }
 
     private fun repairMissingPdfCoversOnStartup() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                kotlinx.coroutines.delay(1500L)
+                kotlinx.coroutines.delay(2500L)
                 val allBooks = dao.observeBooks().first()
                 for (b in allBooks) {
                     if (conversionEngine.isPdfCoverQuarantined(b.id)) {
@@ -558,7 +595,7 @@ class LuminaViewModel(
                         }
                         continue
                     }
-                    if (isPdfCoverNeedsRepair(b)) {
+                    if (isPdfCoverNeedsRepair(b, includeSmartCoverUpgrade = false)) {
                         val repaired = conversionEngine.ensurePdfCoverRendered(b)
                         if (repaired != null) {
                             dao.updateBookCover(b.id, repaired.first, repaired.second)
@@ -764,7 +801,7 @@ class LuminaViewModel(
                 withContext(Dispatchers.IO) { dao.clearNewChaptersBadge(bookId) }
             }
 
-            if (isPdfCoverNeedsRepair(book)) {
+            if (isPdfCoverNeedsRepair(book, includeSmartCoverUpgrade = true)) {
                 withContext(Dispatchers.IO) {
                     conversionEngine.ensurePdfCoverRendered(book)?.let { (cPath, cHex) ->
                         dao.updateBookCover(book.id, cPath, cHex)
@@ -780,6 +817,14 @@ class LuminaViewModel(
                     repairedPdfChapters.chunked(20).forEach { dao.upsertChapters(it) }
                 }
                 chapters = repairedPdfChapters
+            }
+
+            runCatching {
+                val savedBookVoice = prefsStore.preferences.first().bookVoiceProfiles[bookId]
+                if (savedBookVoice != null) {
+                    prefsStore.applyVoiceProfileGlobally(savedBookVoice)
+                    applyVoiceProfileToTtsManager(savedBookVoice)
+                }
             }
 
             val resolvedChapterIdx: Int
@@ -2190,7 +2235,15 @@ class LuminaViewModel(
     }
 
     fun setCustomBookCoverFromUrl(bookId: String, imageUrl: String) {
-        if (imageUrl.isBlank()) return
+        val cleanUrl = imageUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val normalizedCheck = CoverUrlResolver.normalizeUrlInput(cleanUrl)
+        if (normalizedCheck == null) {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("URL de imagem inválida. Cole o link direto da imagem ou página."))
+            }
+            return
+        }
         viewModelScope.launch {
             val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             val savedResult = withContext(Dispatchers.IO) {
@@ -2200,7 +2253,7 @@ class LuminaViewModel(
                     CoverUrlResolver.downloadAndSaveCover(
                         coversDir = coversDir,
                         bookId = bookId,
-                        rawUrlInput = imageUrl,
+                        rawUrlInput = normalizedCheck,
                         fallbackHex = book.coverColorHex
                     )
                 }.getOrNull()
@@ -2211,7 +2264,7 @@ class LuminaViewModel(
                 }
                 _events.emit(AppEvent.ShowMessage("Capa aplicada com sucesso!"))
             } else {
-                _events.emit(AppEvent.ShowMessage("Não foi possível carregar a imagem da URL ou página informada."))
+                _events.emit(AppEvent.ShowMessage("O servidor bloqueou ou não retornou imagem válida. Tente outra imagem."))
             }
         }
     }
@@ -2804,6 +2857,7 @@ class LuminaViewModel(
     fun switchTtsEngine(packageName: String) {
         viewModelScope.launch {
             prefsStore.setTtsEngine(packageName)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsEnginePackage = packageName) }
             ttsManager.initEngine(packageName)
         }
     }
@@ -2811,6 +2865,7 @@ class LuminaViewModel(
     fun selectTtsVoice(voiceName: String) {
         viewModelScope.launch {
             prefsStore.setTtsVoice(voiceName)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsVoiceName = voiceName) }
             ttsManager.selectVoice(voiceName)
         }
     }
@@ -3005,6 +3060,7 @@ class LuminaViewModel(
     fun setTtsUseMicrosoftOnline(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setTtsUseMicrosoftOnline(enabled)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsUseMicrosoftOnline = enabled) }
             ttsManager.setEngineSource(enabled)
         }
     }
@@ -3014,6 +3070,9 @@ class LuminaViewModel(
         viewModelScope.launch {
             prefsStore.setTtsOnlineBackend(clean)
             prefsStore.setTtsUseMicrosoftOnline(true)
+            saveActiveBookVoiceProfileSnapshot {
+                it.copy(ttsOnlineBackend = clean, ttsUseMicrosoftOnline = true)
+            }
             ttsManager.setOnlineBackend(clean)
             ttsManager.setEngineSource(true)
         }
@@ -3022,6 +3081,7 @@ class LuminaViewModel(
     fun setMsNarrationVoice(shortName: String) {
         viewModelScope.launch {
             prefsStore.setMsNarrationVoice(shortName)
+            saveActiveBookVoiceProfileSnapshot { it.copy(msNarrationVoiceShortName = shortName) }
             ttsManager.setMicrosoftVoices(shortName, preferences.value.msDialogueVoiceShortName)
         }
     }
@@ -3029,6 +3089,7 @@ class LuminaViewModel(
     fun setMsDialogueVoice(shortName: String) {
         viewModelScope.launch {
             prefsStore.setMsDialogueVoice(shortName)
+            saveActiveBookVoiceProfileSnapshot { it.copy(msDialogueVoiceShortName = shortName) }
             ttsManager.setMicrosoftVoices(preferences.value.msNarrationVoiceShortName, shortName)
         }
     }
@@ -3036,6 +3097,7 @@ class LuminaViewModel(
     fun setTtsDialogueVoiceEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setTtsDialogueVoiceEnabled(enabled)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsDialogueVoiceEnabled = enabled) }
             ttsManager.setDialogueVoiceConfig(enabled, preferences.value.androidDialogueVoiceName)
         }
     }
@@ -3043,6 +3105,9 @@ class LuminaViewModel(
     fun setAndroidDialogueVoice(voiceName: String?) {
         viewModelScope.launch {
             prefsStore.setAndroidDialogueVoice(voiceName)
+            saveActiveBookVoiceProfileSnapshot {
+                it.copy(androidDialogueVoiceName = voiceName?.takeIf { v -> v.isNotBlank() })
+            }
             ttsManager.setDialogueVoiceConfig(preferences.value.ttsDialogueVoiceEnabled, voiceName)
         }
     }

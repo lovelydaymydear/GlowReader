@@ -338,4 +338,111 @@ class StartupDiagnosticsRobolectricTest {
         assertTrue(!attemptMarker.exists())
         assertNull(engine.ensurePdfCoverRendered(book))
     }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "xxxhdpi")
+    fun `xxxhdpi launch decodes nodpi drawables safely and renders main activity`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawables = listOf("ic_launcher_art", "img_empty_bookshelf", "img_library_hero", "img_smart_chapters")
+        for (dName in drawables) {
+            val resId = context.resources.getIdentifier(dName, "drawable", context.packageName)
+            assertTrue("Missing drawable $dName", resId != 0)
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(context.resources, resId, opts)
+            assertTrue(
+                "Drawable $dName upscaled dangerously on xxxhdpi (${opts.outWidth}x${opts.outHeight})",
+                opts.outWidth in 1..2048 && opts.outHeight in 1..2048
+            )
+        }
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup().visible()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(300)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val root = controller.get().window.decorView
+        root.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(1440, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(3120, android.view.View.MeasureSpec.EXACTLY)
+        )
+        root.layout(0, 0, 1440, 3120)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        TtsAudiobookManager.getInstance(context).release()
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun `per book and global voice profiles persist across preferences`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ReaderPreferencesStore(context)
+        runBlocking {
+            val profileBookA = com.example.data.local.BookVoiceProfile(
+                bookId = "book_a",
+                ttsUseMicrosoftOnline = true,
+                ttsOnlineBackend = "RUST",
+                msNarrationVoiceShortName = "pt-BR-AntonioNeural",
+                msDialogueVoiceShortName = "pt-BR-FranciscaNeural",
+                ttsDialogueVoiceEnabled = true,
+                updatedAtMillis = 1000L
+            )
+            val profileBookB = com.example.data.local.BookVoiceProfile(
+                bookId = "book_b",
+                ttsUseMicrosoftOnline = false,
+                ttsEnginePackage = "com.google.android.tts",
+                ttsVoiceName = "pt-br-x-ptd-local",
+                ttsDialogueVoiceEnabled = false,
+                updatedAtMillis = 2000L
+            )
+            prefs.saveVoiceProfileForBook(profileBookA)
+            prefs.saveVoiceProfileForBook(profileBookB)
+            prefs.applyVoiceProfileGlobally(profileBookB)
+
+            val loaded = prefs.preferences.first()
+            assertEquals("pt-BR-AntonioNeural", loaded.bookVoiceProfiles["book_a"]?.msNarrationVoiceShortName)
+            assertTrue(loaded.bookVoiceProfiles["book_a"]?.ttsDialogueVoiceEnabled == true)
+            assertEquals("RUST", loaded.bookVoiceProfiles["book_a"]?.ttsOnlineBackend)
+
+            assertEquals("com.google.android.tts", loaded.bookVoiceProfiles["book_b"]?.ttsEnginePackage)
+            assertEquals("pt-br-x-ptd-local", loaded.bookVoiceProfiles["book_b"]?.ttsVoiceName)
+            assertEquals(false, loaded.ttsUseMicrosoftOnline)
+            assertEquals("pt-br-x-ptd-local", loaded.ttsVoiceName)
+        }
+    }
+
+    @Test
+    fun `enrichPdfChaptersWithPrintedToc assigns chapter titles and voice profile json roundtrips`() {
+        val chapters = listOf(
+            ChapterEntity("c0", "b", 0, "Página 1", "Livro Exemplo\nAutor Teste"),
+            ChapterEntity(
+                "c1",
+                "b",
+                1,
+                "Página 2",
+                "S U M Á R I O\nCapítulo 1. Fundamentos Cognitivos ....... 1\nCapítulo 2. Estrutura da Sessão ....... 3"
+            ),
+            ChapterEntity("c2", "b", 2, "Página 3", "Capítulo 1. Fundamentos Cognitivos\nTexto introdutório da primeira parte."),
+            ChapterEntity("c3", "b", 3, "Página 4", "Continuação da página anterior sem novo capítulo."),
+            ChapterEntity("c4", "b", 4, "Página 5", "Capítulo 2. Estrutura da Sessão\nExplicando a sessão clínica inicial."),
+            ChapterEntity("c5", "b", 5, "Página 6", "Conclusão do capítulo dois.")
+        )
+
+        val enriched = DocumentConversionEngine.enrichPdfChaptersWithPrintedToc(chapters)
+        assertEquals("Capítulo 1. Fundamentos Cognitivos", enriched[2].title)
+        assertEquals("Capítulo 2. Estrutura da Sessão", enriched[4].title)
+        assertEquals("Página 1", enriched[0].title)
+
+        val profile = com.example.data.local.BookVoiceProfile(
+            bookId = "pdf_42",
+            ttsUseMicrosoftOnline = true,
+            ttsOnlineBackend = "MICROSOFT",
+            msNarrationVoiceShortName = "pt-PT-RaquelNeural",
+            msDialogueVoiceShortName = "pt-PT-DuarteNeural",
+            ttsDialogueVoiceEnabled = true,
+            updatedAtMillis = 9999L
+        )
+        val json = ReaderPreferencesStore.encodeBookVoiceProfilesJson(mapOf("pdf_42" to profile))
+        val parsed = ReaderPreferencesStore.parseBookVoiceProfilesJson(json)
+        assertEquals(profile.msNarrationVoiceShortName, parsed["pdf_42"]?.msNarrationVoiceShortName)
+        assertEquals("MICROSOFT", parsed["pdf_42"]?.ttsOnlineBackend)
+        assertTrue(parsed["pdf_42"]?.ttsDialogueVoiceEnabled == true)
+    }
 }

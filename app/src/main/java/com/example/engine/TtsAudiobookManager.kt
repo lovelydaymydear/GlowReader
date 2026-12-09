@@ -276,8 +276,8 @@ class TtsAudiobookManager(context: Context) {
     private val queuedLiveUtterances = ConcurrentHashMap.newKeySet<String>()
     private val prefetchedMsSegments = ConcurrentHashMap<String, MsSynthesisResult>()
     private val nativePrefetchJobs = ConcurrentHashMap<String, Deferred<PreparedOnlineSegment?>>()
-    private val onlineAudioSemaphore = Semaphore(2)
-    private val onlineBoundarySemaphore = Semaphore(2)
+    private val onlineAudioSemaphore = Semaphore(1)
+    private val onlineBoundarySemaphore = Semaphore(1)
     @Volatile private var consecutiveOnlineFailures: Int = 0
     @Volatile private var bypassOnlineForSession: Boolean = false
 
@@ -448,11 +448,7 @@ class TtsAudiobookManager(context: Context) {
             }
 
             val cachedBounds = msClient.lookupCachedWordBoundaries(spokenText, voice, speechRate, pitch)
-            val boundsDeferred = if (cachedBounds == null) {
-                launchParallelMsBoundariesDeferred(spokenText, voice, speechRate, pitch)
-            } else {
-                null
-            }
+            val boundsDeferred: Deferred<List<MsWordBoundary>?>? = null
 
             val rustRes = synthesizeSegmentViaRustOnce(
                 requestIdPrefix = "glowtts_pre_$segmentIndex",
@@ -1307,11 +1303,14 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun selectVoice(voiceName: String) {
-        val engine = tts ?: return
-        val voice = engine.voices?.firstOrNull { it.name == voiceName } ?: return
-        androidNarrationVoiceName = voice.name
-        engine.voice = voice
-        _state.update { it.copy(activeVoiceName = voice.name) }
+        if (voiceName.isBlank()) return
+        androidNarrationVoiceName = voiceName
+        val engine = tts
+        val voice = engine?.let { runCatching { it.voices?.firstOrNull { v -> v?.name == voiceName } }.getOrNull() }
+        if (voice != null && engine != null) {
+            runCatching { engine.voice = voice }
+        }
+        _state.update { it.copy(activeVoiceName = voiceName) }
     }
 
     fun setSpeechRate(rate: Float) {
@@ -2065,7 +2064,6 @@ class TtsAudiobookManager(context: Context) {
 
         msPlaybackJob = scope.launch {
             prefetchNativePcmSegment(chapterId, segmentIndex + 1)
-            prefetchNativePcmSegment(chapterId, segmentIndex + 2)
 
             val prefetchedDeferred = nativePrefetchJobs.remove(nativePrefetchKey(chapterId, segmentIndex))
             var preparedSeg: PreparedOnlineSegment? = if (prefetchedDeferred != null) {
@@ -2093,8 +2091,8 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
 
-            // For Rust first segment (not prefetched): buffer briefly (up to 420ms or EOF) while running
-            // parallel WordBoundary lookup so most sentences start with complete PCM & zero jump/drift.
+            // Buffer briefly (up to 420ms or EOF) without spawning extra concurrent boundary WebSockets
+            // in Rust mode; acoustic PCM word timings align cleanly when cached bounds are absent.
             var streamingFallbackActive = false
             var streamingBoundsDeferred: Deferred<List<MsWordBoundary>?>? = null
             var streamingLeadTrimMs = 0L
@@ -2102,9 +2100,7 @@ class TtsAudiobookManager(context: Context) {
 
             if (preparedSeg == null) {
                 val cachedBounds = msClient.lookupCachedWordBoundaries(sanitizedOnlineText, voice, speechRate, pitch)
-                streamingBoundsDeferred = if (cachedBounds == null) {
-                    launchParallelMsBoundariesDeferred(sanitizedOnlineText, voice, speechRate, pitch)
-                } else null
+                streamingBoundsDeferred = null
 
                 val beginErr = withContext(Dispatchers.IO) {
                     EdgeTtsNative.nativeBeginSynthesis(
@@ -2333,12 +2329,44 @@ class TtsAudiobookManager(context: Context) {
                             writeSliceBlocking(chunk)
                         }
                     }
+                    if (hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                        val msRecover = synthesizeSegmentViaMicrosoftDecodedPcm(
+                            sanitizedOnlineText,
+                            voice,
+                            speechRate,
+                            pitch
+                        )
+                        if (msRecover != null && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                            hadError = false
+                            val alreadyBytes = (writtenPcmBytes.get().toInt() and -2)
+                                .coerceIn(0, msRecover.pcmBytes.size)
+                            var offset = alreadyBytes
+                            while (offset < msRecover.pcmBytes.size && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                                val len = minOf(NATIVE_PCM_CHUNK_BYTES, msRecover.pcmBytes.size - offset)
+                                val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    track.write(msRecover.pcmBytes, offset, len, AudioTrack.WRITE_BLOCKING)
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    track.write(msRecover.pcmBytes, offset, len)
+                                }
+                                if (written <= 0) break
+                                writtenPcmBytes.addAndGet(written.toLong())
+                                offset += written
+                            }
+                            if (fullStreamedPcm.size() == 0 && msRecover.pcmBytes.isNotEmpty()) {
+                                fullStreamedPcm.write(msRecover.pcmBytes)
+                            }
+                        }
+                    }
                     if (!hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
                         val completedBytes = fullStreamedPcm.toByteArray()
-                        val completedMs = ((completedBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(250L)
+                        val effectiveBytesLen = maxOf(completedBytes.size.toLong(), writtenPcmBytes.get()).coerceAtLeast(1L)
+                        val completedMs = ((effectiveBytesLen / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(250L)
                         actualDurationMsRef.set(completedMs)
                         updateObservedMsPace(segment.text, completedMs, speechRate)
-                        fullStreamedRef.set(completedBytes)
+                        if (completedBytes.isNotEmpty()) {
+                            fullStreamedRef.set(completedBytes)
+                        }
 
                         val segEndFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
                         val earlyLeadFrames = if (hasNextSegment) 2160L else 240L
@@ -2536,11 +2564,11 @@ class TtsAudiobookManager(context: Context) {
     private fun fallbackFromNativeRust(chapterId: String, segmentIndex: Int, reason: String) {
         consecutiveOnlineFailures++
         if (tts != null) {
-            if (consecutiveOnlineFailures >= 3) {
+            if (consecutiveOnlineFailures >= 5) {
                 bypassOnlineForSession = true
                 onStatusError?.invoke("Conexão instável no Rust. Usando voz do aparelho temporariamente.")
             } else {
-                Log.w(TAG, "Rust/Edge online hiccup on seg $segmentIndex ($consecutiveOnlineFailures/3): $reason")
+                Log.w(TAG, "Rust/Edge online hiccup on seg $segmentIndex ($consecutiveOnlineFailures/5): $reason")
             }
             playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
         } else {

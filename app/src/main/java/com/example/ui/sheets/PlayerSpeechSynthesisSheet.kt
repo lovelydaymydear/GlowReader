@@ -166,6 +166,13 @@ fun PlayerSpeechSynthesisSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Text(
+                            text = "Salva automaticamente para este livro e como padrão",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurface.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 IconButton(

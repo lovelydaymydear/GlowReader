@@ -93,7 +93,7 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
     var u = url.toLowerCase();
     if (u.indexOf('googlelogo') >= 0 || u.indexOf('/images/branding/') >= 0) return true;
     if (u.indexOf('gstatic.com/images/branding') >= 0 || u.indexOf('favicon') >= 0) return true;
-    if (u.indexOf('1x1') >= 0) return true;
+    if (u.indexOf('1x1') >= 0 || u.indexOf('transparent.png') >= 0) return true;
     return false;
   }
 
@@ -101,10 +101,8 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
     if (!href) return null;
     try {
       var u = new URL(href, location.origin);
-      if (u.pathname.indexOf('/imgres') >= 0) {
-        var imgurl = u.searchParams.get('imgurl');
-        if (imgurl) return imgurl;
-      }
+      var imgurl = u.searchParams.get('imgurl') || u.searchParams.get('mediaurl') || u.searchParams.get('url');
+      if (imgurl && imgurl.indexOf('http') === 0) return imgurl;
     } catch (e) {}
     return null;
   }
@@ -113,6 +111,35 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
     if (url && !isNoiseUrl(url) && window.LuminaCoverBridge) {
       window.LuminaCoverBridge.onImageSelected(url);
     }
+  }
+
+  function scanExpandedPreview() {
+    var links = document.querySelectorAll('a[href*="/imgres"], a[href*="imgurl="]');
+    for (var j = links.length - 1; j >= 0; j--) {
+      var u = extractFromImgresHref(links[j].href);
+      if (u && !isNoiseUrl(u)) {
+        var r = links[j].getBoundingClientRect();
+        if (r && r.width > 120 && r.height > 120) {
+          reportUrl(u);
+          return true;
+        }
+      }
+    }
+    var imgs = document.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) {
+      var im = imgs[i];
+      var src = im.getAttribute('data-iurl') || im.currentSrc || im.src || '';
+      if (!src || isNoiseUrl(src)) continue;
+      if (src.indexOf('http') === 0 &&
+          src.indexOf('encrypted-tbn') < 0 &&
+          src.indexOf('gstatic.com') < 0 &&
+          (im.naturalWidth >= 140 || im.offsetWidth >= 140) &&
+          (im.naturalHeight >= 140 || im.offsetHeight >= 140)) {
+        reportUrl(src);
+        return true;
+      }
+    }
+    return false;
   }
 
   document.addEventListener('click', function(ev) {
@@ -125,44 +152,36 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
         reportUrl(unwrapped);
       }
     }
-    var img = (target.tagName === 'IMG') ? target : (target.querySelector ? target.querySelector('img') : null);
-    if (!img && target.closest) {
-      var card = target.closest('[data-ri], .isv-r, .eA0Zlc');
-      if (card) {
-        var cardAnchor = card.querySelector('a[href*="/imgres"]');
-        if (cardAnchor) {
-          var cardImgUrl = extractFromImgresHref(cardAnchor.href);
-          if (cardImgUrl) {
-            reportUrl(cardImgUrl);
-            return;
-          }
+    var card = target.closest ? target.closest('[data-ri], [data-tbnid], .isv-r, .eA0Zlc, .F0uyec') : null;
+    if (card) {
+      var cardAnchor = card.querySelector('a[href*="/imgres"], a[href*="imgurl="]');
+      if (cardAnchor && cardAnchor.href) {
+        var cardImgUrl = extractFromImgresHref(cardAnchor.href);
+        if (cardImgUrl) {
+          reportUrl(cardImgUrl);
         }
-        img = card.querySelector('img');
       }
     }
+    var img = (target.tagName === 'IMG') ? target : (target.querySelector ? target.querySelector('img') : null);
+    if (!img && card) img = card.querySelector('img');
     if (img) {
-      var candidate = img.getAttribute('data-iurl') || img.getAttribute('data-src') || img.currentSrc || img.src;
-      if (candidate) reportUrl(candidate);
+      var candidate = img.getAttribute('data-iurl') || img.getAttribute('data-ou') || img.getAttribute('data-src') || img.currentSrc || img.src;
+      if (candidate && (candidate.indexOf('http') === 0 || candidate.indexOf('data:image/') === 0)) {
+        reportUrl(candidate);
+      }
     }
+    setTimeout(scanExpandedPreview, 280);
+    setTimeout(scanExpandedPreview, 750);
   }, true);
 
-  setInterval(function() {
-    var imgs = document.querySelectorAll('img');
-    for (var i = 0; i < imgs.length; i++) {
-      var im = imgs[i];
-      var src = im.currentSrc || im.src || '';
-      if (!src || isNoiseUrl(src)) continue;
-      if (src.indexOf('http') === 0 &&
-          src.indexOf('encrypted-tbn') < 0 &&
-          src.indexOf('gstatic.com') < 0 &&
-          im.naturalWidth >= 180 &&
-          im.naturalHeight >= 180 &&
-          im.offsetWidth >= 120) {
-        reportUrl(src);
-        break;
-      }
-    }
-  }, 900);
+  if (window.MutationObserver && document.body) {
+    var obs = new MutationObserver(function() {
+      scanExpandedPreview();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  setInterval(scanExpandedPreview, 900);
 })();
 """
 
