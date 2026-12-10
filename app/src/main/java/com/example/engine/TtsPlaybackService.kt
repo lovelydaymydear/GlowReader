@@ -77,8 +77,6 @@ object TtsNotificationBridge {
                     runCatching { appCtx.startService(fallbackIntent) }
                 }
             } else {
-                // Without POST_NOTIFICATIONS granted yet (Android 13+), use a regular bound-style
-                // service start while in-app so MediaSession/WakeLock work without FGS crashes.
                 val regularIntent = Intent(appCtx, TtsPlaybackService::class.java).apply {
                     action = TtsPlaybackService.ACTION_UPDATE
                     putExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, false)
@@ -136,8 +134,6 @@ class TtsPlaybackService : Service() {
         }
 
         val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_FOREGROUND, false) == true
-        // Android 12+ throws ForegroundServiceDidNotStartInTimeException if startForegroundService()
-        // is not immediately followed by startForeground() inside onStartCommand().
         if (startedAsForeground && !isInForeground) {
             val initialNotification = buildNotificationSafely()
             if (!promoteToForeground(initialNotification)) {
@@ -151,6 +147,7 @@ class TtsPlaybackService : Service() {
 
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
+                TtsNotificationBridge.isPlaying = !TtsNotificationBridge.isPlaying
                 runCatching { TtsNotificationBridge.onPlayPause?.invoke() }
                 runCatching { updateMediaSessionAndNotification() }
             }
@@ -163,10 +160,12 @@ class TtsPlaybackService : Service() {
                 runCatching { updateMediaSessionAndNotification() }
             }
             ACTION_STOP -> {
+                TtsNotificationBridge.isPlaying = false
                 runCatching { TtsNotificationBridge.onStop?.invoke() }
                 stopForegroundAndSelf()
             }
             ACTION_STOP_SERVICE -> {
+                TtsNotificationBridge.isPlaying = false
                 stopForegroundAndSelf()
             }
             else -> {
@@ -199,6 +198,7 @@ class TtsPlaybackService : Service() {
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() {
                 if (!TtsNotificationBridge.isPlaying) {
+                    TtsNotificationBridge.isPlaying = true
                     runCatching { TtsNotificationBridge.onPlayPause?.invoke() }
                 }
                 runCatching { updateMediaSessionAndNotification() }
@@ -206,6 +206,7 @@ class TtsPlaybackService : Service() {
 
             override fun onPause() {
                 if (TtsNotificationBridge.isPlaying) {
+                    TtsNotificationBridge.isPlaying = false
                     runCatching { TtsNotificationBridge.onPlayPause?.invoke() }
                 }
                 runCatching { updateMediaSessionAndNotification() }
@@ -222,6 +223,7 @@ class TtsPlaybackService : Service() {
             }
 
             override fun onStop() {
+                TtsNotificationBridge.isPlaying = false
                 runCatching { TtsNotificationBridge.onStop?.invoke() }
                 stopForegroundAndSelf()
             }
@@ -299,7 +301,6 @@ class TtsPlaybackService : Service() {
         }
         if (primaryAttempt) return true
 
-        // Last-resort plain startForeground without typed flag on devices with restricted mediaPlayback FGS state
         return try {
             @Suppress("DEPRECATION")
             startForeground(NOTIFICATION_ID, notification)
