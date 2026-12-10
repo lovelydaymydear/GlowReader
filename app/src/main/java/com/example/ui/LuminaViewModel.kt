@@ -1853,7 +1853,7 @@ class LuminaViewModel(
                     mediaPlaceholders = placeholders
                 )
                 res.onSuccess { repairedObj ->
-                    var working = repairedObj.cleanedText
+                    val working = repairedObj.cleanedText
                     val updatedBlocks = mediaBlocks.toMutableList()
                     val finalContent = StringBuilder()
                     val markerRegex = Regex("\\[\\[M_(\\d+)\\]\\]")
@@ -1932,7 +1932,7 @@ class LuminaViewModel(
                     )
                     val newHeadingsJson = com.example.data.local.encodeChapterHeadingsJson(cleanedHeadings)
                     val newMediaJson = encodeChapterMediaBlocksJson(remappedBlocks)
-                    if (detContent != chapter.contentText || newHeadingsJson != ch.headingsJson) {
+                    if (detContent != chapter.contentText || newHeadingsJson != chapter.headingsJson) {
                         withContext(Dispatchers.IO) {
                             dao.upsertChapter(
                                 chapter.copy(
