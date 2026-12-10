@@ -431,8 +431,8 @@ class MicrosoftTtsClient(private val context: Context) {
                 ?: "pt-BR"
             val rateDeltaPct = ((speechRate - 1.0f) * 100f).roundToInt().coerceIn(-50, 150)
             val rateStr = if (rateDeltaPct >= 0) "+$rateDeltaPct%" else "$rateDeltaPct%"
-            val pitchDeltaPct = ((pitch - 1.0f) * 50f).roundToInt().coerceIn(-40, 50)
-            val pitchStr = if (pitchDeltaPct >= 0) "+$pitchDeltaPct%" else "$pitchDeltaPct%"
+            val pitchHz = ((pitch - 1.0f) * 50f).roundToInt().coerceIn(-50, 50)
+            val pitchStr = if (pitchHz >= 0) "+${pitchHz}Hz" else "${pitchHz}Hz"
             val escaped = text
                 .replace("&", "&amp;")
                 .replace("<", "&lt;")

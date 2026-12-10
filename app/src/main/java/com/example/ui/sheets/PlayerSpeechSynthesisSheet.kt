@@ -298,10 +298,15 @@ fun PlayerSpeechSynthesisSheet(
                     }
 
                     if (!audioState.statusMessage.isNullOrBlank()) {
+                        val rawStatus = audioState.statusMessage.orEmpty()
+                        val isErrorMsg = rawStatus.contains("erro", ignoreCase = true) ||
+                            rawStatus.contains("falha", ignoreCase = true) ||
+                            rawStatus.contains("indispon", ignoreCase = true) ||
+                            rawStatus.contains("recusou", ignoreCase = true)
                         Text(
-                            text = audioState.statusMessage.orEmpty(),
+                            text = rawStatus,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = if (isErrorMsg) MaterialTheme.colorScheme.error else theme.primary
                         )
                     }
 

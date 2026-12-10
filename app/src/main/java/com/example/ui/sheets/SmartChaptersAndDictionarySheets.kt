@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1343,16 +1347,44 @@ fun SmartIndexAndChaptersSheet(
     val totalBookTtsSec = remember(chapterDurationsSec) {
         chapterDurationsSec.values.sum()
     }
-
-    val hasGenericPages = remember(chapters) {
-        chapters.any { Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE).matches(it.title.trim()) }
+    val chapterHeadingsMap = remember(chapters) {
+        chapters.associate { ch -> ch.id to parseChapterHeadingsJson(ch.headingsJson) }
     }
-    val realTitledChapters = remember(chapters) {
-        val pageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
-        chapters.filter { ch ->
-            !pageRegex.matches(ch.title.trim()) || parseChapterHeadingsJson(ch.headingsJson).isNotEmpty()
+    val headingDurationsMap = remember(chapters, chapterHeadingsMap, speechRate) {
+        chapters.associate { ch ->
+            val hs = chapterHeadingsMap[ch.id].orEmpty()
+            val textLen = ch.contentText.length
+            val durs = if (hs.isEmpty()) {
+                emptyList()
+            } else {
+                hs.mapIndexed { hIdx, heading ->
+                    val startOff = heading.charOffset.coerceIn(0, textLen)
+                    val endOff = (hs.getOrNull(hIdx + 1)?.charOffset ?: textLen).coerceIn(startOff, textLen)
+                    val estLen = endOff - startOff
+                    if (estLen <= 0) 15
+                    else estimateChapterTtsSeconds(ch.contentText.substring(startOff, endOff), speechRate)
+                }
+            }
+            ch.id to durs
         }
     }
+
+    val secondaryPageFilter = remember(chapters) {
+        val genericRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
+        val continuationRegex = Regex("^.+\\s+•\\s+Pág\\.\\s+\\d+$")
+        val hasAnySecondary = chapters.any { ch ->
+            val t = ch.title.trim()
+            genericRegex.matches(t) || continuationRegex.matches(t)
+        }
+        val primary = chapters.filter { ch ->
+            val t = ch.title.trim()
+            val isSecondary = genericRegex.matches(t) || continuationRegex.matches(t)
+            !isSecondary || chapterHeadingsMap[ch.id].orEmpty().isNotEmpty()
+        }
+        hasAnySecondary to primary
+    }
+    val hasGenericPages = secondaryPageFilter.first
+    val realTitledChapters = secondaryPageFilter.second
     val canFilterChaptersOnly = hasGenericPages && realTitledChapters.isNotEmpty()
     var showChaptersOnly by remember(book.id, canFilterChaptersOnly) {
         mutableStateOf(canFilterChaptersOnly && realTitledChapters.size >= 2)
@@ -1365,7 +1397,7 @@ fun SmartIndexAndChaptersSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .fillMaxHeight(0.88f)
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1447,119 +1479,124 @@ fun SmartIndexAndChaptersSheet(
                     }
                 }
 
-                displayedChapters.forEach { ch ->
-                    val isCurrent = ch.chapterIndex == currentChapterIndex
-                    val headings = remember(ch.id, ch.headingsJson) {
-                        parseChapterHeadingsJson(ch.headingsJson)
-                    }
-                    val chDurSec = chapterDurationsSec[ch.chapterIndex] ?: 15
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp)
+                ) {
+                    items(
+                        items = displayedChapters,
+                        key = { it.id }
+                    ) { ch ->
+                        val isCurrent = ch.chapterIndex == currentChapterIndex
+                        val headings = chapterHeadingsMap[ch.id].orEmpty()
+                        val chHeadDurs = headingDurationsMap[ch.id].orEmpty()
+                        val chDurSec = chapterDurationsSec[ch.chapterIndex] ?: 15
 
-                    Card(
-                        onClick = {
-                            onDismiss()
-                            onJumpToLocation(ch.chapterIndex, 0)
-                        },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isCurrent) theme.primaryContainer else theme.surfaceVariant
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Card(
+                            onClick = {
+                                onDismiss()
+                                onJumpToLocation(ch.chapterIndex, 0)
+                            },
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isCurrent) theme.primaryContainer else theme.surfaceVariant
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = ch.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isCurrent) theme.onPrimaryContainer else theme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Surface(
-                                        color = if (isCurrent) theme.primary.copy(alpha = 0.22f) else theme.background.copy(alpha = 0.65f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Schedule,
-                                                contentDescription = null,
-                                                tint = if (isCurrent) theme.onPrimaryContainer else theme.primary,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Text(
-                                                text = formatTtsDurationPt(chDurSec),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (isCurrent) theme.onPrimaryContainer else theme.primary
-                                            )
-                                        }
-                                    }
-                                    if (!ch.audioFilePath.isNullOrBlank()) {
-                                        Icon(
-                                            Icons.Rounded.CloudDone,
-                                            contentDescription = "Áudio offline disponível",
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (headings.isNotEmpty()) {
-                                headings.take(14).forEachIndexed { hIdx, heading ->
-                                    val nextOff = headings.getOrNull(hIdx + 1)?.charOffset ?: ch.contentText.length
-                                    val subSlice = ch.contentText.substring(
-                                        heading.charOffset.coerceIn(0, ch.contentText.length),
-                                        nextOff.coerceIn(heading.charOffset.coerceIn(0, ch.contentText.length), ch.contentText.length)
+                                    Text(
+                                        text = ch.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isCurrent) theme.onPrimaryContainer else theme.onSurface,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    val subDurSec = estimateChapterTtsSeconds(subSlice, speechRate)
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                onDismiss()
-                                                onJumpToLocation(ch.chapterIndex, heading.charOffset)
-                                            }
-                                            .padding(
-                                                start = ((heading.level - 1).coerceIn(0, 3) * 10).dp,
-                                                top = 4.dp,
-                                                bottom = 4.dp,
-                                                end = 4.dp
-                                            ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(
-                                            Icons.Rounded.SubdirectoryArrowRight,
-                                            contentDescription = null,
-                                            tint = theme.primary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = heading.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isCurrent) theme.onPrimaryContainer else theme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = formatTtsDurationPt(subDurSec),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = theme.onSurfaceVariant
-                                        )
+                                        Surface(
+                                            color = if (isCurrent) theme.primary.copy(alpha = 0.22f) else theme.background.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = if (isCurrent) theme.onPrimaryContainer else theme.primary,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = formatTtsDurationPt(chDurSec),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (isCurrent) theme.onPrimaryContainer else theme.primary
+                                                )
+                                            }
+                                        }
+                                        if (!ch.audioFilePath.isNullOrBlank()) {
+                                            Icon(
+                                                Icons.Rounded.CloudDone,
+                                                contentDescription = "Áudio offline disponível",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (headings.isNotEmpty()) {
+                                    headings.take(14).forEachIndexed { hIdx, heading ->
+                                        val subDurSec = chHeadDurs.getOrNull(hIdx) ?: 15
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    onDismiss()
+                                                    onJumpToLocation(ch.chapterIndex, heading.charOffset)
+                                                }
+                                                .padding(
+                                                    start = ((heading.level - 1).coerceIn(0, 3) * 10).dp,
+                                                    top = 4.dp,
+                                                    bottom = 4.dp,
+                                                    end = 4.dp
+                                                ),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.SubdirectoryArrowRight,
+                                                contentDescription = null,
+                                                tint = theme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = heading.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (isCurrent) theme.onPrimaryContainer else theme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = formatTtsDurationPt(subDurSec),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = theme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1585,7 +1622,9 @@ fun SmartIndexAndChaptersSheet(
                 when (smartIndexState) {
                     is AiTaskState.Loading -> {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1598,7 +1637,8 @@ fun SmartIndexAndChaptersSheet(
                         Text(
                             text = smartIndexState.message,
                             color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                     is AiTaskState.Success -> {
@@ -1606,129 +1646,138 @@ fun SmartIndexAndChaptersSheet(
                             Text(
                                 text = "Não foram encontradas subdivisões adicionais neste texto.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = theme.onSurfaceVariant
+                                color = theme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
                             )
                         } else {
-                            smartIndexState.data.forEachIndexed { idx, entry ->
-                                val (resolvedChIdx, resolvedChapterTitle, resolvedOffset) = remember(
-                                    chapters,
-                                    entry.chapterIndex,
-                                    entry.title,
-                                    entry.chapterTitle,
-                                    entry.subchapterTitle
-                                ) {
-                                    com.example.data.remote.GeminiReaderService.resolveSmartIndexTarget(
-                                        chapters = chapters,
-                                        rawChapterIndex = entry.chapterIndex,
-                                        entryTitle = entry.title,
-                                        entryChapterTitle = entry.chapterTitle,
-                                        subTitle = entry.subchapterTitle
-                                    )
-                                }
-                                val finalOffset = if (entry.charOffset > 0) entry.charOffset else resolvedOffset
-                                val chapter = chapters.firstOrNull { it.chapterIndex == resolvedChIdx }
-                                val entrySeconds = if (chapter != null) {
-                                    val nextInSameChapter = smartIndexState.data
-                                        .getOrNull(idx + 1)
-                                        ?.takeIf { it.chapterIndex == resolvedChIdx }
-                                        ?.charOffset ?: chapter.contentText.length
-                                    val startPos = finalOffset.coerceIn(0, chapter.contentText.length)
-                                    val endPos = nextInSameChapter.coerceIn(startPos, chapter.contentText.length)
-                                    val slice = if (endPos > startPos + 20) {
-                                        chapter.contentText.substring(startPos, endPos)
-                                    } else {
-                                        chapter.contentText
-                                    }
-                                    estimateChapterTtsSeconds(slice, speechRate)
-                                } else {
-                                    chapterDurationsSec[resolvedChIdx] ?: 60
-                                }
-                                val indentDp = ((entry.level - 1).coerceIn(0, 2) * 14).dp
-                                val displayCapNumber = (chapters.indexOfFirst { it.chapterIndex == resolvedChIdx }
-                                    .takeIf { it >= 0 } ?: resolvedChIdx) + 1
-
-                                Card(
-                                    onClick = {
-                                        onDismiss()
-                                        onJumpToLocation(resolvedChIdx, finalOffset)
-                                    },
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (entry.level <= 1) theme.surfaceVariant else theme.surfaceVariant.copy(alpha = 0.72f)
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = indentDp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(bottom = 20.dp)
+                            ) {
+                                itemsIndexed(smartIndexState.data) { idx, entry ->
+                                    val (resolvedChIdx, resolvedChapterTitle, resolvedOffset) = remember(
+                                        chapters,
+                                        entry.chapterIndex,
+                                        entry.title,
+                                        entry.chapterTitle,
+                                        entry.subchapterTitle
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        com.example.data.remote.GeminiReaderService.resolveSmartIndexTarget(
+                                            chapters = chapters,
+                                            rawChapterIndex = entry.chapterIndex,
+                                            entryTitle = entry.title,
+                                            entryChapterTitle = entry.chapterTitle,
+                                            subTitle = entry.subchapterTitle
+                                        )
+                                    }
+                                    val finalOffset = if (entry.charOffset > 0) entry.charOffset else resolvedOffset
+                                    val chapter = chapters.firstOrNull { it.chapterIndex == resolvedChIdx }
+                                    val entrySeconds = if (chapter != null) {
+                                        val nextInSameChapter = smartIndexState.data
+                                            .getOrNull(idx + 1)
+                                            ?.takeIf { it.chapterIndex == resolvedChIdx }
+                                            ?.charOffset ?: chapter.contentText.length
+                                        val startPos = finalOffset.coerceIn(0, chapter.contentText.length)
+                                        val endPos = nextInSameChapter.coerceIn(startPos, chapter.contentText.length)
+                                        val slice = if (endPos > startPos + 20) {
+                                            chapter.contentText.substring(startPos, endPos)
+                                        } else {
+                                            chapter.contentText
+                                        }
+                                        estimateChapterTtsSeconds(slice, speechRate)
+                                    } else {
+                                        chapterDurationsSec[resolvedChIdx] ?: 60
+                                    }
+                                    val indentDp = ((entry.level - 1).coerceIn(0, 2) * 14).dp
+                                    val displayCapNumber = (chapters.indexOfFirst { it.chapterIndex == resolvedChIdx }
+                                        .takeIf { it >= 0 } ?: resolvedChIdx) + 1
+
+                                    Card(
+                                        onClick = {
+                                            onDismiss()
+                                            onJumpToLocation(resolvedChIdx, finalOffset)
+                                        },
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (entry.level <= 1) theme.surfaceVariant else theme.surfaceVariant.copy(alpha = 0.72f)
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = indentDp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
-                                            Surface(
-                                                color = theme.primaryContainer,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.weight(1f, fill = false)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = "Cap. $displayCapNumber • $resolvedChapterTitle",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = theme.onPrimaryContainer,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Surface(
-                                                color = theme.background.copy(alpha = 0.7f),
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                Surface(
+                                                    color = theme.primaryContainer,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.weight(1f, fill = false)
                                                 ) {
-                                                    Icon(
-                                                        Icons.Rounded.Schedule,
-                                                        contentDescription = null,
-                                                        tint = theme.primary,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
                                                     Text(
-                                                        text = formatTtsDurationPt(entrySeconds),
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = theme.primary
+                                                        text = "Cap. $displayCapNumber • $resolvedChapterTitle",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = theme.onPrimaryContainer,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                                     )
                                                 }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Surface(
+                                                    color = theme.background.copy(alpha = 0.7f),
+                                                    shape = RoundedCornerShape(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Schedule,
+                                                            contentDescription = null,
+                                                            tint = theme.primary,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Text(
+                                                            text = formatTtsDurationPt(entrySeconds),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = theme.primary
+                                                        )
+                                                    }
+                                                }
                                             }
-                                        }
 
-                                        Text(
-                                            text = entry.title,
-                                            style = if (entry.level <= 1) {
-                                                MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                            } else {
-                                                MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = entry.title,
+                                                style = if (entry.level <= 1) {
+                                                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                                } else {
+                                                    MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                                }
+                                            )
+                                            if (entry.subchapterTitle.isNotBlank() && !entry.subchapterTitle.equals(entry.title, ignoreCase = true)) {
+                                                Text(
+                                                    text = "Subseção: ${entry.subchapterTitle}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = theme.primary
+                                                )
                                             }
-                                        )
-                                        if (entry.subchapterTitle.isNotBlank() && !entry.subchapterTitle.equals(entry.title, ignoreCase = true)) {
-                                            Text(
-                                                text = "Subseção: ${entry.subchapterTitle}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = theme.primary
-                                            )
-                                        }
-                                        if (entry.topicSummary.isNotBlank()) {
-                                            Text(
-                                                text = entry.topicSummary,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = theme.onSurfaceVariant
-                                            )
+                                            if (entry.topicSummary.isNotBlank()) {
+                                                Text(
+                                                    text = entry.topicSummary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = theme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1739,28 +1788,36 @@ fun SmartIndexAndChaptersSheet(
                         Text(
                             text = "Organiza automaticamente capítulos, títulos, subcapítulos e calcula o tempo falado em TTS na sua velocidade atual (${String.format("%.2gx", speechRate)}).",
                             style = MaterialTheme.typography.bodySmall,
-                            color = theme.onSurfaceVariant
+                            color = theme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
 
 internal fun estimateChapterTtsSeconds(text: String, speechRate: Float): Int {
-    if (text.isBlank()) return 15
-    val collapsed = text.replace(
-        Regex("""(?<![\p{L}\p{N}])(\p{L}(?:[ \t]+\p{L}){3,})(?![\p{L}\p{N}])""")
-    ) { m ->
-        m.value.filter { !it.isWhitespace() }
+    if (text.isEmpty()) return 15
+    var nonWsChars = 0
+    var wordCount = 0
+    var inWord = false
+    for (i in 0 until text.length) {
+        val ws = text[i].isWhitespace()
+        if (!ws) {
+            nonWsChars++
+            if (!inWord) {
+                wordCount++
+                inWord = true
+            }
+        } else {
+            inWord = false
+        }
     }
-    val rawWords = collapsed.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-    val nonWsChars = collapsed.count { !it.isWhitespace() }
-    val charBasedWords = (nonWsChars / 4.4f).roundToInt().coerceAtLeast(1)
-    val effectiveWords = rawWords.coerceAtMost((charBasedWords * 1.35f).roundToInt().coerceAtLeast(16))
+    if (nonWsChars == 0) return 15
+    val charBasedWords = (nonWsChars / 5.5f).roundToInt().coerceAtLeast(1)
+    val effectiveWords = wordCount.coerceAtMost((charBasedWords * 1.2f).roundToInt().coerceAtLeast(16))
     val safeRate = speechRate.coerceIn(0.5f, 3.0f)
     return (effectiveWords / (2.583f * safeRate)).roundToInt().coerceAtLeast(15)
 }

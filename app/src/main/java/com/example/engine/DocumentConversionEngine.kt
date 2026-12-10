@@ -840,10 +840,14 @@ class DocumentConversionEngine(private val context: Context) {
                         .replace(Regex("\\[\\[?GLOW_[A-Za-z0-9_:]*\\]\\]?", RegexOption.IGNORE_CASE), "")
                         .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
                         .trim()
-                    val cleanText = normalizeAndOrganizeBookText(
-                        parsed.text.ifBlank { parsed.mediaBlocks.joinToString("\n\n") { it.caption } },
-                        isPdfOrOcr = isLikelyPdfEpub
-                    )
+                    val cleanText = if (parsed.text.isNotBlank()) {
+                        parsed.text
+                    } else {
+                        normalizeAndOrganizeBookText(
+                            parsed.mediaBlocks.joinToString("\n\n") { it.caption },
+                            isPdfOrOcr = isLikelyPdfEpub
+                        )
+                    }
                     val remappedMedia = remapMediaBlocksToText(cleanText, parsed.mediaBlocks)
                     val detectedHeadings = mergeHeadings(
                         parsed.headings,
@@ -1068,36 +1072,26 @@ class DocumentConversionEngine(private val context: Context) {
             else -> 6L * 1024L * 1024L
         }
         val maxExtractPages = if (fileLen > 24L * 1024L * 1024L) 160 else 300
-        val extractedPages = if (fileLen > 0L) {
+        val (extractedPages, pdfOutlines) = if (fileLen > 0L) {
             runCatching {
-                PdfLayoutExtractor.extractPagesFromFile(
+                PdfLayoutExtractor.extractPagesAndOutlinesFromFile(
                     pdfFile = pdfFile,
-                    maxBudgetBytes = maxBudgetBytes,
+                    maxPageBudgetBytes = maxBudgetBytes,
+                    maxOutlineBudgetBytes = maxOf(maxBudgetBytes, 12L * 1024L * 1024L),
                     maxPages = maxExtractPages
                 )
             }.getOrElse {
                 if (it is OutOfMemoryError) System.gc()
                 Log.w("DocumentConversionEngine", "Safe PDF extraction fallback", it)
-                emptyList()
+                emptyList<ExtractedPdfPage>() to emptyList()
             }
         } else {
-            emptyList()
+            emptyList<ExtractedPdfPage>() to emptyList()
         }
         val totalRendererPages = countAndRenderPdfCover(bookId, pdfFile)
         val coverPath = totalRendererPages.second
         val coverHex = totalRendererPages.third
         val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(2000)
-
-        val pdfOutlines = if (fileLen > 0L) {
-            runCatching {
-                PdfLayoutExtractor.extractOutlinesFromFile(
-                    pdfFile = pdfFile,
-                    maxBudgetBytes = maxOf(maxBudgetBytes, 12L * 1024L * 1024L)
-                )
-            }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
         val outlinesByPage = pdfOutlines.groupBy { it.pageIndex }
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
@@ -1133,7 +1127,9 @@ class DocumentConversionEngine(private val context: Context) {
                 pdfPageIndex = pageIdx
             )
         }
-        val chapters = enrichPdfChaptersWithPrintedToc(initialChapters)
+        val chapters = propagatePdfContinuationTitlesAndCrossPageHyphens(
+            enrichPdfChaptersWithPrintedToc(initialChapters)
+        )
 
         val resolvedCoverPath = coverPath ?: SmartCoverGenerator(context).generateCover(
             bookId = bookId,
@@ -1167,7 +1163,7 @@ class DocumentConversionEngine(private val context: Context) {
 
         val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
         val genericCount = existingChapters.count { genericPageRegex.matches(it.title.trim()) }
-        if (genericCount * 100 < existingChapters.size * 35) {
+        if (genericCount == 0) {
             return@withContext null
         }
 
@@ -1216,8 +1212,10 @@ class DocumentConversionEngine(private val context: Context) {
                 ch
             }
         }
-        val finalUpdated = enrichPdfChaptersWithPrintedToc(outlineAndTextUpdated)
-        if (finalUpdated != outlineAndTextUpdated) {
+        val finalUpdated = propagatePdfContinuationTitlesAndCrossPageHyphens(
+            enrichPdfChaptersWithPrintedToc(outlineAndTextUpdated)
+        )
+        if (finalUpdated != existingChapters) {
             changedAny = true
         }
         return@withContext if (changedAny) finalUpdated else null
@@ -3578,13 +3576,69 @@ class DocumentConversionEngine(private val context: Context) {
             "the", "and", "of", "in", "to", "for", "with", "that", "is", "are", "as", "on", "at", "by"
         )
 
+        private val INLINE_HYPHEN_BREAK_REGEX = Regex(
+            """(\p{L}{2,})-[ \t]+(?!(?:e|ou|a|o|à|às|ao|aos|os|as|em|de|do|da|dos|das|que|para|com|por|no|na|nos|nas|se|me|te|lhe|lhes|nos|vos|lo|la|los|las|um|uma|cujo|cuja)\b)(\p{Ll}{2,})"""
+        )
+        private val GLOW_BRACKET_MARKER_REGEX = Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE)
+        private val GLOW_TAG_MARKER_REGEX = Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]")
+        private val MULTI_HSPACE_REGEX = Regex("[ \\t]+")
+        private val MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
+        private val PDF_PAGE_NUMBER_LINE_REGEX = Regex("^(?:p[áa]g(?:ina)?\\.?\\s*)?\\d{1,4}$", RegexOption.IGNORE_CASE)
+        private val GENERIC_PAGE_TITLE_REGEX = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
+        private val CONTINUATION_PAGE_TITLE_REGEX = Regex("^.+\\s+•\\s+Pág\\.\\s+\\d+$")
+        private val CROSS_PAGE_TAIL_HYPHEN_REGEX = Regex("""(?s)^(.*?\s)(\p{L}{2,})-$""")
+        private val CROSS_PAGE_HEAD_CONT_REGEX = Regex("""(?s)^(\p{Ll}{2,})([,.;:!?)]?)(.*)$""")
+
         internal fun repairInlineBrokenHyphenation(text: String): String {
-            if (text.isEmpty() || !text.contains('-')) return text.replace("\u00AD", "")
-            return text
-                .replace("\u00AD", "")
-                .replace(
-                    Regex("""(\p{L}{2,})-[ \t]+(?!(?:e|ou|a|o|à|às|ao|aos|os|as|em|de|do|da|dos|das|que|para|com|por|no|na|nos|nas|se|um|uma)\b)(\p{Ll}{2,})""")
-                ) { m -> "${m.groupValues[1]}${m.groupValues[2]}" }
+            if (text.isEmpty()) return ""
+            val cleanSoft = text.replace("\u00AD", "")
+            if (!cleanSoft.contains('-')) return cleanSoft
+            return INLINE_HYPHEN_BREAK_REGEX.replace(cleanSoft) { m -> "${m.groupValues[1]}${m.groupValues[2]}" }
+        }
+
+        internal fun propagatePdfContinuationTitlesAndCrossPageHyphens(
+            chapters: List<ChapterEntity>
+        ): List<ChapterEntity> {
+            if (chapters.isEmpty()) return chapters
+            val out = chapters.toMutableList()
+
+            // Repair cross-page hyphenated word endings (e.g. "...as de-" + "mandas..." -> "...as" + "demandas...")
+            for (i in 0 until out.lastIndex) {
+                val cur = out[i]
+                val next = out[i + 1]
+                val curTrimEnd = cur.contentText.trimEnd()
+                val nextTrimStart = next.contentText.trimStart()
+                if (curTrimEnd.endsWith("-")) {
+                    val tailMatch = CROSS_PAGE_TAIL_HYPHEN_REGEX.matchEntire(curTrimEnd)
+                    val headMatch = CROSS_PAGE_HEAD_CONT_REGEX.matchEntire(nextTrimStart)
+                    if (tailMatch != null && headMatch != null) {
+                        val newCurText = tailMatch.groupValues[1].trimEnd()
+                        val joinedWord = tailMatch.groupValues[2] + headMatch.groupValues[1] + headMatch.groupValues[2]
+                        val newNextText = joinedWord + headMatch.groupValues[3]
+                        if (newCurText.isNotEmpty() && newNextText.isNotEmpty()) {
+                            out[i] = cur.copy(contentText = newCurText)
+                            out[i + 1] = next.copy(contentText = newNextText)
+                        }
+                    }
+                }
+            }
+
+            // Propagate active chapter title into bare continuation pages instead of "Página N"
+            var activeChapterTitle: String? = null
+            for (i in out.indices) {
+                val ch = out[i]
+                val t = ch.title.trim()
+                val isGeneric = GENERIC_PAGE_TITLE_REGEX.matches(t)
+                val isAlreadyContinuation = CONTINUATION_PAGE_TITLE_REGEX.matches(t)
+                if (!isGeneric && !isAlreadyContinuation && t.isNotBlank()) {
+                    activeChapterTitle = t
+                } else if (isGeneric && activeChapterTitle != null) {
+                    val pageNum = (if (ch.pdfPageIndex >= 0) ch.pdfPageIndex else ch.chapterIndex) + 1
+                    val baseTitle = activeChapterTitle!!.take(86)
+                    out[i] = ch.copy(title = "$baseTitle • Pág. $pageNum")
+                }
+            }
+            return out
         }
 
         internal fun looksLikeStandaloneHeading(line: String, nextLine: String? = null): Boolean {
@@ -3670,7 +3724,7 @@ class DocumentConversionEngine(private val context: Context) {
         private fun shouldMergeBrokenParagraphs(prev: String, next: String): Boolean {
             if (prev.isBlank() || next.isBlank()) return false
             if (prev.startsWith("[") || next.startsWith("[") || next.startsWith("#")) return false
-            if (prev.length > 500 || prev.length < 3) return false
+            if (prev.length > 500 || prev.isEmpty()) return false
             val trimmedNext = next.trimStart()
             if (trimmedNext.startsWith("—") || trimmedNext.startsWith("–") ||
                 trimmedNext.startsWith("- ") || trimmedNext.startsWith("•") ||
@@ -3725,7 +3779,7 @@ class DocumentConversionEngine(private val context: Context) {
                 if (currentBlock.isEmpty()) return
                 val merged = StringBuilder()
                 for (line in currentBlock) {
-                    val trimmed = repairInlineBrokenHyphenation(line.replace(Regex("[ \\t]+"), " ").trim())
+                    val trimmed = repairInlineBrokenHyphenation(MULTI_HSPACE_REGEX.replace(line, " ").trim())
                     if (trimmed.isEmpty()) continue
                     if (merged.isEmpty()) {
                         merged.append(trimmed)
@@ -3765,7 +3819,7 @@ class DocumentConversionEngine(private val context: Context) {
                     flushCurrentBlock()
                     continue
                 }
-                if (isPdfOrOcr && Regex("^(?:p[áa]g(?:ina)?\\.?\\s*)?\\d{1,4}$", RegexOption.IGNORE_CASE).matches(trimmed)) {
+                if (isPdfOrOcr && PDF_PAGE_NUMBER_LINE_REGEX.matches(trimmed)) {
                     continue
                 }
                 if (trimmed.startsWith("[Figura ") || trimmed.startsWith("[Tabela ")) {
@@ -3800,11 +3854,13 @@ class DocumentConversionEngine(private val context: Context) {
             }
 
             val joined = repairInlineBrokenHyphenation(
-                repaired.joinToString("\n\n")
-                    .replace(Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE), "")
-                    .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
-                    .replace(Regex("\\n{3,}"), "\n\n")
-                    .trim()
+                MULTI_NEWLINE_REGEX.replace(
+                    GLOW_TAG_MARKER_REGEX.replace(
+                        GLOW_BRACKET_MARKER_REGEX.replace(repaired.joinToString("\n\n"), ""),
+                        ""
+                    ),
+                    "\n\n"
+                ).trim()
             )
             return if (isPdfOrOcr) {
                 com.example.ui.screens.repairSpacedUppercaseDropCaps(joined)

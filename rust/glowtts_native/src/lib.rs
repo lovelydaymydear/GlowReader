@@ -16,6 +16,7 @@ use minimp3::{Decoder as Mp3Decoder, Error as Mp3Error};
 use once_cell::sync::Lazy;
 use opus::{Channels, Decoder as OpusDecoder};
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use webm_iterable::matroska_spec::{Block, MatroskaSpec, SimpleBlock};
 use webm_iterable::WebmIterator;
 
@@ -207,6 +208,7 @@ struct SynthesisSession {
     pcm_state: Mutex<PcmState>,
     pcm_condvar: Condvar,
     stopped: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
 }
 
 impl SynthesisSession {
@@ -219,6 +221,7 @@ impl SynthesisSession {
             }),
             pcm_condvar: Condvar::new(),
             stopped: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -243,6 +246,7 @@ impl SynthesisSession {
 
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        self.cancel_notify.notify_waiters();
         self.finish();
     }
 
@@ -472,17 +476,13 @@ fn spawn_synthesis_worker(
         let mut last_network_error: Option<String> = None;
         let mut received_audio_bytes = false;
 
-        for attempt in 0u64..4u64 {
+        for attempt in 0u64..3u64 {
             if session.stopped.load(Ordering::SeqCst) {
                 last_network_error = None;
                 break;
             }
             if attempt > 0 {
-                let backoff_ms = match attempt {
-                    1 => 220,
-                    2 => 520,
-                    _ => 920,
-                };
+                let backoff_ms = if attempt == 1 { 200 } else { 450 };
                 thread::sleep(Duration::from_millis(backoff_ms));
                 if session.stopped.load(Ordering::SeqCst) {
                     last_network_error = None;
@@ -492,6 +492,7 @@ fn spawn_synthesis_worker(
 
             let network_session = Arc::clone(&session);
             let network_buffer = Arc::clone(&audio_buffer);
+            let cancel_notify = Arc::clone(&session.cancel_notify);
             let text_arg = sanitized_text.clone();
             let voice_arg = voice.clone();
             let rate_arg = rate.clone();
@@ -502,6 +503,9 @@ fn spawn_synthesis_worker(
             let attempt_res: Result<bool, (String, bool)> = match tokio_runtime() {
                 Err(e) => Err((e, false)),
                 Ok(rt) => rt.block_on(async move {
+                    if network_session.stopped.load(Ordering::SeqCst) {
+                        return Ok(false);
+                    }
                     let owned_client: Option<EdgeTtsClient> = if use_fresh_client {
                         Some(EdgeTtsClient::new().map_err(|e| (e.to_string(), false))?)
                     } else {
@@ -512,8 +516,8 @@ fn spawn_synthesis_worker(
                         None => shared_client().map_err(|e| (e, false))?,
                     };
 
-                    let mut stream = tokio::time::timeout(
-                        Duration::from_secs(14),
+                    let stream_fut = tokio::time::timeout(
+                        Duration::from_secs(10),
                         client.stream(
                             text_arg,
                             SpeakOptions {
@@ -524,19 +528,24 @@ fn spawn_synthesis_worker(
                                 ..SpeakOptions::default()
                             },
                         ),
-                    )
-                    .await
-                    .map_err(|_| ("Edge TTS connection timeout".to_string(), false))?
-                    .map_err(|e| (e.to_string(), false))?;
+                    );
+                    let mut stream = tokio::select! {
+                        _ = cancel_notify.notified() => return Ok(false),
+                        res = stream_fut => res
+                            .map_err(|_| ("Edge TTS connection timeout".to_string(), false))?
+                            .map_err(|e| (e.to_string(), false))?,
+                    };
 
                     let mut got_audio = false;
                     loop {
                         if network_session.stopped.load(Ordering::SeqCst) {
                             return Ok(got_audio);
                         }
-                        let next_item = tokio::time::timeout(Duration::from_secs(12), stream.next())
-                            .await
-                            .map_err(|_| ("Edge TTS chunk timeout".to_string(), got_audio))?;
+                        let next_item = tokio::select! {
+                            _ = cancel_notify.notified() => return Ok(got_audio),
+                            res = tokio::time::timeout(Duration::from_secs(10), stream.next()) => res
+                                .map_err(|_| ("Edge TTS chunk timeout".to_string(), got_audio))?,
+                        };
                         let Some(event) = next_item else {
                             break;
                         };

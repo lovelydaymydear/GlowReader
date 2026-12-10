@@ -1043,7 +1043,7 @@ class LuminaViewModel(
                     )
                     withContext(Dispatchers.IO + NonCancellable) {
                         dao.upsertBook(savedBook)
-                        bundle.chapters.chunked(10).forEach { batch ->
+                        bundle.chapters.chunked(120).forEach { batch ->
                             dao.upsertChapters(batch)
                         }
                     }
@@ -2507,11 +2507,14 @@ class LuminaViewModel(
                 startCharOffset
             }
             val canUseOfflineForMedia = includeMediaRange == null || preferences.value.ttsReadFiguresAndTables
+            val useOffline = !_showTranslatedChapter.value &&
+                canUseOfflineForMedia &&
+                ttsManager.isOfflineAudioMatchingCurrentVoice(chapter.audioFilePath)
             ttsManager.togglePlayPause(
                 chapterId = chapter.id,
                 chapterText = rawTextToRead,
-                offlineAudioPath = if (_showTranslatedChapter.value || !canUseOfflineForMedia) null else chapter.audioFilePath,
-                wordTimingsJson = if (_showTranslatedChapter.value || !canUseOfflineForMedia) null else chapter.wordTimingsJson,
+                offlineAudioPath = if (useOffline) chapter.audioFilePath else null,
+                wordTimingsJson = if (useOffline) chapter.wordTimingsJson else null,
                 startCharOffset = effectiveStartOffset,
                 mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
                 forceStart = forceStart,
@@ -3164,8 +3167,7 @@ class LuminaViewModel(
     fun setTtsOnlineBackend(backend: String) {
         val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
         viewModelScope.launch {
-            prefsStore.setTtsOnlineBackend(clean)
-            prefsStore.setTtsUseMicrosoftOnline(true)
+            prefsStore.setTtsOnlineMode(enabled = true, backend = clean)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(ttsOnlineBackend = clean, ttsUseMicrosoftOnline = true)
             }

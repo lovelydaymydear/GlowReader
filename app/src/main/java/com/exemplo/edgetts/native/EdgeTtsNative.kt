@@ -32,8 +32,15 @@ object EdgeTtsNative {
 
     private val loadLock = Any()
 
-    private fun buildStamp(): String =
-        "${BuildConfig.VERSION_CODE}:${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}"
+    @Suppress("DEPRECATION")
+    private fun buildStamp(): String {
+        val updateTime = runCatching {
+            val ctx = appContext ?: return@runCatching 0L
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+        val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
+        return "v2:${BuildConfig.VERSION_CODE}:$updateTime:$abi"
+    }
 
     fun configure(context: Context) {
         val ctx = context.applicationContext ?: context

@@ -4831,7 +4831,7 @@ private fun HighlightedChapterText(
                     fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
                     textAlign = preferences.textAlign.composeAlign,
                     lineBreak = LineBreak.Paragraph,
-                    hyphens = Hyphens.Auto,
+                    hyphens = Hyphens.None,
                     color = theme.onBackground
                 ),
                 onTextLayout = { layout ->

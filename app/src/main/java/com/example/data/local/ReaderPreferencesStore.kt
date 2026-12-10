@@ -737,6 +737,14 @@ class ReaderPreferencesStore(private val context: Context) {
         context.readerDataStore.edit { it[Keys.TTS_ONLINE_BACKEND] = clean }
     }
 
+    suspend fun setTtsOnlineMode(enabled: Boolean, backend: String) {
+        val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+        context.readerDataStore.edit {
+            it[Keys.TTS_USE_MICROSOFT_ONLINE] = enabled
+            it[Keys.TTS_ONLINE_BACKEND] = clean
+        }
+    }
+
     suspend fun setMsNarrationVoice(shortName: String) {
         context.readerDataStore.edit { it[Keys.MS_NARRATION_VOICE] = shortName.trim() }
     }
