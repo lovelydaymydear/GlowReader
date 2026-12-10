@@ -351,6 +351,7 @@ class LuminaViewModel(
     private var batchDownloadJob: Job? = null
     private var autoOrganizeJob: Job? = null
     private val organizedBookIds = mutableSetOf<String>()
+    private val hygieneCheckedBookIds = mutableSetOf<String>()
 
     private val _aiTestState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
     val aiTestState: StateFlow<AiTaskState<String>> = _aiTestState.asStateFlow()
@@ -1278,6 +1279,28 @@ class LuminaViewModel(
         }
     }
 
+    private fun isFrontOrBackMatterHeadingTitle(title: String): Boolean =
+        Regex(
+            "^(?:agradecimentos|dedicat[óo]ria|sum[áa]rio|conte[úu]do|[íi]ndice|refer[êe]ncias|bibliografia|ficha catalogr[áa]fica|sobre os autores|cr[ée]ditos|ep[íi]grafe)(?:\\b|$)",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(title.trim())
+
+    private fun cleanStoredChapterHeadings(
+        chapterTitle: String,
+        contentText: String,
+        existingHeadings: List<com.example.data.local.ChapterHeading>
+    ): List<com.example.data.local.ChapterHeading> {
+        val recomputed = DocumentConversionEngine.extractSubchapterHeadings(contentText, chapterTitle)
+        val filteredExisting = if (isFrontOrBackMatterHeadingTitle(chapterTitle)) {
+            existingHeadings.filter { h ->
+                !Regex("^\\d+\\.?\\s+").containsMatchIn(h.title.trim())
+            }
+        } else {
+            existingHeadings
+        }
+        return DocumentConversionEngine.mergeHeadings(filteredExisting, recomputed)
+    }
+
     private fun scheduleAutoBookOrganization(bookId: String) {
         autoOrganizeJob?.cancel()
         autoOrganizeJob = viewModelScope.launch {
@@ -1294,20 +1317,51 @@ class LuminaViewModel(
                 }
 
                 val totalChars = chapters.sumOf { it.contentText.length }
-                if (chapters.size > 120 || totalChars > 1_200_000) return@launch
-                val prefs = preferences.value
-                if (!prefs.autoOrganizeOnImport || !organizedBookIds.add(bookId)) return@launch
+                if (chapters.size > 150 || totalChars > 1_800_000) return@launch
 
-                val prioritized = buildList {
-                    chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
-                    chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
-                }.take(15)
+                val prefs = preferences.value
+                val shouldRunFullAutoOrganize = prefs.autoOrganizeOnImport && organizedBookIds.add(bookId)
+                val shouldRunHygienePass = hygieneCheckedBookIds.add(bookId)
+                if (!shouldRunFullAutoOrganize && !shouldRunHygienePass) return@launch
+
+                val inlineHyphenRegex = Regex("""\p{L}{2,}-[ \t]+\p{Ll}{2,}""")
+                val gluedCapsRegex = Regex(
+                    """(?m)^[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,}(?:\s+(?:[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,}|DE|DA|DO|DOS|DAS|E|A|O|EM|NO|NA|À|AO|POR|COM|PARA)){1,6}\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]\p{Ll}{2,}"""
+                )
+                val numberedItemRegex = Regex("^\\d+\\.?\\s+")
+
+                val highlightChapters = withContext(Dispatchers.IO) {
+                    dao.observeBookHighlights(bookId).first().map { it.chapterIndex }.toSet()
+                }
+                val bookmarkChapters = withContext(Dispatchers.IO) {
+                    dao.observeBookBookmarks(bookId).first().map { it.chapterIndex }.toSet()
+                }
+
+                val candidates = if (shouldRunFullAutoOrganize) {
+                    buildList {
+                        chapters.getOrNull(book.currentChapterIndex)?.let { add(it) }
+                        chapters.forEach { if (it.chapterIndex != book.currentChapterIndex) add(it) }
+                    }.take(18)
+                } else {
+                    chapters
+                }
 
                 var anyChapterUpdated = false
-                for (ch in prioritized) {
+                for (ch in candidates) {
                     if (ch.contentText.startsWith("Página ${ch.chapterIndex + 1} (digitalizada")) continue
+                    val hasUserAnnotations = (ch.chapterIndex in highlightChapters) || (ch.chapterIndex in bookmarkChapters)
+                    val existingHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
+                    val isFrontMatter = isFrontOrBackMatterHeadingTitle(ch.title)
+                    val hasDirtyHeadings = isFrontMatter && existingHeadings.any { numberedItemRegex.containsMatchIn(it.title.trim()) }
+                    val needsTextHygiene = !hasUserAnnotations && (
+                        inlineHyphenRegex.containsMatchIn(ch.contentText) ||
+                            gluedCapsRegex.containsMatchIn(ch.contentText)
+                        )
+
+                    if (!shouldRunFullAutoOrganize && !needsTextHygiene && !hasDirtyHeadings) continue
+
                     val mediaBlocks = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                    val detText = if (mediaBlocks.isEmpty()) {
+                    val detText = if (!hasUserAnnotations && (shouldRunFullAutoOrganize || needsTextHygiene)) {
                         DocumentConversionEngine.normalizeAndOrganizeBookText(
                             ch.contentText,
                             isPdfOrOcr = book.format.equals("PDF", ignoreCase = true)
@@ -1315,17 +1369,26 @@ class LuminaViewModel(
                     } else {
                         ch.contentText
                     }
-                    val existingHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
-                    val mergedHeadings = DocumentConversionEngine.mergeHeadings(
-                        existingHeadings,
-                        DocumentConversionEngine.extractSubchapterHeadings(detText)
-                    )
-                    if (detText != ch.contentText || mergedHeadings.size > existingHeadings.size) {
+                    val remappedMedia = if (detText != ch.contentText && mediaBlocks.isNotEmpty()) {
+                        DocumentConversionEngine.remapMediaBlocksToText(detText, mediaBlocks)
+                    } else {
+                        mediaBlocks
+                    }
+                    val cleanedHeadings = cleanStoredChapterHeadings(ch.title, detText, existingHeadings)
+                    val newHeadingsJson = com.example.data.local.encodeChapterHeadingsJson(cleanedHeadings)
+                    val newMediaJson = if (remappedMedia != mediaBlocks) {
+                        encodeChapterMediaBlocksJson(remappedMedia)
+                    } else {
+                        ch.mediaBlocksJson
+                    }
+                    if (detText != ch.contentText || newHeadingsJson != ch.headingsJson || newMediaJson != ch.mediaBlocksJson) {
                         withContext(Dispatchers.IO) {
                             dao.upsertChapter(
                                 ch.copy(
                                     contentText = detText,
-                                    headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings)
+                                    headingsJson = newHeadingsJson,
+                                    mediaBlocksJson = newMediaJson,
+                                    wordTimingsJson = if (detText != ch.contentText && ch.audioFilePath == null) null else ch.wordTimingsJson
                                 )
                             )
                         }
@@ -1368,12 +1431,13 @@ class LuminaViewModel(
             )
             val storedHeadings = com.example.data.local.parseChapterHeadingsJson(ch.headingsJson)
             val allSub = if (isLargeBook) {
-                storedHeadings
+                if (isFrontOrBackMatterHeadingTitle(ch.title)) {
+                    storedHeadings.filterNot { Regex("^\\d+\\.?\\s+").containsMatchIn(it.title.trim()) }
+                } else {
+                    storedHeadings
+                }
             } else {
-                DocumentConversionEngine.mergeHeadings(
-                    storedHeadings,
-                    DocumentConversionEngine.extractSubchapterHeadings(ch.contentText)
-                )
+                cleanStoredChapterHeadings(ch.title, ch.contentText, storedHeadings)
             }
                 .filter { !it.title.equals(ch.title, ignoreCase = true) }
                 .take(12)
@@ -1849,15 +1913,16 @@ class LuminaViewModel(
                         val found = newContent.indexOf(h.title, ignoreCase = true)
                         if (found >= 0) h.copy(charOffset = found) else null
                     }
+                    val effectiveTitle = repairedObj.cleanedTitle.ifBlank { chapter.title }.take(140)
                     val mergedHeadings = DocumentConversionEngine.mergeHeadings(
                         remappedHeadings,
-                        DocumentConversionEngine.extractSubchapterHeadings(newContent)
+                        DocumentConversionEngine.extractSubchapterHeadings(newContent, effectiveTitle)
                     )
 
                     withContext(Dispatchers.IO) {
                         dao.upsertChapter(
                             chapter.copy(
-                                title = repairedObj.cleanedTitle.ifBlank { chapter.title }.take(140),
+                                title = effectiveTitle,
                                 contentText = newContent,
                                 mediaBlocksJson = encodeChapterMediaBlocksJson(updatedBlocks),
                                 headingsJson = com.example.data.local.encodeChapterHeadingsJson(mergedHeadings),
@@ -1868,7 +1933,33 @@ class LuminaViewModel(
                     }
                     _events.emit(AppEvent.ShowMessage("Título, texto e objetos organizados com IA!"))
                 }.onFailure { err ->
-                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao organizar o capítulo com IA."))
+                    val detContent = DocumentConversionEngine.normalizeAndOrganizeBookText(
+                        chapter.contentText,
+                        isPdfOrOcr = book.format.equals("PDF", ignoreCase = true)
+                    )
+                    val remappedBlocks = DocumentConversionEngine.remapMediaBlocksToText(detContent, mediaBlocks)
+                    val cleanedHeadings = cleanStoredChapterHeadings(
+                        chapter.title,
+                        detContent,
+                        com.example.data.local.parseChapterHeadingsJson(chapter.headingsJson)
+                    )
+                    val newHeadingsJson = com.example.data.local.encodeChapterHeadingsJson(cleanedHeadings)
+                    val newMediaJson = encodeChapterMediaBlocksJson(remappedBlocks)
+                    if (detContent != chapter.contentText || newHeadingsJson != chapter.headingsJson) {
+                        withContext(Dispatchers.IO) {
+                            dao.upsertChapter(
+                                chapter.copy(
+                                    contentText = detContent,
+                                    mediaBlocksJson = newMediaJson,
+                                    headingsJson = newHeadingsJson,
+                                    wordTimingsJson = if (chapter.audioFilePath == null) null else chapter.wordTimingsJson
+                                )
+                            )
+                        }
+                        _events.emit(AppEvent.ShowMessage("Hifens e parágrafos organizados localmente!"))
+                    } else {
+                        _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao organizar o capítulo com IA."))
+                    }
                 }
             } finally {
                 _isRepairingReflow.value = false

@@ -917,7 +917,7 @@ private fun stripDuplicateTitleAndShiftOffsets(
 internal fun coalescePdfEpubPages(
     bookId: String,
     pages: List<ParsedEpubPageRaw>,
-    maxMergedChars: Int = 18_000,
+    maxMergedChars: Int = 55_000,
     shouldCoalesce: Boolean
 ): List<ChapterEntity> {
     if (pages.isEmpty()) return emptyList()
@@ -926,9 +926,10 @@ internal fun coalescePdfEpubPages(
             val resolvedTitle = com.example.ui.screens.cleanChapterDisplayTitle(
                 (p.tocTitle ?: p.pageTitle).ifBlank { "Capítulo ${idx + 1}" }
             ).take(140)
+            val cleanedPageText = DocumentConversionEngine.repairInlineBrokenHyphenation(p.text)
             val (bodyText, bodyHeadings, bodyMedia) = stripDuplicateTitleAndShiftOffsets(
                 title = resolvedTitle,
-                rawContent = p.text,
+                rawContent = cleanedPageText,
                 headings = p.headings,
                 mediaBlocks = p.mediaBlocks
             )
@@ -952,7 +953,7 @@ internal fun coalescePdfEpubPages(
     var pageInGroup = 0
 
     fun flushBuffer() {
-        val rawContent = bufText.toString().trim()
+        val rawContent = DocumentConversionEngine.repairInlineBrokenHyphenation(bufText.toString().trim())
         if (rawContent.isNotEmpty() || bufMedia.isNotEmpty()) {
             val chIdx = chapters.size
             val resolvedTitle = com.example.ui.screens.cleanChapterDisplayTitle(
@@ -985,6 +986,9 @@ internal fun coalescePdfEpubPages(
 
     for (page in pages) {
         val firstLine = page.text.lines().firstOrNull { it.trim().isNotEmpty() }?.trim().orEmpty()
+        val cleanToc = page.tocTitle?.takeIf { it.isNotBlank() }?.let { com.example.ui.screens.cleanChapterDisplayTitle(it) }
+        val cleanPageTitle = page.pageTitle.takeIf { it.isNotBlank() && !it.startsWith("Capítulo ") }
+            ?.let { com.example.ui.screens.cleanChapterDisplayTitle(it) }
         val trimmedBuf = bufText.toString().trim()
         val bufEndsWithSentencePunct = trimmedBuf.lastOrNull() in setOf('.', '!', '?', '…', '»', '"')
         val bufNonBlankLines = trimmedBuf.lines().count { it.isNotBlank() }
@@ -993,25 +997,24 @@ internal fun coalescePdfEpubPages(
             !bufEndsWithSentencePunct &&
             bufNonBlankLines <= 3
         val hasTocBoundary = !bufIsStubOpener &&
-            !page.tocTitle.isNullOrBlank() &&
-            page.tocTitle != currentTitle &&
+            !cleanToc.isNullOrBlank() &&
+            !cleanToc.equals(currentTitle, ignoreCase = true) &&
             pageInGroup > 0
         val cleanPageHeading = page.pageTitle.trim()
         val hasHeadingBoundary = !bufIsStubOpener &&
             bufText.length > 40 &&
             (
                 (firstLine.length in 3..80 && PDF_CHAPTER_START_REGEX.matches(firstLine) && !firstLine.endsWith(",")) ||
-                    (cleanPageHeading.isNotBlank() && PDF_CHAPTER_START_REGEX.matches(cleanPageHeading) && cleanPageHeading != currentTitle)
+                    (cleanPageHeading.isNotBlank() && PDF_CHAPTER_START_REGEX.matches(cleanPageHeading) && !cleanPageHeading.equals(currentTitle, ignoreCase = true))
                 )
-        val hitsSizeBudget = bufText.length + page.text.length > maxMergedChars && bufText.length > 1500
+        val sameNamedTocSection = !cleanToc.isNullOrBlank() && cleanToc.equals(currentTitle, ignoreCase = true)
+        val effectiveCap = if (sameNamedTocSection) maxOf(maxMergedChars, 75_000) else maxMergedChars
+        val hitsSizeBudget = bufText.length + page.text.length > effectiveCap && bufText.length > 1500
 
         if (bufText.isNotEmpty() && (hasTocBoundary || hasHeadingBoundary || hitsSizeBudget)) {
             flushBuffer()
         }
 
-        val cleanToc = page.tocTitle?.let { com.example.ui.screens.cleanChapterDisplayTitle(it) }
-        val cleanPageTitle = page.pageTitle.takeIf { it.isNotBlank() && !it.startsWith("Capítulo ") }
-            ?.let { com.example.ui.screens.cleanChapterDisplayTitle(it) }
         if (currentTitle.isBlank()) {
             currentTitle = (cleanToc
                 ?: cleanPageTitle

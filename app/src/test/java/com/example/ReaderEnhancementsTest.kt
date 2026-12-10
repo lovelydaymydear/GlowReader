@@ -1135,6 +1135,121 @@ class ReaderEnhancementsTest {
         )
         assertTrue(candidates.contains("https://example.com/cover-1200.jpg"))
     }
+
+    @Test
+    fun normalizeAndOrganizeBookText_splitsGluedHeadingsAndRepairsInlineHyphens() {
+        val dirty = "CONCEITOS BÁSICOS Ní- veis de processamento cog- nitivo Foram identificados três níveis básicos de pro- cessamento cognitivo na Terapia Cognitivo-comportamental por Beck e seus colegas (Beck et al., 1979)."
+        val cleaned = DocumentConversionEngine.normalizeAndOrganizeBookText(dirty)
+
+        assertTrue("Expected CONCEITOS BÁSICOS separated from subtitle: $cleaned", cleaned.contains("CONCEITOS BÁSICOS\n\nNíveis de processamento cognitivo"))
+        assertTrue("Expected subtitle separated from body: $cleaned", cleaned.contains("Níveis de processamento cognitivo\n\nForam identificados"))
+        assertFalse("Broken hyphen 'Ní- veis' should be repaired", cleaned.contains("Ní- veis"))
+        assertFalse("Broken hyphen 'cog- nitivo' should be repaired", cleaned.contains("cog- nitivo"))
+        assertFalse("Broken hyphen 'pro- cessamento' should be repaired", cleaned.contains("pro- cessamento"))
+        assertTrue("Real compound hyphen word should stay intact", cleaned.contains("Cognitivo-comportamental"))
+    }
+
+    @Test
+    fun coalescePdfEpubPages_keepsNamedTocChaptersWholeWithoutNumericSuffix() {
+        val samplePara = "Este parágrafo descreve a relação terapêutica colaborativa em detalhes práticos para o atendimento clínico diário.\n\n"
+        val bigBody = samplePara.repeat(18) // ~2,100 chars per page
+        val pages = (0 until 20).map { idx ->
+            val toc = if (idx < 6) "Agradecimentos" else "2. A relação terapêutica: empirismo colaborativo em ação"
+            com.example.engine.ParsedEpubPageRaw(
+                spineIndex = idx,
+                zipPath = "p$idx.html",
+                tocTitle = toc,
+                pageTitle = toc,
+                text = "$toc\n\n$bigBody",
+                headings = emptyList(),
+                mediaBlocks = emptyList()
+            )
+        }
+        val chapters = com.example.engine.coalescePdfEpubPages(
+            bookId = "book_tcc",
+            pages = pages,
+            shouldCoalesce = true
+        )
+        assertEquals(2, chapters.size)
+        assertEquals("Agradecimentos", chapters[0].title)
+        assertEquals("2. A relação terapêutica: empirismo colaborativo em ação", chapters[1].title)
+        assertFalse(chapters.any { it.title.endsWith(" 1") || it.title.endsWith(" 2") })
+    }
+
+    @Test
+    fun extractSubchapterHeadings_filtersNumberedTocListInAgradecimentos() {
+        val text = """
+            Agradecimentos
+
+            Agradecemos aos colegas que contribuíram neste volume.
+
+            9. Problemas e dificuldades no início do tratamento
+            10. Encerramento e prevenção de recaídas
+            11. Terapia baseada em esquemas
+        """.trimIndent()
+
+        val headings = DocumentConversionEngine.extractSubchapterHeadings(
+            text = text,
+            chapterTitle = "Agradecimentos 1"
+        )
+        assertFalse(
+            "TOC numbered items should not pollute Agradecimentos subheadings: $headings",
+            headings.any { it.title.contains("Problemas") || it.title.contains("Encerramento") }
+        )
+    }
+
+    @Test
+    fun mapMsBoundariesToSegmentTimings_appliesLeadingTrimAndCompoundWordsMonotonically() {
+        val segText = "Terapia cognitivo-comportamental — eficaz hoje."
+        val seg = SegmentRange(0, 10, 10 + segText.length, segText)
+        val bounds = listOf(
+            MsWordBoundary("Terapia", 200L, 620L),
+            MsWordBoundary("cognitivo", 640L, 1020L),
+            MsWordBoundary("comportamental", 1030L, 1600L),
+            MsWordBoundary("eficaz", 1720L, 2100L),
+            MsWordBoundary("hoje", 2120L, 2500L)
+        )
+        val timings = TtsAudiobookManager.mapMsBoundariesToSegmentTimings(
+            segment = seg,
+            boundaries = bounds,
+            leadingTrimmedMs = 150L,
+            fallbackTotalMs = 2400L
+        )
+        assertEquals(5, timings.size)
+        assertEquals(50L, timings[0].startMs) // 200 - 150
+        assertEquals(470L, timings[0].endMs)  // 620 - 150
+        assertEquals(490L, timings[1].startMs) // 640 - 150 (compound starts at cognitivo)
+        assertEquals(1450L, timings[1].endMs) // 1600 - 150 (compound ends at comportamental)
+        for (i in 1 until timings.size) {
+            assertTrue("Expected monotonic startMs at $i", timings[i].startMs > timings[i - 1].startMs)
+            assertTrue("Expected endMs > startMs at $i", timings[i].endMs > timings[i].startMs)
+        }
+    }
+
+    @Test
+    fun buildAcousticPcmWordTimings_alignsClausesAcrossPauseGaps() {
+        val sampleRate = 48000
+        val totalMs = 1200
+        val totalSamples = (sampleRate * totalMs) / 1000
+        val pcm = ByteArray(totalSamples * 2)
+        // Burst 1: 0ms..400ms active speech; Silence: 400ms..650ms; Burst 2: 650ms..1150ms active speech
+        for (s in 0 until totalSamples) {
+            val ms = (s * 1000) / sampleRate
+            val amp: Short = when {
+                ms in 20..400 || ms in 650..1150 -> if (s % 2 == 0) 6000 else -6000
+                else -> 0
+            }
+            pcm[s * 2] = (amp.toInt() and 0xFF).toByte()
+            pcm[s * 2 + 1] = ((amp.toInt() shr 8) and 0xFF).toByte()
+        }
+        val text = "Primeiro bloco, segundo bloco final."
+        val seg = SegmentRange(0, 0, text.length, text)
+        val timings = TtsAudiobookManager.buildAcousticPcmWordTimings(seg, pcm, sampleRate)
+        assertEquals(5, timings.size)
+        // Comma is at word index 1 ("bloco,"), so word index 2 ("segundo") must start at/after the second burst (~650ms)
+        assertTrue("Expected word before comma in burst 1, got ${timings[1].endMs}", timings[1].endMs <= 460L)
+        assertTrue("Expected word after comma after silence gap (>=600ms), got ${timings[2].startMs}", timings[2].startMs >= 600L)
+    }
 }
 
 

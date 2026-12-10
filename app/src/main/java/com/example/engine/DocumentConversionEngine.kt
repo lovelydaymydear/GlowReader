@@ -845,7 +845,13 @@ class DocumentConversionEngine(private val context: Context) {
                         isPdfOrOcr = isLikelyPdfEpub
                     )
                     val remappedMedia = remapMediaBlocksToText(cleanText, parsed.mediaBlocks)
-                    val detectedHeadings = mergeHeadings(parsed.headings, extractSubchapterHeadings(cleanText))
+                    val detectedHeadings = mergeHeadings(
+                        parsed.headings,
+                        extractSubchapterHeadings(
+                            cleanText,
+                            chapterTitle = unit.tocTitle?.takeIf { it.isNotBlank() } ?: safeExtractedTitle
+                        )
+                    )
                     val minAcceptLen = if (isLikelyPdfEpub) 2 else 12
                     if (cleanText.length >= minAcceptLen || remappedMedia.isNotEmpty()) {
                         rawPages.add(
@@ -896,7 +902,7 @@ class DocumentConversionEngine(private val context: Context) {
                         } else {
                             page.copy(
                                 text = stripped,
-                                headings = extractSubchapterHeadings(stripped),
+                                headings = extractSubchapterHeadings(stripped, page.tocTitle ?: page.pageTitle),
                                 mediaBlocks = remapMediaBlocksToText(stripped, page.mediaBlocks)
                             )
                         }
@@ -922,16 +928,26 @@ class DocumentConversionEngine(private val context: Context) {
                 coalescePdfEpubPages(
                     bookId = bookId,
                     pages = cleanedPages,
-                    maxMergedChars = 18_000,
+                    maxMergedChars = 55_000,
                     shouldCoalesce = shouldCoalesce
                 )
             )
             cleanedPages.clear()
 
             val chapters = ArrayList<ChapterEntity>(coalescedChapters.size)
+            val majorHeadingProbeRegex = Regex(
+                """(?im)^(?:cap[ií]tulo|chapter|parte|part|livro|book)\s+[0-9ivxlcdm]+\b"""
+            )
             while (coalescedChapters.isNotEmpty() && chapters.size < maxChaptersPerBook) {
                 val ch = coalescedChapters.removeFirst()
-                if (ch.contentText.length > 32_000) {
+                val majorHeadingCount = if (ch.contentText.length > 36_000) {
+                    majorHeadingProbeRegex.findAll(ch.contentText).take(3).count()
+                } else {
+                    0
+                }
+                val shouldSplitChapter = ch.contentText.length > 72_000 ||
+                    (ch.contentText.length > 36_000 && majorHeadingCount >= 2)
+                if (shouldSplitChapter) {
                     val chHeadings = parseChapterHeadingsJson(ch.headingsJson)
                     val chMedia = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
                     val slices = splitTextWithHeadingsAndMediaIntoChapters(
@@ -939,7 +955,7 @@ class DocumentConversionEngine(private val context: Context) {
                         headings = chHeadings,
                         mediaBlocks = chMedia,
                         defaultPrefix = ch.title.ifBlank { "Capítulo" },
-                        maxCharsPerChapter = 24_000
+                        maxCharsPerChapter = 52_000
                     )
                     for (slice in slices) {
                         if (chapters.size >= maxChaptersPerBook) break
@@ -1096,7 +1112,9 @@ class DocumentConversionEngine(private val context: Context) {
             val outlineHeadings = outlineBookmarks.map { bm ->
                 ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
             }
-            val textHeadings = if (rawPageText != null) extractSubchapterHeadings(pageText) else emptyList()
+            val textHeadings = if (rawPageText != null) {
+                extractSubchapterHeadings(pageText, outlineBookmarks.firstOrNull()?.title.orEmpty())
+            } else emptyList()
             val pageHeadings = mergeHeadings(outlineHeadings, textHeadings)
             val outlinePrimaryTitle = outlineBookmarks.firstOrNull { it.level == 1 }?.title
                 ?: outlineBookmarks.firstOrNull()?.title
@@ -1170,7 +1188,7 @@ class DocumentConversionEngine(private val context: Context) {
             }
             val currentHeadings = parseChapterHeadingsJson(ch.headingsJson)
             val fallbackHeadings = if (outlineHeadings.isEmpty()) {
-                extractSubchapterHeadings(ch.contentText)
+                extractSubchapterHeadings(ch.contentText, ch.title)
             } else {
                 currentHeadings
             }
@@ -1328,7 +1346,7 @@ class DocumentConversionEngine(private val context: Context) {
                             )
                         }
 
-                        val pageHeadings = extractSubchapterHeadings(reflowed)
+                        val pageHeadings = extractSubchapterHeadings(reflowed, existing?.title.orEmpty())
                         convertedPages.add(
                             ChapterEntity(
                                 id = "${book.id}_$pageIdx",
@@ -1610,7 +1628,7 @@ class DocumentConversionEngine(private val context: Context) {
                         chapterIndex = chIdx,
                         title = resolvedTitle.take(140),
                         contentText = chBody,
-                        headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
+                        headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody, resolvedTitle))
                     )
                 )
             }
@@ -1684,7 +1702,7 @@ class DocumentConversionEngine(private val context: Context) {
                         chapterIndex = chIdx,
                         title = resolvedTitle.take(140),
                         contentText = chBody,
-                        headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody))
+                        headingsJson = encodeChapterHeadingsJson(extractSubchapterHeadings(chBody, resolvedTitle))
                     )
                 )
             }
@@ -2493,15 +2511,17 @@ class DocumentConversionEngine(private val context: Context) {
         val rawBlocks = decoded.split(Regex("\\[\\[GLOW_P\\]\\]"))
         val rebuilt = StringBuilder()
         for (rawBlock in rawBlocks) {
-            val cleanedBlock = rawBlock
-                .replace(Regex("-\\s*\\n\\s*"), "")
-                .replace(Regex("[ \\t\\x0B\\f\\n]+"), " ")
-                .replace("[[GLOW_BR]]", "\n")
-                .lines()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .joinToString("\n")
-                .trim()
+            val cleanedBlock = repairInlineBrokenHyphenation(
+                rawBlock
+                    .replace(Regex("-\\s*\\n\\s*"), "")
+                    .replace(Regex("[ \\t\\x0B\\f\\n]+"), " ")
+                    .replace("[[GLOW_BR]]", "\n")
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                    .trim()
+            )
             if (cleanedBlock.isNotEmpty()) {
                 if (rebuilt.isNotEmpty()) rebuilt.append("\n\n")
                 rebuilt.append(cleanedBlock)
@@ -2590,7 +2610,10 @@ class DocumentConversionEngine(private val context: Context) {
         }
         val finalText = normalizeAndOrganizeBookText(sb.toString().trim(), isPdfOrOcr = isPdfOrOcr)
         val remappedMedia = remapMediaBlocksToText(finalText, mediaBlocks)
-        val finalHeadings = mergeHeadings(headings, extractSubchapterHeadings(finalText))
+        val finalHeadings = mergeHeadings(
+            headings,
+            extractSubchapterHeadings(finalText, headings.firstOrNull { it.level == 1 }?.title.orEmpty())
+        )
         return HtmlExtractedContent(
             text = finalText,
             headings = finalHeadings,
@@ -2790,7 +2813,7 @@ class DocumentConversionEngine(private val context: Context) {
     ): List<SplitChapterSlice> {
         val rawChapters = splitTextIntoChapters(text, defaultPrefix, maxCharsPerChapter)
         if (rawChapters.size <= 1) {
-            val title = rawChapters.firstOrNull()?.first ?: "$defaultPrefix 1"
+            val title = rawChapters.firstOrNull()?.first ?: defaultPrefix.ifBlank { "Capítulo 1" }
             return listOf(SplitChapterSlice(title, text, headings, mediaBlocks))
         }
         var searchCursor = 0
@@ -2825,8 +2848,9 @@ class DocumentConversionEngine(private val context: Context) {
         defaultPrefix: String,
         maxCharsPerChapter: Int
     ): List<Pair<String, String>> {
+        val cleanPrefix = defaultPrefix.trim().ifBlank { "Capítulo" }
         val paragraphs = text.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
-        if (paragraphs.isEmpty()) return listOf("$defaultPrefix 1" to text)
+        if (paragraphs.isEmpty()) return listOf(cleanPrefix to text)
 
         val chapterHeadingRegex = Regex(
             "^(cap[ií]tulo|chapter|parte|part|se[çc][ãa]o|liv[ro]+)\\s+([0-9ivxlcdm]+.*)?$",
@@ -2834,7 +2858,8 @@ class DocumentConversionEngine(private val context: Context) {
         )
 
         val chapters = mutableListOf<Pair<String, String>>()
-        var currentTitle = "$defaultPrefix 1"
+        var currentTitle = cleanPrefix
+        var splitCounter = 0
         val currentBody = StringBuilder()
 
         for (p in paragraphs) {
@@ -2843,8 +2868,13 @@ class DocumentConversionEngine(private val context: Context) {
                 if (currentBody.isNotEmpty()) {
                     chapters.add(currentTitle to currentBody.toString().trim())
                     currentBody.clear()
-                    currentTitle = if (isHeading) p.lines().first().trim() else "$defaultPrefix ${chapters.size + 1}"
-                    if (isHeading) continue
+                    if (isHeading) {
+                        currentTitle = p.lines().first().trim()
+                        continue
+                    } else {
+                        splitCounter++
+                        currentTitle = "$cleanPrefix — Parte ${splitCounter + 1}"
+                    }
                 } else if (isHeading) {
                     currentTitle = p.lines().first().trim()
                     continue
@@ -2857,7 +2887,7 @@ class DocumentConversionEngine(private val context: Context) {
         if (currentBody.isNotEmpty()) {
             chapters.add(currentTitle to currentBody.toString().trim())
         }
-        return chapters
+        return if (chapters.isEmpty()) listOf(cleanPrefix to text) else chapters
     }
 
     private fun resolveFileName(uri: Uri): String? {
@@ -3538,6 +3568,105 @@ class DocumentConversionEngine(private val context: Context) {
             return null
         }
 
+        private val DANGLING_HEADING_CONNECTORS = setOf(
+            "de", "da", "do", "dos", "das", "em", "no", "na", "nos", "nas",
+            "pelo", "pela", "pelos", "pelas", "neste", "nesta", "nesse", "nessa",
+            "deste", "desta", "desse", "dessa", "este", "esta", "esse", "essa",
+            "seu", "sua", "seus", "suas", "nosso", "nossa", "meu", "minha",
+            "e", "ou", "o", "a", "os", "as", "à", "às", "ao", "aos",
+            "para", "com", "por", "que", "um", "uma", "é", "são", "como", "entre", "sobre",
+            "the", "and", "of", "in", "to", "for", "with", "that", "is", "are", "as", "on", "at", "by"
+        )
+
+        internal fun repairInlineBrokenHyphenation(text: String): String {
+            if (text.isEmpty() || !text.contains('-')) return text.replace("\u00AD", "")
+            return text
+                .replace("\u00AD", "")
+                .replace(
+                    Regex("""(\p{L}{2,})-[ \t]+(?!(?:e|ou|a|o|à|às|ao|aos|os|as|em|de|do|da|dos|das|que|para|com|por|no|na|nos|nas|se|um|uma)\b)(\p{Ll}{2,})""")
+                ) { m -> "${m.groupValues[1]}${m.groupValues[2]}" }
+        }
+
+        internal fun looksLikeStandaloneHeading(line: String, nextLine: String? = null): Boolean {
+            val trimmed = line.trim()
+            if (trimmed.length !in 3..95) return false
+            if (trimmed.startsWith("[") || trimmed.startsWith("—") || trimmed.startsWith("–") ||
+                trimmed.startsWith("- ") || trimmed.startsWith("•") ||
+                trimmed.startsWith("\"") || trimmed.startsWith("«")
+            ) return false
+            if (trimmed.startsWith("#")) return true
+            val lastCh = trimmed.lastOrNull() ?: return false
+            if (lastCh == ',' || lastCh == ';') return false
+
+            if (Regex(
+                    "^(?:cap[ií]tulo|chapter|cap\\.?|parte|part|livro|book|se[çc][ãa]o|section|subcap[ií]tulo|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o|pref[áa]cio|sum[áa]rio|conte[úu]do|apresenta[çc][ãa]o|agradecimentos|bibliografia|refer[êe]ncias|ap[êe]ndice|anexo)\\b",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(trimmed) && (trimmed.length <= 72 || !trimmed.endsWith("."))
+            ) {
+                return true
+            }
+
+            val letters = trimmed.filter { it.isLetter() }
+            if (letters.length >= 4 && letters.all { it.isUpperCase() } && lastCh !in setOf('.', '!', '?', '…')) {
+                return true
+            }
+
+            if (lastCh in setOf('.', '!', '?', '…', '-', '–', '—', ':')) return false
+            val firstWordChar = trimmed.firstOrNull { it.isLetterOrDigit() } ?: return false
+            if (firstWordChar.isLowerCase()) return false
+            val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.size !in 1..8 || trimmed.length > 68) return false
+
+            val lastToken = words.last().trim { !it.isLetterOrDigit() }.lowercase()
+            if (lastToken in DANGLING_HEADING_CONNECTORS) return false
+
+            if (nextLine != null) {
+                val nextFirst = nextLine.trimStart().firstOrNull { it.isLetterOrDigit() } ?: return false
+                if (nextFirst.isLowerCase()) return false
+            }
+            return true
+        }
+
+        private fun splitGluedInlineHeadingPrefix(paragraph: String): String {
+            if (paragraph.length < 18 || paragraph.startsWith("[")) return paragraph
+            var working = paragraph
+            var hadCapsSplit = false
+            val inlineCapsPrefix = Regex(
+                """^([A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,}(?:\s+(?:[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,}|DE|DA|DO|DOS|DAS|E|A|O|EM|NO|NA|À|AO|POR|COM|PARA)){1,6})\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ]\p{Ll}{2,})"""
+            ).find(working)
+            if (inlineCapsPrefix != null) {
+                val head = inlineCapsPrefix.groupValues[1].trim()
+                val lettersOnly = head.count { it.isLetter() }
+                val rest = working.substring(inlineCapsPrefix.range.last + 1).trimStart()
+                if (lettersOnly >= 10 && rest.length >= 12) {
+                    working = "$head\n\n$rest"
+                    hadCapsSplit = true
+                }
+            }
+
+            val targetChunk = if (hadCapsSplit) working.substringAfter("\n\n") else working
+            val gluedTitlePrefix = Regex(
+                """^([A-ZÁÉÍÓÚÂÊÔÃÕÇ][^\n.!?;:]{3,60}?)\s+((?:Foram|Foi|São|É|Há|Existem|Segundo|Embora|Portanto|Entretanto|Contudo|Todavia|Neste|Nesta|Nesses|Nesse|Nessa|Este|Esta|Esse|Essa|Quando|Enquanto)\s+\p{Ll}{2,}.{10,})$"""
+            ).find(targetChunk)
+            if (gluedTitlePrefix != null) {
+                val candidateHeading = gluedTitlePrefix.groupValues[1].trim()
+                val body = gluedTitlePrefix.groupValues[2].trim()
+                if (looksLikeStandaloneHeading(candidateHeading, body)) {
+                    val words = candidateHeading.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val lastWord = words.lastOrNull().orEmpty()
+                    if (words.size in 2..7 && lastWord.firstOrNull()?.isLowerCase() == true) {
+                        val replacement = "$candidateHeading\n\n$body"
+                        working = if (hadCapsSplit) {
+                            "${working.substringBefore("\n\n")}\n\n$replacement"
+                        } else {
+                            replacement
+                        }
+                    }
+                }
+            }
+            return working
+        }
+
         private fun shouldMergeBrokenParagraphs(prev: String, next: String): Boolean {
             if (prev.isBlank() || next.isBlank()) return false
             if (prev.startsWith("[") || next.startsWith("[") || next.startsWith("#")) return false
@@ -3550,6 +3679,9 @@ class DocumentConversionEngine(private val context: Context) {
             if (Regex("^(?:cap[ií]tulo|chapter|parte|se[çc][ãa]o|livro|\\d+\\.)\\b", RegexOption.IGNORE_CASE).containsMatchIn(trimmedNext)) {
                 return false
             }
+            if (looksLikeStandaloneHeading(prev, next) || looksLikeStandaloneHeading(next, null)) {
+                return false
+            }
 
             val lastChar = prev.trimEnd().lastOrNull() ?: return false
             if (lastChar == '-') return true
@@ -3557,7 +3689,9 @@ class DocumentConversionEngine(private val context: Context) {
             if (endsCleanSentence) return false
 
             val firstNext = trimmedNext.firstOrNull { it.isLetterOrDigit() } ?: return false
-            return firstNext.isLowerCase() || (lastChar == ',') || prev.trimEnd().length < 72
+            if (firstNext.isLowerCase() || lastChar == ',') return true
+            val lastToken = prev.trimEnd().split(Regex("\\s+")).lastOrNull()?.trim { !it.isLetterOrDigit() }?.lowercase().orEmpty()
+            return lastToken in DANGLING_HEADING_CONNECTORS || prev.trimEnd().length in 52..72
         }
 
         private fun mergeTwoLinesSmartly(prev: String, next: String): String {
@@ -3573,15 +3707,17 @@ class DocumentConversionEngine(private val context: Context) {
         }
 
         fun normalizeAndOrganizeBookText(rawText: String, isPdfOrOcr: Boolean = false): String {
-            val normalizedNewlines = rawText
-                .replace('\u00A0', ' ')
-                .replace("\u00AD", "")
-                .replace("\r\n", "\n")
-                .replace('\r', '\n')
-                .trim()
-            if (normalizedNewlines.isEmpty()) return ""
+            val preCleaned = repairInlineBrokenHyphenation(
+                rawText
+                    .replace('\u00A0', ' ')
+                    .replace("\u00AD", "")
+                    .replace("\r\n", "\n")
+                    .replace('\r', '\n')
+                    .trim()
+            )
+            if (preCleaned.isEmpty()) return ""
 
-            val rawLines = normalizedNewlines.lines()
+            val rawLines = preCleaned.lines()
             val cleanedParagraphs = mutableListOf<String>()
             val currentBlock = mutableListOf<String>()
 
@@ -3589,7 +3725,7 @@ class DocumentConversionEngine(private val context: Context) {
                 if (currentBlock.isEmpty()) return
                 val merged = StringBuilder()
                 for (line in currentBlock) {
-                    val trimmed = line.replace(Regex("[ \\t]+"), " ").trim()
+                    val trimmed = repairInlineBrokenHyphenation(line.replace(Regex("[ \\t]+"), " ").trim())
                     if (trimmed.isEmpty()) continue
                     if (merged.isEmpty()) {
                         merged.append(trimmed)
@@ -3606,11 +3742,10 @@ class DocumentConversionEngine(private val context: Context) {
                         merged.append('\n').append(trimmed)
                     } else {
                         val prevText = merged.toString()
-                        val lastCh = prevText.lastOrNull()
-                        val prevLooksLikeHeading = prevText.length < 70 && lastCh != null && lastCh !in setOf('.', ',', ';', ':') &&
-                            Regex("^(?:cap[ií]tulo|chapter|parte|se[çc][ãa]o|pr[oó]logo|ep[ií]logo|\\d+(?:\\.\\d+)+)", RegexOption.IGNORE_CASE).containsMatchIn(prevText)
-                        if (prevLooksLikeHeading) {
-                            cleanedParagraphs.add(prevText)
+                        val prevLines = prevText.lines()
+                        val prevTail = prevLines.lastOrNull().orEmpty()
+                        if (looksLikeStandaloneHeading(prevTail, trimmed) || looksLikeStandaloneHeading(trimmed, null)) {
+                            cleanedParagraphs.add(prevText.trim())
                             merged.clear()
                             merged.append(trimmed)
                         } else {
@@ -3642,8 +3777,18 @@ class DocumentConversionEngine(private val context: Context) {
             }
             flushCurrentBlock()
 
-            val repaired = mutableListOf<String>()
+            val expandedParagraphs = ArrayList<String>(cleanedParagraphs.size + 4)
             for (p in cleanedParagraphs) {
+                val split = splitGluedInlineHeadingPrefix(p)
+                if (split.contains("\n\n")) {
+                    split.split("\n\n").filter { it.isNotBlank() }.forEach { expandedParagraphs.add(it.trim()) }
+                } else {
+                    expandedParagraphs.add(p)
+                }
+            }
+
+            val repaired = mutableListOf<String>()
+            for (p in expandedParagraphs) {
                 val prev = repaired.lastOrNull()
                 if (prev != null && shouldMergeBrokenParagraphs(prev, p)) {
                     if (isPdfOrOcr || p.firstOrNull { it.isLetterOrDigit() }?.isLowerCase() == true || prev.trimEnd().endsWith("-")) {
@@ -3654,11 +3799,13 @@ class DocumentConversionEngine(private val context: Context) {
                 repaired.add(p)
             }
 
-            val joined = repaired.joinToString("\n\n")
-                .replace(Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
-                .replace(Regex("\\n{3,}"), "\n\n")
-                .trim()
+            val joined = repairInlineBrokenHyphenation(
+                repaired.joinToString("\n\n")
+                    .replace(Regex("\\[\\[?GLOW_[^\\]]*\\]\\]?", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
+                    .replace(Regex("\\n{3,}"), "\n\n")
+                    .trim()
+            )
             return if (isPdfOrOcr) {
                 com.example.ui.screens.repairSpacedUppercaseDropCaps(joined)
             } else {
@@ -3786,17 +3933,53 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
-        fun extractSubchapterHeadings(text: String): List<ChapterHeading> {
+        fun extractSubchapterHeadings(text: String, chapterTitle: String = ""): List<ChapterHeading> {
             if (text.isBlank()) return emptyList()
             val out = mutableListOf<ChapterHeading>()
             var offset = 0
             val lines = text.split('\n')
+
+            val cleanChTitle = chapterTitle.trim()
+            val isFrontOrBackMatter = Regex(
+                "^(?:agradecimentos|dedicat[óo]ria|sum[áa]rio|conte[úu]do|[íi]ndice|refer[êe]ncias|bibliografia|ficha catalogr[áa]fica|sobre os autores|cr[ée]ditos|ep[íi]grafe)(?:\\b|$)",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(cleanChTitle)
 
             val markdownRegex = Regex("^(#{1,4})\\s+(.+)$")
             val standaloneChapterRegex = Regex("^(?:cap[ií]tulo|chapter|cap\\.?|parte|part|livro|book|se[çc][ãa]o|ap[êe]ndice|anexo)\\s+[0-9ivxlcdm]+\\.?$", RegexOption.IGNORE_CASE)
             val level1Regex = Regex("^(?:cap[ií]tulo|chapter|cap\\.|livro|book|parte|part|pr[oó]logo|ep[ií]logo|introdu[çc][ãa]o|conclus[ãa]o|pref[áa]cio|sum[áa]rio|conte[úu]do|apresenta[çc][ãa]o|agradecimentos|bibliografia|refer[êe]ncias|ap[êe]ndice|anexo)(?:\\s+[0-9ivxlcdm]+.*|[\\s.:\\-–—]+.*)?$", RegexOption.IGNORE_CASE)
             val numberedSubRegex = Regex("^(\\d+(?:\\.\\d+){0,3})\\.?\\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ].{2,88})$")
             val level2Regex = Regex("^(?:se[çc][ãa]o|section|subcap[ií]tulo|cena|ato|t[oó]pico|ap[êe]ndice|anexo)\\s+[0-9ivxlcdm]+.*$", RegexOption.IGNORE_CASE)
+
+            // Detect tight numbered-list / printed-TOC regions so list items (e.g. "9. Problemas...") aren't misclassified as subchapters
+            val singleLevelLineIndices = BooleanArray(lines.size)
+            for (idx in lines.indices) {
+                val cand = normalizeSpacedTitleLine(lines[idx])
+                val m = numberedSubRegex.matchEntire(cand)
+                if (m != null && !m.groupValues[1].contains('.')) {
+                    singleLevelLineIndices[idx] = true
+                }
+            }
+            val insideTocOrTightList = BooleanArray(lines.size)
+            var prevNumLineIdx = -1
+            var gapChars = 0
+            val cluster = mutableListOf<Int>()
+            for (idx in lines.indices) {
+                if (singleLevelLineIndices[idx]) {
+                    if (prevNumLineIdx >= 0 && gapChars <= 220) {
+                        cluster.add(idx)
+                    } else {
+                        if (cluster.size >= 3) cluster.forEach { insideTocOrTightList[it] = true }
+                        cluster.clear()
+                        cluster.add(idx)
+                    }
+                    prevNumLineIdx = idx
+                    gapChars = 0
+                } else {
+                    gapChars += lines[idx].trim().length
+                }
+            }
+            if (cluster.size >= 3) cluster.forEach { insideTocOrTightList[it] = true }
 
             var i = 0
             while (i < lines.size) {
@@ -3838,11 +4021,17 @@ class DocumentConversionEngine(private val context: Context) {
                             val numToken = numMatch.groupValues[1]
                             val dots = numToken.count { it == '.' }
                             val lvl = when {
-                                dots == 0 -> 1
+                                dots == 0 -> 2
                                 dots == 1 -> 2
                                 else -> 3
                             }
-                            if (dots > 0 || numToken.toIntOrNull()?.let { it in 1..60 } == true) {
+                            val allowSingleLevel = dots > 0 || (
+                                !isFrontOrBackMatter &&
+                                    !insideTocOrTightList[i] &&
+                                    trimmed.length in 6..72 &&
+                                    (numToken.toIntOrNull()?.let { it in 1..40 } == true)
+                                )
+                            if (allowSingleLevel) {
                                 out.add(ChapterHeading(title = trimmed.take(120), charOffset = offset, level = lvl))
                             }
                         } else if (level2Regex.matches(trimmed)) {
@@ -3850,9 +4039,14 @@ class DocumentConversionEngine(private val context: Context) {
                         } else if (trimmed.length in 5..55 &&
                             trimmed.count { it.isLetter() } >= 4 &&
                             trimmed.filter { it.isLetter() }.all { it.isUpperCase() } &&
-                            trimmed.lastOrNull() !in setOf('.', '!', '?')
+                            trimmed.lastOrNull() !in setOf('.', '!', '?', ',')
                         ) {
                             out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 2))
+                        } else if (!isFrontOrBackMatter && looksLikeStandaloneHeading(trimmed, lines.drop(i + 1).firstOrNull { it.isNotBlank() })) {
+                            val titleWords = trimmed.split(Regex("\\s+")).size
+                            if (titleWords in 2..8 && trimmed.length in 8..68) {
+                                out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 3))
+                            }
                         }
                     }
                 }
