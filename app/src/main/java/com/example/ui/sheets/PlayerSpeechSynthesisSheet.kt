@@ -234,7 +234,7 @@ fun PlayerSpeechSynthesisSheet(
 
                 if (preferences.ttsUseMicrosoftOnline) {
                     val nativeAvailable = remember {
-                        runCatching { EdgeTtsNative.isAvailable() }.getOrDefault(false)
+                        runCatching { EdgeTtsNative.canUseNativeNonBlocking() }.getOrDefault(false)
                     }
                     val backendHealthy = isMicrosoftSyncMode || nativeAvailable
                     val selectedNarrationMs = audioState.availableMsVoices.firstOrNull {

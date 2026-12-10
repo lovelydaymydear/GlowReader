@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.LuminaApplication
 import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.AudiobookPlayerLayout
@@ -372,8 +373,12 @@ class LuminaViewModel(
             }
             syncPreferencesToTts()
             setupTtsCallbacksAndMetadata()
-            maybeAutoCheckFicsOnStartup()
-            repairMissingPdfCoversOnStartup()
+            if (!LuminaApplication.isSafeStartupMode) {
+                maybeAutoCheckFicsOnStartup()
+                repairMissingPdfCoversOnStartup()
+            } else {
+                Log.w(TAG, "SafeStartupMode active: skipping background auto-checks and cover repair.")
+            }
         }.onFailure { err ->
             Log.e(TAG, "Safe init guard caught error", err)
         }

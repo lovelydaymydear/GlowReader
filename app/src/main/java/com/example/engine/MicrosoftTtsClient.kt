@@ -78,30 +78,20 @@ class MicrosoftTtsClient(private val context: Context) {
         return sortVoicesPtFirst(DEFAULT_NEURAL_VOICES)
     }
 
-    suspend fun fetchAllVoices(): Result<List<MsNeuralVoice>> = withContext(Dispatchers.IO) {
-        if (EdgeTtsNative.isAvailable()) {
-            val rawJson = runCatching { EdgeTtsNative.nativeListVoices() }
-                .getOrElse { return@withContext Result.failure(it) }
-
-            Log.d(TAG, "nativeListVoices raw length=${rawJson.length}, prefix=${rawJson.take(120)}")
-
-            if (rawJson.isBlank() || rawJson.startsWith("ERROR:", ignoreCase = true)) {
-                return@withContext Result.failure(
-                    IllegalStateException(rawJson.ifBlank { "Resposta vazia de nativeListVoices()" })
-                )
+    suspend fun fetchAllVoices(preferNative: Boolean = false): Result<List<MsNeuralVoice>> = withContext(Dispatchers.IO) {
+        if (preferNative && EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
+            val nativeRes = EdgeTtsNative.safeListVoices()
+            val rawJson = nativeRes.getOrNull()
+            if (!rawJson.isNullOrBlank()) {
+                Log.d(TAG, "nativeListVoices raw length=${rawJson.length}, prefix=${rawJson.take(120)}")
+                val parsed = runCatching { parseVoicesJson(rawJson) }.getOrNull()
+                if (!parsed.isNullOrEmpty()) {
+                    runCatching { voicesCacheFile.writeText(rawJson) }
+                    return@withContext Result.success(sortVoicesPtFirst(parsed))
+                }
+            } else {
+                Log.w(TAG, "nativeListVoices skipped/failed, falling back to HTTP: ${nativeRes.exceptionOrNull()?.message}")
             }
-
-            val parsed = runCatching { parseVoicesJson(rawJson) }
-                .getOrElse { return@withContext Result.failure(it) }
-
-            if (parsed.isEmpty()) {
-                return@withContext Result.failure(
-                    IllegalStateException("JSON de vozes nativas parseou vazio: ${rawJson.take(200)}")
-                )
-            }
-
-            runCatching { voicesCacheFile.writeText(rawJson) }
-            return@withContext Result.success(sortVoicesPtFirst(parsed))
         }
 
         runCatching {

@@ -445,4 +445,65 @@ class StartupDiagnosticsRobolectricTest {
         assertEquals("MICROSOFT", parsed["pdf_42"]?.ttsOnlineBackend)
         assertTrue(parsed["pdf_42"]?.ttsDialogueVoiceEnabled == true)
     }
+
+    @Test
+    fun `native edge tts stays unloaded on startup and auto-quarantines on stale lock`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val native = com.exemplo.edgetts.native.EdgeTtsNative
+        native.clearQuarantine(context)
+        native.configure(context)
+
+        // Initializing TtsAudiobookManager must never call System.loadLibrary eagerly.
+        val manager = TtsAudiobookManager.getInstance(context)
+        assertEquals(false, native.isLoaded())
+        assertEquals(false, native.isAvailable(loadIfNeeded = false))
+        assertTrue(native.canUseNativeNonBlocking())
+        manager.release()
+
+        // Simulate an unclean SIGABRT during native load/list and re-configure via reflection reset.
+        val staleLock = File(context.filesDir, "glowtts_native_load.lock").apply {
+            writeText("123456:test")
+        }
+        val configuredField = native.javaClass.getDeclaredField("configured").apply {
+            isAccessible = true
+        }
+        configuredField.setBoolean(native, false)
+        native.configure(context)
+
+        assertTrue(native.isQuarantined())
+        assertEquals(false, native.canUseNativeNonBlocking())
+        assertEquals(false, staleLock.exists())
+
+        native.clearQuarantine(context)
+        assertEquals(false, native.isQuarantined())
+        assertTrue(native.canUseNativeNonBlocking())
+    }
+
+    @Test
+    fun `safe startup mode activates after consecutive incomplete startups and clears when healthy`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = context.filesDir
+        val pendingFile = File(dir, "startup_in_progress.flag").apply { writeText("1000") }
+        val streakFile = File(dir, "startup_crash_streak.txt").apply { writeText("1") }
+
+        val evaluateMethod = LuminaApplication.Companion::class.java.getDeclaredMethod(
+            "evaluateStartupHealth",
+            Context::class.java
+        ).apply { isAccessible = true }
+        evaluateMethod.invoke(LuminaApplication.Companion, context)
+
+        assertTrue(LuminaApplication.isSafeStartupMode)
+        assertTrue(pendingFile.exists())
+
+        LuminaApplication.markStartupHealthy(context)
+        assertEquals(false, pendingFile.exists())
+        assertEquals(false, streakFile.exists())
+        LuminaApplication.clearRecentCrashSummary(context)
+        val safeField = LuminaApplication::class.java.getDeclaredField("isSafeStartupMode").apply {
+            isAccessible = true
+        }
+        safeField.setBoolean(null, false)
+        com.exemplo.edgetts.native.EdgeTtsNative.clearQuarantine(context)
+    }
 }
+

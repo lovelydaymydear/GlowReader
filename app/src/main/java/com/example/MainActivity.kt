@@ -141,6 +141,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 
 private enum class AppTab(
     val label: String,
@@ -308,6 +309,7 @@ private fun AppContent(
     }
 
     LaunchedEffect(firebaseAuth, credentialManager) {
+        if (LuminaApplication.isSafeStartupMode) return@LaunchedEffect
         val cm = credentialManager ?: return@LaunchedEffect
         if (firebaseAuth != null) {
             runCatching {
@@ -710,6 +712,20 @@ private fun LuminaMainShell(
                     currentTab = AppTab.READER
                 }
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(1800L)
+        LuminaApplication.markStartupHealthy(context)
+        val summary = LuminaApplication.recentCrashSummary
+        if (LuminaApplication.isSafeStartupMode) {
+            LuminaApplication.clearRecentCrashSummary(context)
+            snackbarHostState.showSnackbar(
+                "Modo de recuperação ativado após falha anterior."
+            )
+        } else if (!summary.isNullOrBlank()) {
+            LuminaApplication.clearRecentCrashSummary(context)
         }
     }
 

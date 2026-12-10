@@ -1022,7 +1022,7 @@ fun SettingsScreen(
 
                         if (preferences.ttsUseMicrosoftOnline) {
                             val nativeAvailable = runCatching {
-                                EdgeTtsNative.isAvailable()
+                                EdgeTtsNative.canUseNativeNonBlocking()
                             }.getOrDefault(false)
                             val backendHealthy = isMicrosoftSync || nativeAvailable
 

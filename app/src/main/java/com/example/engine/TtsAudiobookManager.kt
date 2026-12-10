@@ -287,6 +287,8 @@ class TtsAudiobookManager(context: Context) {
     private var currentBookTitle: String = "GlowReader"
     private var currentChapterTitle: String = ""
 
+    @Volatile private var hasRequestedEngineInit: Boolean = false
+
     private val _state = MutableStateFlow(
         AudioPlaybackUiState(availableMsVoices = msClient.loadCachedOrDefaultVoices())
     )
@@ -299,10 +301,15 @@ class TtsAudiobookManager(context: Context) {
     val notesAudioState: StateFlow<NotesAudioUiState> = _notesAudioState.asStateFlow()
 
     init {
-        runCatching { initEngine(enginePackage = null) }
-            .onFailure { Log.e(TAG, "Deferred/failed initial TTS setup", it) }
-        runCatching { refreshMicrosoftVoices(silent = true) }
-            .onFailure { Log.w(TAG, "Initial Microsoft voice catalog refresh skipped", it) }
+        runCatching { EdgeTtsNative.configure(this.context) }
+            .onFailure { Log.w(TAG, "EdgeTtsNative quarantine check skipped", it) }
+        scope.launch {
+            delay(400L)
+            if (tts == null && !hasRequestedEngineInit) {
+                runCatching { initEngine(enginePackage = null) }
+                    .onFailure { Log.e(TAG, "Deferred initial TTS setup failed", it) }
+            }
+        }
     }
 
     private fun clearNativePrefetchCache() {
@@ -347,7 +354,7 @@ class TtsAudiobookManager(context: Context) {
         rateStr: String,
         pitchStr: String
     ): Result<Pair<ByteArray, Long>> = onlineAudioSemaphore.withPermit {
-        if (!EdgeTtsNative.isAvailable()) {
+        if (!EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
             return@withPermit Result.failure(IllegalStateException(NATIVE_LIBRARY_UNAVAILABLE_MSG))
         }
         val cleanText = sanitizeTextForOnlineTts(spokenText)
@@ -355,6 +362,7 @@ class TtsAudiobookManager(context: Context) {
             return@withPermit Result.success(ByteArray(0) to 0L)
         }
         val reqId = "${requestIdPrefix}_${UUID.randomUUID()}"
+        EdgeTtsNative.markSynthesisAttemptStarted()
         val beginErr = EdgeTtsNative.nativeBeginSynthesis(
             requestId = reqId,
             text = cleanText,
@@ -365,6 +373,7 @@ class TtsAudiobookManager(context: Context) {
         )
         if (!beginErr.isNullOrBlank()) {
             runCatching { EdgeTtsNative.nativeStop(reqId) }
+            EdgeTtsNative.markSynthesisCompletedCleanly()
             return@withPermit Result.failure(IllegalStateException(beginErr))
         }
         val out = ByteArrayOutputStream()
@@ -383,6 +392,7 @@ class TtsAudiobookManager(context: Context) {
             }
         } finally {
             runCatching { EdgeTtsNative.nativeStop(reqId) }
+            EdgeTtsNative.markSynthesisCompletedCleanly()
         }
         if (!streamError.isNullOrBlank()) {
             return@withPermit Result.failure(IllegalStateException(streamError))
@@ -419,7 +429,7 @@ class TtsAudiobookManager(context: Context) {
     private fun prefetchNativePcmSegment(chapterId: String, segmentIndex: Int) {
         if (!useMicrosoftOnline || isBilingualActive || bypassOnlineForSession) return
         val useDirectMs = ttsOnlineBackend == "MICROSOFT"
-        if (!useDirectMs && !EdgeTtsNative.isAvailable()) return
+        if (!useDirectMs && !EdgeTtsNative.canUseNativeNonBlocking()) return
         val segment = currentSegments.getOrNull(segmentIndex) ?: return
         val key = nativePrefetchKey(chapterId, segmentIndex)
         if (nativePrefetchJobs.containsKey(key)) return
@@ -444,7 +454,9 @@ class TtsAudiobookManager(context: Context) {
             if (useDirectMs) {
                 synthesizeSegmentViaMicrosoftDecodedPcm(spokenText, voice, speechRate, pitch)
                     ?.let { return@async it }
-                if (!EdgeTtsNative.isAvailable()) return@async null
+                if (!EdgeTtsNative.isAvailable(loadIfNeeded = true)) return@async null
+            } else if (!EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
+                return@async synthesizeSegmentViaMicrosoftDecodedPcm(spokenText, voice, speechRate, pitch)
             }
 
             val cachedBounds = msClient.lookupCachedWordBoundaries(spokenText, voice, speechRate, pitch)
@@ -503,9 +515,10 @@ class TtsAudiobookManager(context: Context) {
     private fun stopNativeAudioTrackAndSession() {
         val reqId = activeNativeRequestId
         activeNativeRequestId = null
-        if (!reqId.isNullOrBlank() && EdgeTtsNative.isAvailable()) {
+        if (!reqId.isNullOrBlank() && EdgeTtsNative.isLoaded()) {
             runCatching { EdgeTtsNative.nativeStop(reqId) }
         }
+        EdgeTtsNative.markSynthesisCompletedCleanly()
         val track = audioTrack
         audioTrack = null
         if (track != null) {
@@ -559,7 +572,7 @@ class TtsAudiobookManager(context: Context) {
         pitch: Float,
         outWavFile: File
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!EdgeTtsNative.isAvailable()) {
+        if (!EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
             return@withContext Result.failure(
                 IllegalStateException(NATIVE_LIBRARY_UNAVAILABLE_MSG)
             )
@@ -705,9 +718,6 @@ class TtsAudiobookManager(context: Context) {
                     }
                 )
             }
-            if (microsoftOnline && _state.value.availableMsVoices.size <= MicrosoftTtsClient.DEFAULT_NEURAL_VOICES.size) {
-                refreshMicrosoftVoices(silent = true)
-            }
         }
     }
 
@@ -772,13 +782,14 @@ class TtsAudiobookManager(context: Context) {
     fun refreshMicrosoftVoices(silent: Boolean = false) {
         scope.launch {
             _state.update { it.copy(isMsVoicesLoading = true) }
-            val result = msClient.fetchAllVoices()
+            val preferNative = !silent && ttsOnlineBackend != "MICROSOFT"
+            val result = msClient.fetchAllVoices(preferNative = preferNative)
             result.onSuccess { voices ->
                 _state.update {
                     it.copy(
                         isMsVoicesLoading = false,
                         availableMsVoices = voices,
-                        statusMessage = if (silent) it.statusMessage else "${voices.size} vozes Rust Native carregadas."
+                        statusMessage = if (silent) it.statusMessage else "${voices.size} vozes carregadas."
                     )
                 }
             }.onFailure { err ->
@@ -1190,6 +1201,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun initEngine(enginePackage: String?, preferredVoiceName: String? = null) {
+        hasRequestedEngineInit = true
         runCatching { stopAllPlayback() }
         runCatching { tts?.shutdown() }
         tts = null
@@ -1563,7 +1575,8 @@ class TtsAudiobookManager(context: Context) {
         if (!usingRustNative && engine == null) {
             return@withContext Result.failure(IllegalStateException("Motor TTS não inicializado."))
         }
-        if (usingRustNative && !EdgeTtsNative.isAvailable() && engine == null) {
+        val canRust = if (usingRustNative) EdgeTtsNative.isAvailable(loadIfNeeded = true) else false
+        if (usingRustNative && !canRust && ttsOnlineBackend != "MICROSOFT" && engine == null) {
             return@withContext Result.failure(
                 IllegalStateException(
                     "$NATIVE_LIBRARY_UNAVAILABLE_MSG e TTS local não inicializado."
@@ -1624,7 +1637,7 @@ class TtsAudiobookManager(context: Context) {
                         }
                     }
                     if (!partFile.exists()) {
-                        if (EdgeTtsNative.isAvailable()) {
+                        if (EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
                             val rustRes = synthesizeSegmentViaRustNativeToWav(
                                 segment = segment,
                                 spokenText = spokenMapping.spokenText,
@@ -1972,7 +1985,7 @@ class TtsAudiobookManager(context: Context) {
         } else {
             val prevReq = activeNativeRequestId
             activeNativeRequestId = null
-            if (!prevReq.isNullOrBlank() && EdgeTtsNative.isAvailable()) {
+            if (!prevReq.isNullOrBlank() && EdgeTtsNative.isLoaded()) {
                 runCatching { EdgeTtsNative.nativeStop(prevReq) }
             }
             audioTrack = reuseTrack
@@ -2046,13 +2059,6 @@ class TtsAudiobookManager(context: Context) {
         }
 
         val useDirectMs = ttsOnlineBackend == "MICROSOFT"
-        if (!useDirectMs && !EdgeTtsNative.isAvailable()) {
-            // Try Microsoft WebSocket directly if Rust library isn't loaded
-            if (tts == null) {
-                Log.w(TAG, "EdgeTtsNative unavailable, trying Microsoft WebSocket direct.")
-            }
-        }
-
         val requestId = "glowtts_${gen}_${segmentIndex}_${UUID.randomUUID()}"
         activeNativeRequestId = requestId
         val voice = resolveMsVoiceForSegment(segment)
@@ -2080,7 +2086,13 @@ class TtsAudiobookManager(context: Context) {
                 if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
             }
 
-            if (preparedSeg == null && !EdgeTtsNative.isAvailable()) {
+            val nativeReady = if (preparedSeg == null) {
+                withContext(Dispatchers.IO) { EdgeTtsNative.isAvailable(loadIfNeeded = true) }
+            } else {
+                false
+            }
+
+            if (preparedSeg == null && !nativeReady) {
                 preparedSeg = withContext(Dispatchers.IO) {
                     synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
                 }
@@ -2103,6 +2115,7 @@ class TtsAudiobookManager(context: Context) {
                 streamingBoundsDeferred = null
 
                 val beginErr = withContext(Dispatchers.IO) {
+                    EdgeTtsNative.markSynthesisAttemptStarted()
                     EdgeTtsNative.nativeBeginSynthesis(
                         requestId = requestId,
                         text = sanitizedOnlineText,
@@ -2118,6 +2131,7 @@ class TtsAudiobookManager(context: Context) {
                     return@launch
                 }
                 if (!beginErr.isNullOrBlank()) {
+                    EdgeTtsNative.markSynthesisCompletedCleanly()
                     val msFallback = withContext(Dispatchers.IO) {
                         synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
                     }
@@ -2157,6 +2171,10 @@ class TtsAudiobookManager(context: Context) {
                         return@launch
                     }
                     if ((readError || reachedEof) && initialStreamBytes.size() < 64) {
+                        val nativeErrBeforeStop = if (EdgeTtsNative.isLoaded()) {
+                            runCatching { EdgeTtsNative.nativeGetLastError(requestId) }.getOrNull()
+                        } else null
+                        EdgeTtsNative.markSynthesisCompletedCleanly()
                         val msRetry = withContext(Dispatchers.IO) {
                             synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
                         }
@@ -2166,11 +2184,15 @@ class TtsAudiobookManager(context: Context) {
                         } else {
                             streamingBoundsDeferred?.cancel()
                             stopNativeAudioTrackAndSession()
-                            val nativeErr = EdgeTtsNative.nativeGetLastError(requestId) ?: "Falha no stream nativo Rust."
-                            fallbackFromNativeRust(chapterId, segmentIndex, nativeErr)
+                            fallbackFromNativeRust(
+                                chapterId,
+                                segmentIndex,
+                                nativeErrBeforeStop ?: "Falha no stream nativo Rust."
+                            )
                             return@launch
                         }
                     } else if (reachedEof && initialStreamBytes.size() >= 64) {
+                        EdgeTtsNative.markSynthesisCompletedCleanly()
                         val (trimmed, leadMs) = trimNativePcmSilenceWithOffset(initialStreamBytes.toByteArray())
                         preparedSeg = PreparedOnlineSegment(
                             pcmBytes = trimmed,
@@ -2359,6 +2381,7 @@ class TtsAudiobookManager(context: Context) {
                         }
                     }
                     if (!hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                        EdgeTtsNative.markSynthesisCompletedCleanly()
                         val completedBytes = fullStreamedPcm.toByteArray()
                         val effectiveBytesLen = maxOf(completedBytes.size.toLong(), writtenPcmBytes.get()).coerceAtLeast(1L)
                         val completedMs = ((effectiveBytesLen / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(250L)
@@ -2391,9 +2414,15 @@ class TtsAudiobookManager(context: Context) {
             }
 
             if (!streamCompletedOk) {
+                val nativeErr = if (EdgeTtsNative.isLoaded()) {
+                    runCatching { EdgeTtsNative.nativeGetLastError(requestId) }.getOrNull()
+                } else null
                 stopNativeAudioTrackAndSession()
-                val nativeErr = EdgeTtsNative.nativeGetLastError(requestId) ?: "Falha no stream nativo Rust."
-                fallbackFromNativeRust(chapterId, segmentIndex, nativeErr)
+                fallbackFromNativeRust(
+                    chapterId,
+                    segmentIndex,
+                    nativeErr ?: "Falha no stream nativo Rust."
+                )
                 return@launch
             }
 
