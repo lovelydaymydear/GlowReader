@@ -145,6 +145,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -248,6 +249,59 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private fun DrawScope.drawActiveWordPill(
+    boundsList: List<Rect>,
+    haloColor: Color,
+    pillFillColor: Color,
+    borderColor: Color,
+    haloAlpha: Float,
+    pillAlpha: Float,
+    borderAlpha: Float,
+    haloPadDp: Float = 5f,
+    pillPadDp: Float = 3f,
+    borderWidthDp: Float = 1.4f
+) {
+    val haloPadX = haloPadDp.dp.toPx()
+    val pillPadX = pillPadDp.dp.toPx()
+    val haloCorner = CornerRadius((haloPadDp + 5f).dp.toPx(), (haloPadDp + 5f).dp.toPx())
+    val pillCorner = CornerRadius((pillPadDp + 5f).dp.toPx(), (pillPadDp + 5f).dp.toPx())
+    val strokePx = borderWidthDp.dp.toPx()
+    val verticalInset = 1.dp.toPx()
+
+    boundsList.forEach { b ->
+        val w = (b.right - b.left).coerceAtLeast(1f)
+        val h = (b.bottom - b.top).coerceAtLeast(4f)
+        drawRoundRect(
+            color = haloColor.copy(alpha = haloAlpha),
+            topLeft = Offset(b.left - haloPadX, b.top),
+            size = Size(w + haloPadX * 2f, h),
+            cornerRadius = haloCorner
+        )
+        drawRoundRect(
+            color = pillFillColor.copy(alpha = pillAlpha),
+            topLeft = Offset(b.left - pillPadX, b.top + verticalInset),
+            size = Size(w + pillPadX * 2f, (h - verticalInset * 2f).coerceAtLeast(4f)),
+            cornerRadius = pillCorner
+        )
+        drawRoundRect(
+            color = borderColor.copy(alpha = borderAlpha),
+            topLeft = Offset(b.left - pillPadX, b.top + verticalInset),
+            size = Size(w + pillPadX * 2f, (h - verticalInset * 2f).coerceAtLeast(4f)),
+            cornerRadius = pillCorner,
+            style = Stroke(width = strokePx)
+        )
+    }
+}
+
+private fun matchesWholeWord(container: String, word: String): Boolean {
+    if (word.length < 2 || container.isBlank()) return false
+    val pattern = Regex(
+        "(?<!\\p{L}\\p{N}?)${Regex.escape(word)}(?!\\p{L}\\p{N}?)",
+        RegexOption.IGNORE_CASE
+    )
+    return pattern.containsMatchIn(container)
+}
 
 private data class ActiveTextSelection(
     val chapterIndex: Int,
@@ -631,7 +685,6 @@ fun ReaderScreen(
         }
     }
 
-    // TTS Highlight Auto-Scroll: automatically follows spoken words, paragraphs, images & tables smoothly
     val activeAudioRange = audioState.activeWordRange ?: audioState.activeSegmentRange
     LaunchedEffect(
         audioState.isPlaying,
@@ -711,7 +764,6 @@ fun ReaderScreen(
         }
     }
 
-    // Autoscroll loop (works for BOTH By-Chapter AND Continuous Vertical!)
     LaunchedEffect(isAutoScrolling, preferences.autoScrollSpeed, activeInnerTab, currentChapter.id, isContinuousMode) {
         if (!isAutoScrolling || activeInnerTab != ReaderInnerTab.READ) return@LaunchedEffect
         while (isActive && isAutoScrolling) {
@@ -1034,7 +1086,7 @@ fun ReaderScreen(
         remainingChapterSec + (futureWords / (2.583f * safeSpeechRate)).roundToInt()
     }
 
-    var rootPositionInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var rootPositionInWindow by remember { mutableStateOf(Offset.Zero) }
     val layoutStyle = preferences.readerLayoutStyle
     val layoutProfile = LocalLayoutProfile.current
     val outerInsets = LocalOuterChromeInsets.current
@@ -1089,7 +1141,6 @@ fun ReaderScreen(
             val containerHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Header + 4 Tabs (adapts visibly to Layout Style & hides smoothly when reading immersively)
                 AnimatedVisibility(
                     visible = !isTopChromeHidden,
                     enter = expandVertically() + fadeIn(),
@@ -1326,10 +1377,10 @@ fun ReaderScreen(
 
                                             DropdownMenuItem(
                                                 text = {
-                                                Text(
-                                                    text = if (preferences.autoHideTabsOnRead) "Mostrar barra fixa" else "Ocultar abas ao ler"
-                                                )
-                                            },
+                                                    Text(
+                                                        text = if (preferences.autoHideTabsOnRead) "Mostrar barra fixa" else "Ocultar abas ao ler"
+                                                    )
+                                                },
                                                 leadingIcon = {
                                                     Icon(
                                                         if (preferences.autoHideTabsOnRead) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -1395,7 +1446,6 @@ fun ReaderScreen(
                                 }
                             }
 
-                            // 4 In-Reader Tabs shown cleanly unless hidden on reading mode (reachable anytime via 3-dots menu)
                             AnimatedVisibility(
                                 visible = !preferences.autoHideTabsOnRead || activeInnerTab != ReaderInnerTab.READ
                             ) {
@@ -1408,7 +1458,6 @@ fun ReaderScreen(
                     }
                 }
 
-                // Main Content Area
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1610,7 +1659,6 @@ fun ReaderScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else if (isContinuousMode) {
-                                    // CONTINUOUS VERTICAL READING MODE (Flattened virtual rows prevent OOM & compose lag)
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -1867,7 +1915,6 @@ fun ReaderScreen(
                                         }
                                     }
                                 } else {
-                                    // BY-CHAPTER READING MODE
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -2182,7 +2229,7 @@ fun ReaderScreen(
                         }
                     }
 
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = activeInnerTab == ReaderInnerTab.READ &&
                             !preferences.audiobookPlayerMode &&
                             !isAudiobookFullActive &&
@@ -2285,7 +2332,6 @@ fun ReaderScreen(
                     }
                 }
 
-                // Bottom Dock (Selection Panel + Compact Player Progress Dock)
                 AnimatedVisibility(
                     visible = activeInnerTab == ReaderInnerTab.READ && (!isReaderChromeHidden || activeSelection != null),
                     enter = expandVertically() + fadeIn(),
@@ -2296,155 +2342,155 @@ fun ReaderScreen(
                             .fillMaxWidth()
                             .then(if (!hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
                     ) {
-                    activeSelection?.let { sel ->
-                        val overlapping = remember(sel, highlightsByChapter) {
-                            highlightsByChapter[sel.chapterIndex].orEmpty().filter { hl ->
-                                hl.startOffset < sel.endOffset && hl.endOffset > sel.startOffset
-                            }
-                        }
-                        InReaderSelectionPanel(
-                            selectedText = sel.selectedText,
-                            contextSentence = sel.contextSentence,
-                            scopeMode = sel.scopeMode,
-                            initialShowDictionary = sel.openDictionaryImmediately,
-                            overlappingHighlights = overlapping,
-                            defaultMarkStyle = preferences.defaultHighlightStyle,
-                            customColors = preferences.customHighlightColors,
-                            markStyleForId = { preferences.markStyleFor(it) },
-                            dictionaryState = dictionaryState,
-                            preferredDictionarySource = preferences.preferredDictionarySource,
-                            onChangeScope = { newMode ->
-                                val updated = buildSelectionForScope(
-                                    chapterIndex = sel.chapterIndex,
-                                    text = sel.chapterText,
-                                    offset = sel.anchorOffset,
-                                    mode = newMode
-                                )
-                                if (updated != null) activeSelection = updated
-                            },
-                            onExpandWordDelta = { delta ->
-                                activeSelection = expandSelectionByWords(sel.chapterText, sel, delta)
-                            },
-                            onLookupDictionary = {
-                                onLookupDictionary(sel.selectedText, sel.contextSentence)
-                            },
-                            onLookupDictionaryWithSource = { src ->
-                                onLookupDictionaryWithSource(sel.selectedText, sel.contextSentence, src)
-                            },
-                            onTranslateSelection = {
-                                onTranslateSelectionInline(sel.selectedText, preferences.translationTargetLang)
-                            },
-                            onSearchInBook = {
-                                onBookSearchQueryChange(sel.selectedText)
-                                activeSelection = null
-                                activeInnerTab = ReaderInnerTab.SEARCH
-                            },
-                            onGoogleSearch = {
-                                googleSearchQuery = sel.selectedText
-                            },
-                            onListenFromHere = {
-                                onTogglePlayPause(sel.startOffset, sel.chapterIndex)
-                            },
-                            onEditPronunciation = {
-                                pronunciationTargetWord = sel.selectedText
-                            },
-                            onListenNoteText = onListenNoteText,
-                            onAddBookmarkHere = {
-                                onAddBookmark(sel.selectedText.take(60), sel.contextSentence, sel.startOffset, sel.chapterIndex)
-                            },
-                            onSaveHighlight = { note, colorKey, markStyle ->
-                                onSaveHighlight(
-                                    sel.startOffset,
-                                    sel.endOffset,
-                                    sel.selectedText,
-                                    note,
-                                    colorKey,
-                                    markStyle,
-                                    sel.chapterIndex
-                                )
-                            },
-                            onRemoveHighlights = {
-                                onRemoveHighlightsInRange(sel.chapterIndex, sel.startOffset, sel.endOffset)
-                            },
-                            onDismiss = { activeSelection = null }
-                        )
-                    }
-
-                    AnimatedVisibility(visible = notesAudioState.isActive) {
-                        NotesAudioMiniBar(
-                            state = notesAudioState,
-                            onTogglePlayPause = onToggleNotesAudioPlayPause,
-                            onPrev = { onSkipNoteAudio(-1) },
-                            onNext = { onSkipNoteAudio(1) },
-                            onClose = onStopNotesAudio
-                        )
-                    }
-
-                    if (!preferences.audiobookPlayerMode) {
-                        val dockVoiceChipLabel = remember(
-                            preferences.ttsUseMicrosoftOnline,
-                            preferences.ttsOnlineBackend,
-                            preferences.msNarrationVoiceShortName,
-                            audioState.availableMsVoices
-                        ) {
-                            if (preferences.ttsUseMicrosoftOnline) {
-                                val fallbackName = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS Sync" else "Rust"
-                                audioState.availableMsVoices.firstOrNull {
-                                    it.shortName == preferences.msNarrationVoiceShortName
-                                }?.displayName?.substringBefore(' ')?.take(9) ?: fallbackName
-                            } else {
-                                "Voz"
-                            }
-                        }
-                        AudiobookAndProgressDock(
-                            chapter = displayChapter,
-                            chapterIndex = displayChapter.chapterIndex,
-                            totalChapters = chapters.size,
-                            chapterScrollFraction = chapterScrollFraction,
-                            bookProgressFraction = bookProgressFraction,
-                            remainingChapterSec = remainingChapterSec,
-                            remainingBookSec = remainingBookTtsSec,
-                            layoutStyle = layoutStyle,
-                            audioState = audioState,
-                            sleepTimerState = sleepTimerState,
-                            batchDownloadState = batchDownloadState,
-                            voiceChipLabel = dockVoiceChipLabel,
-                            speechRate = preferences.ttsSpeechRate,
-                            onOpenVoiceSynthesis = { showVoiceSynthesisSheet = true },
-                            onSeekFraction = { frac ->
-                                val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
-                                    (audioState.isPlaying || audioState.totalSegments > 0)
-                                if (isThisChapterAudio) {
-                                    onSeekAudioFraction(frac)
-                                } else if (isContinuousMode && continuousRows.isNotEmpty()) {
-                                    val targetIdx = (frac * continuousRows.lastIndex.coerceAtLeast(0))
-                                        .roundToInt()
-                                        .coerceIn(0, continuousRows.lastIndex)
-                                    scope.launch {
-                                        runCatching { lazyListState.animateScrollToItem(targetIdx) }
-                                    }
-                                } else if (scrollState.maxValue > 0) {
-                                    scope.launch {
-                                        scrollState.animateScrollTo((scrollState.maxValue * frac).roundToInt())
-                                    }
+                        activeSelection?.let { sel ->
+                            val overlapping = remember(sel, highlightsByChapter) {
+                                highlightsByChapter[sel.chapterIndex].orEmpty().filter { hl ->
+                                    hl.startOffset < sel.endOffset && hl.endOffset > sel.startOffset
                                 }
-                            },
-                            onTogglePlayPause = {
-                                val resumeOffset = when {
-                                    audioState.activeChapterId == displayChapter.id -> 0
-                                    displayChapter.chapterIndex == book.currentChapterIndex && book.currentCharOffset > 60 -> book.currentCharOffset
-                                    latestCharOffset > 60 -> latestCharOffset
-                                    else -> 0
+                            }
+                            InReaderSelectionPanel(
+                                selectedText = sel.selectedText,
+                                contextSentence = sel.contextSentence,
+                                scopeMode = sel.scopeMode,
+                                initialShowDictionary = sel.openDictionaryImmediately,
+                                overlappingHighlights = overlapping,
+                                defaultMarkStyle = preferences.defaultHighlightStyle,
+                                customColors = preferences.customHighlightColors,
+                                markStyleForId = { preferences.markStyleFor(it) },
+                                dictionaryState = dictionaryState,
+                                preferredDictionarySource = preferences.preferredDictionarySource,
+                                onChangeScope = { newMode ->
+                                    val updated = buildSelectionForScope(
+                                        chapterIndex = sel.chapterIndex,
+                                        text = sel.chapterText,
+                                        offset = sel.anchorOffset,
+                                        mode = newMode
+                                    )
+                                    if (updated != null) activeSelection = updated
+                                },
+                                onExpandWordDelta = { delta ->
+                                    activeSelection = expandSelectionByWords(sel.chapterText, sel, delta)
+                                },
+                                onLookupDictionary = {
+                                    onLookupDictionary(sel.selectedText, sel.contextSentence)
+                                },
+                                onLookupDictionaryWithSource = { src ->
+                                    onLookupDictionaryWithSource(sel.selectedText, sel.contextSentence, src)
+                                },
+                                onTranslateSelection = {
+                                    onTranslateSelectionInline(sel.selectedText, preferences.translationTargetLang)
+                                },
+                                onSearchInBook = {
+                                    onBookSearchQueryChange(sel.selectedText)
+                                    activeSelection = null
+                                    activeInnerTab = ReaderInnerTab.SEARCH
+                                },
+                                onGoogleSearch = {
+                                    googleSearchQuery = sel.selectedText
+                                },
+                                onListenFromHere = {
+                                    onTogglePlayPause(sel.startOffset, sel.chapterIndex)
+                                },
+                                onEditPronunciation = {
+                                    pronunciationTargetWord = sel.selectedText
+                                },
+                                onListenNoteText = onListenNoteText,
+                                onAddBookmarkHere = {
+                                    onAddBookmark(sel.selectedText.take(60), sel.contextSentence, sel.startOffset, sel.chapterIndex)
+                                },
+                                onSaveHighlight = { note, colorKey, markStyle ->
+                                    onSaveHighlight(
+                                        sel.startOffset,
+                                        sel.endOffset,
+                                        sel.selectedText,
+                                        note,
+                                        colorKey,
+                                        markStyle,
+                                        sel.chapterIndex
+                                    )
+                                },
+                                onRemoveHighlights = {
+                                    onRemoveHighlightsInRange(sel.chapterIndex, sel.startOffset, sel.endOffset)
+                                },
+                                onDismiss = { activeSelection = null }
+                            )
+                        }
+
+                        AnimatedVisibility(visible = notesAudioState.isActive) {
+                            NotesAudioMiniBar(
+                                state = notesAudioState,
+                                onTogglePlayPause = onToggleNotesAudioPlayPause,
+                                onPrev = { onSkipNoteAudio(-1) },
+                                onNext = { onSkipNoteAudio(1) },
+                                onClose = onStopNotesAudio
+                            )
+                        }
+
+                        if (!preferences.audiobookPlayerMode) {
+                            val dockVoiceChipLabel = remember(
+                                preferences.ttsUseMicrosoftOnline,
+                                preferences.ttsOnlineBackend,
+                                preferences.msNarrationVoiceShortName,
+                                audioState.availableMsVoices
+                            ) {
+                                if (preferences.ttsUseMicrosoftOnline) {
+                                    val fallbackName = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS Sync" else "Rust"
+                                    audioState.availableMsVoices.firstOrNull {
+                                        it.shortName == preferences.msNarrationVoiceShortName
+                                    }?.displayName?.substringBefore(' ')?.take(9) ?: fallbackName
+                                } else {
+                                    "Voz"
                                 }
-                                onTogglePlayPause(resumeOffset, displayChapter.chapterIndex)
-                            },
-                            onSkipPrev = { onSkipSegment(-1) },
-                            onSkipNext = { onSkipSegment(1) },
-                            onOpenSleepTimer = { showSleepTimerSheet = true },
-                            onOpenDownloadSheet = { showBatchDownloadSheet = true },
-                            onCycleRate = onCycleSpeechRate
-                        )
-                    }
+                            }
+                            AudiobookAndProgressDock(
+                                chapter = displayChapter,
+                                chapterIndex = displayChapter.chapterIndex,
+                                totalChapters = chapters.size,
+                                chapterScrollFraction = chapterScrollFraction,
+                                bookProgressFraction = bookProgressFraction,
+                                remainingChapterSec = remainingChapterSec,
+                                remainingBookSec = remainingBookTtsSec,
+                                layoutStyle = layoutStyle,
+                                audioState = audioState,
+                                sleepTimerState = sleepTimerState,
+                                batchDownloadState = batchDownloadState,
+                                voiceChipLabel = dockVoiceChipLabel,
+                                speechRate = preferences.ttsSpeechRate,
+                                onOpenVoiceSynthesis = { showVoiceSynthesisSheet = true },
+                                onSeekFraction = { frac ->
+                                    val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
+                                        (audioState.isPlaying || audioState.totalSegments > 0)
+                                    if (isThisChapterAudio) {
+                                        onSeekAudioFraction(frac)
+                                    } else if (isContinuousMode && continuousRows.isNotEmpty()) {
+                                        val targetIdx = (frac * continuousRows.lastIndex.coerceAtLeast(0))
+                                            .roundToInt()
+                                            .coerceIn(0, continuousRows.lastIndex)
+                                        scope.launch {
+                                            runCatching { lazyListState.animateScrollToItem(targetIdx) }
+                                        }
+                                    } else if (scrollState.maxValue > 0) {
+                                        scope.launch {
+                                            scrollState.animateScrollTo((scrollState.maxValue * frac).roundToInt())
+                                        }
+                                    }
+                                },
+                                onTogglePlayPause = {
+                                    val resumeOffset = when {
+                                        audioState.activeChapterId == displayChapter.id -> 0
+                                        displayChapter.chapterIndex == book.currentChapterIndex && book.currentCharOffset > 60 -> book.currentCharOffset
+                                        latestCharOffset > 60 -> latestCharOffset
+                                        else -> 0
+                                    }
+                                    onTogglePlayPause(resumeOffset, displayChapter.chapterIndex)
+                                },
+                                onSkipPrev = { onSkipSegment(-1) },
+                                onSkipNext = { onSkipSegment(1) },
+                                onOpenSleepTimer = { showSleepTimerSheet = true },
+                                onOpenDownloadSheet = { showBatchDownloadSheet = true },
+                                onCycleRate = onCycleSpeechRate
+                            )
+                        }
                     }
                 }
             }
@@ -2480,7 +2526,6 @@ fun ReaderScreen(
                 }
             }
 
-            // Discreet 3-dots floating trigger when chrome is hidden in reading mode
             AnimatedVisibility(
                 visible = isReaderChromeHidden && !isAudiobookFullActive && activeInnerTab == ReaderInnerTab.READ,
                 enter = fadeIn(),
@@ -2567,7 +2612,6 @@ fun ReaderScreen(
                 }
             }
 
-            // Custom Glowing Floating Selection Action Bar (replaces system "Copiar | Selecionar tudo")
             AnimatedVisibility(
                 visible = floatingMenuState != null && activeInnerTab == ReaderInnerTab.READ,
                 enter = fadeIn(),
@@ -2834,219 +2878,77 @@ fun ReaderScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderInnerTabsRow(
     activeInnerTab: ReaderInnerTab,
     onSelectTab: (ReaderInnerTab) -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    val icons = layoutProfile.readerIcons
+    val tabStyle = preferencesTabVisualStyle(theme)
+    val selectedIndex = ReaderInnerTab.entries.indexOf(activeInnerTab).coerceAtLeast(0)
 
-    fun tabIcon(tab: ReaderInnerTab) = when (tab) {
-        ReaderInnerTab.READ -> icons.read
-        ReaderInnerTab.SEARCH -> icons.search
-        ReaderInnerTab.GEMINI -> icons.gemini
-        ReaderInnerTab.DEFINITIONS -> icons.definitions
-    }
-
-    when (layoutProfile.innerTabStyle) {
-        ReaderInnerTabVisualStyle.UNDERLINE -> {
-            SecondaryTabRow(
-                selectedTabIndex = activeInnerTab.ordinal,
-                containerColor = Color.Transparent,
-                contentColor = theme.primary
-            ) {
-                ReaderInnerTab.entries.forEach { tab ->
-                    Tab(
-                        selected = activeInnerTab == tab,
-                        onClick = { onSelectTab(tab) },
-                        text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        icon = { Icon(tabIcon(tab), contentDescription = tab.label, modifier = Modifier.size(scaledIconSize(18.dp))) },
-                        modifier = Modifier.testTag(tab.tag)
+    if (tabStyle == ReaderInnerTabVisualStyle.PILL_CAPSULE) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ReaderInnerTab.entries.forEach { tab ->
+                val selected = tab == activeInnerTab
+                Surface(
+                    onClick = { onSelectTab(tab) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) theme.primaryContainer else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)) else null,
+                    modifier = Modifier.testTag(tab.tag)
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
             }
         }
-
-        ReaderInnerTabVisualStyle.PILL_CHIPS -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ReaderInnerTab.entries.forEach { tab ->
-                    val selected = activeInnerTab == tab
-                    Surface(
-                        onClick = { onSelectTab(tab) },
-                        color = if (selected) theme.primary else theme.surfaceVariant.copy(alpha = 0.65f),
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (selected) theme.glowPrimary else theme.glassBorder
-                        ),
-                        modifier = Modifier.testTag(tab.tag)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = tabIcon(tab),
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(16.dp))
-                            )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) theme.onPrimary else theme.onSurface,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        ReaderInnerTabVisualStyle.SEGMENTED_CARDS -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ReaderInnerTab.entries.forEach { tab ->
-                    val selected = activeInnerTab == tab
-                    Surface(
-                        onClick = { onSelectTab(tab) },
-                        color = if (selected) theme.primaryContainer else theme.background.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 0.8.dp,
-                            color = if (selected) theme.primary else theme.glassBorder
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag(tab.tag)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = tabIcon(tab),
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(17.dp))
-                            )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        ReaderInnerTabVisualStyle.MINIMAL_DOTS -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ReaderInnerTab.entries.forEach { tab ->
-                    val selected = activeInnerTab == tab
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectTab(tab) }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                            .testTag(tab.tag),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = tabIcon(tab),
-                            contentDescription = tab.label,
-                            tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(scaledIconSize(19.dp))
+    } else {
+        SecondaryTabRow(
+            selectedTabIndex = selectedIndex,
+            containerColor = Color.Transparent,
+            contentColor = theme.primary,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ReaderInnerTab.entries.forEach { tab ->
+                val selected = tab == activeInnerTab
+                Tab(
+                    selected = selected,
+                    onClick = { onSelectTab(tab) },
+                    text = {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Box(
-                            modifier = Modifier
-                                .size(if (selected) 6.dp else 4.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) theme.primary else Color.Transparent)
-                        )
-                    }
-                }
-            }
-        }
-
-        ReaderInnerTabVisualStyle.BOOKMARK_TABS -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReaderInnerTab.entries.forEach { tab ->
-                    val selected = activeInnerTab == tab
-                    val bookmarkShape = RoundedCornerShape(
-                        topStart = 14.dp,
-                        topEnd = 4.dp,
-                        bottomStart = 4.dp,
-                        bottomEnd = 14.dp
-                    )
-                    Surface(
-                        onClick = { onSelectTab(tab) },
-                        color = if (selected) theme.primaryContainer else theme.surfaceVariant.copy(alpha = 0.55f),
-                        shape = bookmarkShape,
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 0.9.dp,
-                            color = if (selected) theme.primary else theme.outline.copy(alpha = 0.4f)
-                        ),
-                        modifier = Modifier.testTag(tab.tag)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = tabIcon(tab),
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(16.dp))
-                            )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (selected) theme.onPrimaryContainer else theme.onSurface
-                            )
-                        }
-                    }
-                }
+                    },
+                    modifier = Modifier.testTag(tab.tag)
+                )
             }
         }
     }
+}
+
+@Composable
+private fun preferencesTabVisualStyle(theme: com.example.ui.theme.ReaderThemeColors): ReaderInnerTabVisualStyle {
+    return if (theme.isDark) ReaderInnerTabVisualStyle.PILL_CAPSULE else ReaderInnerTabVisualStyle.UNDERLINE
 }
 
 @Composable
@@ -3056,60 +2958,43 @@ private fun ReaderLayoutChapterFrame(
     content: @Composable () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    if (!showPageFrame) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            content()
-        }
-        return
+    val shape = when (layoutStyle) {
+        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.RETRO_BOOKSHOP, ReaderLayoutStyle.MAGAZINE_FOLIO ->
+            RoundedCornerShape(10.dp)
+        ReaderLayoutStyle.GLOW_GLASS, ReaderLayoutStyle.FLOATING_CAPSULE, ReaderLayoutStyle.BENTO_MODULAR, ReaderLayoutStyle.NEON_DECK ->
+            RoundedCornerShape(24.dp)
+        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.ZEN_TOP_TABS, ReaderLayoutStyle.STUDIO_MINIMAL, ReaderLayoutStyle.TOP_COMMAND, ReaderLayoutStyle.SIDE_DOCK ->
+            RoundedCornerShape(18.dp)
     }
-    when (layoutStyle) {
-        ReaderLayoutStyle.GLOW_GLASS, ReaderLayoutStyle.FLOATING_CAPSULE, ReaderLayoutStyle.SIDE_DOCK -> {
-            val shape = RoundedCornerShape(layoutProfile.frameCornerDp)
-            Surface(
-                color = theme.glassSurface.copy(alpha = if (theme.isDark) 0.54f else 0.74f),
-                shape = shape,
-                border = BorderStroke(1.1.dp, theme.glowPrimary.copy(alpha = 0.38f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                content()
-            }
-        }
-        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.ZEN_TOP_TABS, ReaderLayoutStyle.MAGAZINE_FOLIO -> {
-            Surface(
-                color = theme.background.copy(alpha = 0.95f),
-                shape = RoundedCornerShape(layoutProfile.frameCornerDp),
-                border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.42f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                content()
-            }
-        }
-        ReaderLayoutStyle.TOP_COMMAND, ReaderLayoutStyle.NEON_DECK -> {
-            Surface(
-                color = theme.glassSurfaceStrong.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp),
-                border = BorderStroke(1.3.dp, theme.primary.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                content()
-            }
-        }
-        ReaderLayoutStyle.RETRO_BOOKSHOP, ReaderLayoutStyle.BENTO_MODULAR -> {
-            Surface(
-                color = theme.surface.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(layoutProfile.frameCornerDp),
-                border = BorderStroke(1.4.dp, theme.secondary.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                content()
-            }
-        }
-        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.STUDIO_MINIMAL -> {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                content()
-            }
-        }
+
+    val containerColor = when {
+        !showPageFrame && (layoutStyle == ReaderLayoutStyle.COMPACT_FOCUS || layoutStyle == ReaderLayoutStyle.STUDIO_MINIMAL) ->
+            Color.Transparent
+        layoutStyle == ReaderLayoutStyle.GLOW_GLASS || layoutStyle == ReaderLayoutStyle.FLOATING_CAPSULE || layoutStyle == ReaderLayoutStyle.BENTO_MODULAR ->
+            theme.glassSurface
+        layoutStyle == ReaderLayoutStyle.NEON_DECK ->
+            theme.glassSurfaceStrong
+        else ->
+            theme.surface.copy(alpha = if (showPageFrame) 0.96f else 0.72f)
+    }
+
+    val border = when {
+        layoutStyle == ReaderLayoutStyle.GLOW_GLASS || layoutStyle == ReaderLayoutStyle.FLOATING_CAPSULE || layoutStyle == ReaderLayoutStyle.BENTO_MODULAR ->
+            BorderStroke(0.9.dp, theme.glassBorder)
+        layoutStyle == ReaderLayoutStyle.NEON_DECK ->
+            BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f))
+        showPageFrame ->
+            BorderStroke(0.8.dp, theme.outline.copy(alpha = 0.25f))
+        else -> null
+    }
+
+    Surface(
+        color = containerColor,
+        shape = shape,
+        border = border,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        content()
     }
 }
 
@@ -3119,38 +3004,31 @@ private fun ReaderChapterDistinctHeader(
     totalChapters: Int,
     title: String,
     fontFamily: androidx.compose.ui.text.font.FontFamily,
-    fontSizeSp: Float = 18f,
+    fontSizeSp: Float,
     isRepairingReflow: Boolean,
     showRepairChip: Boolean,
     onRepairWithAi: () -> Unit,
     onBookmark: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                color = theme.primary.copy(alpha = 0.14f),
-                shape = CircleShape
+                color = theme.primaryContainer.copy(alpha = 0.75f),
+                shape = RoundedCornerShape(999.dp)
             ) {
                 Text(
-                    text = "CAPÍTULO $chapterNumber DE $totalChapters",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 1.2.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = theme.primary,
+                    text = "CAPÍTULO $chapterNumber / $totalChapters",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = theme.onPrimaryContainer,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -3159,78 +3037,220 @@ private fun ReaderChapterDistinctHeader(
                     AssistChip(
                         onClick = onRepairWithAi,
                         enabled = !isRepairingReflow,
-                        leadingIcon = {
-                            if (isRepairingReflow) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                            }
-                        },
                         label = {
-                            Text(
-                                text = if (isRepairingReflow) "Organizando..." else "Organizar IA",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1
-                            )
+                            Text(if (isRepairingReflow) "Organizando..." else "Reflow IA")
                         },
-                        modifier = Modifier.testTag("chapter_repair_ai_chip")
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     )
                 }
-                IconButton(
-                    onClick = onBookmark,
-                    modifier = Modifier.size(36.dp)
-                ) {
+                IconButton(onClick = onBookmark, modifier = Modifier.size(34.dp)) {
                     Icon(
                         Icons.Rounded.BookmarkAdd,
-                        contentDescription = "Marcar página",
+                        contentDescription = "Marcar capítulo",
                         tint = theme.primary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
         }
 
-        val titleFontSp = (fontSizeSp * 1.32f).coerceIn(20f, 34f).sp
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall.copy(
                 fontFamily = fontFamily,
-                fontSize = titleFontSp,
-                lineHeight = titleFontSp * 1.24f,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Start
+                fontSize = (fontSizeSp + 6f).sp,
+                lineHeight = ((fontSizeSp + 6f) * 1.25f).sp,
+                fontWeight = FontWeight.Bold
             ),
-            color = theme.onBackground
+            color = theme.onSurface
         )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(48.dp)
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(theme.primary, theme.glowPrimary.copy(alpha = 0.25f))
-                        )
-                    )
-            )
-            HorizontalDivider(
-                modifier = Modifier.weight(1f),
-                thickness = 0.6.dp,
-                color = theme.outline.copy(alpha = 0.16f)
-            )
-        }
+        HorizontalDivider(color = theme.primary.copy(alpha = 0.25f), thickness = 1.2.dp)
     }
 }
 
-private sealed interface ChapterBodyPart {
-    data class TextSlice(val start: Int, val end: Int) : ChapterBodyPart
-    data class Media(val block: ChapterMediaBlock) : ChapterBodyPart
+private sealed class ContinuousReaderRow(
+    val chapter: ChapterEntity,
+    val chapterListIdx: Int,
+    val stableKey: String,
+    val approxCharOffset: Int
+) {
+    class Header(chapter: ChapterEntity, chapterListIdx: Int) :
+        ContinuousReaderRow(chapter, chapterListIdx, "hdr_${chapter.id}", 0)
+
+    class TextChunk(
+        chapter: ChapterEntity,
+        chapterListIdx: Int,
+        val fullText: String,
+        val startOffset: Int,
+        val endOffset: Int,
+        val isTranslated: Boolean,
+        chunkIdx: Int
+    ) : ContinuousReaderRow(chapter, chapterListIdx, "txt_${chapter.id}_$chunkIdx", startOffset)
+
+    class MediaBlockRow(
+        chapter: ChapterEntity,
+        chapterListIdx: Int,
+        val fullText: String,
+        val block: ChapterMediaBlock
+    ) : ContinuousReaderRow(chapter, chapterListIdx, "med_${chapter.id}_${block.id}", block.anchorCharStart)
+
+    class Divider(chapter: ChapterEntity, chapterListIdx: Int) :
+        ContinuousReaderRow(chapter, chapterListIdx, "div_${chapter.id}", chapter.contentText.length)
+}
+
+private fun buildContinuousReaderRows(
+    chapters: List<ChapterEntity>,
+    showTranslatedChapter: Boolean,
+    maxTextChunkChars: Int
+): List<ContinuousReaderRow> {
+    val result = ArrayList<ContinuousReaderRow>(chapters.size * 4)
+    chapters.forEachIndexed { idx, ch ->
+        val isTranslated = showTranslatedChapter && !ch.translatedText.isNullOrBlank()
+        val text = if (isTranslated) ch.translatedText.orEmpty() else ch.contentText
+        val bodyStart = if (isTranslated) 0 else computeLeadingDuplicateTitleEndOffset(ch.title, text)
+        val mediaBlocks = if (isTranslated) emptyList() else parseChapterMediaBlocksJson(ch.mediaBlocksJson)
+
+        result.add(ContinuousReaderRow.Header(ch, idx))
+
+        if (mediaBlocks.isEmpty()) {
+            splitTextIntoContinuousRows(
+                chapter = ch,
+                chapterListIdx = idx,
+                fullText = text,
+                rangeStart = bodyStart,
+                rangeEnd = text.length,
+                isTranslated = isTranslated,
+                maxChunkChars = maxTextChunkChars,
+                into = result
+            )
+        } else {
+            val sortedMedia = mediaBlocks.sortedBy { it.anchorCharStart }
+            var cursor = bodyStart.coerceIn(0, text.length)
+            sortedMedia.forEach { block ->
+                val bStart = block.anchorCharStart.coerceIn(cursor, text.length)
+                val bEnd = block.anchorCharEnd.coerceIn(bStart, text.length)
+                if (bStart > cursor) {
+                    splitTextIntoContinuousRows(
+                        chapter = ch,
+                        chapterListIdx = idx,
+                        fullText = text,
+                        rangeStart = cursor,
+                        rangeEnd = bStart,
+                        isTranslated = isTranslated,
+                        maxChunkChars = maxTextChunkChars,
+                        into = result
+                    )
+                }
+                result.add(ContinuousReaderRow.MediaBlockRow(ch, idx, text, block))
+                cursor = maxOf(cursor, bEnd)
+            }
+            if (cursor < text.length) {
+                splitTextIntoContinuousRows(
+                    chapter = ch,
+                    chapterListIdx = idx,
+                    fullText = text,
+                    rangeStart = cursor,
+                    rangeEnd = text.length,
+                    isTranslated = isTranslated,
+                    maxChunkChars = maxTextChunkChars,
+                    into = result
+                )
+            }
+        }
+
+        if (idx < chapters.lastIndex) {
+            result.add(ContinuousReaderRow.Divider(ch, idx))
+        }
+    }
+    return result
+}
+
+private fun splitTextIntoContinuousRows(
+    chapter: ChapterEntity,
+    chapterListIdx: Int,
+    fullText: String,
+    rangeStart: Int,
+    rangeEnd: Int,
+    isTranslated: Boolean,
+    maxChunkChars: Int,
+    into: MutableList<ContinuousReaderRow>
+) {
+    val start = rangeStart.coerceIn(0, fullText.length)
+    val end = rangeEnd.coerceIn(start, fullText.length)
+    if (end <= start) return
+
+    var cur = start
+    var chunkIndex = 0
+    while (cur < end) {
+        var next = (cur + maxChunkChars).coerceAtMost(end)
+        if (next < end) {
+            val paraBreak = fullText.lastIndexOf("\n\n", next).takeIf { it > cur + (maxChunkChars / 2) }
+            val lineBreak = fullText.lastIndexOf('\n', next).takeIf { it > cur + (maxChunkChars / 2) }
+            val spaceBreak = fullText.lastIndexOf(' ', next).takeIf { it > cur + (maxChunkChars / 2) }
+            val best = paraBreak ?: lineBreak ?: spaceBreak
+            if (best != null && best > cur) {
+                next = best
+            }
+        }
+        if (next <= cur) next = (cur + 1).coerceAtMost(end)
+        into.add(
+            ContinuousReaderRow.TextChunk(
+                chapter = chapter,
+                chapterListIdx = chapterListIdx,
+                fullText = fullText,
+                startOffset = cur,
+                endOffset = next,
+                isTranslated = isTranslated,
+                chunkIdx = chunkIndex++
+            )
+        )
+        cur = next
+    }
+}
+
+private fun findContinuousRowIndexForChapter(
+    rows: List<ContinuousReaderRow>,
+    chapterIndex: Int,
+    charOffset: Int
+): Int {
+    if (rows.isEmpty()) return 0
+    val chRows = rows.mapIndexedNotNull { i, r -> if (r.chapter.chapterIndex == chapterIndex) i to r else null }
+    if (chRows.isEmpty()) return 0
+    val exact = chRows.firstOrNull { (_, r) ->
+        r is ContinuousReaderRow.TextChunk && charOffset in r.startOffset..r.endOffset
+    }
+    if (exact != null) return exact.first
+    val closest = chRows.minByOrNull { (_, r) -> abs(r.approxCharOffset - charOffset) }
+    return closest?.first ?: chRows.first().first
+}
+
+private fun findContinuousRowIndexForAudio(
+    rows: List<ContinuousReaderRow>,
+    chapterId: String,
+    audioCharOffset: Int?
+): Int {
+    if (rows.isEmpty()) return 0
+    val chRows = rows.mapIndexedNotNull { i, r -> if (r.chapter.id == chapterId) i to r else null }
+    if (chRows.isEmpty()) return 0
+    if (audioCharOffset != null && audioCharOffset >= 0) {
+        val mediaHit = chRows.firstOrNull { (_, r) ->
+            r is ContinuousReaderRow.MediaBlockRow &&
+                audioCharOffset in r.block.anchorCharStart..r.block.anchorCharEnd
+        }
+        if (mediaHit != null) return mediaHit.first
+        val textHit = chRows.firstOrNull { (_, r) ->
+            r is ContinuousReaderRow.TextChunk &&
+                audioCharOffset in r.startOffset until r.endOffset
+        }
+        if (textHit != null) return textHit.first
+    }
+    return chRows.first().first
 }
 
 @Composable
@@ -3238,7 +3258,7 @@ private fun ChapterBodyWithMedia(
     chapterId: String,
     chapterIndex: Int,
     text: String,
-    bodyStartOffset: Int = 0,
+    bodyStartOffset: Int,
     highlights: List<HighlightEntity>,
     headings: List<ChapterHeading>,
     mediaBlocks: List<ChapterMediaBlock>,
@@ -3253,16 +3273,15 @@ private fun ChapterBodyWithMedia(
     onWordTapped: (Int) -> Unit,
     onDescribeMedia: (String) -> Unit,
     onListenMedia: (String) -> Unit,
-    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
-    onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)?,
+    onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)?
 ) {
-    val safeStart = bodyStartOffset.coerceIn(0, text.length)
+    val start = bodyStartOffset.coerceIn(0, text.length)
     if (mediaBlocks.isEmpty()) {
-        val visibleText = if (safeStart > 0) text.substring(safeStart) else text
         ChapterSelectableTextBlock(
             chapterIndex = chapterIndex,
-            text = visibleText,
-            globalCharOffset = safeStart,
+            text = text.substring(start),
+            globalCharOffset = start,
             highlights = highlights,
             headings = headings,
             activeSelectionRange = activeSelectionRange,
@@ -3270,118 +3289,100 @@ private fun ChapterBodyWithMedia(
             activeWordRange = activeWordRange,
             preferences = preferences,
             hasOpenSelection = hasOpenSelection,
-            onShowCustomMenu = { rect, localS, localE ->
-                onShowCustomMenu(rect, localS + safeStart, localE + safeStart)
-            },
+            onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, start + s, start + e) },
             onClearSelection = onClearSelection,
-            onWordTapped = { localOffset ->
-                onWordTapped(localOffset + safeStart)
-            },
-            onTtsTextLayoutUpdate = if (onTtsTextLayoutUpdate != null) {
-                { layout, coords, localDelta -> onTtsTextLayoutUpdate(layout, coords, safeStart + localDelta) }
-            } else null
+            onWordTapped = { localOff -> onWordTapped(start + localOff) },
+            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
         )
         return
     }
 
-    val parts = remember(chapterId, text.length, safeStart, mediaBlocks) {
-        val sorted = mediaBlocks.sortedBy { it.anchorCharStart }
-        val result = mutableListOf<ChapterBodyPart>()
-        val firstMediaStart = sorted.firstOrNull()?.anchorCharStart ?: text.length
-        var cursor = if (firstMediaStart in 0 until safeStart) 0 else safeStart
-        for (block in sorted) {
+    val sortedMedia = remember(mediaBlocks, start, text.length) {
+        mediaBlocks
+            .filter { it.anchorCharEnd > start }
+            .sortedBy { it.anchorCharStart }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        var cursor = start
+        sortedMedia.forEach { block ->
             val bStart = block.anchorCharStart.coerceIn(cursor, text.length)
             val bEnd = block.anchorCharEnd.coerceIn(bStart, text.length)
             if (bStart > cursor) {
-                result.add(ChapterBodyPart.TextSlice(cursor, bStart))
+                val segStart = cursor
+                val segEnd = bStart
+                ChapterSelectableTextBlock(
+                    chapterIndex = chapterIndex,
+                    text = text.substring(segStart, segEnd),
+                    globalCharOffset = segStart,
+                    highlights = highlights,
+                    headings = headings,
+                    activeSelectionRange = activeSelectionRange,
+                    activeSegmentRange = activeSegmentRange,
+                    activeWordRange = activeWordRange,
+                    preferences = preferences,
+                    hasOpenSelection = hasOpenSelection,
+                    onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, segStart + s, segStart + e) },
+                    onClearSelection = onClearSelection,
+                    onWordTapped = { localOff -> onWordTapped(segStart + localOff) },
+                    onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                )
             }
-            result.add(ChapterBodyPart.Media(block))
-            cursor = bEnd.coerceAtLeast(bStart)
+
+            val anchorSlice = if (bEnd > bStart) text.substring(bStart, bEnd) else ""
+            val isSpeakingBlock = (activeSegmentRange != null && bEnd > bStart &&
+                activeSegmentRange.first < bEnd && activeSegmentRange.last >= bStart) ||
+                (activeWordRange != null && bEnd > bStart &&
+                    activeWordRange.first < bEnd && activeWordRange.last >= bStart)
+
+            if (block.type == ChapterMediaType.TABLE) {
+                ChapterMediaTableCard(
+                    block = block,
+                    anchorTextSlice = anchorSlice,
+                    anchorGlobalStart = bStart,
+                    activeSegmentRange = if (isSpeakingBlock) activeSegmentRange else null,
+                    activeWordRange = if (isSpeakingBlock) activeWordRange else null,
+                    isTtsActive = isSpeakingBlock,
+                    onListen = { onListenMedia(block.id) },
+                    onTtsTextLayoutUpdate = if (isSpeakingBlock) onTtsTextLayoutUpdate else null,
+                    onTtsMediaCoordsUpdate = if (isSpeakingBlock) onTtsMediaCoordsUpdate else null
+                )
+            } else {
+                ChapterMediaImageCard(
+                    block = block,
+                    anchorTextSlice = anchorSlice,
+                    anchorGlobalStart = bStart,
+                    activeSegmentRange = if (isSpeakingBlock) activeSegmentRange else null,
+                    activeWordRange = if (isSpeakingBlock) activeWordRange else null,
+                    isTtsActive = isSpeakingBlock,
+                    isDescribing = describingMediaId == block.id,
+                    onDescribeWithAi = { onDescribeMedia(block.id) },
+                    onListen = { onListenMedia(block.id) },
+                    onTtsTextLayoutUpdate = if (isSpeakingBlock) onTtsTextLayoutUpdate else null,
+                    onTtsMediaCoordsUpdate = if (isSpeakingBlock) onTtsMediaCoordsUpdate else null
+                )
+            }
+            cursor = maxOf(cursor, bEnd)
         }
+
         if (cursor < text.length) {
-            result.add(ChapterBodyPart.TextSlice(cursor, text.length))
-        }
-        result
-    }
-
-    val activeAudioChar = (activeWordRange ?: activeSegmentRange)?.first
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        parts.forEach { part ->
-            when (part) {
-                is ChapterBodyPart.TextSlice -> {
-                    val sliceText = text.substring(part.start, part.end)
-                    if (sliceText.isNotBlank()) {
-                        val isSliceAudioActive = onTtsTextLayoutUpdate != null &&
-                            activeAudioChar != null &&
-                            activeAudioChar in part.start until part.end
-                        ChapterSelectableTextBlock(
-                            chapterIndex = chapterIndex,
-                            text = sliceText,
-                            globalCharOffset = part.start,
-                            highlights = highlights,
-                            headings = headings,
-                            activeSelectionRange = activeSelectionRange,
-                            activeSegmentRange = activeSegmentRange,
-                            activeWordRange = activeWordRange,
-                            preferences = preferences,
-                            hasOpenSelection = hasOpenSelection,
-                            onShowCustomMenu = { rect, localS, localE ->
-                                onShowCustomMenu(rect, localS + part.start, localE + part.start)
-                            },
-                            onClearSelection = onClearSelection,
-                            onWordTapped = { localOffset ->
-                                onWordTapped(localOffset + part.start)
-                            },
-                            onTtsTextLayoutUpdate = if (isSliceAudioActive) {
-                                { layout, coords, localDelta ->
-                                    onTtsMediaCoordsUpdate?.invoke(null)
-                                    onTtsTextLayoutUpdate.invoke(layout, coords, part.start + localDelta)
-                                }
-                            } else null
-                        )
-                    }
-                }
-
-                is ChapterBodyPart.Media -> {
-                    val b = part.block
-                    val bStart = b.anchorCharStart.coerceIn(0, text.length)
-                    val bEnd = b.anchorCharEnd.coerceIn(bStart, text.length)
-                    val anchorSlice = if (bEnd > bStart) text.substring(bStart, bEnd) else ""
-                    val segOverlaps = activeSegmentRange != null && bEnd > bStart &&
-                        activeSegmentRange.first < bEnd && activeSegmentRange.last >= bStart
-                    val wordOverlaps = activeWordRange != null && bEnd > bStart &&
-                        activeWordRange.first < bEnd && activeWordRange.last >= bStart
-                    val isSpeakingThisBlock = segOverlaps || wordOverlaps
-
-                    if (b.type == ChapterMediaType.TABLE) {
-                        ChapterMediaTableCard(
-                            block = b,
-                            anchorTextSlice = anchorSlice,
-                            anchorGlobalStart = bStart,
-                            activeSegmentRange = if (isSpeakingThisBlock) activeSegmentRange else null,
-                            activeWordRange = if (isSpeakingThisBlock) activeWordRange else null,
-                            isTtsActive = isSpeakingThisBlock,
-                            onListen = { onListenMedia(b.id) },
-                            onTtsTextLayoutUpdate = if (isSpeakingThisBlock) onTtsTextLayoutUpdate else null,
-                            onTtsMediaCoordsUpdate = if (isSpeakingThisBlock) onTtsMediaCoordsUpdate else null
-                        )
-                    } else {
-                        ChapterMediaImageCard(
-                            block = b,
-                            anchorTextSlice = anchorSlice,
-                            anchorGlobalStart = bStart,
-                            activeSegmentRange = if (isSpeakingThisBlock) activeSegmentRange else null,
-                            activeWordRange = if (isSpeakingThisBlock) activeWordRange else null,
-                            isTtsActive = isSpeakingThisBlock,
-                            isDescribing = describingMediaId == b.id,
-                            onDescribeWithAi = { onDescribeMedia(b.id) },
-                            onListen = { onListenMedia(b.id) },
-                            onTtsTextLayoutUpdate = if (isSpeakingThisBlock) onTtsTextLayoutUpdate else null,
-                            onTtsMediaCoordsUpdate = if (isSpeakingThisBlock) onTtsMediaCoordsUpdate else null
-                        )
-                    }
-                }
-            }
+            val tailStart = cursor
+            ChapterSelectableTextBlock(
+                chapterIndex = chapterIndex,
+                text = text.substring(tailStart),
+                globalCharOffset = tailStart,
+                highlights = highlights,
+                headings = headings,
+                activeSelectionRange = activeSelectionRange,
+                activeSegmentRange = activeSegmentRange,
+                activeWordRange = activeWordRange,
+                preferences = preferences,
+                hasOpenSelection = hasOpenSelection,
+                onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, tailStart + s, tailStart + e) },
+                onClearSelection = onClearSelection,
+                onWordTapped = { localOff -> onWordTapped(tailStart + localOff) },
+                onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+            )
         }
     }
 }
@@ -3389,93 +3390,103 @@ private fun ChapterBodyWithMedia(
 @Composable
 private fun TtsHighlightedMediaText(
     text: String,
-    globalCharOffset: Int,
+    globalStartOffset: Int,
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
     style: androidx.compose.ui.text.TextStyle,
     color: Color,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
     modifier: Modifier = Modifier,
-    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
+    onTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
 ) {
     val theme = LocalReaderTheme.current
-    var textLayoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
-    var layoutCoords by remember(text) { mutableStateOf<LayoutCoordinates?>(null) }
-    val sliceEnd = globalCharOffset + text.length
+    if (text.isBlank()) return
 
-    fun remapRange(r: IntRange?): IntRange? {
-        if (r == null || text.isEmpty()) return null
-        val rEnd = r.last + 1
-        if (rEnd <= globalCharOffset || r.first >= sliceEnd) return null
-        val s = (r.first - globalCharOffset).coerceIn(0, text.lastIndex)
-        val e = (r.last - globalCharOffset).coerceIn(s, text.lastIndex)
-        return s..e
+    val globalEndOffset = globalStartOffset + text.length
+    val localSegRange: IntRange? = remember(text, globalStartOffset, activeSegmentRange) {
+        if (activeSegmentRange == null || activeSegmentRange.first >= globalEndOffset || activeSegmentRange.last < globalStartOffset) {
+            null
+        } else {
+            val s = (activeSegmentRange.first - globalStartOffset).coerceIn(0, (text.length - 1).coerceAtLeast(0))
+            val e = (activeSegmentRange.last - globalStartOffset).coerceIn(s, (text.length - 1).coerceAtLeast(0))
+            s..e
+        }
     }
-
-    val localSegmentRange = remapRange(activeSegmentRange)
-    val localWordRange = remapRange(activeWordRange)
-    val hasActiveSpan = localWordRange != null || localSegmentRange != null
-
-    LaunchedEffect(onTtsTextLayoutUpdate != null, hasActiveSpan, textLayoutResult, layoutCoords, globalCharOffset) {
-        if (onTtsTextLayoutUpdate != null && hasActiveSpan && textLayoutResult != null && layoutCoords != null) {
-            onTtsTextLayoutUpdate(textLayoutResult, layoutCoords, globalCharOffset)
+    val localWordRange: IntRange? = remember(text, globalStartOffset, activeWordRange) {
+        if (activeWordRange == null || activeWordRange.first >= globalEndOffset || activeWordRange.last < globalStartOffset) {
+            null
+        } else {
+            val s = (activeWordRange.first - globalStartOffset).coerceIn(0, (text.length - 1).coerceAtLeast(0))
+            val e = (activeWordRange.last - globalStartOffset).coerceIn(s, (text.length - 1).coerceAtLeast(0))
+            s..e
         }
     }
 
-    val annotated = remember(text, localWordRange, theme.isDark, theme.onBackground) {
+    val annotated = remember(text, color, localSegRange, localWordRange, theme) {
         buildAnnotatedString {
             append(text)
-            if (localWordRange != null && text.isNotEmpty()) {
-                val wStart = localWordRange.first.coerceIn(0, text.length)
-                val wEnd = (localWordRange.last + 1).coerceIn(wStart, text.length)
-                if (wEnd > wStart) {
+            addStyle(SpanStyle(color = color), 0, text.length)
+            localSegRange?.let { r ->
+                val s = r.first.coerceIn(0, text.length)
+                val e = (r.last + 1).coerceIn(s, text.length)
+                if (e > s) {
                     addStyle(
-                        style = SpanStyle(
-                            color = if (theme.isDark) Color.White else theme.onBackground,
-                            fontWeight = FontWeight.Bold
+                        SpanStyle(
+                            background = theme.primary.copy(alpha = if (theme.isDark) 0.16f else 0.11f),
+                            color = color
                         ),
-                        start = wStart,
-                        end = wEnd
+                        s,
+                        e
                     )
                 }
             }
+            localWordRange?.let { r ->
+                val s = r.first.coerceIn(0, text.length)
+                val e = (r.last + 1).coerceIn(s, text.length)
+                if (e > s) {
+                    addStyle(
+                        SpanStyle(
+                            color = if (theme.isDark) Color.White else theme.onSurface,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        s,
+                        e
+                    )
+                }
+            }
+        }
+    }
+
+    var textLayout by remember(text, localSegRange, localWordRange) { mutableStateOf<TextLayoutResult?>(null) }
+    var layoutCoords by remember(text, localSegRange, localWordRange) { mutableStateOf<LayoutCoordinates?>(null) }
+
+    LaunchedEffect(textLayout, layoutCoords, localSegRange, localWordRange, onTextLayoutUpdate) {
+        if (onTextLayoutUpdate != null && textLayout != null && layoutCoords?.isAttached == true) {
+            onTextLayoutUpdate(textLayout, layoutCoords, globalStartOffset)
         }
     }
 
     Text(
         text = annotated,
         style = style,
-        color = color,
-        onTextLayout = { layout ->
-            textLayoutResult = layout
-            if (onTtsTextLayoutUpdate != null && hasActiveSpan && layoutCoords != null) {
-                onTtsTextLayoutUpdate(layout, layoutCoords, globalCharOffset)
+        maxLines = maxLines,
+        overflow = overflow,
+        onTextLayout = { result ->
+            textLayout = result
+            if (onTextLayoutUpdate != null && layoutCoords?.isAttached == true) {
+                onTextLayoutUpdate(result, layoutCoords, globalStartOffset)
             }
         },
         modifier = modifier
-            .drawWithContent {
-                val tl = textLayoutResult
-                if (tl != null && text.isNotEmpty() && localSegmentRange != null) {
-                    val segBounds = computeSpanLineBounds(
-                        layout = tl,
-                        textLength = text.length,
-                        startOffset = localSegmentRange.first.coerceIn(0, text.length - 1),
-                        endOffset = (localSegmentRange.last + 1).coerceIn(1, text.length)
-                    )
-                    val segPadX = 3.dp.toPx()
-                    val segCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                    val segColor = theme.primary.copy(alpha = if (theme.isDark) 0.14f else 0.10f)
-                    segBounds.forEach { b ->
-                        drawRoundRect(
-                            color = segColor,
-                            topLeft = Offset(b.left - segPadX, b.top + 1.dp.toPx()),
-                            size = Size(
-                                (b.right - b.left).coerceAtLeast(1f) + segPadX * 2f,
-                                (b.bottom - b.top - 2.dp.toPx()).coerceAtLeast(4f)
-                            ),
-                            cornerRadius = segCorner
-                        )
-                    }
+            .onGloballyPositioned { coords ->
+                layoutCoords = coords
+                if (onTextLayoutUpdate != null && textLayout != null && coords.isAttached) {
+                    onTextLayoutUpdate(textLayout, coords, globalStartOffset)
                 }
+            }
+            .drawWithContent {
+                val tl = textLayout
                 if (tl != null && text.isNotEmpty() && localWordRange != null) {
                     val wordBounds = computeSpanLineBounds(
                         layout = tl,
@@ -3483,41 +3494,20 @@ private fun TtsHighlightedMediaText(
                         startOffset = localWordRange.first.coerceIn(0, text.length - 1),
                         endOffset = (localWordRange.last + 1).coerceIn(1, text.length)
                     )
-                    val haloPadX = 4.dp.toPx()
-                    val pillPadX = 2.5.dp.toPx()
-                    val haloCorner = CornerRadius(9.dp.toPx(), 9.dp.toPx())
-                    val pillCorner = CornerRadius(7.dp.toPx(), 7.dp.toPx())
-                    wordBounds.forEach { b ->
-                        val w = (b.right - b.left).coerceAtLeast(1f)
-                        val h = (b.bottom - b.top).coerceAtLeast(4f)
-                        drawRoundRect(
-                            color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.24f else 0.18f),
-                            topLeft = Offset(b.left - haloPadX, b.top),
-                            size = Size(w + haloPadX * 2f, h),
-                            cornerRadius = haloCorner
-                        )
-                        drawRoundRect(
-                            color = theme.primary.copy(alpha = if (theme.isDark) 0.30f else 0.22f),
-                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
-                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
-                            cornerRadius = pillCorner
-                        )
-                        drawRoundRect(
-                            color = theme.glowPrimary.copy(alpha = 0.80f),
-                            topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
-                            size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
-                            cornerRadius = pillCorner,
-                            style = Stroke(width = 1.dp.toPx())
-                        )
-                    }
+                    drawActiveWordPill(
+                        boundsList = wordBounds,
+                        haloColor = theme.glowPrimary,
+                        pillFillColor = theme.primary,
+                        borderColor = theme.glowPrimary,
+                        haloAlpha = if (theme.isDark) 0.24f else 0.18f,
+                        pillAlpha = if (theme.isDark) 0.30f else 0.22f,
+                        borderAlpha = 0.80f,
+                        haloPadDp = 4f,
+                        pillPadDp = 2.5f,
+                        borderWidthDp = 1f
+                    )
                 }
                 drawContent()
-            }
-            .onGloballyPositioned { coords ->
-                layoutCoords = coords
-                if (onTtsTextLayoutUpdate != null && hasActiveSpan && textLayoutResult != null) {
-                    onTtsTextLayoutUpdate(textLayoutResult, coords, globalCharOffset)
-                }
             }
     )
 }
@@ -3537,146 +3527,114 @@ private fun ChapterMediaImageCard(
     onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
 ) {
     val theme = LocalReaderTheme.current
-    var bitmap by remember(block.localImagePath) { mutableStateOf<Bitmap?>(null) }
-    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var showZoomDialog by remember { mutableStateOf(false) }
-
-    LaunchedEffect(block.localImagePath) {
-        val path = block.localImagePath ?: return@LaunchedEffect
-        bitmap = withContext(Dispatchers.IO) {
-            com.example.engine.SafeBitmapDecoder.decodeSampledBitmapFromFile(path, 960, 960)
-        }
+    var fullscreenOpen by remember { mutableStateOf(false) }
+    val bitmap by produceFileBitmap(block.imagePath)
+    val labelText = block.label.ifBlank { "Figura" }
+    val descriptionText = block.caption.ifBlank {
+        block.aiDescription ?: anchorTextSlice.trim()
     }
-
-    DisposableEffect(block.localImagePath) {
-        onDispose {
-            bitmap = null
-        }
-    }
-
-    LaunchedEffect(isTtsActive, cardCoords) {
-        if (isTtsActive && cardCoords != null) {
-            onTtsMediaCoordsUpdate?.invoke(cardCoords)
-        }
-    }
-
-    val mediaSpeechProgress = remember(isTtsActive, anchorTextSlice, anchorGlobalStart, activeWordRange, activeSegmentRange) {
-        if (!isTtsActive || anchorTextSlice.isEmpty()) 0f
-        else {
-            val activeChar = (activeWordRange ?: activeSegmentRange)?.first ?: anchorGlobalStart
-            ((activeChar - anchorGlobalStart).toFloat() / anchorTextSlice.length.coerceAtLeast(1)).coerceIn(0.06f, 1f)
-        }
-    }
-    val activeWordPreview = remember(isTtsActive, anchorTextSlice, anchorGlobalStart, activeWordRange) {
-        if (!isTtsActive || activeWordRange == null || anchorTextSlice.isEmpty()) ""
-        else {
-            val s = (activeWordRange.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length)
-            val e = (activeWordRange.last + 1 - anchorGlobalStart).coerceIn(s, anchorTextSlice.length)
-            if (e > s) anchorTextSlice.substring(s, e).trim('[', ']', ' ') else ""
-        }
-    }
+    val hasDescription = descriptionText.isNotBlank()
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = if (isTtsActive) 1.6.dp else 1.dp,
+            color = if (isTtsActive) theme.primary else theme.glassBorder
+        ),
         colors = CardDefaults.cardColors(
             containerColor = if (isTtsActive) {
-                theme.primaryContainer.copy(alpha = 0.28f)
+                theme.primaryContainer.copy(alpha = 0.34f)
             } else {
-                theme.surfaceVariant.copy(alpha = 0.55f)
+                theme.glassSurface
             }
-        ),
-        border = BorderStroke(
-            width = if (isTtsActive) 2.2.dp else 1.dp,
-            color = if (isTtsActive) theme.glowPrimary else theme.glassBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                cardCoords = coords
                 if (isTtsActive) {
                     onTtsMediaCoordsUpdate?.invoke(coords)
                 }
             }
-            .testTag("chapter_media_image_${block.id}")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val bmp = bitmap
-            if (bmp != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Rounded.Image,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    TtsHighlightedMediaText(
+                        text = labelText,
+                        globalStartOffset = anchorGlobalStart,
+                        activeSegmentRange = activeSegmentRange,
+                        activeWordRange = activeWordRange,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = theme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayoutUpdate = onTtsTextLayoutUpdate
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onListen, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Rounded.VolumeUp,
+                            contentDescription = "Ouvir figura",
+                            tint = if (isTtsActive) theme.primary else theme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (!hasDescription) {
+                        AssistChip(
+                            onClick = onDescribeWithAi,
+                            enabled = !isDescribing,
+                            label = {
+                                Text(if (isDescribing) "Descrevendo..." else "Descrever IA")
+                            },
+                            leadingIcon = {
+                                if (isDescribing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (bitmap != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 260.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { showZoomDialog = true }
+                        .background(theme.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable { fullscreenOpen = true }
                 ) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = block.caption.ifBlank { block.altText.ifBlank { "Imagem do capítulo" } },
-                        contentScale = ContentScale.FillWidth,
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = labelText,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 360.dp)
+                            .heightIn(min = 140.dp, max = 250.dp)
                     )
-                    if (isTtsActive) {
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            theme.glowPrimary.copy(alpha = 0.14f),
-                                            Color.Transparent,
-                                            theme.primary.copy(alpha = 0.22f)
-                                        )
-                                    )
-                                )
-                                .border(2.dp, theme.glowPrimary, RoundedCornerShape(12.dp))
-                        )
-                        Surface(
-                            color = theme.primary.copy(alpha = 0.92f),
-                            shape = CircleShape,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.VolumeUp,
-                                    contentDescription = "Lendo figura",
-                                    tint = theme.onPrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (activeWordPreview.isNotBlank()) "Lendo: $activeWordPreview" else "Lendo figura",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = theme.onPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .background(Color.Black.copy(alpha = 0.35f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(mediaSpeechProgress)
-                                    .height(4.dp)
-                                    .background(theme.glowPrimary)
-                            )
-                        }
-                    }
                     Surface(
                         color = Color.Black.copy(alpha = 0.55f),
                         shape = CircleShape,
@@ -3684,163 +3642,85 @@ private fun ChapterMediaImageCard(
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.ZoomIn,
-                            contentDescription = "Ampliar imagem",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(6.dp)
-                                .size(18.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.ZoomIn, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text("Ampliar", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        }
                     }
                 }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Rounded.Image, contentDescription = null, tint = theme.primary)
-                    Text(
-                        text = block.caption.ifBlank { block.altText.ifBlank { "Figura do capítulo" } },
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
             }
 
-            val labelText = block.caption.ifBlank { block.altText }.trim()
-            val aiDesc = block.aiDescription?.trim().orEmpty()
-            val labelOffsetInAnchor = remember(anchorTextSlice, labelText) {
-                if (labelText.isNotEmpty() && anchorTextSlice.isNotEmpty()) anchorTextSlice.indexOf(labelText) else -1
-            }
-            val aiDescOffsetInAnchor = remember(anchorTextSlice, aiDesc) {
-                if (aiDesc.isNotEmpty() && anchorTextSlice.isNotEmpty()) anchorTextSlice.indexOf(aiDesc) else -1
-            }
-
-            if (labelText.isNotEmpty()) {
-                if (aiDesc.isEmpty() && labelOffsetInAnchor >= 0) {
-                    TtsHighlightedMediaText(
-                        text = labelText,
-                        globalCharOffset = anchorGlobalStart + labelOffsetInAnchor,
-                        activeSegmentRange = activeSegmentRange,
-                        activeWordRange = activeWordRange,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = theme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                        onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
-                    )
+            if (hasDescription) {
+                val descStart = if (anchorTextSlice.contains(descriptionText)) {
+                    anchorGlobalStart + anchorTextSlice.indexOf(descriptionText)
                 } else {
-                    Text(
-                        text = labelText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = theme.onSurfaceVariant
-                    )
+                    anchorGlobalStart
                 }
-            }
-
-            if (aiDesc.isNotEmpty()) {
-                Surface(
-                    color = theme.primaryContainer.copy(alpha = if (isTtsActive) 0.88f else 0.72f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = if (isTtsActive) BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.65f)) else null,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Descrição IA:",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = theme.primary
-                        )
-                        if (aiDescOffsetInAnchor >= 0) {
-                            TtsHighlightedMediaText(
-                                text = aiDesc,
-                                globalCharOffset = anchorGlobalStart + aiDescOffsetInAnchor,
-                                activeSegmentRange = activeSegmentRange,
-                                activeWordRange = activeWordRange,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.onPrimaryContainer,
-                                modifier = Modifier.fillMaxWidth(),
-                                onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
-                            )
-                        } else {
-                            Text(
-                                text = aiDesc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.onPrimaryContainer
-                            )
-                        }
-                    }
-                }
-            } else if (labelText.isEmpty() || (labelOffsetInAnchor < 0 && isTtsActive)) {
-                val cleanFallback = anchorTextSlice.removePrefix("[").removeSuffix("]").trim()
-                val fbOffset = anchorTextSlice.indexOf(cleanFallback).coerceAtLeast(0)
-                if (cleanFallback.isNotEmpty()) {
-                    TtsHighlightedMediaText(
-                        text = cleanFallback,
-                        globalCharOffset = anchorGlobalStart + fbOffset,
-                        activeSegmentRange = activeSegmentRange,
-                        activeWordRange = activeWordRange,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = if (isTtsActive) theme.onSurface else theme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                        onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AssistChip(
-                    onClick = onListen,
-                    leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Ouvir daqui") }
-                )
-                AssistChip(
-                    onClick = onDescribeWithAi,
-                    enabled = !isDescribing,
-                    leadingIcon = {
-                        if (isDescribing) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    },
-                    label = { Text(if (isDescribing) "Descrevendo..." else "Descrever c/ IA") }
+                TtsHighlightedMediaText(
+                    text = descriptionText,
+                    globalStartOffset = descStart,
+                    activeSegmentRange = activeSegmentRange,
+                    activeWordRange = activeWordRange,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurfaceVariant,
+                    onTextLayoutUpdate = onTtsTextLayoutUpdate
                 )
             }
         }
     }
 
-    if (showZoomDialog && bitmap != null) {
+    if (fullscreenOpen && bitmap != null) {
         Dialog(
-            onDismissRequest = { showZoomDialog = false },
+            onDismissRequest = { fullscreenOpen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.94f),
+            var zoom by remember { mutableFloatStateOf(1f) }
+            var panX by remember { mutableFloatStateOf(0f) }
+            var panY by remember { mutableFloatStateOf(0f) }
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable { showZoomDialog = false }
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(16.dp)) {
-                    Image(
-                        bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = block.caption.ifBlank { "Imagem ampliada" },
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    IconButton(
-                        onClick = { showZoomDialog = false },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Fechar zoom", tint = Color.White)
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, gestureZoom, _ ->
+                            val nextZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                            zoom = nextZoom
+                            if (nextZoom > 1f) {
+                                panX += pan.x
+                                panY += pan.y
+                            } else {
+                                panX = 0f
+                                panY = 0f
+                            }
+                        }
                     }
+            ) {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = labelText,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                        .graphicsLayer(
+                            scaleX = zoom,
+                            scaleY = zoom,
+                            translationX = panX,
+                            translationY = panY
+                        )
+                )
+                IconButton(
+                    onClick = { fullscreenOpen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar", tint = Color.White)
                 }
             }
         }
@@ -3860,75 +3740,45 @@ private fun ChapterMediaTableCard(
     onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)? = null
 ) {
     val theme = LocalReaderTheme.current
-    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-
-    LaunchedEffect(isTtsActive, cardCoords) {
-        if (isTtsActive && cardCoords != null) {
-            onTtsMediaCoordsUpdate?.invoke(cardCoords)
+    val headers = block.tableHeaders
+    val rows = block.tableRows
+    val activeAudioRange = activeWordRange ?: activeSegmentRange
+    val activeWordClean = remember(anchorTextSlice, anchorGlobalStart, activeAudioRange) {
+        val r = activeAudioRange ?: return@remember ""
+        if (anchorTextSlice.isEmpty() || r.first < anchorGlobalStart || r.first >= anchorGlobalStart + anchorTextSlice.length) {
+            ""
+        } else {
+            val s = (r.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length - 1)
+            val e = ((r.last + 1) - anchorGlobalStart).coerceIn(s + 1, anchorTextSlice.length)
+            anchorTextSlice.substring(s, e).trim()
         }
     }
-
-    val activeAudioChar = (activeWordRange ?: activeSegmentRange)?.first
-    val headerGlobalRange = remember(anchorTextSlice, anchorGlobalStart) {
-        val colStart = anchorTextSlice.indexOf("Colunas:")
-        if (colStart < 0) null
-        else {
-            val row1Start = anchorTextSlice.indexOf("Linha 1:", startIndex = colStart)
-                .takeIf { it >= 0 } ?: anchorTextSlice.length
-            (anchorGlobalStart + colStart) until (anchorGlobalStart + row1Start)
-        }
-    }
-    val rowGlobalRanges = remember(anchorTextSlice, anchorGlobalStart, block.tableRows.size) {
-        block.tableRows.indices.map { rIdx ->
-            val marker = "Linha ${rIdx + 1}:"
-            val rStart = anchorTextSlice.indexOf(marker)
-            if (rStart < 0) null
-            else {
-                val nextMarker = "Linha ${rIdx + 2}:"
-                val rEnd = anchorTextSlice.indexOf(nextMarker, startIndex = rStart + marker.length)
-                    .takeIf { it >= 0 } ?: anchorTextSlice.length
-                (anchorGlobalStart + rStart) until (anchorGlobalStart + rEnd)
-            }
-        }
-    }
-    val activeWordClean = remember(isTtsActive, activeWordRange, anchorTextSlice, anchorGlobalStart) {
-        if (!isTtsActive || activeWordRange == null || anchorTextSlice.isEmpty()) ""
-        else {
-            val s = (activeWordRange.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length)
-            val e = (activeWordRange.last + 1 - anchorGlobalStart).coerceIn(s, anchorTextSlice.length)
-            if (e > s) anchorTextSlice.substring(s, e).trim { !it.isLetterOrDigit() } else ""
-        }
-    }
-    val isHeaderRowActive = isTtsActive &&
-        activeAudioChar != null &&
-        headerGlobalRange != null &&
-        activeAudioChar in headerGlobalRange
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = if (isTtsActive) 1.6.dp else 1.dp,
+            color = if (isTtsActive) theme.primary else theme.glassBorder
+        ),
         colors = CardDefaults.cardColors(
             containerColor = if (isTtsActive) {
-                theme.primaryContainer.copy(alpha = 0.25f)
+                theme.primaryContainer.copy(alpha = 0.34f)
             } else {
-                theme.surfaceVariant.copy(alpha = 0.55f)
+                theme.glassSurface
             }
-        ),
-        border = BorderStroke(
-            width = if (isTtsActive) 2.2.dp else 1.dp,
-            color = if (isTtsActive) theme.glowPrimary else theme.glassBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                cardCoords = coords
                 if (isTtsActive) {
                     onTtsMediaCoordsUpdate?.invoke(coords)
                 }
             }
-            .testTag("chapter_media_table_${block.id}")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -3941,155 +3791,135 @@ private fun ChapterMediaTableCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.TableChart, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
-                    val tableTitle = block.caption.ifBlank { "Tabela do livro" }
-                    val capOffset = if (anchorTextSlice.isNotEmpty() && block.caption.isNotBlank()) {
-                        anchorTextSlice.indexOf(block.caption)
-                    } else -1
-                    if (capOffset >= 0) {
-                        TtsHighlightedMediaText(
-                            text = tableTitle,
-                            globalCharOffset = anchorGlobalStart + capOffset,
-                            activeSegmentRange = activeSegmentRange,
-                            activeWordRange = activeWordRange,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = theme.onSurface,
-                            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
-                        )
-                    } else {
-                        Text(
-                            text = tableTitle,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = theme.onSurface
-                        )
-                    }
+                    Icon(
+                        Icons.Rounded.TableChart,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    TtsHighlightedMediaText(
+                        text = block.label.ifBlank { "Tabela" },
+                        globalStartOffset = anchorGlobalStart,
+                        activeSegmentRange = activeSegmentRange,
+                        activeWordRange = activeWordRange,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = theme.onSurface,
+                        onTextLayoutUpdate = onTtsTextLayoutUpdate
+                    )
                 }
-                AssistChip(
-                    onClick = onListen,
-                    leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    label = { Text("Ouvir daqui") }
+                IconButton(onClick = onListen, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Rounded.VolumeUp,
+                        contentDescription = "Ouvir tabela",
+                        tint = if (isTtsActive) theme.primary else theme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (block.caption.isNotBlank()) {
+                val capStart = if (anchorTextSlice.contains(block.caption)) {
+                    anchorGlobalStart + anchorTextSlice.indexOf(block.caption)
+                } else {
+                    anchorGlobalStart
+                }
+                TtsHighlightedMediaText(
+                    text = block.caption,
+                    globalStartOffset = capStart,
+                    activeSegmentRange = activeSegmentRange,
+                    activeWordRange = activeWordRange,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurfaceVariant,
+                    onTextLayoutUpdate = onTtsTextLayoutUpdate
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .border(1.dp, theme.outline.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-            ) {
-                if (block.tableHeaders.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .background(
-                                if (isHeaderRowActive) theme.primary.copy(alpha = 0.28f)
-                                else theme.primaryContainer.copy(alpha = 0.6f)
+            if (headers.isNotEmpty() || rows.isNotEmpty()) {
+                val hScroll = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(hScroll)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(0.8.dp, theme.outline.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                ) {
+                    if (headers.isNotEmpty()) {
+                        val headerJoined = headers.joinToString(" ")
+                        val isHeaderRowActive = isTtsActive && (
+                            activeWordClean.isNotBlank() && matchesWholeWord(headerJoined, activeWordClean) ||
+                                activeAudioRange?.let { r ->
+                                    val hStart = if (anchorTextSlice.contains(headers.first())) {
+                                        anchorGlobalStart + anchorTextSlice.indexOf(headers.first())
+                                    } else anchorGlobalStart
+                                    val hEnd = hStart + headerJoined.length
+                                    r.first < hEnd && r.last >= hStart
+                                } == true
                             )
-                            .then(
-                                if (isHeaderRowActive) Modifier.border(1.2.dp, theme.glowPrimary) else Modifier
-                            )
-                            .padding(vertical = 6.dp, horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        block.tableHeaders.forEach { header ->
-                            val cellWordMatch = isHeaderRowActive &&
-                                activeWordClean.length >= 2 &&
-                                header.contains(activeWordClean, ignoreCase = true)
-                            Text(
-                                text = header,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (cellWordMatch) theme.onPrimary else theme.onPrimaryContainer,
-                                modifier = Modifier
-                                    .widthIn(min = 72.dp, max = 180.dp)
-                                    .then(
-                                        if (cellWordMatch) {
-                                            Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(theme.glowPrimary.copy(alpha = 0.45f))
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        } else Modifier
-                                    )
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = theme.outline.copy(alpha = 0.3f))
-                }
-
-                block.tableRows.forEachIndexed { rIdx, rowCells ->
-                    val rRange = rowGlobalRanges.getOrNull(rIdx)
-                    val isRowActive = isTtsActive && activeAudioChar != null && rRange != null && activeAudioChar in rRange
-                    Row(
-                        modifier = Modifier
-                            .background(
-                                when {
-                                    isRowActive -> theme.primary.copy(alpha = 0.24f)
-                                    rIdx % 2 == 1 -> theme.background.copy(alpha = 0.35f)
-                                    else -> Color.Transparent
-                                }
-                            )
-                            .then(
-                                if (isRowActive) Modifier.border(1.2.dp, theme.glowPrimary.copy(alpha = 0.85f)) else Modifier
-                            )
-                            .padding(vertical = 6.dp, horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowCells.forEach { cell ->
-                            val cellWordMatch = isRowActive &&
-                                activeWordClean.length >= 2 &&
-                                cell.contains(activeWordClean, ignoreCase = true)
-                            Text(
-                                text = cell,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontWeight = if (cellWordMatch) FontWeight.Bold else FontWeight.Normal
-                                ),
-                                color = theme.onSurface,
-                                modifier = Modifier
-                                    .widthIn(min = 72.dp, max = 180.dp)
-                                    .then(
-                                        if (cellWordMatch) {
-                                            Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(theme.glowPrimary.copy(alpha = 0.35f))
-                                                .border(1.dp, theme.glowPrimary, RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        } else Modifier
-                                    )
-                            )
-                        }
-                    }
-                    if (rIdx < block.tableRows.lastIndex) {
-                        HorizontalDivider(color = theme.outline.copy(alpha = 0.16f))
-                    }
-                }
-            }
-
-            if (isTtsActive && anchorTextSlice.isNotEmpty()) {
-                val segStartInAnchor = if (activeSegmentRange != null) {
-                    (activeSegmentRange.first - anchorGlobalStart).coerceIn(0, anchorTextSlice.length)
-                } else 0
-                val segEndInAnchor = if (activeSegmentRange != null) {
-                    (activeSegmentRange.last + 1 - anchorGlobalStart).coerceIn(segStartInAnchor, anchorTextSlice.length)
-                } else anchorTextSlice.length.coerceAtMost(240)
-                val segSliceRaw = anchorTextSlice.substring(segStartInAnchor, segEndInAnchor)
-                val segClean = segSliceRaw.trim('[', ']', ' ')
-                if (segClean.isNotEmpty()) {
-                    val cleanOffset = segStartInAnchor + segSliceRaw.indexOf(segClean).coerceAtLeast(0)
-                    Surface(
-                        color = theme.primaryContainer.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        TtsHighlightedMediaText(
-                            text = segClean,
-                            globalCharOffset = anchorGlobalStart + cleanOffset,
-                            activeSegmentRange = activeSegmentRange,
-                            activeWordRange = activeWordRange,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = theme.onPrimaryContainer,
+                        Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
-                        )
+                                .background(
+                                    if (isHeaderRowActive) theme.primary.copy(alpha = 0.34f)
+                                    else theme.primaryContainer.copy(alpha = 0.65f)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            headers.forEach { header ->
+                                val cellWordMatch = isHeaderRowActive && matchesWholeWord(header, activeWordClean)
+                                Text(
+                                    text = header,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (cellWordMatch) theme.onSurface else theme.onPrimaryContainer,
+                                    modifier = Modifier
+                                        .widthIn(min = 90.dp, max = 180.dp)
+                                        .then(
+                                            if (cellWordMatch) {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(theme.wordHighlightBg.copy(alpha = 0.85f))
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            } else Modifier
+                                        )
+                                )
+                            }
+                        }
+                    }
+                    rows.forEachIndexed { rIdx, row ->
+                        val rowJoined = row.joinToString(" ")
+                        val isRowActive = isTtsActive && activeWordClean.isNotBlank() && matchesWholeWord(rowJoined, activeWordClean)
+                        Row(
+                            modifier = Modifier
+                                .background(
+                                    when {
+                                        isRowActive -> theme.primary.copy(alpha = 0.26f)
+                                        rIdx % 2 == 0 -> theme.surface.copy(alpha = 0.55f)
+                                        else -> theme.surfaceVariant.copy(alpha = 0.35f)
+                                    }
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            row.forEach { cell ->
+                                val cellWordMatch = isRowActive && matchesWholeWord(cell, activeWordClean)
+                                Text(
+                                    text = cell,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = if (cellWordMatch) FontWeight.Bold else FontWeight.Normal
+                                    ),
+                                    color = if (cellWordMatch) theme.onSurface else theme.onSurface,
+                                    modifier = Modifier
+                                        .widthIn(min = 90.dp, max = 180.dp)
+                                        .then(
+                                            if (cellWordMatch) {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(theme.wordHighlightBg.copy(alpha = 0.85f))
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            } else Modifier
+                                        )
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -4098,12 +3928,37 @@ private fun ChapterMediaTableCard(
 }
 
 @Composable
+private fun produceFileBitmap(path: String?): androidx.compose.runtime.State<Bitmap?> {
+    val state = remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        if (path.isNullOrBlank()) {
+            state.value = null
+            return@LaunchedEffect
+        }
+        state.value = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(path)
+                if (!file.exists() || file.length() <= 0L) return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull()
+        }
+    }
+    return state
+}
+
+@Composable
 private fun ChapterSelectableTextBlock(
     chapterIndex: Int,
     text: String,
-    globalCharOffset: Int = 0,
+    globalCharOffset: Int,
     highlights: List<HighlightEntity>,
-    headings: List<ChapterHeading> = emptyList(),
+    headings: List<ChapterHeading>,
     activeSelectionRange: IntRange?,
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
@@ -4114,90 +3969,414 @@ private fun ChapterSelectableTextBlock(
     onWordTapped: (Int) -> Unit,
     onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
 ) {
-    val haptic = LocalHapticFeedback.current
-    var dragAnchorStart by remember(chapterIndex, globalCharOffset, text) { mutableIntStateOf(0) }
-    var dragAnchorEnd by remember(chapterIndex, globalCharOffset, text) { mutableIntStateOf(0) }
-    var liveDragRange by remember(chapterIndex, globalCharOffset, text) { mutableStateOf<IntRange?>(null) }
+    val theme = LocalReaderTheme.current
+    val haptics = LocalHapticFeedback.current
+    val composeAlign = when (preferences.textAlign) {
+        ReaderTextAlign.LEFT -> TextAlign.Start
+        ReaderTextAlign.JUSTIFY -> TextAlign.Justify
+        ReaderTextAlign.CENTER -> TextAlign.Center
+    }
+    val fontWeight = if (preferences.boldText) FontWeight.SemiBold else FontWeight.Normal
+    val lineHeightSp = preferences.fontSizeSp * preferences.lineHeightMultiplier
 
-    val sliceEnd = globalCharOffset + text.length
-    val localHighlights = remember(highlights, globalCharOffset, text.length) {
-        highlights.mapNotNull { hl ->
-            if (hl.endOffset <= globalCharOffset || hl.startOffset >= sliceEnd) null
-            else hl.copy(
-                startOffset = (hl.startOffset - globalCharOffset).coerceIn(0, text.length),
-                endOffset = (hl.endOffset - globalCharOffset).coerceIn(0, text.length)
+    val visibleHighlights = remember(highlights, globalCharOffset, text.length) {
+        val localEnd = globalCharOffset + text.length
+        highlights.filter { it.endOffset > globalCharOffset && it.startOffset < localEnd }
+    }
+
+    val paragraphRanges = remember(text, preferences.paragraphSpacingDp) {
+        val list = mutableListOf<IntRange>()
+        var idx = 0
+        while (idx < text.length) {
+            val nl = text.indexOf('\n', idx)
+            val end = if (nl >= 0) nl else text.length
+            if (end > idx) {
+                list.add(idx until end)
+            }
+            idx = if (nl >= 0) nl + 1 else text.length
+        }
+        if (list.isEmpty() && text.isNotEmpty()) {
+            list.add(0 until text.length)
+        }
+        list
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(preferences.paragraphSpacingDp.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        paragraphRanges.forEach { pRange ->
+            val pText = text.substring(pRange.first, pRange.last + 1)
+            val pGlobalStart = globalCharOffset + pRange.first
+            val pGlobalEnd = globalCharOffset + pRange.last + 1
+
+            val pHighlights = remember(visibleHighlights, pGlobalStart, pGlobalEnd) {
+                visibleHighlights.mapNotNull { hl ->
+                    val s = (hl.startOffset - pGlobalStart).coerceAtLeast(0)
+                    val e = (hl.endOffset - pGlobalStart).coerceAtMost(pText.length)
+                    if (e > s) hl to (s until e) else null
+                }
+            }
+
+            val pSelRange: IntRange? = remember(activeSelectionRange, pGlobalStart, pGlobalEnd) {
+                val r = activeSelectionRange ?: return@remember null
+                val s = (r.first - pGlobalStart).coerceAtLeast(0)
+                val e = (r.last - pGlobalStart).coerceAtMost(pText.length)
+                if (e > s) s until e else null
+            }
+
+            val pSegRange: IntRange? = remember(activeSegmentRange, pGlobalStart, pGlobalEnd) {
+                val r = activeSegmentRange ?: return@remember null
+                if (r.first >= pGlobalEnd || r.last < pGlobalStart) null
+                else {
+                    val s = (r.first - pGlobalStart).coerceIn(0, (pText.length - 1).coerceAtLeast(0))
+                    val e = (r.last - pGlobalStart).coerceIn(s, (pText.length - 1).coerceAtLeast(0))
+                    s..e
+                }
+            }
+
+            val pWordRange: IntRange? = remember(activeWordRange, pGlobalStart, pGlobalEnd) {
+                val r = activeWordRange ?: return@remember null
+                if (r.first >= pGlobalEnd || r.last < pGlobalStart) null
+                else {
+                    val s = (r.first - pGlobalStart).coerceIn(0, (pText.length - 1).coerceAtLeast(0))
+                    val e = (r.last - pGlobalStart).coerceIn(s, (pText.length - 1).coerceAtLeast(0))
+                    s..e
+                }
+            }
+
+            val isParagraphAudioActive = (pSegRange != null || pWordRange != null) && pText.isNotEmpty()
+            val pSelStart = pSelRange?.first ?: -1
+            val pSelEnd = pSelRange?.last ?: -1
+            var dragRange by remember(pRange.first, pSelStart, pSelEnd) {
+                mutableStateOf<IntRange?>(pSelRange)
+            }
+            var textLayout by remember(pRange.first, pText, pHighlights, pSelRange, pSegRange, pWordRange) {
+                mutableStateOf<TextLayoutResult?>(null)
+            }
+            var layoutCoords by remember(pRange.first, pText, pHighlights, pSelRange, pSegRange, pWordRange) {
+                mutableStateOf<LayoutCoordinates?>(null)
+            }
+
+            LaunchedEffect(isParagraphAudioActive, textLayout, layoutCoords, pRange.first, onTtsTextLayoutUpdate) {
+                if (isParagraphAudioActive && onTtsTextLayoutUpdate != null && textLayout != null && layoutCoords?.isAttached == true) {
+                    onTtsTextLayoutUpdate(textLayout, layoutCoords, pRange.first)
+                }
+            }
+
+            HighlightedChapterText(
+                pText = pText,
+                pHighlights = pHighlights,
+                pSelRange = dragRange ?: pSelRange,
+                pSegRange = pSegRange,
+                pWordRange = pWordRange,
+                preferences = preferences,
+                lineHeightSp = lineHeightSp,
+                fontWeight = fontWeight,
+                composeAlign = composeAlign,
+                onTextLayoutReady = { layout ->
+                    textLayout = layout
+                    if (isParagraphAudioActive && onTtsTextLayoutUpdate != null && layoutCoords?.isAttached == true) {
+                        onTtsTextLayoutUpdate(layout, layoutCoords, pRange.first)
+                    }
+                },
+                onCoordsReady = { coords ->
+                    layoutCoords = coords
+                    if (isParagraphAudioActive && onTtsTextLayoutUpdate != null && textLayout != null && coords.isAttached) {
+                        onTtsTextLayoutUpdate(textLayout, coords, pRange.first)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(pText, pRange.first, hasOpenSelection, pSelRange) {
+                        detectTapGestures(
+                            onTap = { tapOffset ->
+                                if (hasOpenSelection || pSelRange != null) {
+                                    dragRange = null
+                                    onClearSelection()
+                                    return@detectTapGestures
+                                }
+                                val tl = textLayout
+                                val off = if (tl != null && pText.isNotEmpty()) {
+                                    tl.getOffsetForPosition(tapOffset).coerceIn(0, (pText.length - 1).coerceAtLeast(0))
+                                } else 0
+                                onWordTapped(pRange.first + off)
+                            },
+                            onDoubleTap = { doubleTapOffset ->
+                                val tl = textLayout
+                                if (tl != null && pText.isNotEmpty()) {
+                                    val centerOff = tl.getOffsetForPosition(doubleTapOffset).coerceIn(0, pText.length - 1)
+                                    val word = expandToWordBounds(pText, centerOff)
+                                    val coords = layoutCoords
+                                    if (word != null && coords != null && coords.isAttached) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val startBox = tl.getBoundingBox(word.first)
+                                        val endBox = tl.getBoundingBox((word.last - 1).coerceAtLeast(word.first))
+                                        val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), startBox.top))
+                                        val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), endBox.bottom))
+                                        val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
+                                        dragRange = word
+                                        onShowCustomMenu(rect, pRange.first + word.first, pRange.first + word.last)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(pText, pRange.first) {
+                        var anchorChar = -1
+                        var lastChar = -1
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val tl = textLayout ?: return@detectDragGesturesAfterLongPress
+                                if (pText.isEmpty()) return@detectDragGesturesAfterLongPress
+                                val hit = tl.getOffsetForPosition(startOffset).coerceIn(0, pText.length - 1)
+                                val word = expandToWordBounds(pText, hit) ?: (hit..(hit + 1).coerceAtMost(pText.length))
+                                anchorChar = word.first
+                                lastChar = word.last
+                                dragRange = anchorChar..lastChar
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val tl = textLayout ?: return@detectDragGesturesAfterLongPress
+                                if (anchorChar < 0 || pText.isEmpty()) return@detectDragGesturesAfterLongPress
+                                val curOff = tl.getOffsetForPosition(change.position).coerceIn(0, pText.length - 1)
+                                val wordAtCur = expandToWordBounds(pText, curOff) ?: (curOff..(curOff + 1).coerceAtMost(pText.length))
+                                lastChar = if (curOff >= anchorChar) wordAtCur.last else wordAtCur.first
+                                val s = minOf(anchorChar, lastChar).coerceIn(0, pText.length)
+                                val e = maxOf(anchorChar, lastChar).coerceIn(s, pText.length)
+                                if (e > s) {
+                                    dragRange = s..e
+                                }
+                            },
+                            onDragEnd = {
+                                val r = dragRange
+                                val tl = textLayout
+                                val coords = layoutCoords
+                                if (r != null && r.last > r.first && tl != null && coords != null && coords.isAttached && pText.isNotEmpty()) {
+                                    val s = r.first.coerceIn(0, pText.length - 1)
+                                    val e = r.last.coerceIn(s + 1, pText.length)
+                                    val startBox = tl.getBoundingBox(s)
+                                    val endBox = tl.getBoundingBox(e - 1)
+                                    val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
+                                    val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), maxOf(startBox.bottom, endBox.bottom)))
+                                    val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
+                                    onShowCustomMenu(rect, pRange.first + s, pRange.first + e)
+                                }
+                                anchorChar = -1
+                                lastChar = -1
+                            },
+                            onDragCancel = {
+                                dragRange = pSelRange
+                                anchorChar = -1
+                                lastChar = -1
+                            }
+                        )
+                    }
             )
         }
     }
-    val localHeadings = remember(headings, globalCharOffset, text.length) {
-        headings.mapNotNull { h ->
-            if (h.charOffset !in globalCharOffset until sliceEnd) null
-            else h.copy(charOffset = (h.charOffset - globalCharOffset).coerceIn(0, (text.length - 1).coerceAtLeast(0)))
-        }
-    }
-    fun remapRange(r: IntRange?): IntRange? {
-        if (r == null) return null
-        val rEnd = r.last + 1
-        if (rEnd <= globalCharOffset || r.first >= sliceEnd) return null
-        val s = (r.first - globalCharOffset).coerceIn(0, (text.length - 1).coerceAtLeast(0))
-        val e = (r.last - globalCharOffset).coerceIn(s, (text.length - 1).coerceAtLeast(0))
-        return s..e
-    }
-    val localSelectionRange = remapRange(activeSelectionRange)
-    val localSegmentRange = remapRange(activeSegmentRange)
-    val localWordRange = remapRange(activeWordRange)
+}
 
-    HighlightedChapterText(
-        text = text,
-        highlights = localHighlights,
-        headings = localHeadings,
-        activeSelectionRange = liveDragRange ?: localSelectionRange,
-        activeSegmentRange = localSegmentRange,
-        activeWordRange = localWordRange,
-        preferences = preferences,
-        hasOpenSelection = hasOpenSelection,
-        onTtsParagraphLayoutUpdate = onTtsTextLayoutUpdate,
-        onDragStartOffset = { charOff ->
-            if (text.isEmpty()) return@HighlightedChapterText
-            onClearSelection()
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            val (wStart, wEnd) = wordBoundsAt(text, charOff)
-            dragAnchorStart = wStart
-            dragAnchorEnd = wEnd
-            liveDragRange = wStart until wEnd
-        },
-        onDragUpdateOffset = { charOff ->
-            if (text.isEmpty()) return@HighlightedChapterText
-            val (cStart, cEnd) = wordBoundsAt(text, charOff)
-            val combinedStart = minOf(dragAnchorStart, cStart)
-            val combinedEnd = maxOf(dragAnchorEnd, cEnd)
-            if (combinedEnd > combinedStart) {
-                liveDragRange = combinedStart until combinedEnd
-            }
-        },
-        onDragEndComputeRect = { resolveRect ->
-            val range = liveDragRange
-            liveDragRange = null
-            if (range != null && range.last >= range.first) {
-                val start = range.first.coerceIn(0, text.length)
-                val end = (range.last + 1).coerceIn(start, text.length)
-                if (end > start) {
-                    onShowCustomMenu(resolveRect(start, end), start, end)
+@Composable
+private fun HighlightedChapterText(
+    pText: String,
+    pHighlights: List<Pair<HighlightEntity, IntRange>>,
+    pSelRange: IntRange?,
+    pSegRange: IntRange?,
+    pWordRange: IntRange?,
+    preferences: ReaderPreferences,
+    lineHeightSp: Float,
+    fontWeight: FontWeight,
+    composeAlign: TextAlign,
+    onTextLayoutReady: (TextLayoutResult) -> Unit,
+    onCoordsReady: (LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalReaderTheme.current
+    val annotated = remember(pText, pHighlights, pSelRange, pSegRange, pWordRange, theme, preferences) {
+        buildAnnotatedString {
+            append(pText)
+            addStyle(SpanStyle(color = theme.onSurface), 0, pText.length)
+
+            pHighlights.forEach { (hl, r) ->
+                val s = r.first.coerceIn(0, pText.length)
+                val e = r.last.coerceIn(s, pText.length)
+                if (e > s) {
+                    val style = preferences.markStyleFor(hl.colorKey)
+                    val baseColor = resolveHighlightInk(
+                        colorKey = hl.colorKey,
+                        customColors = preferences.customHighlightColors,
+                        isDarkTheme = theme.isDark
+                    )
+                    if (style == HighlightMarkStyle.BACKGROUND) {
+                        addStyle(
+                            SpanStyle(
+                                background = baseColor.copy(alpha = preferences.highlightOpacity),
+                                color = if (theme.isDark) Color.White else theme.onSurface
+                            ),
+                            s,
+                            e
+                        )
+                    } else if (style == HighlightMarkStyle.UNDERLINE) {
+                        addStyle(
+                            SpanStyle(
+                                color = baseColor.copy(alpha = preferences.highlightOpacity.coerceAtLeast(0.45f)),
+                                textDecoration = TextDecoration.Underline
+                            ),
+                            s,
+                            e
+                        )
+                    }
                 }
             }
+
+            pSegRange?.let { r ->
+                val s = r.first.coerceIn(0, pText.length)
+                val e = (r.last + 1).coerceIn(s, pText.length)
+                if (e > s) {
+                    addStyle(
+                        SpanStyle(
+                            background = theme.primary.copy(alpha = if (theme.isDark) 0.14f else 0.09f),
+                            color = theme.onSurface
+                        ),
+                        s,
+                        e
+                    )
+                }
+            }
+
+            pSelRange?.let { r ->
+                val s = r.first.coerceIn(0, pText.length)
+                val e = r.last.coerceIn(s, pText.length)
+                if (e > s) {
+                    addStyle(
+                        SpanStyle(
+                            background = theme.primary.copy(alpha = 0.28f),
+                            color = theme.onSurface
+                        ),
+                        s,
+                        e
+                    )
+                }
+            }
+
+            pWordRange?.let { r ->
+                val s = r.first.coerceIn(0, pText.length)
+                val e = (r.last + 1).coerceIn(s, pText.length)
+                if (e > s) {
+                    addStyle(
+                        SpanStyle(
+                            color = if (theme.isDark) Color.White else theme.onSurface
+                        ),
+                        s,
+                        e
+                    )
+                }
+            }
+        }
+    }
+
+    var textLayout by remember(pText, pHighlights, pSelRange, pSegRange, pWordRange) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = preferences.fontOption.fontFamily,
+            fontSize = preferences.fontSizeSp.sp,
+            lineHeight = lineHeightSp.sp,
+            letterSpacing = preferences.letterSpacingSp.sp,
+            fontWeight = fontWeight,
+            textAlign = composeAlign,
+            lineBreak = LineBreak.Paragraph,
+            hyphens = Hyphens.Auto
+        ),
+        onTextLayout = { result ->
+            textLayout = result
+            onTextLayoutReady(result)
         },
-        onClearSelection = {
-            liveDragRange = null
-            onClearSelection()
-        },
-        onOffsetTapped = onWordTapped
+        modifier = modifier
+            .onGloballyPositioned { coords -> onCoordsReady(coords) }
+            .drawWithContent {
+                val tl = textLayout
+                if (tl != null && pText.isNotEmpty()) {
+                    pHighlights.forEach { (hl, r) ->
+                        val s = r.first.coerceIn(0, pText.length)
+                        val e = r.last.coerceIn(s, pText.length)
+                        if (e > s) {
+                            val bounds = computeSpanLineBounds(tl, pText.length, s, e)
+                            val style = preferences.markStyleFor(hl.colorKey)
+                            val ink = resolveHighlightInk(
+                                colorKey = hl.colorKey,
+                                customColors = preferences.customHighlightColors,
+                                isDarkTheme = theme.isDark
+                            )
+                            drawHighlightBackgroundOrUnderline(
+                                boundsList = bounds,
+                                style = style,
+                                color = ink,
+                                opacity = preferences.highlightOpacity
+                            )
+                        }
+                    }
+
+                    if (pWordRange != null) {
+                        val wordBounds = computeSpanLineBounds(
+                            layout = tl,
+                            textLength = pText.length,
+                            startOffset = pWordRange.first.coerceIn(0, pText.length - 1),
+                            endOffset = (pWordRange.last + 1).coerceIn(1, pText.length)
+                        )
+                        drawActiveWordPill(
+                            boundsList = wordBounds,
+                            haloColor = theme.glowPrimary,
+                            pillFillColor = theme.wordHighlightBg,
+                            borderColor = theme.glowPrimary,
+                            haloAlpha = if (theme.isDark) 0.26f else 0.18f,
+                            pillAlpha = if (theme.isDark) 0.80f else 0.86f,
+                            borderAlpha = 0.90f,
+                            haloPadDp = 5f,
+                            pillPadDp = 3f,
+                            borderWidthDp = 1.4f
+                        )
+                    }
+                }
+
+                drawContent()
+
+                if (tl != null && pText.isNotEmpty()) {
+                    pHighlights.forEach { (hl, r) ->
+                        val s = r.first.coerceIn(0, pText.length)
+                        val e = r.last.coerceIn(s, pText.length)
+                        if (e > s) {
+                            val style = preferences.markStyleFor(hl.colorKey)
+                            if (style != HighlightMarkStyle.BACKGROUND) {
+                                val bounds = computeSpanLineBounds(tl, pText.length, s, e)
+                                val ink = resolveHighlightInk(
+                                    colorKey = hl.colorKey,
+                                    customColors = preferences.customHighlightColors,
+                                    isDarkTheme = theme.isDark
+                                )
+                                drawHighlightForegroundOverlay(
+                                    boundsList = bounds,
+                                    style = style,
+                                    color = ink,
+                                    opacity = preferences.highlightOpacity
+                                )
+                            }
+                        }
+                    }
+                }
+            }
     )
 }
 
 @Composable
 private fun FloatingCustomSelectionToolbar(
     menuRect: Rect,
-    rootPositionInWindow: androidx.compose.ui.geometry.Offset,
+    rootPositionInWindow: Offset,
     containerWidthPx: Float,
     containerHeightPx: Float,
     overlappingHighlights: List<HighlightEntity>,
@@ -4208,9 +4387,9 @@ private fun FloatingCustomSelectionToolbar(
     onRemoveHighlights: () -> Unit,
     onDictionary: () -> Unit,
     onSearch: () -> Unit,
-    onGoogleSearch: () -> Unit = {},
+    onGoogleSearch: () -> Unit,
     onListen: () -> Unit,
-    onPronunciation: () -> Unit = {},
+    onPronunciation: () -> Unit,
     onOpenMorePanel: () -> Unit,
     onCopy: () -> Unit,
     onSelectAll: () -> Unit,
@@ -4218,854 +4397,251 @@ private fun FloatingCustomSelectionToolbar(
 ) {
     val theme = LocalReaderTheme.current
     val density = LocalDensity.current
-    val toolbarWidthPx = with(density) { 352.dp.toPx() }
-    val toolbarHeightPx = with(density) { 148.dp.toPx() }
     val marginPx = with(density) { 12.dp.toPx() }
-
-    val existingFirst = overlappingHighlights.firstOrNull()
-    var selectedStyle by remember(existingFirst?.id, defaultMarkStyle) {
-        mutableStateOf(existingFirst?.let { markStyleForId(it.id) } ?: defaultMarkStyle)
-    }
-    val activeColorKeys = remember(overlappingHighlights) {
-        overlappingHighlights.map { it.colorKey.uppercase() }.toSet()
-    }
+    val toolbarHeightPx = with(density) { 112.dp.toPx() }
+    val toolbarWidthPx = with(density) { (containerWidthPx - 24.dp.toPx()).coerceAtLeast(220f) }
 
     val localTop = menuRect.top - rootPositionInWindow.y
     val localBottom = menuRect.bottom - rootPositionInWindow.y
-    val localCenterX = menuRect.center.x - rootPositionInWindow.x
+    val localCenterX = ((menuRect.left + menuRect.right) * 0.5f) - rootPositionInWindow.x
 
-    val desiredX = (localCenterX - toolbarWidthPx / 2f)
-        .coerceIn(marginPx, (containerWidthPx - toolbarWidthPx - marginPx).coerceAtLeast(marginPx))
-    val aboveY = localTop - toolbarHeightPx - marginPx
-    val belowY = localBottom + marginPx
-    val desiredY = if (aboveY >= marginPx) {
-        aboveY
+    val placeAbove = localTop - toolbarHeightPx - marginPx >= marginPx
+    val targetY = if (placeAbove) {
+        (localTop - toolbarHeightPx - marginPx).coerceIn(marginPx, (containerHeightPx - toolbarHeightPx - marginPx).coerceAtLeast(marginPx))
     } else {
-        belowY.coerceIn(marginPx, (containerHeightPx - toolbarHeightPx - marginPx).coerceAtLeast(marginPx))
+        (localBottom + marginPx).coerceIn(marginPx, (containerHeightPx - toolbarHeightPx - marginPx).coerceAtLeast(marginPx))
+    }
+    val targetX = (localCenterX - toolbarWidthPx * 0.5f)
+        .coerceIn(marginPx, (containerWidthPx - toolbarWidthPx - marginPx).coerceAtLeast(marginPx))
+
+    val activeColorKey = overlappingHighlights.lastOrNull()?.colorKey ?: HighlightInkColor.DEFAULT_KEYS.first()
+    var selectedColorKey by remember(activeColorKey) { mutableStateOf(activeColorKey) }
+    var selectedMarkStyle by remember(activeColorKey, defaultMarkStyle) {
+        mutableStateOf(
+            if (overlappingHighlights.isNotEmpty()) markStyleForId(activeColorKey) else defaultMarkStyle
+        )
+    }
+
+    val colorChoices = remember(customColors) {
+        HighlightInkColor.DEFAULT_KEYS.map { key ->
+            key to resolveHighlightInk(key, customColors, isDark = false)
+        } + customColors.map { c ->
+            c.id to resolveHighlightInk(c.id, customColors, isDark = false)
+        }
     }
 
     Surface(
         color = theme.glassSurfaceStrong,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.3.dp, theme.glowPrimary.copy(alpha = 0.65f)),
-        shadowElevation = 16.dp,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, theme.glassBorder),
+        shadowElevation = 10.dp,
         modifier = Modifier
-            .offset { IntOffset(desiredX.roundToInt(), desiredY.roundToInt()) }
-            .widthIn(max = 356.dp)
-            .shadow(16.dp, RoundedCornerShape(22.dp), spotColor = theme.glowPrimary)
-            .testTag("custom_floating_selection_toolbar")
+            .offset { IntOffset(targetX.roundToInt(), targetY.roundToInt()) }
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .testTag("floating_selection_toolbar")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Markup Style Picker (Pintar, Sublinhar, Duplo, Ondulado, Rasurar, Contorno) + Close X
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    HighlightMarkStyle.entries.forEach { style ->
-                        val isSel = selectedStyle == style
-                        Surface(
-                            onClick = { selectedStyle = style },
-                            color = if (isSel) theme.primary else theme.surfaceVariant.copy(alpha = 0.75f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("floating_style_${style.name}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = style.icon(),
-                                    contentDescription = style.labelPt,
-                                    tint = if (isSel) theme.onPrimary else theme.onSurface,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = style.shortLabelPt,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isSel) theme.onPrimary else theme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("floating_close_btn")
-                ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Fechar menu de seleção",
-                        tint = theme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
-
-            // Row 2: Remove (X) pill if overlapping + Vivid Colors & Custom Mixed Colors (X on active color removes!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                colorChoices.forEach { (key, swatchColor) ->
+                    val isSelected = selectedColorKey == key
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) theme.onSurface else Color.White.copy(alpha = 0.65f),
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                selectedColorKey = key
+                                onApplyHighlight(selectedMarkStyle, key)
+                            }
+                    ) {
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (swatchColor.luminance() > 0.5f) Color.Black else Color.White)
+                            )
+                        }
+                    }
+                }
+
+                FilterChip(
+                    selected = selectedMarkStyle == HighlightMarkStyle.BACKGROUND,
+                    onClick = {
+                        selectedMarkStyle = HighlightMarkStyle.BACKGROUND
+                        onApplyHighlight(HighlightMarkStyle.BACKGROUND, selectedColorKey)
+                    },
+                    label = { Text("Fundo", maxLines = 1) },
+                    modifier = Modifier.height(28.dp)
+                )
+                FilterChip(
+                    selected = selectedMarkStyle == HighlightMarkStyle.UNDERLINE,
+                    onClick = {
+                        selectedMarkStyle = HighlightMarkStyle.UNDERLINE
+                        onApplyHighlight(HighlightMarkStyle.UNDERLINE, selectedColorKey)
+                    },
+                    label = { Text("Sublinhar", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.FormatUnderlined, contentDescription = null, modifier = Modifier.size(14.dp))
+                    },
+                    modifier = Modifier.height(28.dp)
+                )
+                FilterChip(
+                    selected = selectedMarkStyle == HighlightMarkStyle.STRIKETHROUGH,
+                    onClick = {
+                        selectedMarkStyle = HighlightMarkStyle.STRIKETHROUGH
+                        onApplyHighlight(HighlightMarkStyle.STRIKETHROUGH, selectedColorKey)
+                    },
+                    label = { Text("Riscado", maxLines = 1) },
+                    modifier = Modifier.height(28.dp)
+                )
+
                 if (overlappingHighlights.isNotEmpty()) {
-                    Surface(
+                    AssistChip(
                         onClick = onRemoveHighlights,
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("floating_remove_highlight_btn")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Remover marcação",
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Remover",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
-                    }
-                }
-
-                HighlightInkColor.entries.forEach { ink ->
-                    val isUsedHere = ink.key.uppercase() in activeColorKeys
-                    val iconTint = if (ink.swatch.luminance() > 0.5f) Color(0xFF10131A) else Color.White
-                    Box(
-                        modifier = Modifier
-                            .size(27.dp)
-                            .clip(CircleShape)
-                            .background(ink.swatch)
-                            .border(
-                                width = if (isUsedHere) 2.2.dp else 1.3.dp,
-                                color = if (isUsedHere) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.72f),
-                                shape = CircleShape
-                            )
-                            .clickable {
-                                if (isUsedHere) onRemoveHighlights()
-                                else onApplyHighlight(selectedStyle, ink.key)
-                            }
-                            .testTag("floating_paint_${ink.key}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isUsedHere) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Remover ${ink.labelPt}",
-                                tint = iconTint,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                customColors.forEach { custom ->
-                    val isUsedHere = custom.colorKey.uppercase() in activeColorKeys
-                    val iconTint = if (custom.swatch.luminance() > 0.5f) Color(0xFF10131A) else Color.White
-                    Box(
-                        modifier = Modifier
-                            .size(27.dp)
-                            .clip(CircleShape)
-                            .background(custom.swatch)
-                            .border(
-                                width = if (isUsedHere) 2.2.dp else 1.3.dp,
-                                color = if (isUsedHere) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.72f),
-                                shape = CircleShape
-                            )
-                            .clickable {
-                                if (isUsedHere) onRemoveHighlights()
-                                else onApplyHighlight(selectedStyle, custom.colorKey)
-                            }
-                            .testTag("floating_paint_${custom.id}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isUsedHere) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Remover ${custom.name}",
-                                tint = iconTint,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
+                        label = { Text("Limpar", maxLines = 1) },
+                        modifier = Modifier.height(28.dp)
+                    )
                 }
             }
 
-            // Row 3: Dicionário (no leitor), Pesquisar, Ouvir, Nota, Copiar, Tudo
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                FloatingActionPill(
-                    icon = Icons.Rounded.MenuBook,
-                    label = "Dicionário",
-                    highlight = true,
+                AssistChip(
                     onClick = onDictionary,
-                    tag = "floating_dictionary_btn"
+                    label = { Text("Dicionário", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.Search,
-                    label = "No livro",
+                AssistChip(
                     onClick = onSearch,
-                    tag = "floating_search_btn"
+                    label = { Text("Pesquisar", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.Public,
-                    label = "Google",
+                AssistChip(
                     onClick = onGoogleSearch,
-                    tag = "floating_google_search_btn"
+                    label = { Text("Google", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.Headphones,
-                    label = "Ouvir",
+                AssistChip(
                     onClick = onListen,
-                    tag = "floating_listen_btn"
+                    label = { Text("Ouvir", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.RecordVoiceOver,
-                    label = "Pronúncia",
+                AssistChip(
                     onClick = onPronunciation,
-                    tag = "floating_pronunciation_btn"
+                    label = { Text("Pronúncia", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.EditNote,
-                    label = "Nota",
+                AssistChip(
                     onClick = onOpenMorePanel,
-                    tag = "floating_note_btn"
+                    label = { Text("Nota & IA", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.ContentCopy,
-                    label = "Copiar",
+                AssistChip(
                     onClick = onCopy,
-                    tag = "floating_copy_btn"
+                    label = { Text("Copiar", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-                FloatingActionPill(
-                    icon = Icons.Rounded.SelectAll,
-                    label = "Tudo",
+                AssistChip(
                     onClick = onSelectAll,
-                    tag = "floating_select_all_btn"
+                    label = { Text("Tudo", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.height(30.dp)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloatingActionPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    highlight: Boolean = false,
-    onClick: () -> Unit,
-    tag: String
-) {
-    val theme = LocalReaderTheme.current
-    Surface(
-        onClick = onClick,
-        color = if (highlight) theme.primary else theme.surfaceVariant.copy(alpha = 0.8f),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.testTag(tag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (highlight) theme.onPrimary else theme.onSurface,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (highlight) theme.onPrimary else theme.onSurface
-            )
-        }
-    }
-}
-
-private data class TextParagraphSlice(
-    val start: Int,
-    val end: Int
-)
-
-private fun splitChapterTextIntoParagraphSlices(
-    text: String,
-    headings: List<ChapterHeading>
-): List<TextParagraphSlice> {
-    if (text.isEmpty()) return emptyList()
-    val hasBlankLineSeparator = Regex("\\r?\\n[ \\t]*\\r?\\n").containsMatchIn(text)
-    val separatorRegex = if (hasBlankLineSeparator) {
-        Regex("\\r?\\n[ \\t]*\\r?\\n+")
-    } else {
-        Regex("\\r?\\n+")
-    }
-    val headingSet = headings.map { it.charOffset }.toSet()
-
-    val rawSlices = mutableListOf<TextParagraphSlice>()
-    var cursor = 0
-    for (match in separatorRegex.findAll(text)) {
-        if (match.range.first > cursor) {
-            rawSlices.add(TextParagraphSlice(cursor, match.range.first))
-        }
-        cursor = match.range.last + 1
-    }
-    if (cursor < text.length) {
-        rawSlices.add(TextParagraphSlice(cursor, text.length))
-    }
-
-    val result = mutableListOf<TextParagraphSlice>()
-    for (slice in rawSlices) {
-        // If a heading sits inside a chunk after a single '\n', split right at that '\n' too
-        val subText = text.substring(slice.start, slice.end)
-        val internalBreaks = mutableListOf<Int>()
-        for (i in subText.indices) {
-            if (subText[i] == '\n') {
-                val nextGlobal = slice.start + i + 1
-                if (nextGlobal in headingSet) {
-                    internalBreaks.add(i)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar menu", modifier = Modifier.size(16.dp))
                 }
             }
         }
-        if (internalBreaks.isEmpty()) {
-            var s = slice.start
-            var e = slice.end
-            while (s < e && text[s].isWhitespace()) s++
-            while (e > s && text[e - 1].isWhitespace()) e--
-            if (e > s) result.add(TextParagraphSlice(s, e))
-        } else {
-            var subStart = 0
-            for (brk in internalBreaks) {
-                var s = slice.start + subStart
-                var e = slice.start + brk
-                while (s < e && text[s].isWhitespace()) s++
-                while (e > s && text[e - 1].isWhitespace()) e--
-                if (e > s) result.add(TextParagraphSlice(s, e))
-                subStart = brk + 1
-            }
-            var s = slice.start + subStart
-            var e = slice.end
-            while (s < e && text[s].isWhitespace()) s++
-            while (e > s && text[e - 1].isWhitespace()) e--
-            if (e > s) result.add(TextParagraphSlice(s, e))
-        }
-    }
-    return result.ifEmpty { listOf(TextParagraphSlice(0, text.length)) }
-}
-
-@Composable
-private fun HighlightedChapterText(
-    text: String,
-    highlights: List<HighlightEntity>,
-    headings: List<ChapterHeading> = emptyList(),
-    activeSelectionRange: IntRange?,
-    activeSegmentRange: IntRange?,
-    activeWordRange: IntRange?,
-    preferences: ReaderPreferences,
-    hasOpenSelection: Boolean,
-    onTtsParagraphLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null,
-    onDragStartOffset: (Int) -> Unit,
-    onDragUpdateOffset: (Int) -> Unit,
-    onDragEndComputeRect: ((Int, Int) -> Rect) -> Unit,
-    onClearSelection: () -> Unit,
-    onOffsetTapped: (Int) -> Unit
-) {
-    val theme = LocalReaderTheme.current
-    val paragraphs = remember(text, headings) {
-        splitChapterTextIntoParagraphSlices(text, headings)
-    }
-    val paraLayouts = remember(paragraphs) {
-        mutableStateMapOf<Int, Pair<TextLayoutResult, LayoutCoordinates>>()
-    }
-    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val currentTtsCallback by rememberUpdatedState(onTtsParagraphLayoutUpdate)
-
-    val activeAudioChar = (activeWordRange ?: activeSegmentRange)?.first
-    val activeParaIndex = remember(paragraphs, activeAudioChar) {
-        if (activeAudioChar == null) -1
-        else paragraphs.indexOfFirst { activeAudioChar in it.start until it.end }
-    }
-
-    LaunchedEffect(onTtsParagraphLayoutUpdate != null, activeParaIndex, paraLayouts.size) {
-        val cb = currentTtsCallback ?: return@LaunchedEffect
-        if (activeParaIndex in paragraphs.indices) {
-            val pair = paraLayouts[activeParaIndex]
-            if (pair != null && pair.second.isAttached) {
-                cb(pair.first, pair.second, paragraphs[activeParaIndex].start)
-            }
-        }
-    }
-
-    fun resolveGlobalOffsetFromLocalPos(localPos: Offset): Int {
-        if (text.isEmpty() || paragraphs.isEmpty()) return 0
-        val colCoords = containerCoords
-        val rootPos = if (colCoords != null && colCoords.isAttached) {
-            colCoords.localToRoot(localPos)
-        } else {
-            return 0
-        }
-        var bestIdx = -1
-        var bestDist = Float.MAX_VALUE
-        for (i in paragraphs.indices) {
-            val (_, pCoords) = paraLayouts[i] ?: continue
-            if (!pCoords.isAttached) continue
-            val topY = pCoords.localToRoot(Offset.Zero).y
-            val bottomY = topY + pCoords.size.height.toFloat()
-            if (rootPos.y in topY..bottomY) {
-                bestIdx = i
-                break
-            }
-            val dist = if (rootPos.y < topY) topY - rootPos.y else rootPos.y - bottomY
-            if (dist < bestDist) {
-                bestDist = dist
-                bestIdx = i
-            }
-        }
-        if (bestIdx < 0) return 0
-        val slice = paragraphs[bestIdx]
-        val (pLayout, pCoords) = paraLayouts[bestIdx] ?: return slice.start
-        val pLocal = pCoords.localPositionOf(colCoords, localPos)
-        val localChar = pLayout.getOffsetForPosition(pLocal)
-            .coerceIn(0, (slice.end - slice.start - 1).coerceAtLeast(0))
-        return (slice.start + localChar).coerceIn(0, text.lastIndex)
-    }
-
-    fun computeSelectionRect(start: Int, end: Int): Rect {
-        if (text.isEmpty() || start >= end || paragraphs.isEmpty()) {
-            return Rect(0f, 0f, 100f, 100f)
-        }
-        val safeStart = start.coerceIn(0, text.lastIndex)
-        val safeEnd = (end - 1).coerceIn(safeStart, text.lastIndex)
-        val startIdx = paragraphs.indexOfFirst { safeStart in it.start until it.end }
-            .takeIf { it >= 0 } ?: 0
-        val endIdx = paragraphs.indexOfLast { safeEnd in it.start until it.end }
-            .takeIf { it >= 0 } ?: startIdx
-
-        val sPair = paraLayouts[startIdx]
-        val ePair = paraLayouts[endIdx]
-        if (sPair == null || ePair == null || !sPair.second.isAttached || !ePair.second.isAttached) {
-            return Rect(0f, 0f, 100f, 100f)
-        }
-        val sSlice = paragraphs[startIdx]
-        val eSlice = paragraphs[endIdx]
-        val sLocal = (safeStart - sSlice.start).coerceIn(0, (sSlice.end - sSlice.start - 1).coerceAtLeast(0))
-        val eLocal = (safeEnd - eSlice.start).coerceIn(0, (eSlice.end - eSlice.start - 1).coerceAtLeast(0))
-
-        val sBox = sPair.first.getBoundingBox(sLocal)
-        val eBox = ePair.first.getBoundingBox(eLocal)
-        val sRootTopLeft = sPair.second.localToRoot(Offset(sBox.left, sBox.top))
-        val eRootBottomRight = ePair.second.localToRoot(Offset(eBox.right, eBox.bottom))
-        return Rect(
-            left = minOf(sRootTopLeft.x, eRootBottomRight.x),
-            top = minOf(sRootTopLeft.y, eRootBottomRight.y),
-            right = maxOf(sRootTopLeft.x, eRootBottomRight.x),
-            bottom = maxOf(sRootTopLeft.y, eRootBottomRight.y)
-        )
-    }
-
-    Column(
-        verticalArrangement = Arrangement.spacedBy(preferences.paragraphSpacingDp.coerceIn(2f, 48f).dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords -> containerCoords = coords }
-            .pointerInput(text, hasOpenSelection, paragraphs) {
-                detectTapGestures { pos ->
-                    if (hasOpenSelection) {
-                        onClearSelection()
-                        return@detectTapGestures
-                    }
-                    onOffsetTapped(resolveGlobalOffsetFromLocalPos(pos))
-                }
-            }
-            .pointerInput(text, paragraphs) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { startOffset ->
-                        onDragStartOffset(resolveGlobalOffsetFromLocalPos(startOffset))
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        onDragUpdateOffset(resolveGlobalOffsetFromLocalPos(change.position))
-                    },
-                    onDragEnd = {
-                        onDragEndComputeRect { s, e -> computeSelectionRect(s, e) }
-                    },
-                    onDragCancel = {
-                        onDragEndComputeRect { s, e -> computeSelectionRect(s, e) }
-                    }
-                )
-            }
-            .testTag("reader_chapter_text")
-    ) {
-        paragraphs.forEachIndexed { idx, slice ->
-            val pText = text.substring(slice.start, slice.end)
-            val pLen = pText.length
-            val pHighlights = remember(highlights, slice.start, slice.end) {
-                highlights.mapNotNull { hl ->
-                    if (hl.endOffset <= slice.start || hl.startOffset >= slice.end) null
-                    else hl.copy(
-                        startOffset = (hl.startOffset - slice.start).coerceIn(0, pLen),
-                        endOffset = (hl.endOffset - slice.start).coerceIn(0, pLen)
-                    )
-                }
-            }
-            val pHeadings = remember(headings, slice.start, slice.end) {
-                headings.mapNotNull { h ->
-                    if (h.charOffset !in slice.start until slice.end) null
-                    else h.copy(charOffset = (h.charOffset - slice.start).coerceIn(0, (pLen - 1).coerceAtLeast(0)))
-                }
-            }
-            fun remapParaRange(r: IntRange?): IntRange? {
-                if (r == null) return null
-                val rEnd = r.last + 1
-                if (rEnd <= slice.start || r.first >= slice.end) return null
-                val s = (r.first - slice.start).coerceIn(0, (pLen - 1).coerceAtLeast(0))
-                val e = (r.last - slice.start).coerceIn(s, (pLen - 1).coerceAtLeast(0))
-                return s..e
-            }
-            val pSelRange = remapParaRange(activeSelectionRange)
-            val pSegRange = remapParaRange(activeSegmentRange)
-            val pWordRange = remapParaRange(activeWordRange)
-            var pLayoutResult by remember(slice.start, slice.end, pText) { mutableStateOf<TextLayoutResult?>(null) }
-
-            val safeHeadingSpans = remember(pText, pHeadings) {
-                buildSafeHeadingSpans(pText, pHeadings)
-            }
-
-            val annotatedParagraph = remember(
-                pText,
-                safeHeadingSpans,
-                preferences.fontSizeSp,
-                pSelRange,
-                pSegRange,
-                pWordRange,
-                theme
-            ) {
-                buildAnnotatedString {
-                    append(pText)
-                    safeHeadingSpans.forEach { h ->
-                        val sizeScale = if (h.level <= 1) 1.24f else if (h.level == 2) 1.14f else 1.07f
-                        addStyle(
-                            style = SpanStyle(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = (preferences.fontSizeSp * sizeScale).sp,
-                                color = theme.primary,
-                                letterSpacing = 0.2.sp
-                            ),
-                            start = h.start,
-                            end = h.end
-                        )
-                        if (h.applyParagraphStyle) {
-                            addStyle(
-                                style = ParagraphStyle(textAlign = TextAlign.Start),
-                                start = h.start,
-                                end = h.end
-                            )
-                        }
-                    }
-
-                    if (pSelRange != null) {
-                        val sStart = pSelRange.first.coerceIn(0, pLen)
-                        val sEnd = (pSelRange.last + 1).coerceIn(sStart, pLen)
-                        if (sEnd > sStart) {
-                            addStyle(
-                                style = SpanStyle(
-                                    background = theme.primary.copy(alpha = 0.28f),
-                                    textDecoration = TextDecoration.Underline
-                                ),
-                                start = sStart,
-                                end = sEnd
-                            )
-                        }
-                    }
-
-                    if (pWordRange != null) {
-                        val wordStart = pWordRange.first.coerceIn(0, pLen)
-                        val wordEnd = (pWordRange.last + 1).coerceIn(wordStart, pLen)
-                        if (wordEnd > wordStart) {
-                            addStyle(
-                                style = SpanStyle(
-                                    color = if (theme.isDark) Color.White else theme.onSurface
-                                ),
-                                start = wordStart,
-                                end = wordEnd
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = annotatedParagraph,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontFamily = preferences.fontOption.fontFamily,
-                    fontSize = preferences.fontSizeSp.sp,
-                    lineHeight = (preferences.fontSizeSp * preferences.lineHeightMultiplier).sp,
-                    letterSpacing = preferences.letterSpacingSp.sp,
-                    fontWeight = if (preferences.isBoldText) FontWeight.Medium else FontWeight.Normal,
-                    textAlign = preferences.textAlign.composeAlign,
-                    lineBreak = LineBreak.Paragraph,
-                    hyphens = Hyphens.None,
-                    color = theme.onBackground
-                ),
-                onTextLayout = { layout ->
-                    pLayoutResult = layout
-                    val existingCoords = paraLayouts[idx]?.second
-                    if (existingCoords != null) {
-                        paraLayouts[idx] = layout to existingCoords
-                        if (idx == activeParaIndex && existingCoords.isAttached) {
-                            currentTtsCallback?.invoke(layout, existingCoords, slice.start)
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .drawWithContent {
-                        val tl = pLayoutResult
-                        val renderedList = if (tl != null && pHighlights.isNotEmpty() && pText.isNotEmpty()) {
-                            pHighlights.mapNotNull { hl ->
-                                val bounds = computeSpanLineBounds(tl, pText.length, hl.startOffset, hl.endOffset)
-                                if (bounds.isEmpty()) null
-                                else {
-                                    val ink = resolveHighlightInk(hl.colorKey, preferences.customHighlightColors)
-                                    val markStyle = preferences.markStyleFor(hl.id)
-                                    Triple(bounds, markStyle, ink)
-                                }
-                            }
-                        } else emptyList()
-
-                        renderedList.forEach { (bounds, markStyle, ink) ->
-                            drawHighlightBackgroundOrUnderline(
-                                boundsList = bounds,
-                                style = markStyle,
-                                swatchColor = ink.swatch,
-                                fillBgColor = ink.colorFor(theme.isDark),
-                                isDark = theme.isDark,
-                                opacityScale = preferences.highlightOpacity
-                            )
-                        }
-
-                        if (tl != null && pSegRange != null && pText.isNotEmpty()) {
-                            val segBounds = computeSpanLineBounds(
-                                layout = tl,
-                                textLength = pText.length,
-                                startOffset = pSegRange.first.coerceIn(0, pText.length - 1),
-                                endOffset = (pSegRange.last + 1).coerceIn(1, pText.length)
-                            )
-                            val segPadX = 3.dp.toPx()
-                            val segCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                            val segColor = theme.primary.copy(alpha = if (theme.isDark) 0.11f else 0.08f)
-                            segBounds.forEach { b ->
-                                drawRoundRect(
-                                    color = segColor,
-                                    topLeft = Offset(b.left - segPadX, b.top + 1.dp.toPx()),
-                                    size = Size(
-                                        (b.right - b.left).coerceAtLeast(1f) + segPadX * 2f,
-                                        (b.bottom - b.top - 2.dp.toPx()).coerceAtLeast(4f)
-                                    ),
-                                    cornerRadius = segCorner
-                                )
-                            }
-                        }
-
-                        if (tl != null && pWordRange != null && pText.isNotEmpty()) {
-                            val wordBounds = computeSpanLineBounds(
-                                layout = tl,
-                                textLength = pText.length,
-                                startOffset = pWordRange.first.coerceIn(0, pText.length - 1),
-                                endOffset = (pWordRange.last + 1).coerceIn(1, pText.length)
-                            )
-                            val haloPadX = 5.dp.toPx()
-                            val pillPadX = 3.dp.toPx()
-                            val haloCorner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
-                            val pillCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                            wordBounds.forEach { b ->
-                                val w = (b.right - b.left).coerceAtLeast(1f)
-                                val h = (b.bottom - b.top).coerceAtLeast(4f)
-                                drawRoundRect(
-                                    color = theme.glowPrimary.copy(alpha = if (theme.isDark) 0.26f else 0.18f),
-                                    topLeft = Offset(b.left - haloPadX, b.top),
-                                    size = Size(w + haloPadX * 2f, h),
-                                    cornerRadius = haloCorner
-                                )
-                                drawRoundRect(
-                                    color = theme.wordHighlightBg.copy(alpha = if (theme.isDark) 0.80f else 0.86f),
-                                    topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
-                                    size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
-                                    cornerRadius = pillCorner
-                                )
-                                drawRoundRect(
-                                    color = theme.glowPrimary.copy(alpha = 0.90f),
-                                    topLeft = Offset(b.left - pillPadX, b.top + 1.dp.toPx()),
-                                    size = Size(w + pillPadX * 2f, (h - 2.dp.toPx()).coerceAtLeast(4f)),
-                                    cornerRadius = pillCorner,
-                                    style = Stroke(width = 1.4.dp.toPx())
-                                )
-                            }
-                        }
-
-                        drawContent()
-
-                        renderedList.forEach { (bounds, markStyle, ink) ->
-                            drawHighlightForegroundOverlay(
-                                boundsList = bounds,
-                                style = markStyle,
-                                swatchColor = ink.swatch
-                            )
-                        }
-                    }
-                    .onGloballyPositioned { coords ->
-                        val layout = pLayoutResult
-                        if (layout != null) {
-                            paraLayouts[idx] = layout to coords
-                            if (idx == activeParaIndex && coords.isAttached) {
-                                currentTtsCallback?.invoke(layout, coords, slice.start)
-                            }
-                        }
-                    }
-            )
-        }
     }
 }
 
-private fun wordBoundsAt(text: String, offset: Int): Pair<Int, Int> {
-    if (text.isEmpty()) return 0 to 0
-    val safe = offset.coerceIn(0, text.lastIndex)
-    var start = safe
-    while (start > 0 && !text[start - 1].isWhitespace()) start--
-    var end = safe
-    while (end < text.length && !text[end].isWhitespace()) end++
-    while (start < end && !text[start].isLetterOrDigit()) start++
-    while (end > start && !text[end - 1].isLetterOrDigit()) end--
-    return if (start < end) start to end else safe to (safe + 1).coerceAtMost(text.length)
-}
+private enum class NarrationReturnDirection { UP, DOWN }
 
-private fun buildSelectionForScope(
-    chapterIndex: Int,
-    text: String,
-    offset: Int,
-    mode: SelectionScopeMode
-): ActiveTextSelection? {
-    if (text.isBlank()) return null
-    val safeOffset = offset.coerceIn(0, text.lastIndex)
+private fun computeNarrationReturnIndicator(
+    isAudioPlaying: Boolean,
+    activeAudioChapterId: String?,
+    chapters: List<ChapterEntity>,
+    currentReadingChapterIndex: Int,
+    isContinuousMode: Boolean,
+    continuousRows: List<ContinuousReaderRow>,
+    firstVisibleContinuousRow: Int,
+    lastVisibleContinuousRow: Int,
+    activeAudioCharOffset: Int?,
+    isPdfNormalMode: Boolean,
+    currentPdfPageIndex: Int,
+    sameChapterLineMidYInRoot: Float?,
+    viewportTopInRoot: Float,
+    viewportHeightPx: Float
+): NarrationReturnDirection? {
+    if (!isAudioPlaying || activeAudioChapterId == null) return null
+    val audioCh = chapters.firstOrNull { it.id == activeAudioChapterId } ?: return null
 
-    return when (mode) {
-        SelectionScopeMode.WORD -> {
-            var wStart = safeOffset
-            while (wStart > 0 && !text[wStart - 1].isWhitespace()) wStart--
-            var wEnd = safeOffset
-            while (wEnd < text.length && !text[wEnd].isWhitespace()) wEnd++
-            val rawWord = text.substring(wStart, wEnd).trim { !it.isLetterOrDigit() }
-            if (rawWord.isBlank()) return null
-            ActiveTextSelection(
-                chapterIndex = chapterIndex,
-                chapterText = text,
-                selectedText = rawWord,
-                contextSentence = extractSentenceAround(text, safeOffset),
-                startOffset = wStart,
-                endOffset = wEnd,
-                anchorOffset = safeOffset,
-                scopeMode = mode
-            )
-        }
-        SelectionScopeMode.SENTENCE -> {
-            var sStart = safeOffset
-            while (sStart > 0 && text[sStart - 1] !in charArrayOf('.', '!', '?', '\n')) sStart--
-            while (sStart < text.length && text[sStart].isWhitespace()) sStart++
-            var sEnd = safeOffset
-            while (sEnd < text.length && text[sEnd] !in charArrayOf('.', '!', '?', '\n')) sEnd++
-            if (sEnd < text.length && text[sEnd] in charArrayOf('.', '!', '?')) sEnd++
-            val sentence = text.substring(sStart, sEnd).trim()
-            if (sentence.isBlank()) return null
-            ActiveTextSelection(
-                chapterIndex = chapterIndex,
-                chapterText = text,
-                selectedText = sentence,
-                contextSentence = sentence,
-                startOffset = sStart,
-                endOffset = sEnd,
-                anchorOffset = safeOffset,
-                scopeMode = mode
-            )
-        }
-        SelectionScopeMode.PARAGRAPH -> {
-            var pStart = safeOffset
-            while (pStart > 0 && text[pStart - 1] != '\n') pStart--
-            var pEnd = safeOffset
-            while (pEnd < text.length && text[pEnd] != '\n') pEnd++
-            val para = text.substring(pStart, pEnd).trim()
-            if (para.isBlank()) return null
-            ActiveTextSelection(
-                chapterIndex = chapterIndex,
-                chapterText = text,
-                selectedText = para,
-                contextSentence = para.take(220),
-                startOffset = pStart,
-                endOffset = pEnd,
-                anchorOffset = safeOffset,
-                scopeMode = mode
-            )
+    if (isContinuousMode && continuousRows.isNotEmpty()) {
+        val targetIdx = findContinuousRowIndexForAudio(
+            rows = continuousRows,
+            chapterId = activeAudioChapterId,
+            audioCharOffset = activeAudioCharOffset
+        ).coerceIn(0, continuousRows.lastIndex)
+        return when {
+            targetIdx < firstVisibleContinuousRow -> NarrationReturnDirection.UP
+            targetIdx > lastVisibleContinuousRow -> NarrationReturnDirection.DOWN
+            else -> null
         }
     }
-}
 
-private fun expandSelectionByWords(
-    text: String,
-    current: ActiveTextSelection,
-    delta: Int
-): ActiveTextSelection {
-    if (text.isBlank()) return current
-    var newEnd = current.endOffset.coerceIn(0, text.length)
-    if (delta > 0) {
-        while (newEnd < text.length && text[newEnd].isWhitespace()) newEnd++
-        while (newEnd < text.length && !text[newEnd].isWhitespace()) newEnd++
-    } else if (delta < 0 && newEnd > current.startOffset + 1) {
-        var idx = (newEnd - 1).coerceAtLeast(current.startOffset)
-        while (idx > current.startOffset && !text[idx - 1].isWhitespace()) idx--
-        while (idx > current.startOffset && text[idx - 1].isWhitespace()) idx--
-        if (idx > current.startOffset) newEnd = idx
+    if (isPdfNormalMode) {
+        val audioPage = audioCh.pdfPageIndex.takeIf { it >= 0 } ?: audioCh.chapterIndex
+        return when {
+            audioPage < currentPdfPageIndex -> NarrationReturnDirection.UP
+            audioPage > currentPdfPageIndex -> NarrationReturnDirection.DOWN
+            else -> null
+        }
     }
-    val sub = text.substring(current.startOffset, newEnd).trim()
-    return if (sub.isBlank()) current else current.copy(
-        selectedText = sub,
-        endOffset = newEnd
-    )
-}
 
-private fun extractSentenceAround(text: String, offset: Int): String {
-    if (text.isBlank()) return ""
-    val safe = offset.coerceIn(0, text.lastIndex)
-    var sStart = safe
-    while (sStart > 0 && text[sStart - 1] !in charArrayOf('.', '!', '?', '\n')) sStart--
-    var sEnd = safe
-    while (sEnd < text.length && text[sEnd] !in charArrayOf('.', '!', '?', '\n')) sEnd++
-    return text.substring(sStart, sEnd).trim()
+    if (audioCh.chapterIndex < currentReadingChapterIndex) return NarrationReturnDirection.UP
+    if (audioCh.chapterIndex > currentReadingChapterIndex) return NarrationReturnDirection.DOWN
+
+    val lineY = sameChapterLineMidYInRoot ?: return null
+    if (viewportHeightPx <= 0f) return null
+    val topBound = viewportTopInRoot + viewportHeightPx * 0.08f
+    val bottomBound = viewportTopInRoot + viewportHeightPx * 0.92f
+    return when {
+        lineY < topBound -> NarrationReturnDirection.UP
+        lineY > bottomBound -> NarrationReturnDirection.DOWN
+        else -> null
+    }
 }
 
 @Composable
@@ -5078,60 +4654,59 @@ private fun NotesAudioMiniBar(
 ) {
     val theme = LocalReaderTheme.current
     Surface(
-        color = theme.primaryContainer.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)),
-        shadowElevation = 8.dp,
+        color = theme.primaryContainer,
+        tonalElevation = 3.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
             .testTag("notes_audio_mini_bar")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 Icons.Rounded.VolumeUp,
                 contentDescription = null,
-                tint = theme.primary,
+                tint = theme.onPrimaryContainer,
                 modifier = Modifier.size(18.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Nota em áudio (${state.currentIndex + 1}/${state.totalCount.coerceAtLeast(1)}) • ${state.currentTitle}",
+                    text = state.activeLabel.ifBlank { "Ouvindo notas" },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = theme.onPrimaryContainer,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (state.currentText.isNotBlank()) {
-                    Text(
-                        text = state.currentText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = theme.onPrimaryContainer.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = if (state.totalCount > 0) "Nota ${state.currentIndex + 1}/${state.totalCount}" else "Reproduzindo",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.onPrimaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1
+                )
             }
-            IconButton(onClick = onPrev, enabled = state.totalCount > 1, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Nota anterior", modifier = Modifier.size(18.dp))
+            IconButton(onClick = onPrev, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Nota anterior", tint = theme.onPrimaryContainer)
             }
-            FilledIconButton(onClick = onTogglePlayPause, modifier = Modifier.size(34.dp)) {
+            FilledIconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier.size(36.dp)
+            ) {
                 Icon(
                     if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Pausar nota" else "Reproduzir nota",
+                    contentDescription = if (state.isPlaying) "Pausar notas" else "Reproduzir notas",
                     modifier = Modifier.size(18.dp)
                 )
             }
-            IconButton(onClick = onNext, enabled = state.totalCount > 1, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Próxima nota", modifier = Modifier.size(18.dp))
+            IconButton(onClick = onNext, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.SkipNext, contentDescription = "Próxima nota", tint = theme.onPrimaryContainer)
             }
             IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Fechar notas em áudio", modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Close, contentDescription = "Fechar áudio das notas", tint = theme.onPrimaryContainer)
             }
         }
     }
@@ -5148,7 +4723,7 @@ private fun AudiobookAndProgressDock(
     remainingBookSec: Int,
     layoutStyle: ReaderLayoutStyle,
     audioState: AudioPlaybackUiState,
-    sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
+    sleepTimerState: SleepTimerUiState,
     batchDownloadState: BatchDownloadState,
     voiceChipLabel: String,
     speechRate: Float,
@@ -5157,1558 +4732,307 @@ private fun AudiobookAndProgressDock(
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
     onSkipNext: () -> Unit,
-    onOpenSleepTimer: () -> Unit = {},
+    onOpenSleepTimer: () -> Unit,
     onOpenDownloadSheet: () -> Unit,
     onCycleRate: () -> Unit
 ) {
-    ModernAudiobookDock(
-        chapter = chapter,
-        chapterIndex = chapterIndex,
-        totalChapters = totalChapters,
-        chapterScrollFraction = chapterScrollFraction,
-        bookProgressFraction = bookProgressFraction,
-        remainingChapterSec = remainingChapterSec,
-        remainingBookSec = remainingBookSec,
-        audioState = audioState,
-        sleepTimerState = sleepTimerState,
-        batchDownloadState = batchDownloadState,
-        voiceChipLabel = voiceChipLabel,
-        speechRate = speechRate,
-        onOpenVoiceSynthesis = onOpenVoiceSynthesis,
-        onSeekFraction = onSeekFraction,
-        onTogglePlayPause = onTogglePlayPause,
-        onSkipPrev = onSkipPrev,
-        onSkipNext = onSkipNext,
-        onOpenSleepTimer = onOpenSleepTimer,
-        onOpenDownloadSheet = onOpenDownloadSheet,
-        onCycleRate = onCycleRate
-    )
-}
+    val isThisChapterAudio = audioState.activeChapterId == chapter.id &&
+        (audioState.isPlaying || audioState.totalSegments > 0)
+    val effectiveFraction = if (isThisChapterAudio) {
+        audioState.currentProgressFraction.coerceIn(0f, 1f)
+    } else {
+        chapterScrollFraction.coerceIn(0f, 1f)
+    }
+    var isScrubbing by remember(chapter.id) { mutableStateOf(false) }
+    var scrubFraction by remember(chapter.id) { mutableFloatStateOf(effectiveFraction) }
+    LaunchedEffect(effectiveFraction, isScrubbing) {
+        if (!isScrubbing) {
+            scrubFraction = effectiveFraction
+        }
+    }
 
-@Composable
-private fun PdfNormalViewer(
-    pdfPath: String,
-    targetChapterIndex: Int,
-    chapters: List<ChapterEntity>,
-    allBookHighlights: List<HighlightEntity>,
-    preferences: ReaderPreferences,
-    audioState: AudioPlaybackUiState,
-    isExtracting: Boolean,
-    isConvertingPdfToEpub: Boolean,
-    onPageChanged: (Int) -> Unit,
-    onPdfNaturalScrollVerticalChange: (Boolean) -> Unit,
-    onOcrLanguageChange: (String) -> Unit,
-    onExtractPageOcr: (Bitmap, Int, String, Boolean) -> Unit,
-    onConvertPdfToEpub: () -> Unit,
-    onApplyPdfHighlight: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String, note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
-    onRemovePdfHighlights: (chapterIndex: Int, startOffset: Int, endOffset: Int) -> Unit,
-    onGoogleSearch: (String) -> Unit,
-    onSearchInBook: (String) -> Unit,
-    onOpenSelectionNote: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String) -> Unit,
-    onTranslateSelection: (chapterIndex: Int, startOffset: Int, endOffset: Int, phrase: String) -> Unit,
-    onLookupDictionary: (chapterIndex: Int, startOffset: Int, endOffset: Int, term: String, sentence: String) -> Unit,
-    onEditPronunciation: (String) -> Unit,
-    onListenFromPdfChar: (chapterIndex: Int, charOffset: Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
+    val safeRate = speechRate.coerceIn(0.5f, 3.0f)
+    val remainingChapterSecDynamic = if (isScrubbing) {
+        ((1f - scrubFraction.coerceIn(0f, 1f)) * (remainingChapterSec / (1f - effectiveFraction.coerceAtMost(0.99f)).coerceAtLeast(0.01f)))
+            .roundToInt()
+            .coerceAtLeast(0)
+    } else {
+        remainingChapterSec
+    }
+
     val theme = LocalReaderTheme.current
-    val haptic = LocalHapticFeedback.current
-    val clipboardManager = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
-    val initialPage = remember(pdfPath) {
-        val ch = chapters.firstOrNull { it.chapterIndex == targetChapterIndex } ?: chapters.getOrNull(targetChapterIndex)
-        ((ch?.pdfPageIndex?.takeIf { it >= 0 }) ?: targetChapterIndex).coerceAtLeast(0)
-    }
-    var currentPageIndex by remember(pdfPath) { mutableIntStateOf(initialPage) }
-    var pageCount by remember(pdfPath) { mutableIntStateOf(0) }
-    var renderedBitmap by remember(pdfPath) { mutableStateOf<Bitmap?>(null) }
-    var showOcrMenu by remember { mutableStateOf(false) }
-    var showOcrTextView by remember(pdfPath) { mutableStateOf(false) }
-    var awaitingOcrOnPage by remember(pdfPath) { mutableStateOf<Int?>(null) }
-    var switchToOcrTextOnFinish by remember(pdfPath) { mutableStateOf(true) }
-    var sawOcrRunning by remember(pdfPath) { mutableStateOf(false) }
-    var ocrBaselineText by remember(pdfPath) { mutableStateOf<String?>(null) }
-    var copiedFeedback by remember(pdfPath, currentPageIndex) { mutableStateOf(false) }
-    var copiedSelectionFeedback by remember(pdfPath, currentPageIndex) { mutableStateOf(false) }
-
-    // Pinch-to-zoom state
-    var zoomScale by remember(pdfPath) { mutableFloatStateOf(1f) }
-    var zoomOffset by remember(pdfPath) { mutableStateOf(Offset.Zero) }
-
-    val isVerticalContinuous = preferences.pdfNaturalScrollVertical
-    val pdfLazyState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage)
-
-    // Selection state for PDF interactive word overlay & OCR text view
-    var selectedPdfStartIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
-    var selectedPdfEndIdx by remember(pdfPath, currentPageIndex) { mutableStateOf<Int?>(null) }
-    var ocrSelectedCharRange by remember(pdfPath, currentPageIndex) { mutableStateOf<IntRange?>(null) }
-    var selectedPdfStyle by remember(preferences.defaultHighlightStyle) { mutableStateOf(preferences.defaultHighlightStyle) }
-
-    val pageCache = remember(pdfPath) {
-        object : LruCache<Int, Bitmap>(5) {
-            override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
-                if (evicted && oldValue !== newValue && !oldValue.isRecycled) {
-                    runCatching { oldValue.recycle() }
-                }
-            }
-        }
+    val layoutProfile = LocalLayoutProfile.current
+    val isGlassStyle = layoutStyle == ReaderLayoutStyle.GLOW_GLASS ||
+        layoutStyle == ReaderLayoutStyle.FLOATING_CAPSULE ||
+        layoutStyle == ReaderLayoutStyle.BENTO_MODULAR ||
+        layoutStyle == ReaderLayoutStyle.NEON_DECK
+    val dockContainerColor = when (layoutStyle) {
+        ReaderLayoutStyle.GLOW_GLASS, ReaderLayoutStyle.FLOATING_CAPSULE, ReaderLayoutStyle.SIDE_DOCK, ReaderLayoutStyle.BENTO_MODULAR -> theme.glassSurfaceStrong
+        ReaderLayoutStyle.NEON_DECK -> theme.glassSurfaceStrong
+        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.RETRO_BOOKSHOP, ReaderLayoutStyle.MAGAZINE_FOLIO -> theme.surface
+        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.ZEN_TOP_TABS, ReaderLayoutStyle.STUDIO_MINIMAL -> theme.surface.copy(alpha = 0.94f)
+        ReaderLayoutStyle.TOP_COMMAND -> theme.surface
     }
 
-    // Sync PDF page when jumping via Index / Chapters / Search
-    LaunchedEffect(targetChapterIndex, chapters, pageCount, isVerticalContinuous) {
-        if (pageCount <= 0) return@LaunchedEffect
-        val targetCh = chapters.firstOrNull { it.chapterIndex == targetChapterIndex }
-            ?: chapters.getOrNull(targetChapterIndex)
-        val desiredPage = ((targetCh?.pdfPageIndex?.takeIf { it >= 0 }) ?: targetChapterIndex)
-            .coerceIn(0, pageCount - 1)
-        if (desiredPage != currentPageIndex) {
-            currentPageIndex = desiredPage
-            if (isVerticalContinuous) {
-                pdfLazyState.scrollToItem(desiredPage)
-            }
-        }
-    }
-
-    // Track current visible page while scrolling vertically
-    val visibleVerticalPage by remember(isVerticalContinuous, pageCount) {
-        derivedStateOf {
-            if (!isVerticalContinuous || pageCount <= 0) currentPageIndex
-            else pdfLazyState.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
-        }
-    }
-    LaunchedEffect(isVerticalContinuous, visibleVerticalPage) {
-        if (isVerticalContinuous && pageCount > 0 && visibleVerticalPage != currentPageIndex) {
-            currentPageIndex = visibleVerticalPage
-        }
-    }
-
-    // Auto-follow TTS active page sequentially when close to narrated page (do not yank if user scrolled far ahead)
-    LaunchedEffect(audioState.activeChapterId, chapters, isVerticalContinuous) {
-        val activeId = audioState.activeChapterId ?: return@LaunchedEffect
-        val activeCh = chapters.firstOrNull { it.id == activeId } ?: return@LaunchedEffect
-        val targetPage = if (activeCh.pdfPageIndex >= 0) activeCh.pdfPageIndex else activeCh.chapterIndex
-        if (targetPage in 0 until pageCount.coerceAtLeast(1) && targetPage != currentPageIndex) {
-            val isNearSequentialPage = kotlin.math.abs(currentPageIndex - targetPage) <= 1
-            if (isNearSequentialPage) {
-                currentPageIndex = targetPage
-                if (isVerticalContinuous) {
-                    pdfLazyState.animateScrollToItem(targetPage)
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(currentPageIndex, pageCount) {
-        if (pageCount > 0) {
-            onPageChanged(currentPageIndex.coerceIn(0, pageCount - 1))
-        }
-    }
-
-    val pageChapter = remember(chapters, currentPageIndex) {
-        chapters.firstOrNull { it.pdfPageIndex == currentPageIndex } ?: chapters.getOrNull(currentPageIndex)
-    }
-    val wordBoxes = remember(pageChapter?.id, pageChapter?.pdfWordBoxesJson) {
-        parsePdfWordBoxesJson(pageChapter?.pdfWordBoxesJson)
-    }
-    val pageHighlights = remember(pageChapter?.chapterIndex, allBookHighlights) {
-        val chIdx = pageChapter?.chapterIndex ?: -1
-        allBookHighlights.filter { it.chapterIndex == chIdx }
-    }
-
-    val rendererLock = remember(pdfPath) { Any() }
-    val isRendererClosed = remember(pdfPath) { java.util.concurrent.atomic.AtomicBoolean(false) }
-    val rendererHolder = remember(pdfPath) {
-        runCatching {
-            val file = File(pdfPath)
-            if (!file.exists()) return@runCatching null
-            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
-            pageCount = renderer.pageCount
-            pfd to renderer
-        }.getOrNull()
-    }
-
-    DisposableEffect(rendererHolder) {
-        onDispose {
-            isRendererClosed.set(true)
-            runCatching { pageCache.evictAll() }
-            synchronized(rendererLock) {
-                runCatching {
-                    rendererHolder?.second?.close()
-                    rendererHolder?.first?.close()
-                }
-            }
-        }
-    }
-
-    suspend fun renderPdfPageBitmap(pageIdx: Int): Bitmap? {
-        pageCache.get(pageIdx)?.takeIf { !it.isRecycled }?.let { return it }
-        val renderer = rendererHolder?.second ?: return null
-        val totalPages = synchronized(rendererLock) {
-            if (isRendererClosed.get()) 0 else runCatching { renderer.pageCount }.getOrDefault(0)
-        }
-        if (pageIdx !in 0 until totalPages) return null
-        val bmp = withContext(Dispatchers.IO) {
-            synchronized(rendererLock) {
-                if (isRendererClosed.get()) return@synchronized null
-                runCatching {
-                    renderer.openPage(pageIdx).use { page ->
-                        val rawW = (page.width * 1.9f).coerceAtLeast(1f)
-                        val rawH = (page.height * 1.9f).coerceAtLeast(1f)
-                        val maxSide = 1650f
-                        val capScale = minOf(1f, maxSide / maxOf(rawW, rawH))
-                        val targetW = (rawW * capScale).toInt().coerceIn(220, 1650)
-                        val targetH = (rawH * capScale).toInt().coerceIn(220, 1650)
-                        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bitmap
-                    }
-                }.getOrNull()
-            }
-        }
-        if (bmp != null && !isRendererClosed.get()) {
-            pageCache.put(pageIdx, bmp)
-        }
-        return bmp
-    }
-
-    LaunchedEffect(rendererHolder, currentPageIndex) {
-        val bmp = renderPdfPageBitmap(currentPageIndex)
-        if (!isRendererClosed.get() && bmp != null) {
-            renderedBitmap = bmp
-        }
-    }
-
-    val pageRawText = pageChapter?.contentText.orEmpty()
-    val hasReadablePageText = remember(pageChapter?.id, pageRawText) {
-        pageRawText.isNotBlank() &&
-            !(pageRawText.startsWith("Página ") && pageRawText.contains("digitalizada")) &&
-            !com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(pageRawText)
-    }
-
-    LaunchedEffect(isExtracting, awaitingOcrOnPage) {
-        if (awaitingOcrOnPage != null && isExtracting) {
-            sawOcrRunning = true
-        }
-    }
-    LaunchedEffect(isExtracting, pageChapter?.id, pageRawText, awaitingOcrOnPage, hasReadablePageText, switchToOcrTextOnFinish) {
-        val waitingPage = awaitingOcrOnPage ?: return@LaunchedEffect
-        if (waitingPage == currentPageIndex && !isExtracting && hasReadablePageText &&
-            (pageRawText != ocrBaselineText || sawOcrRunning)
-        ) {
-            if (switchToOcrTextOnFinish) {
-                showOcrTextView = true
-            }
-            awaitingOcrOnPage = null
-            sawOcrRunning = false
-        }
-    }
-
-    fun triggerOcrForCurrentPage(
-        lang: String,
-        useAiVision: Boolean,
-        pageOverride: Int = currentPageIndex,
-        bitmapOverride: Bitmap? = null,
-        openTextViewAfter: Boolean = true
+    Surface(
+        color = dockContainerColor,
+        border = if (isGlassStyle || layoutStyle == ReaderLayoutStyle.NEON_DECK) {
+            BorderStroke(0.9.dp, if (layoutStyle == ReaderLayoutStyle.NEON_DECK) theme.primary.copy(alpha = 0.5f) else theme.glassBorder)
+        } else null,
+        shape = if (isGlassStyle) {
+            RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        } else {
+            RoundedCornerShape(0.dp)
+        },
+        tonalElevation = if (isGlassStyle) 0.dp else 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reader_bottom_dock")
     ) {
-        awaitingOcrOnPage = pageOverride
-        switchToOcrTextOnFinish = openTextViewAfter
-        sawOcrRunning = false
-        val targetCh = chapters.firstOrNull { it.pdfPageIndex == pageOverride } ?: chapters.getOrNull(pageOverride)
-        ocrBaselineText = targetCh?.contentText
-        val existingBmp = bitmapOverride?.takeIf { !it.isRecycled }
-            ?: if (pageOverride == currentPageIndex) renderedBitmap?.takeIf { !it.isRecycled } else pageCache.get(pageOverride)?.takeIf { !it.isRecycled }
-        if (existingBmp != null) {
-            onExtractPageOcr(existingBmp, pageOverride, lang, useAiVision)
-        } else {
-            scope.launch {
-                val bmp = renderPdfPageBitmap(pageOverride)
-                if (bmp != null && !bmp.isRecycled) {
-                    onExtractPageOcr(bmp, pageOverride, lang, useAiVision)
-                } else {
-                    awaitingOcrOnPage = null
-                }
-            }
-        }
-    }
-
-    val activeSelectionBoxes = remember(wordBoxes, selectedPdfStartIdx, selectedPdfEndIdx) {
-        val s = selectedPdfStartIdx
-        val e = selectedPdfEndIdx
-        if (s == null || e == null || wordBoxes.isEmpty()) emptyList()
-        else {
-            val minIdx = minOf(s, e).coerceIn(0, wordBoxes.lastIndex)
-            val maxIdx = maxOf(s, e).coerceIn(minIdx, wordBoxes.lastIndex)
-            wordBoxes.subList(minIdx, maxIdx + 1)
-        }
-    }
-    val selectedPdfPhrase = remember(activeSelectionBoxes, ocrSelectedCharRange, showOcrTextView, pageRawText) {
-        if (showOcrTextView && ocrSelectedCharRange != null && pageRawText.isNotEmpty()) {
-            val s = ocrSelectedCharRange!!.first.coerceIn(0, pageRawText.length)
-            val e = (ocrSelectedCharRange!!.last + 1).coerceIn(s, pageRawText.length)
-            pageRawText.substring(s, e).trim()
-        } else {
-            activeSelectionBoxes.joinToString(" ") { it.text }.trim()
-        }
-    }
-    val selectedPdfCharRange = remember(activeSelectionBoxes, ocrSelectedCharRange, showOcrTextView, pageRawText) {
-        if (showOcrTextView && ocrSelectedCharRange != null && pageRawText.isNotEmpty()) {
-            val s = ocrSelectedCharRange!!.first.coerceIn(0, pageRawText.length)
-            val e = (ocrSelectedCharRange!!.last + 1).coerceIn(s, pageRawText.length)
-            if (e > s) s to e else null
-        } else if (activeSelectionBoxes.isEmpty()) {
-            null
-        } else {
-            val cs = activeSelectionBoxes.minOf { it.chapterCharStart }
-            val ce = activeSelectionBoxes.maxOf { it.chapterCharEnd }
-            cs to ce
-        }
-    }
-    val overlappingPdfHighlights = remember(selectedPdfCharRange, pageHighlights) {
-        val rng = selectedPdfCharRange ?: return@remember emptyList()
-        pageHighlights.filter { hl -> hl.startOffset < rng.second && hl.endOffset > rng.first }
-    }
-
-    fun findNearestBoxIndex(
-        pos: Offset,
-        boxW: Float,
-        boxH: Float,
-        bmp: Bitmap,
-        boxes: List<PdfWordBox>
-    ): Int? {
-        if (boxes.isEmpty() || boxW <= 0f || boxH <= 0f || bmp.width <= 0 || bmp.height <= 0) return null
-        val scale = minOf(boxW / bmp.width.toFloat(), boxH / bmp.height.toFloat())
-        val imgW = bmp.width * scale
-        val imgH = bmp.height * scale
-        val left = (boxW - imgW) * 0.5f
-        val top = (boxH - imgH) * 0.5f
-        val normX = ((pos.x - left) / imgW).coerceIn(0f, 1f)
-        val normY = ((pos.y - top) / imgH).coerceIn(0f, 1f)
-
-        val exactIdx = boxes.indexOfFirst { wb ->
-            normX in (wb.leftNorm - 0.015f)..(wb.rightNorm + 0.015f) &&
-                normY in (wb.topNorm - 0.015f)..(wb.bottomNorm + 0.015f)
-        }
-        if (exactIdx >= 0) return exactIdx
-
-        var bestIdx = -1
-        var bestDist = Float.MAX_VALUE
-        boxes.forEachIndexed { idx, wb ->
-            val cx = (wb.leftNorm + wb.rightNorm) * 0.5f
-            val cy = (wb.topNorm + wb.bottomNorm) * 0.5f
-            val dx = cx - normX
-            val dy = cy - normY
-            val dist = dx * dx + dy * dy
-            if (dist < bestDist) {
-                bestDist = dist
-                bestIdx = idx
-            }
-        }
-        return if (bestIdx >= 0 && bestDist < 0.008f) bestIdx else null
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "Pág. ${currentPageIndex + 1}/${pageCount.coerceAtLeast(1)}",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = showOcrTextView,
-                    onClick = { showOcrTextView = !showOcrTextView },
-                    leadingIcon = {
-                        Icon(
-                            if (showOcrTextView) Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    label = {
-                        Text(
-                            if (showOcrTextView) "Ver PDF" else if (hasReadablePageText) "Texto / OCR" else "Ver OCR",
-                            maxLines = 1
-                        )
-                    },
-                    modifier = Modifier.testTag("pdf_view_ocr_text_chip")
-                )
-
-                FilterChip(
-                    selected = isVerticalContinuous,
-                    onClick = {
-                        showOcrTextView = false
-                        onPdfNaturalScrollVerticalChange(!isVerticalContinuous)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            if (isVerticalContinuous) Icons.Rounded.ViewStream else Icons.Rounded.ViewDay,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    label = { Text(if (isVerticalContinuous) "Vertical" else "Página", maxLines = 1) },
-                    modifier = Modifier.testTag("pdf_scroll_mode_toggle")
-                )
-
-                if (!showOcrTextView && zoomScale > 1.05f) {
-                    AssistChip(
-                        onClick = {
-                            zoomScale = 1f
-                            zoomOffset = Offset.Zero
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (audioState.isPlaying) theme.primary else theme.onSurfaceVariant.copy(alpha = 0.45f)
+                            )
+                    )
+                    Text(
+                        text = if (audioState.isPlaying) {
+                            "Lendo • Cap. ${chapterIndex + 1}/$totalChapters"
+                        } else {
+                            "Cap. ${chapterIndex + 1}/$totalChapters • ${(effectiveFraction * 100).roundToInt()}%"
                         },
-                        label = { Text("${String.format("%.1fx", zoomScale)} ✕", maxLines = 1) }
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = theme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = "Livro ${(bookProgressFraction * 100).roundToInt()}% • ~${formatDurationMinutes(remainingBookSec)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.primary,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "${(scrubFraction * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.onSurfaceVariant
+                )
+                Slider(
+                    value = scrubFraction.coerceIn(0f, 1f),
+                    onValueChange = {
+                        isScrubbing = true
+                        scrubFraction = it
+                    },
+                    onValueChangeFinished = {
+                        val target = scrubFraction.coerceIn(0f, 1f)
+                        isScrubbing = false
+                        onSeekFraction(target)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(22.dp)
+                )
+                Text(
+                    text = "-${formatDurationShort(remainingChapterSecDynamic)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledIconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("reader_play_pause_btn")
+                ) {
+                    Icon(
+                        imageVector = if (audioState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (audioState.isPlaying) "Pausar narração" else "Reproduzir narração",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onSkipPrev,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = layoutProfile.playerIcons.skipPrev,
+                        contentDescription = "Trecho anterior",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onSkipNext,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = layoutProfile.playerIcons.skipNext,
+                        contentDescription = "Próximo trecho",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
                 AssistChip(
-                    onClick = onConvertPdfToEpub,
-                    enabled = !isConvertingPdfToEpub && !isExtracting,
+                    onClick = onOpenVoiceSynthesis,
+                    label = { Text(voiceChipLabel, maxLines = 1) },
                     leadingIcon = {
-                        if (isConvertingPdfToEpub) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
+                        Icon(
+                            imageVector = layoutProfile.playerIcons.voice,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
                     },
-                    label = { Text(if (isConvertingPdfToEpub) "Reflow..." else "Reflow + Img", maxLines = 1) },
-                    modifier = Modifier.testTag("pdf_convert_epub_chip")
+                    modifier = Modifier.testTag("dock_voice_synthesis_btn")
                 )
 
-                Box {
-                    OutlinedButton(
-                        onClick = { showOcrMenu = true },
-                        enabled = !isExtracting && pageCount > 0,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("pdf_ocr_menu_button")
-                    ) {
-                        if (isExtracting) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("OCR (${preferences.ocrLanguage.take(3)})", maxLines = 1)
+                AssistChip(
+                    onClick = onCycleRate,
+                    label = { Text(String.format("%.1fx", safeRate), maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = layoutProfile.playerIcons.speed,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
                     }
+                )
 
-                    DropdownMenu(
-                        expanded = showOcrMenu,
-                        onDismissRequest = { showOcrMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(if (showOcrTextView) "Voltar à página PDF" else "Visualizar texto extraído / OCR")
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    if (showOcrTextView) Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    tint = theme.primary
-                                )
-                            },
-                            onClick = {
-                                showOcrMenu = false
-                                showOcrTextView = !showOcrTextView
-                            }
-                        )
-                        HorizontalDivider()
+                AssistChip(
+                    onClick = onOpenSleepTimer,
+                    label = {
                         Text(
-                            text = "Idioma do OCR:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = theme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                        com.example.engine.OcrPdfEngine.supportedLanguages.forEach { lang ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (preferences.ocrLanguage == lang) "✓ $lang" else lang)
-                                },
-                                onClick = {
-                                    onOcrLanguageChange(lang)
-                                    showOcrMenu = false
-                                    triggerOcrForCurrentPage(lang, false)
+                            if (sleepTimerState.isActive) {
+                                when (sleepTimerState.mode) {
+                                    SleepTimerMode.MINUTES -> "${(sleepTimerState.remainingSeconds / 60).coerceAtLeast(1)}m"
+                                    SleepTimerMode.END_OF_CHAPTER -> "${sleepTimerState.remainingChapters}c"
+                                    SleepTimerMode.OFF -> "Dormir"
                                 }
-                            )
-                        }
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("OCR Offline Rápido (${preferences.ocrLanguage})") },
-                            leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = theme.primary) },
-                            onClick = {
-                                showOcrMenu = false
-                                triggerOcrForCurrentPage(preferences.ocrLanguage, false)
-                            }
+                            } else {
+                                "Dormir"
+                            },
+                            maxLines = 1
                         )
-                        DropdownMenuItem(
-                            text = { Text("OCR Avançado com IA Visão") },
-                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary) },
-                            onClick = {
-                                showOcrMenu = false
-                                triggerOcrForCurrentPage(preferences.ocrLanguage, true)
-                            }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = layoutProfile.playerIcons.sleep,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
                         )
-                    }
-                }
+                    },
+                    modifier = Modifier.testTag("dock_sleep_timer_btn")
+                )
+
+                AssistChip(
+                    onClick = onOpenDownloadSheet,
+                    label = {
+                        Text(
+                            if (batchDownloadState.isDownloading) {
+                                "${(batchDownloadState.progress * 100).roundToInt()}%"
+                            } else {
+                                "Baixar"
+                            },
+                            maxLines = 1
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = layoutProfile.playerIcons.download,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("dock_batch_download_btn")
+                )
             }
         }
+    }
+}
 
-        if (showOcrTextView) {
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("pdf_ocr_text_viewer"),
-                shape = RoundedCornerShape(14.dp),
-                color = theme.surface,
-                border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.24f))
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Surface(
-                        color = theme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Texto Extraído / OCR • Pág. ${currentPageIndex + 1}",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = theme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = when {
-                                            isExtracting -> "Extraindo texto OCR (${preferences.ocrLanguage})..."
-                                            hasReadablePageText && pageChapter?.title?.contains("OCR") == true -> pageChapter.title
-                                            hasReadablePageText -> "Camada de texto da página pronta para leitura e voz"
-                                            else -> "Página ainda sem texto legível — extraia o OCR abaixo"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = theme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AssistChip(
-                                    onClick = {
-                                        onListenFromPdfChar(pageChapter?.chapterIndex ?: currentPageIndex, 0)
-                                    },
-                                    enabled = !isExtracting,
-                                    leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Ouvir", maxLines = 1) }
-                                )
-                                AssistChip(
-                                    onClick = {
-                                        if (hasReadablePageText) {
-                                            clipboardManager.setText(AnnotatedString(pageRawText))
-                                            copiedFeedback = true
-                                        }
-                                    },
-                                    enabled = hasReadablePageText && !isExtracting,
-                                    leadingIcon = {
-                                        Icon(
-                                            if (copiedFeedback) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    },
-                                    label = { Text(if (copiedFeedback) "Copiado" else "Copiar", maxLines = 1) }
-                                )
-                                AssistChip(
-                                    onClick = { triggerOcrForCurrentPage(preferences.ocrLanguage, false) },
-                                    enabled = !isExtracting && pageCount > 0,
-                                    leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Extrair OCR", maxLines = 1) }
-                                )
-                                AssistChip(
-                                    onClick = { showOcrTextView = false },
-                                    leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("Ver PDF", maxLines = 1) }
-                                )
-                            }
-                        }
-                    }
+private fun formatDurationMinutes(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val mins = safe / 60
+    return if (mins < 60) "${mins.coerceAtLeast(1)}m" else "${mins / 60}h${mins % 60}m"
+}
 
-                    HorizontalDivider(color = theme.outline.copy(alpha = 0.16f))
+private fun formatDurationShort(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return if (mins > 0) "${mins}m${secs.toString().padStart(2, '0')}s" else "${secs}s"
+}
 
-                    if (isExtracting) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CircularProgressIndicator()
-                                Text(
-                                    text = "Extraindo texto em ${preferences.ocrLanguage}...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = theme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    } else if (hasReadablePageText && pageChapter != null) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
-                            ChapterSelectableTextBlock(
-                                chapterIndex = pageChapter.chapterIndex,
-                                text = pageRawText,
-                                globalCharOffset = 0,
-                                highlights = pageHighlights,
-                                headings = emptyList(),
-                                activeSelectionRange = ocrSelectedCharRange,
-                                activeSegmentRange = if (audioState.activeChapterId == pageChapter.id) {
-                                    audioState.activeSegmentRange
-                                } else null,
-                                activeWordRange = if (audioState.activeChapterId == pageChapter.id) {
-                                    audioState.activeWordRange
-                                } else null,
-                                preferences = preferences,
-                                hasOpenSelection = ocrSelectedCharRange != null,
-                                onShowCustomMenu = { _, s, e ->
-                                    if (e > s) ocrSelectedCharRange = s until e
-                                },
-                                onClearSelection = { ocrSelectedCharRange = null },
-                                onWordTapped = { off ->
-                                    val (ws, we) = wordBoundsAt(pageRawText, off)
-                                    ocrSelectedCharRange = if (we > ws) ws until we else null
-                                }
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.AutoFixHigh,
-                                    contentDescription = null,
-                                    tint = theme.primary,
-                                    modifier = Modifier.size(40.dp)
-                                )
-                                Text(
-                                    text = "Esta página ainda não possui texto OCR legível extraído.",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    textAlign = TextAlign.Center,
-                                    color = theme.onSurface
-                                )
-                                Text(
-                                    text = "Execute o OCR em ${preferences.ocrLanguage} para visualizar, selecionar, copiar e ouvir o texto desta página.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    textAlign = TextAlign.Center,
-                                    color = theme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = { triggerOcrForCurrentPage(preferences.ocrLanguage, false) },
-                                        enabled = pageCount > 0
-                                    ) {
-                                        Text("Extrair OCR (${preferences.ocrLanguage})")
-                                    }
-                                    OutlinedButton(onClick = { showOcrTextView = false }) {
-                                        Text("Voltar ao PDF")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (isVerticalContinuous && pageCount > 0) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(theme.surfaceVariant.copy(alpha = 0.25f))
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val newScale = (zoomScale * zoom).coerceIn(1f, 3f)
-                            zoomScale = newScale
-                            zoomOffset = if (newScale > 1.02f) {
-                                Offset(
-                                    (zoomOffset.x + pan.x).coerceIn(-600f, 600f),
-                                    zoomOffset.y
-                                )
-                            } else {
-                                Offset.Zero
-                            }
-                        }
-                    }
-            ) {
-                val pageSlotHeight = (maxWidth * 1.414f).coerceIn(320.dp, 900.dp)
-                LazyColumn(
-                    state = pdfLazyState,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                            translationX = zoomOffset.x
-                        }
-                        .testTag("pdf_vertical_lazy_column")
-                ) {
-                    items(pageCount, key = { it }) { pIdx ->
-                        var pageBmp by remember(pdfPath, pIdx) { mutableStateOf(pageCache.get(pIdx)) }
-                        LaunchedEffect(pdfPath, pIdx) {
-                            if (pageBmp == null || pageBmp!!.isRecycled) {
-                                val loaded = renderPdfPageBitmap(pIdx)
-                                if (!isRendererClosed.get() && loaded != null) {
-                                    pageBmp = loaded
-                                }
-                            }
-                        }
-
-                        val ch = remember(chapters, pIdx) {
-                            chapters.firstOrNull { it.pdfPageIndex == pIdx } ?: chapters.getOrNull(pIdx)
-                        }
-                        val pageBoxes = remember(ch?.id, ch?.pdfWordBoxesJson) {
-                            parsePdfWordBoxesJson(ch?.pdfWordBoxesJson)
-                        }
-                        val thisPageHls = remember(ch?.chapterIndex, allBookHighlights) {
-                            val chIdx = ch?.chapterIndex ?: -1
-                            allBookHighlights.filter { it.chapterIndex == chIdx }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(pageSlotHeight)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val bmp = pageBmp?.takeIf { !it.isRecycled }
-                            if (bmp != null) {
-                                var boxW by remember { mutableFloatStateOf(0f) }
-                                var boxH by remember { mutableFloatStateOf(0f) }
-                                var dragAnchor by remember { mutableStateOf<Int?>(null) }
-
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Página PDF ${pIdx + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .onGloballyPositioned { coords ->
-                                            boxW = coords.size.width.toFloat()
-                                            boxH = coords.size.height.toFloat()
-                                        }
-                                        .pointerInput(bmp, pageBoxes, pIdx) {
-                                            detectTapGestures(
-                                                onDoubleTap = {
-                                                    zoomScale = if (zoomScale > 1.1f) 1f else 1.85f
-                                                    zoomOffset = Offset.Zero
-                                                },
-                                                onTap = { pos ->
-                                                    currentPageIndex = pIdx
-                                                    val hit = findNearestBoxIndex(pos, boxW, boxH, bmp, pageBoxes)
-                                                    if (hit == null) {
-                                                        selectedPdfStartIdx = null
-                                                        selectedPdfEndIdx = null
-                                                    } else {
-                                                        selectedPdfStartIdx = hit
-                                                        selectedPdfEndIdx = hit
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        .pointerInput(bmp, pageBoxes, pIdx, isExtracting) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { pos ->
-                                                    currentPageIndex = pIdx
-                                                    val hit = findNearestBoxIndex(pos, boxW, boxH, bmp, pageBoxes)
-                                                    if (hit != null) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        dragAnchor = hit
-                                                        selectedPdfStartIdx = hit
-                                                        selectedPdfEndIdx = hit
-                                                        copiedSelectionFeedback = false
-                                                    } else if (pageBoxes.isEmpty() && !isExtracting) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        triggerOcrForCurrentPage(
-                                                            lang = preferences.ocrLanguage,
-                                                            useAiVision = false,
-                                                            pageOverride = pIdx,
-                                                            bitmapOverride = bmp,
-                                                            openTextViewAfter = false
-                                                        )
-                                                    }
-                                                },
-                                                onDrag = { change, _ ->
-                                                    change.consume()
-                                                    val anchor = dragAnchor ?: return@detectDragGesturesAfterLongPress
-                                                    val hit = findNearestBoxIndex(change.position, boxW, boxH, bmp, pageBoxes)
-                                                    if (hit != null) {
-                                                        selectedPdfStartIdx = minOf(anchor, hit)
-                                                        selectedPdfEndIdx = maxOf(anchor, hit)
-                                                    }
-                                                },
-                                                onDragEnd = { dragAnchor = null },
-                                                onDragCancel = { dragAnchor = null }
-                                            )
-                                        }
-                                )
-
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
-                                    val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
-                                    val scale = minOf(size.width / bmpW, size.height / bmpH)
-                                    val imgW = bmpW * scale
-                                    val imgH = bmpH * scale
-                                    val originX = (size.width - imgW) * 0.5f
-                                    val originY = (size.height - imgH) * 0.5f
-
-                                    fun boxRect(wb: PdfWordBox): Pair<Offset, Size> {
-                                        val l = originX + wb.leftNorm * imgW
-                                        val t = originY + wb.topNorm * imgH
-                                        val r = originX + wb.rightNorm * imgW
-                                        val b = originY + wb.bottomNorm * imgH
-                                        return Offset(l - 2f, t - 2f) to Size((r - l + 4f).coerceAtLeast(6f), (b - t + 4f).coerceAtLeast(8f))
-                                    }
-
-                                    pageBoxes.forEach { wb ->
-                                        val matchHl = thisPageHls.firstOrNull { hl ->
-                                            wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
-                                        }
-                                        if (matchHl != null) {
-                                            val (pos, boxSz) = boxRect(wb)
-                                            val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
-                                            when (preferences.markStyleFor(matchHl.id)) {
-                                                HighlightMarkStyle.UNDERLINE,
-                                                HighlightMarkStyle.DOUBLE_UNDERLINE,
-                                                HighlightMarkStyle.DASHED_UNDERLINE,
-                                                HighlightMarkStyle.DOTTED_UNDERLINE,
-                                                HighlightMarkStyle.WAVY -> {
-                                                    drawLine(
-                                                        color = ink.swatch,
-                                                        start = Offset(pos.x, pos.y + boxSz.height),
-                                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height),
-                                                        strokeWidth = 4f
-                                                    )
-                                                }
-                                                HighlightMarkStyle.STRIKETHROUGH -> {
-                                                    drawLine(
-                                                        color = ink.swatch,
-                                                        start = Offset(pos.x, pos.y + boxSz.height * 0.52f),
-                                                        end = Offset(pos.x + boxSz.width, pos.y + boxSz.height * 0.52f),
-                                                        strokeWidth = 4f
-                                                    )
-                                                }
-                                                HighlightMarkStyle.OUTLINE, HighlightMarkStyle.BRACKET_SIDE -> {
-                                                    drawRoundRect(
-                                                        color = ink.swatch,
-                                                        topLeft = pos,
-                                                        size = boxSz,
-                                                        cornerRadius = CornerRadius(6f, 6f),
-                                                        style = Stroke(width = 3f)
-                                                    )
-                                                }
-                                                else -> {
-                                                    drawRoundRect(
-                                                        color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
-                                                        topLeft = pos,
-                                                        size = boxSz,
-                                                        cornerRadius = CornerRadius(6f, 6f)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if (pIdx == currentPageIndex) {
-                                        activeSelectionBoxes.forEach { wb ->
-                                            val (pos, boxSz) = boxRect(wb)
-                                            drawRoundRect(
-                                                color = theme.primary.copy(alpha = 0.28f),
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(6f, 6f)
-                                            )
-                                        }
-                                    }
-
-                                    if (ch != null && audioState.activeChapterId == ch.id) {
-                                        val segRange = audioState.activeSegmentRange
-                                        val wordRange = audioState.activeWordRange
-                                        pageBoxes.forEach { wb ->
-                                            val inSeg = segRange != null &&
-                                                wb.chapterCharStart <= segRange.last && wb.chapterCharEnd >= segRange.first
-                                            val inWord = wordRange != null &&
-                                                wb.chapterCharStart <= wordRange.last && wb.chapterCharEnd >= wordRange.first
-                                            if (inWord || inSeg) {
-                                                val (pos, boxSz) = boxRect(wb)
-                                                if (inWord) {
-                                                    drawRoundRect(
-                                                        color = theme.wordHighlightBg.copy(alpha = 0.78f),
-                                                        topLeft = pos,
-                                                        size = boxSz,
-                                                        cornerRadius = CornerRadius(7f, 7f)
-                                                    )
-                                                } else {
-                                                    drawRoundRect(
-                                                        color = theme.primary.copy(alpha = 0.16f),
-                                                        topLeft = pos,
-                                                        size = boxSz,
-                                                        cornerRadius = CornerRadius(5f, 5f)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                            }
-                        }
-                    }
-                }
+private fun countWordsFast(text: String): Int {
+    if (text.isBlank()) return 0
+    var words = 0
+    var inWord = false
+    for (ch in text) {
+        if (ch.isLetterOrDigit()) {
+            if (!inWord) {
+                words++
+                inWord = true
             }
         } else {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White)
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val newScale = (zoomScale * zoom).coerceIn(1f, 3f)
-                            zoomScale = newScale
-                            zoomOffset = if (newScale > 1.02f) {
-                                Offset(
-                                    (zoomOffset.x + pan.x).coerceIn(-600f, 600f),
-                                    (zoomOffset.y + pan.y).coerceIn(-600f, 600f)
-                                )
-                            } else {
-                                Offset.Zero
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                val bmp = renderedBitmap?.takeIf { !it.isRecycled }
-                if (bmp != null) {
-                    var boxWidthPx by remember { mutableFloatStateOf(0f) }
-                    var boxHeightPx by remember { mutableFloatStateOf(0f) }
-                    var dragAnchorIdx by remember { mutableStateOf<Int?>(null) }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = zoomScale
-                                scaleY = zoomScale
-                                translationX = zoomOffset.x
-                                translationY = zoomOffset.y
-                            }
-                    ) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Página PDF ${currentPageIndex + 1}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .onGloballyPositioned { coords ->
-                                    boxWidthPx = coords.size.width.toFloat()
-                                    boxHeightPx = coords.size.height.toFloat()
-                                }
-                                .pointerInput(bmp, wordBoxes) {
-                                    detectTapGestures(
-                                        onDoubleTap = {
-                                            zoomScale = if (zoomScale > 1.1f) 1f else 1.85f
-                                            zoomOffset = Offset.Zero
-                                        },
-                                        onTap = { pos ->
-                                            val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp, wordBoxes)
-                                            if (hitIdx == null) {
-                                                selectedPdfStartIdx = null
-                                                selectedPdfEndIdx = null
-                                            } else {
-                                                selectedPdfStartIdx = hitIdx
-                                                selectedPdfEndIdx = hitIdx
-                                            }
-                                        }
-                                    )
-                                }
-                                .pointerInput(bmp, wordBoxes, isExtracting) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { pos ->
-                                            val hitIdx = findNearestBoxIndex(pos, boxWidthPx, boxHeightPx, bmp, wordBoxes)
-                                            if (hitIdx != null) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                dragAnchorIdx = hitIdx
-                                                selectedPdfStartIdx = hitIdx
-                                                selectedPdfEndIdx = hitIdx
-                                                copiedSelectionFeedback = false
-                                            } else if (wordBoxes.isEmpty() && !isExtracting) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                triggerOcrForCurrentPage(
-                                                    lang = preferences.ocrLanguage,
-                                                    useAiVision = false,
-                                                    pageOverride = currentPageIndex,
-                                                    bitmapOverride = bmp,
-                                                    openTextViewAfter = false
-                                                )
-                                            }
-                                        },
-                                        onDrag = { change, _ ->
-                                            change.consume()
-                                            val anchor = dragAnchorIdx ?: return@detectDragGesturesAfterLongPress
-                                            val hitIdx = findNearestBoxIndex(change.position, boxWidthPx, boxHeightPx, bmp, wordBoxes)
-                                            if (hitIdx != null) {
-                                                selectedPdfStartIdx = minOf(anchor, hitIdx)
-                                                selectedPdfEndIdx = maxOf(anchor, hitIdx)
-                                            }
-                                        },
-                                        onDragEnd = { dragAnchorIdx = null },
-                                        onDragCancel = { dragAnchorIdx = null }
-                                    )
-                                }
-                        )
-
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val bmpW = bmp.width.toFloat().coerceAtLeast(1f)
-                            val bmpH = bmp.height.toFloat().coerceAtLeast(1f)
-                            val scale = minOf(size.width / bmpW, size.height / bmpH)
-                            val imgW = bmpW * scale
-                            val imgH = bmpH * scale
-                            val originX = (size.width - imgW) * 0.5f
-                            val originY = (size.height - imgH) * 0.5f
-
-                            fun boxRect(wb: PdfWordBox): Pair<Offset, Size> {
-                                val l = originX + wb.leftNorm * imgW
-                                val t = originY + wb.topNorm * imgH
-                                val r = originX + wb.rightNorm * imgW
-                                val b = originY + wb.bottomNorm * imgH
-                                return Offset(l - 2f, t - 2f) to Size((r - l + 4f).coerceAtLeast(6f), (b - t + 4f).coerceAtLeast(8f))
-                            }
-
-                            wordBoxes.forEach { wb ->
-                                val matchHl = pageHighlights.firstOrNull { hl ->
-                                    wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
-                                }
-                                if (matchHl != null) {
-                                    val (pos, boxSz) = boxRect(wb)
-                                    val ink = resolveHighlightInk(matchHl.colorKey, preferences.customHighlightColors)
-                                    val style = preferences.markStyleFor(matchHl.id)
-                                    when (style) {
-                                        HighlightMarkStyle.UNDERLINE,
-                                        HighlightMarkStyle.DOUBLE_UNDERLINE,
-                                        HighlightMarkStyle.DASHED_UNDERLINE,
-                                        HighlightMarkStyle.DOTTED_UNDERLINE,
-                                        HighlightMarkStyle.WAVY -> {
-                                            drawLine(
-                                                color = ink.swatch,
-                                                start = Offset(pos.x, pos.y + boxSz.height),
-                                                end = Offset(pos.x + boxSz.width, pos.y + boxSz.height),
-                                                strokeWidth = 4f
-                                            )
-                                        }
-                                        HighlightMarkStyle.STRIKETHROUGH -> {
-                                            drawLine(
-                                                color = ink.swatch,
-                                                start = Offset(pos.x, pos.y + boxSz.height * 0.52f),
-                                                end = Offset(pos.x + boxSz.width, pos.y + boxSz.height * 0.52f),
-                                                strokeWidth = 4f
-                                            )
-                                        }
-                                        HighlightMarkStyle.OUTLINE, HighlightMarkStyle.BRACKET_SIDE -> {
-                                            drawRoundRect(
-                                                color = ink.swatch,
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(6f, 6f),
-                                                style = Stroke(width = 3f)
-                                            )
-                                        }
-                                        else -> {
-                                            drawRoundRect(
-                                                color = ink.swatch.copy(alpha = (0.38f * preferences.highlightOpacity).coerceIn(0.18f, 0.72f)),
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(6f, 6f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            activeSelectionBoxes.forEach { wb ->
-                                val (pos, boxSz) = boxRect(wb)
-                                drawRoundRect(
-                                    color = theme.primary.copy(alpha = 0.28f),
-                                    topLeft = pos,
-                                    size = boxSz,
-                                    cornerRadius = CornerRadius(6f, 6f)
-                                )
-                                drawRoundRect(
-                                    color = theme.primary,
-                                    topLeft = pos,
-                                    size = boxSz,
-                                    cornerRadius = CornerRadius(6f, 6f),
-                                    style = Stroke(width = 2.5f)
-                                )
-                            }
-
-                            if (pageChapter != null && audioState.activeChapterId == pageChapter.id) {
-                                val segRange = audioState.activeSegmentRange
-                                val wordRange = audioState.activeWordRange
-                                wordBoxes.forEach { wb ->
-                                    val inSeg = segRange != null &&
-                                        wb.chapterCharStart <= segRange.last && wb.chapterCharEnd >= segRange.first
-                                    val inWord = wordRange != null &&
-                                        wb.chapterCharStart <= wordRange.last && wb.chapterCharEnd >= wordRange.first
-                                    if (inWord || inSeg) {
-                                        val (pos, boxSz) = boxRect(wb)
-                                        if (inWord) {
-                                            drawRoundRect(
-                                                color = theme.wordHighlightBg.copy(alpha = 0.78f),
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(7f, 7f)
-                                            )
-                                            drawRoundRect(
-                                                color = theme.glowPrimary,
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(7f, 7f),
-                                                style = Stroke(width = 3.2f)
-                                            )
-                                        } else {
-                                            drawRoundRect(
-                                                color = theme.primary.copy(alpha = 0.16f),
-                                                topLeft = pos,
-                                                size = boxSz,
-                                                cornerRadius = CornerRadius(5f, 5f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "Não foi possível renderizar o PDF.",
-                        color = Color.DarkGray
-                    )
-                }
-            }
-        }
-
-        // PDF Selection Action Bar (highlight colors, underline, strike, remove, Traduzir, Google Search, TTS, dictionary)
-        AnimatedVisibility(visible = selectedPdfPhrase.isNotBlank() && pageChapter != null) {
-            val ch = pageChapter ?: return@AnimatedVisibility
-            val charRng = selectedPdfCharRange ?: (0 to 0)
-            Surface(
-                color = theme.glassSurfaceStrong,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pdf_selection_action_bar")
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "\"$selectedPdfPhrase\"",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                selectedPdfStartIdx = null
-                                selectedPdfEndIdx = null
-                                ocrSelectedCharRange = null
-                            },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Fechar seleção PDF", modifier = Modifier.size(16.dp))
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf(
-                            HighlightMarkStyle.FILL,
-                            HighlightMarkStyle.UNDERLINE,
-                            HighlightMarkStyle.STRIKETHROUGH,
-                            HighlightMarkStyle.OUTLINE
-                        ).forEach { style ->
-                            FilterChip(
-                                selected = selectedPdfStyle == style,
-                                onClick = { selectedPdfStyle = style },
-                                label = { Text(style.shortLabelPt, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-
-                        if (overlappingPdfHighlights.isNotEmpty()) {
-                            AssistChip(
-                                onClick = {
-                                    onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
-                                    selectedPdfStartIdx = null
-                                    selectedPdfEndIdx = null
-                                    ocrSelectedCharRange = null
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Rounded.Close,
-                                        contentDescription = "Remover destaque PDF",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                label = { Text("Remover", color = MaterialTheme.colorScheme.error) }
-                            )
-                        }
-
-                        HighlightInkColor.entries.forEach { ink ->
-                            val isUsed = overlappingPdfHighlights.any { it.colorKey.equals(ink.key, ignoreCase = true) }
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(ink.swatch)
-                                    .border(
-                                        width = if (isUsed) 2.dp else 1.dp,
-                                        color = if (isUsed) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.7f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        if (isUsed) {
-                                            onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
-                                        } else {
-                                            onApplyPdfHighlight(
-                                                ch.chapterIndex,
-                                                charRng.first,
-                                                charRng.second,
-                                                selectedPdfPhrase,
-                                                "",
-                                                ink.key,
-                                                selectedPdfStyle
-                                            )
-                                        }
-                                        selectedPdfStartIdx = null
-                                        selectedPdfEndIdx = null
-                                        ocrSelectedCharRange = null
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isUsed) {
-                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                                }
-                            }
-                        }
-
-                        preferences.customHighlightColors.forEach { custom ->
-                            val isUsed = overlappingPdfHighlights.any { it.colorKey.equals(custom.colorKey, ignoreCase = true) }
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(custom.swatch)
-                                    .border(
-                                        width = if (isUsed) 2.dp else 1.dp,
-                                        color = if (isUsed) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.7f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        if (isUsed) {
-                                            onRemovePdfHighlights(ch.chapterIndex, charRng.first, charRng.second)
-                                        } else {
-                                            onApplyPdfHighlight(
-                                                ch.chapterIndex,
-                                                charRng.first,
-                                                charRng.second,
-                                                selectedPdfPhrase,
-                                                "",
-                                                custom.colorKey,
-                                                selectedPdfStyle
-                                            )
-                                        }
-                                        selectedPdfStartIdx = null
-                                        selectedPdfEndIdx = null
-                                        ocrSelectedCharRange = null
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isUsed) {
-                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AssistChip(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(selectedPdfPhrase))
-                                copiedSelectionFeedback = true
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    if (copiedSelectionFeedback) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            label = { Text(if (copiedSelectionFeedback) "Copiado" else "Copiar") },
-                            modifier = Modifier.testTag("pdf_selection_copy_chip")
-                        )
-                        AssistChip(
-                            onClick = {
-                                onTranslateSelection(ch.chapterIndex, charRng.first, charRng.second, selectedPdfPhrase)
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Traduzir") }
-                        )
-                        AssistChip(
-                            onClick = {
-                                val ctxSentence = extractSentenceAround(ch.contentText, charRng.first)
-                                    .ifBlank { ch.contentText.take(240) }
-                                onLookupDictionary(ch.chapterIndex, charRng.first, charRng.second, selectedPdfPhrase, ctxSentence)
-                            },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Dicionário") }
-                        )
-                        AssistChip(
-                            onClick = {
-                                onListenFromPdfChar(ch.chapterIndex, charRng.first)
-                                selectedPdfStartIdx = null
-                                selectedPdfEndIdx = null
-                                ocrSelectedCharRange = null
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Ouvir daqui") }
-                        )
-                        AssistChip(
-                            onClick = {
-                                onOpenSelectionNote(ch.chapterIndex, charRng.first, charRng.second, selectedPdfPhrase)
-                                selectedPdfStartIdx = null
-                                selectedPdfEndIdx = null
-                                ocrSelectedCharRange = null
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Nota") },
-                            modifier = Modifier.testTag("pdf_selection_note_chip")
-                        )
-                        AssistChip(
-                            onClick = {
-                                onSearchInBook(selectedPdfPhrase)
-                                selectedPdfStartIdx = null
-                                selectedPdfEndIdx = null
-                                ocrSelectedCharRange = null
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("No livro") }
-                        )
-                        AssistChip(
-                            onClick = { onGoogleSearch(selectedPdfPhrase) },
-                            leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Google") }
-                        )
-                        AssistChip(
-                            onClick = { onEditPronunciation(selectedPdfPhrase) },
-                            leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Pronúncia") }
-                        )
-                        AssistChip(
-                            onClick = {
-                                if (showOcrTextView && pageRawText.isNotEmpty()) {
-                                    ocrSelectedCharRange = 0 until pageRawText.length
-                                } else if (wordBoxes.isNotEmpty()) {
-                                    selectedPdfStartIdx = 0
-                                    selectedPdfEndIdx = wordBoxes.lastIndex
-                                }
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            label = { Text("Tudo") }
-                        )
-                    }
-                }
-            }
-        }
-
-        if (showOcrTextView || !isVerticalContinuous) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        if (currentPageIndex > 0) {
-                            val nextIdx = currentPageIndex - 1
-                            currentPageIndex = nextIdx
-                            if (isVerticalContinuous) {
-                                scope.launch { pdfLazyState.scrollToItem(nextIdx) }
-                            }
-                        }
-                    },
-                    enabled = currentPageIndex > 0,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Anterior")
-                }
-                if ((wordBoxes.isNotEmpty() || showOcrTextView) && selectedPdfPhrase.isBlank()) {
-                    Text(
-                        text = if (showOcrTextView) "Toque ou segure no texto OCR para destacar" else "Toque ou segure em palavras para destacar",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                            .align(Alignment.CenterVertically)
-                    )
-                }
-                Button(
-                    onClick = {
-                        if (currentPageIndex < pageCount - 1) {
-                            val nextIdx = currentPageIndex + 1
-                            currentPageIndex = nextIdx
-                            if (isVerticalContinuous) {
-                                scope.launch { pdfLazyState.scrollToItem(nextIdx) }
-                            }
-                        }
-                    },
-                    enabled = currentPageIndex < pageCount - 1,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text("Próxima")
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-            }
+            inWord = false
         }
     }
+    return words
 }
 
-internal enum class NarrationReturnDirection {
-    UP,
-    DOWN
+private fun cleanChapterDisplayTitle(raw: String): String {
+    val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+    return cleaned.ifBlank { "Capítulo" }
 }
 
-internal fun computeNarrationReturnIndicator(
-    isAudioPlaying: Boolean,
-    activeAudioChapterId: String?,
-    chapters: List<ChapterEntity>,
-    currentReadingChapterIndex: Int,
-    isContinuousMode: Boolean,
-    continuousRows: List<ContinuousReaderRow>,
-    firstVisibleContinuousRow: Int,
-    lastVisibleContinuousRow: Int,
-    activeAudioCharOffset: Int?,
-    isPdfNormalMode: Boolean,
-    currentPdfPageIndex: Int,
-    sameChapterLineMidYInRoot: Float?,
-    viewportTopInRoot: Float,
-    viewportHeightPx: Float
-): NarrationReturnDirection? {
-    if (!isAudioPlaying || activeAudioChapterId.isNullOrBlank() || chapters.isEmpty()) return null
-    val audioCh = chapters.firstOrNull { it.id == activeAudioChapterId } ?: return null
-
-    if (isPdfNormalMode) {
-        val audioPage = if (audioCh.pdfPageIndex >= 0) audioCh.pdfPageIndex else audioCh.chapterIndex
-        return when {
-            audioPage < currentPdfPageIndex -> NarrationReturnDirection.UP
-            audioPage > currentPdfPageIndex -> NarrationReturnDirection.DOWN
-            else -> null
+private fun computeLeadingDuplicateTitleEndOffset(title: String, body: String): Int {
+    val cleanTitle = cleanChapterDisplayTitle(title)
+    if (cleanTitle.length < 4 || body.isEmpty()) return 0
+    val firstLineEnd = body.indexOf('\n').takeIf { it >= 0 } ?: minOf(body.length, cleanTitle.length + 12)
+    val firstLine = body.substring(0, firstLineEnd).replace(Regex("\\s+"), " ").trim()
+    if (firstLine.equals(cleanTitle, ignoreCase = true) ||
+        (cleanTitle.length >= 10 && firstLine.startsWith(cleanTitle, ignoreCase = true))
+    ) {
+        var idx = firstLineEnd
+        while (idx < body.length && (body[idx] == '\n' || body[idx] == '\r' || body[idx] == ' ')) {
+            idx++
         }
+        return idx.coerceIn(0, body.length)
     }
-
-    if (isContinuousMode && continuousRows.isNotEmpty()) {
-        val audioRowIdx = findContinuousRowIndexForAudio(
-            rows = continuousRows,
-            chapterId = activeAudioChapterId,
-            audioCharOffset = activeAudioCharOffset
-        )
-        if (audioRowIdx < 0) return null
-        if (audioRowIdx < firstVisibleContinuousRow) return NarrationReturnDirection.UP
-        if (audioRowIdx > lastVisibleContinuousRow) return NarrationReturnDirection.DOWN
-        if (sameChapterLineMidYInRoot != null && viewportHeightPx > 0f) {
-            if (sameChapterLineMidYInRoot < viewportTopInRoot - 36f) return NarrationReturnDirection.UP
-            if (sameChapterLineMidYInRoot > viewportTopInRoot + viewportHeightPx + 36f) return NarrationReturnDirection.DOWN
-        }
-        return null
-    }
-
-    if (audioCh.chapterIndex < currentReadingChapterIndex) return NarrationReturnDirection.UP
-    if (audioCh.chapterIndex > currentReadingChapterIndex) return NarrationReturnDirection.DOWN
-
-    if (sameChapterLineMidYInRoot != null && viewportHeightPx > 0f) {
-        if (sameChapterLineMidYInRoot < viewportTopInRoot - 36f) return NarrationReturnDirection.UP
-        if (sameChapterLineMidYInRoot > viewportTopInRoot + viewportHeightPx + 36f) return NarrationReturnDirection.DOWN
-    }
-    return null
+    return 0
 }
