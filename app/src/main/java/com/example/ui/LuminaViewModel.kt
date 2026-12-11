@@ -1643,24 +1643,27 @@ class LuminaViewModel(
                 totalCount = chapters.size.coerceAtLeast(1),
                 currentChapterTitle = "Convertendo PDF para Reflow ($ocrLanguage)..."
             )
-            val res = conversionEngine.convertPdfToEpubBundle(
-                book = book,
-                existingChapters = chapters,
-                geminiService = geminiService,
-                ocrLanguage = ocrLanguage,
-                useOfflineOcr = true,
-                useAiForScannedPages = useAiForScannedPages,
-                onProgress = { done, total ->
-                    _batchDownloadState.value = BatchDownloadState(
-                        isDownloading = true,
-                        completedCount = done,
-                        totalCount = total,
-                        currentChapterTitle = "Convertendo pág. $done de $total para Reflow..."
-                    )
-                }
-            )
-            _batchDownloadState.value = BatchDownloadState()
-            _isConvertingPdfToEpub.value = false
+            val res = try {
+                conversionEngine.convertPdfToEpubBundle(
+                    book = book,
+                    existingChapters = chapters,
+                    geminiService = geminiService,
+                    ocrLanguage = ocrLanguage,
+                    useOfflineOcr = true,
+                    useAiForScannedPages = useAiForScannedPages,
+                    onProgress = { done, total ->
+                        _batchDownloadState.value = BatchDownloadState(
+                            isDownloading = true,
+                            completedCount = done,
+                            totalCount = total,
+                            currentChapterTitle = "Convertendo pág. $done de $total para Reflow..."
+                        )
+                    }
+                )
+            } finally {
+                _batchDownloadState.value = BatchDownloadState()
+                _isConvertingPdfToEpub.value = false
+            }
 
             res.onSuccess { converted ->
                 withContext(Dispatchers.IO + NonCancellable) {
@@ -1932,7 +1935,7 @@ class LuminaViewModel(
                     )
                     val newHeadingsJson = com.example.data.local.encodeChapterHeadingsJson(cleanedHeadings)
                     val newMediaJson = encodeChapterMediaBlocksJson(remappedBlocks)
-                    if (detContent != chapter.contentText || newHeadingsJson != chapter.headingsJson) {
+                    if (detContent != chapter.contentText || newHeadingsJson != ch.headingsJson) {
                         withContext(Dispatchers.IO) {
                             dao.upsertChapter(
                                 chapter.copy(
@@ -2741,7 +2744,8 @@ class LuminaViewModel(
         if (targets.isEmpty()) return
 
         batchDownloadJob?.cancel()
-        batchDownloadJob = viewModelScope.launch {
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             var successCount = 0
             try {
                 targets.forEachIndexed { idx, ch ->
@@ -2766,7 +2770,6 @@ class LuminaViewModel(
                         successCount++
                     }
                 }
-                _batchDownloadState.value = BatchDownloadState()
                 if (successCount > 0) {
                     val msg = if (targets.size == 1) {
                         "Áudio offline do capítulo baixado com destaque sincronizado!"
@@ -2778,10 +2781,15 @@ class LuminaViewModel(
                     _events.emit(AppEvent.ShowMessage("Não foi possível baixar o áudio."))
                 }
             } catch (e: CancellationException) {
-                _batchDownloadState.value = BatchDownloadState()
                 throw e
+            } finally {
+                if (batchDownloadJob === currentJob) {
+                    batchDownloadJob = null
+                    _batchDownloadState.value = BatchDownloadState()
+                }
             }
         }
+        batchDownloadJob = currentJob
     }
 
     fun exportAudioChaptersToUri(
@@ -2797,7 +2805,8 @@ class LuminaViewModel(
         if (targets.isEmpty()) return
 
         batchDownloadJob?.cancel()
-        batchDownloadJob = viewModelScope.launch {
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             try {
                 val wavFiles = mutableListOf<java.io.File>()
                 targets.forEachIndexed { idx, ch ->
@@ -2824,7 +2833,6 @@ class LuminaViewModel(
                 }
 
                 if (wavFiles.isEmpty()) {
-                    _batchDownloadState.value = BatchDownloadState()
                     _events.emit(AppEvent.ShowMessage("Não foi possível gerar o áudio para exportação."))
                     return@launch
                 }
@@ -2848,17 +2856,21 @@ class LuminaViewModel(
                     bookTitle = exportTitle,
                     author = book.author
                 )
-                _batchDownloadState.value = BatchDownloadState()
                 exportRes.onSuccess {
                     _events.emit(AppEvent.ShowMessage("Áudio exportado em ${format.extension.uppercase()} com sucesso!"))
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar áudio."))
                 }
             } catch (e: CancellationException) {
-                _batchDownloadState.value = BatchDownloadState()
                 throw e
+            } finally {
+                if (batchDownloadJob === currentJob) {
+                    batchDownloadJob = null
+                    _batchDownloadState.value = BatchDownloadState()
+                }
             }
         }
+        batchDownloadJob = currentJob
     }
 
     fun exportAudioChaptersToTreeUri(
@@ -2874,7 +2886,8 @@ class LuminaViewModel(
         if (targets.isEmpty()) return
 
         batchDownloadJob?.cancel()
-        batchDownloadJob = viewModelScope.launch {
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             try {
                 val chapterWavPairs = mutableListOf<Triple<Int, String, java.io.File>>()
                 targets.forEachIndexed { idx, ch ->
@@ -2901,7 +2914,6 @@ class LuminaViewModel(
                 }
 
                 if (chapterWavPairs.isEmpty()) {
-                    _batchDownloadState.value = BatchDownloadState()
                     _events.emit(AppEvent.ShowMessage("Nenhum áudio pôde ser sintetizado."))
                     return@launch
                 }
@@ -2921,17 +2933,21 @@ class LuminaViewModel(
                         )
                     }
                 )
-                _batchDownloadState.value = BatchDownloadState()
                 res.onSuccess { count ->
                     _events.emit(AppEvent.ShowMessage("$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!"))
                 }.onFailure { err ->
                     _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar capítulos para a pasta."))
                 }
             } catch (e: CancellationException) {
-                _batchDownloadState.value = BatchDownloadState()
                 throw e
+            } finally {
+                if (batchDownloadJob === currentJob) {
+                    batchDownloadJob = null
+                    _batchDownloadState.value = BatchDownloadState()
+                }
             }
         }
+        batchDownloadJob = currentJob
     }
 
     fun cancelBatchAudioDownload() {
