@@ -169,7 +169,6 @@ import com.example.data.local.HighlightEntity
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
-import com.example.data.local.ReaderTextAlign
 import com.example.data.local.parseChapterHeadingsJson
 import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.data.remote.DictionaryLookupResult
@@ -526,7 +525,7 @@ fun ReaderScreen(
     onLetterSpacingChange: (Float) -> Unit,
     onParagraphSpacingChange: (Float) -> Unit = {},
     onHorizontalPaddingChange: (Float) -> Unit,
-    onTextAlignChange: (ReaderTextAlign) -> Unit,
+    onTextAlignChange: (com.example.data.local.ReaderTextAlign) -> Unit,
     onBoldTextChange: (Boolean) -> Unit,
     onAutoScrollSpeedChange: (Float) -> Unit,
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
@@ -3369,8 +3368,10 @@ private fun ChapterMediaImageCard(
 ) {
     val theme = LocalReaderTheme.current
     var fullscreenOpen by remember { mutableStateOf(false) }
-    val bitmap by produceFileBitmap(block.imagePath)
-    val labelText = block.label.ifBlank { "Figura" }
+    val bitmap by produceFileBitmap(block.localImagePath)
+    val labelText = block.altText.ifBlank {
+        if (block.type == ChapterMediaType.FIGURE) "Figura" else "Imagem"
+    }
     val descriptionText = block.caption.ifBlank {
         block.aiDescription ?: anchorTextSlice.trim()
     }
@@ -3634,7 +3635,7 @@ private fun ChapterMediaTableCard(
                         modifier = Modifier.size(18.dp)
                     )
                     TtsHighlightedMediaText(
-                        text = block.label.ifBlank { "Tabela" },
+                        text = block.altText.ifBlank { "Tabela" },
                         globalStartOffset = anchorGlobalStart,
                         activeSegmentRange = activeSegmentRange,
                         activeWordRange = activeWordRange,
@@ -3802,14 +3803,9 @@ private fun ChapterSelectableTextBlock(
     onWordTapped: (Int) -> Unit,
     onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? = null
 ) {
-    val theme = LocalReaderTheme.current
     val haptics = LocalHapticFeedback.current
-    val composeAlign = when (preferences.textAlign) {
-        ReaderTextAlign.START, ReaderTextAlign.LEFT -> TextAlign.Start
-        ReaderTextAlign.JUSTIFY -> TextAlign.Justify
-        ReaderTextAlign.CENTER -> TextAlign.Center
-    }
-    val fontWeight = if (preferences.boldText) FontWeight.SemiBold else FontWeight.Normal
+    val composeAlign = preferences.textAlign.composeAlign
+    val fontWeight = if (preferences.isBoldText) FontWeight.SemiBold else FontWeight.Normal
     val lineHeightSp = preferences.fontSizeSp * preferences.lineHeightMultiplier
     val visibleHighlights = remember(highlights, globalCharOffset, text.length) {
         val localEnd = globalCharOffset + text.length
@@ -4025,31 +4021,53 @@ private fun HighlightedChapterText(
                 val s = r.first.coerceIn(0, pText.length)
                 val e = r.last.coerceIn(s, pText.length)
                 if (e > s) {
-                    val style = preferences.markStyleFor(hl.colorKey)
+                    val style = preferences.markStyleFor(hl.id)
                     val resolved = resolveHighlightInk(
                         colorKey = hl.colorKey,
                         customColors = preferences.customHighlightColors,
                         isDark = theme.isDark
                     )
-                    val baseColor = resolved.swatchColor
-                    if (style == HighlightMarkStyle.BACKGROUND) {
-                        addStyle(
-                            SpanStyle(
-                                background = baseColor.copy(alpha = preferences.highlightOpacity),
-                                color = if (theme.isDark) Color.White else theme.onSurface
-                            ),
-                            s,
-                            e
-                        )
-                    } else if (style == HighlightMarkStyle.UNDERLINE) {
-                        addStyle(
-                            SpanStyle(
-                                color = baseColor.copy(alpha = preferences.highlightOpacity.coerceAtLeast(0.45f)),
-                                textDecoration = TextDecoration.Underline
-                            ),
-                            s,
-                            e
-                        )
+                    val baseColor = resolved.swatch
+                    when (style) {
+                        HighlightMarkStyle.FILL -> {
+                            addStyle(
+                                SpanStyle(
+                                    background = baseColor.copy(alpha = preferences.highlightOpacity),
+                                    color = if (theme.isDark) Color.White else theme.onSurface
+                                ),
+                                s,
+                                e
+                            )
+                        }
+                        HighlightMarkStyle.UNDERLINE, HighlightMarkStyle.DOUBLE_UNDERLINE, HighlightMarkStyle.WAVY -> {
+                            addStyle(
+                                SpanStyle(
+                                    color = baseColor.copy(alpha = preferences.highlightOpacity.coerceAtLeast(0.45f)),
+                                    textDecoration = TextDecoration.Underline
+                                ),
+                                s,
+                                e
+                            )
+                        }
+                        HighlightMarkStyle.STRIKETHROUGH -> {
+                            addStyle(
+                                SpanStyle(
+                                    color = baseColor.copy(alpha = preferences.highlightOpacity.coerceAtLeast(0.45f)),
+                                    textDecoration = TextDecoration.LineThrough
+                                ),
+                                s,
+                                e
+                            )
+                        }
+                        HighlightMarkStyle.OUTLINE -> {
+                            addStyle(
+                                SpanStyle(
+                                    color = if (theme.isDark) Color.White else theme.onSurface
+                                ),
+                                s,
+                                e
+                            )
+                        }
                     }
                 }
             }
@@ -4125,7 +4143,7 @@ private fun HighlightedChapterText(
                         val e = r.last.coerceIn(s, pText.length)
                         if (e > s) {
                             val bounds = computeSpanLineBounds(tl, pText.length, s, e)
-                            val style = preferences.markStyleFor(hl.colorKey)
+                            val style = preferences.markStyleFor(hl.id)
                             val resolved = resolveHighlightInk(
                                 colorKey = hl.colorKey,
                                 customColors = preferences.customHighlightColors,
@@ -4134,7 +4152,7 @@ private fun HighlightedChapterText(
                             drawHighlightBackgroundOrUnderline(
                                 boundsList = bounds,
                                 style = style,
-                                color = resolved.swatchColor,
+                                color = resolved.swatch,
                                 opacity = preferences.highlightOpacity
                             )
                         }
@@ -4166,8 +4184,8 @@ private fun HighlightedChapterText(
                         val s = r.first.coerceIn(0, pText.length)
                         val e = r.last.coerceIn(s, pText.length)
                         if (e > s) {
-                            val style = preferences.markStyleFor(hl.colorKey)
-                            if (style != HighlightMarkStyle.BACKGROUND) {
+                            val style = preferences.markStyleFor(hl.id)
+                            if (style != HighlightMarkStyle.FILL) {
                                 val bounds = computeSpanLineBounds(tl, pText.length, s, e)
                                 val resolved = resolveHighlightInk(
                                     colorKey = hl.colorKey,
@@ -4177,7 +4195,7 @@ private fun HighlightedChapterText(
                                 drawHighlightForegroundOverlay(
                                     boundsList = bounds,
                                     style = style,
-                                    color = resolved.swatchColor,
+                                    color = resolved.swatch,
                                     opacity = preferences.highlightOpacity
                                 )
                             }
@@ -4226,18 +4244,18 @@ private fun FloatingCustomSelectionToolbar(
     }
     val targetX = (localCenterX - toolbarWidthPx * 0.5f)
         .coerceIn(marginPx, (containerWidthPx - toolbarWidthPx - marginPx).coerceAtLeast(marginPx))
-    val activeColorKey = overlappingHighlights.lastOrNull()?.colorKey ?: HighlightInkColor.DEFAULT_KEYS.first()
+    val activeColorKey = overlappingHighlights.lastOrNull()?.colorKey ?: HighlightInkColor.AMBER.key
     var selectedColorKey by remember(activeColorKey) { mutableStateOf(activeColorKey) }
     var selectedMarkStyle by remember(activeColorKey, defaultMarkStyle) {
         mutableStateOf(
-            if (overlappingHighlights.isNotEmpty()) markStyleForId(activeColorKey) else defaultMarkStyle
+            overlappingHighlights.lastOrNull()?.let { markStyleForId(it.id) } ?: defaultMarkStyle
         )
     }
     val colorChoices = remember(customColors) {
-        HighlightInkColor.DEFAULT_KEYS.map { key ->
-            key to resolveHighlightInk(key, customColors, isDark = false).swatchColor
+        HighlightInkColor.entries.map { ink ->
+            ink.key to ink.swatch
         } + customColors.map { c ->
-            c.id to resolveHighlightInk(c.id, customColors, isDark = false).swatchColor
+            c.colorKey to c.swatch
         }
     }
     Surface(
@@ -4266,7 +4284,7 @@ private fun FloatingCustomSelectionToolbar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 colorChoices.forEach { (key, swatchColor) ->
-                    val isSelected = selectedColorKey == key
+                    val isSelected = selectedColorKey.equals(key, ignoreCase = true)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -4294,12 +4312,12 @@ private fun FloatingCustomSelectionToolbar(
                     }
                 }
                 FilterChip(
-                    selected = selectedMarkStyle == HighlightMarkStyle.BACKGROUND,
+                    selected = selectedMarkStyle == HighlightMarkStyle.FILL,
                     onClick = {
-                        selectedMarkStyle = HighlightMarkStyle.BACKGROUND
-                        onApplyHighlight(HighlightMarkStyle.BACKGROUND, selectedColorKey)
+                        selectedMarkStyle = HighlightMarkStyle.FILL
+                        onApplyHighlight(HighlightMarkStyle.FILL, selectedColorKey)
                     },
-                    label = { Text("Fundo", maxLines = 1) },
+                    label = { Text("Pintar", maxLines = 1) },
                     modifier = Modifier.height(28.dp)
                 )
                 FilterChip(
@@ -4320,7 +4338,7 @@ private fun FloatingCustomSelectionToolbar(
                         selectedMarkStyle = HighlightMarkStyle.STRIKETHROUGH
                         onApplyHighlight(HighlightMarkStyle.STRIKETHROUGH, selectedColorKey)
                     },
-                    label = { Text("Riscado", maxLines = 1) },
+                    label = { Text("Rasurar", maxLines = 1) },
                     modifier = Modifier.height(28.dp)
                 )
                 if (overlappingHighlights.isNotEmpty()) {
