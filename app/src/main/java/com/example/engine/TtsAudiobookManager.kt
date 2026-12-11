@@ -1301,12 +1301,27 @@ class TtsAudiobookManager(context: Context) {
 
     fun playNotesQueue(items: List<NoteAudioItem>, startIndex: Int = 0) {
         if (items.isEmpty()) return
-        val engine = tts ?: return
         if (_state.value.isPlaying) {
             pausePlayback()
         }
         notesQueue = items
         val safeIndex = startIndex.coerceIn(0, items.lastIndex)
+        val engine = tts
+        if (engine == null) {
+            val item = notesQueue[safeIndex]
+            _notesAudioState.value = NotesAudioUiState(
+                isActive = true,
+                isPlaying = false,
+                currentIndex = safeIndex,
+                totalCount = notesQueue.size,
+                currentTitle = item.title,
+                currentText = item.text
+            )
+            if (!hasRequestedEngineInit) {
+                initEngine(null)
+            }
+            return
+        }
         speakNoteAtIndex(engine, safeIndex)
     }
 
@@ -1351,17 +1366,33 @@ class TtsAudiobookManager(context: Context) {
 
     fun resumeNotesAudio() {
         val st = _notesAudioState.value
-        val engine = tts ?: return
         if (!st.isActive) return
+        val engine = tts
+        if (engine == null) {
+            if (!hasRequestedEngineInit) initEngine(null)
+            return
+        }
         if (_state.value.isPlaying) pausePlaybackInternal(abandonFocus = false)
         speakNoteAtIndex(engine, st.currentIndex)
     }
 
     fun skipNoteDelta(delta: Int) {
         val st = _notesAudioState.value
-        val engine = tts ?: return
         if (!st.isActive || notesQueue.isEmpty()) return
         val target = (st.currentIndex + delta).coerceIn(0, notesQueue.lastIndex)
+        val engine = tts
+        if (engine == null) {
+            val item = notesQueue[target]
+            _notesAudioState.update {
+                it.copy(
+                    currentIndex = target,
+                    currentTitle = item.title,
+                    currentText = item.text
+                )
+            }
+            if (!hasRequestedEngineInit) initEngine(null)
+            return
+        }
         speakNoteAtIndex(engine, target)
     }
 
@@ -2437,6 +2468,12 @@ class TtsAudiobookManager(context: Context) {
             }
             audioTrack = track
             bindAudioTrackForTelemetry(track)
+            val effectiveTrackBaseFrames = if (reuseTrack != null) {
+                val curPlayed = getAccuratePlayedFrames(track)
+                maxOf(trackBaseFrames, curPlayed)
+            } else {
+                0L
+            }
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                 runCatching { track.play() }
             }
@@ -2479,7 +2516,7 @@ class TtsAudiobookManager(context: Context) {
                     actualDurationMsRef = actualDurationMsRef,
                     writtenPcmBytes = writtenPcmBytes,
                     track = track,
-                    trackBaseFrames = trackBaseFrames,
+                    trackBaseFrames = effectiveTrackBaseFrames,
                     gen = gen
                 )
 
@@ -2497,9 +2534,9 @@ class TtsAudiobookManager(context: Context) {
                         writtenPcmBytes.addAndGet(written.toLong())
                         offset += written
                     }
-                    val segEndFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                    val segEndFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
                     val earlyLeadFrames = if (hasNextSegment) 2160L else 240L
-                    val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(trackBaseFrames)
+                    val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(effectiveTrackBaseFrames)
                     val waitDeadline = SystemClock.elapsedRealtime() + totalMs + 1400L
                     while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
                         val playedFrames = getAccuratePlayedFrames(track)
@@ -2538,7 +2575,7 @@ class TtsAudiobookManager(context: Context) {
                     actualDurationMsRef = actualDurationMsRef,
                     writtenPcmBytes = writtenPcmBytes,
                     track = track,
-                    trackBaseFrames = trackBaseFrames,
+                    trackBaseFrames = effectiveTrackBaseFrames,
                     gen = gen
                 )
 
@@ -2628,9 +2665,9 @@ class TtsAudiobookManager(context: Context) {
                             fullStreamedRef.set(completedBytes)
                         }
 
-                        val segEndFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                        val segEndFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
                         val earlyLeadFrames = if (hasNextSegment) 2160L else 240L
-                        val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(trackBaseFrames)
+                        val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(effectiveTrackBaseFrames)
                         val maxWaitMs = completedMs + 1000L
                         val waitDeadline = SystemClock.elapsedRealtime() + maxWaitMs
                         while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
@@ -2666,7 +2703,7 @@ class TtsAudiobookManager(context: Context) {
             consecutiveOnlineFailures = 0
             val nextIdx = segmentIndex + 1
             if (nextIdx < currentSegments.size) {
-                val nextBaseFrames = trackBaseFrames + (writtenPcmBytes.get() / 2L)
+                val nextBaseFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L)
                 if (nextBaseFrames < 300_000_000L && track.state == AudioTrack.STATE_INITIALIZED) {
                     playNativeRustSegment(
                         chapterId = chapterId,
@@ -3113,7 +3150,7 @@ class TtsAudiobookManager(context: Context) {
                                 preQueueNextLiveSegment(uttGen, chId, seg.index + 2)
                             }
                         }
-                        if (!alreadyHasRange) {
+                        if (!alreadyHasRange && utteranceRangeReceived[utteranceId] != true) {
                             startFallbackWordHighlighter(
                                 segment = seg,
                                 utteranceId = utteranceId,
@@ -3139,6 +3176,7 @@ class TtsAudiobookManager(context: Context) {
                     utteranceRangeReceived[utteranceId] = true
                     engineSupportsRangeStart = true
                     fallbackWordJob?.cancel()
+                    fallbackWordJob = null
 
                     val segIdx = utteranceId.substringAfterLast('_').toIntOrNull() ?: return
                     val segment = utteranceSegments[utteranceId] ?: currentSegments.getOrNull(segIdx) ?: return
@@ -3516,12 +3554,14 @@ class TtsAudiobookManager(context: Context) {
         uttGen: Long,
         waitForRangeWatchdog: Boolean = false
     ) {
+        if (utteranceRangeReceived[utteranceId] == true) return
         fallbackWordJob?.cancel()
         val words = extractWordsInSegment(segment)
         if (words.isEmpty()) return
         val wps = observedEffectiveWeightPerSec.coerceIn(3.0f, 11.0f)
 
-        fallbackWordJob = scope.launch {
+        val job = scope.launch {
+            if (utteranceRangeReceived[utteranceId] == true) return@launch
             val startTimeMs = utteranceStartTimes[utteranceId] ?: SystemClock.elapsedRealtime()
             val rate = _state.value.speechRate.coerceAtLeast(0.5f)
             val isBt = runCatching { audioManager.isBluetoothA2dpOn }.getOrDefault(false)
@@ -3569,6 +3609,11 @@ class TtsAudiobookManager(context: Context) {
                     }
                 }
             }
+        }
+        fallbackWordJob = job
+        if (utteranceRangeReceived[utteranceId] == true) {
+            job.cancel()
+            if (fallbackWordJob === job) fallbackWordJob = null
         }
     }
 
