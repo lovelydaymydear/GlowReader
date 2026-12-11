@@ -816,13 +816,25 @@ private fun PdfRenderedPageItem(
                                     val hitIdx = findNearestWordBoxIndex(wordBoxes, nx, ny)
                                     if (hitIdx >= 0) {
                                         val wb = wordBoxes[hitIdx]
+                                        val hitHl = pageHighlights.firstOrNull { hl ->
+                                            wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
+                                        }
+                                        val (startBox, endBox) = if (hitHl != null) {
+                                            val matching = wordBoxes.indices.filter { idx ->
+                                                val b = wordBoxes[idx]
+                                                b.chapterCharStart < hitHl.endOffset && b.chapterCharEnd > hitHl.startOffset
+                                            }
+                                            if (matching.isNotEmpty()) matching.first() to matching.last() else hitIdx to hitIdx
+                                        } else {
+                                            hitIdx to hitIdx
+                                        }
                                         onSelectWordRange(
                                             buildPdfSelection(
                                                 chapter = pageChapter,
                                                 pageIndex = pageIndex,
                                                 boxes = wordBoxes,
-                                                startIdx = hitIdx,
-                                                endIdx = hitIdx,
+                                                startIdx = startBox,
+                                                endIdx = endBox,
                                                 fallbackText = wb.text
                                             )
                                         )
@@ -901,16 +913,13 @@ private fun PdfRenderedPageItem(
 
                 // 1. Saved Highlights
                 pageHighlights.forEach { hl ->
-                    val matchingBounds = wordBoxes.filter { wb ->
-                        wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
-                    }.map { wb ->
-                        TextLineBounds(
-                            left = wb.leftNorm * canvasW,
-                            top = wb.topNorm * canvasH,
-                            right = wb.rightNorm * canvasW,
-                            bottom = wb.bottomNorm * canvasH
-                        )
-                    }
+                    val matchingBounds = mergePdfHighlightLineBounds(
+                        boxes = wordBoxes,
+                        startOffset = hl.startOffset,
+                        endOffset = hl.endOffset,
+                        canvasW = canvasW,
+                        canvasH = canvasH
+                    )
                     if (matchingBounds.isNotEmpty()) {
                         val style = preferences.markStyleFor(hl.id)
                         val resolved = resolveHighlightInk(
@@ -1048,6 +1057,56 @@ private fun buildPdfSelection(
         selectedText = selected,
         contextSentence = ctxSentence
     )
+}
+
+internal fun mergePdfHighlightLineBounds(
+    boxes: List<PdfWordBox>,
+    startOffset: Int,
+    endOffset: Int,
+    canvasW: Float,
+    canvasH: Float
+): List<TextLineBounds> {
+    if (canvasW <= 0f || canvasH <= 0f || boxes.isEmpty()) return emptyList()
+    val matching = boxes.filter { wb ->
+        wb.chapterCharStart < endOffset && wb.chapterCharEnd > startOffset
+    }
+    if (matching.isEmpty()) return emptyList()
+
+    val result = mutableListOf<TextLineBounds>()
+    var curLeft = matching.first().leftNorm * canvasW
+    var curTop = matching.first().topNorm * canvasH
+    var curRight = matching.first().rightNorm * canvasW
+    var curBottom = matching.first().bottomNorm * canvasH
+
+    for (i in 1 until matching.size) {
+        val wb = matching[i]
+        val wLeft = wb.leftNorm * canvasW
+        val wTop = wb.topNorm * canvasH
+        val wRight = wb.rightNorm * canvasW
+        val wBottom = wb.bottomNorm * canvasH
+
+        val curMidY = (curTop + curBottom) * 0.5f
+        val wMidY = (wTop + wBottom) * 0.5f
+        val lineHeight = maxOf(curBottom - curTop, wBottom - wTop).coerceAtLeast(1f)
+        val sameLine = abs(wMidY - curMidY) <= lineHeight * 0.65f
+        val horizontalGap = wLeft - curRight
+        val reasonableGap = horizontalGap >= -lineHeight * 0.4f && horizontalGap <= lineHeight * 2.5f
+
+        if (sameLine && reasonableGap) {
+            curLeft = minOf(curLeft, wLeft)
+            curTop = minOf(curTop, wTop)
+            curRight = maxOf(curRight, wRight)
+            curBottom = maxOf(curBottom, wBottom)
+        } else {
+            result.add(TextLineBounds(curLeft, curTop, curRight, curBottom))
+            curLeft = wLeft
+            curTop = wTop
+            curRight = wRight
+            curBottom = wBottom
+        }
+    }
+    result.add(TextLineBounds(curLeft, curTop, curRight, curBottom))
+    return result
 }
 
 @Composable

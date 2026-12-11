@@ -168,6 +168,16 @@ class LuminaViewModel(
         )
     }
 
+    private val batchAudioCoordinator by lazy {
+        BatchAudioExportCoordinator(
+            scope = viewModelScope,
+            dao = dao,
+            ttsManager = ttsManager,
+            audioExportEngine = audioExportEngine,
+            emitMessage = { msg -> _events.emit(AppEvent.ShowMessage(msg)) }
+        )
+    }
+
     val preferences: StateFlow<ReaderPreferences> = prefsStore.preferences
         .catch { err ->
             if (err is CancellationException) throw err
@@ -360,9 +370,8 @@ class LuminaViewModel(
     private val _geminiChatMessages = MutableStateFlow<List<GeminiChatMessage>>(emptyList())
     val geminiChatMessages: StateFlow<List<GeminiChatMessage>> = _geminiChatMessages.asStateFlow()
 
-    private val _batchDownloadState = MutableStateFlow(BatchDownloadState())
-    val batchDownloadState: StateFlow<BatchDownloadState> = _batchDownloadState.asStateFlow()
-    private var batchDownloadJob: Job? = null
+    val batchDownloadState: StateFlow<BatchDownloadState>
+        get() = batchAudioCoordinator.state
     private var autoOrganizeJob: Job? = null
     private val organizedBookIds = mutableSetOf<String>()
     private val hygieneCheckedBookIds = mutableSetOf<String>()
@@ -1705,16 +1714,16 @@ class LuminaViewModel(
         if (book.format != "PDF") return
         val chapters = activeChapters.value
         val ocrLanguage = preferences.value.ocrLanguage
-        batchDownloadJob?.cancel()
-        lateinit var currentJob: Job
-        currentJob = viewModelScope.launch {
-            _isConvertingPdfToEpub.value = true
-            _batchDownloadState.value = BatchDownloadState(
+        val token = batchAudioCoordinator.beginExternalTask(
+            BatchDownloadState(
                 isDownloading = true,
                 completedCount = 0,
                 totalCount = chapters.size.coerceAtLeast(1),
                 currentChapterTitle = "Convertendo PDF para Reflow ($ocrLanguage)..."
             )
+        )
+        val job = viewModelScope.launch {
+            _isConvertingPdfToEpub.value = true
             val res = try {
                 conversionEngine.convertPdfToEpubBundle(
                     book = book,
@@ -1724,21 +1733,19 @@ class LuminaViewModel(
                     useOfflineOcr = true,
                     useAiForScannedPages = useAiForScannedPages,
                     onProgress = { done, total ->
-                        if (batchDownloadJob === currentJob) {
-                            _batchDownloadState.value = BatchDownloadState(
+                        batchAudioCoordinator.updateExternalTaskIfActive(
+                            token,
+                            BatchDownloadState(
                                 isDownloading = true,
                                 completedCount = done,
                                 totalCount = total,
                                 currentChapterTitle = "Convertendo pág. $done de $total para Reflow..."
                             )
-                        }
+                        )
                     }
                 )
             } finally {
-                if (batchDownloadJob === currentJob) {
-                    batchDownloadJob = null
-                    _batchDownloadState.value = BatchDownloadState()
-                }
+                batchAudioCoordinator.finishExternalTask(token)
                 _isConvertingPdfToEpub.value = false
             }
 
@@ -1756,7 +1763,7 @@ class LuminaViewModel(
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao converter PDF para EPUB."))
             }
         }
-        batchDownloadJob = currentJob
+        batchAudioCoordinator.attachExternalJob(token, job)
     }
 
     fun speakChapterMediaBlock(chapterId: String, mediaBlockId: String) {
@@ -2768,59 +2775,7 @@ class LuminaViewModel(
     }
 
     fun downloadChaptersAudio(chapterIndices: List<Int>) {
-        val chapters = activeChapters.value
-        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
-            chapters.firstOrNull { it.chapterIndex == idx }
-        }
-        if (targets.isEmpty()) return
-
-        batchDownloadJob?.cancel()
-        lateinit var currentJob: Job
-        currentJob = viewModelScope.launch {
-            var successCount = 0
-            try {
-                targets.forEachIndexed { idx, ch ->
-                    _batchDownloadState.value = BatchDownloadState(
-                        isDownloading = true,
-                        completedCount = idx,
-                        totalCount = targets.size,
-                        currentChapterTitle = ch.title
-                    )
-                    val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                        .map { it.anchorCharStart..it.anchorCharEnd }
-                    val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
-                    res.onSuccess { (audioPath, timingsJson) ->
-                        withContext(Dispatchers.IO) {
-                            dao.upsertChapter(
-                                ch.copy(
-                                    audioFilePath = audioPath,
-                                    wordTimingsJson = timingsJson
-                                )
-                            )
-                        }
-                        successCount++
-                    }
-                }
-                if (successCount > 0) {
-                    val msg = if (targets.size == 1) {
-                        "Áudio offline do capítulo baixado com destaque sincronizado!"
-                    } else {
-                        "$successCount de ${targets.size} capítulos baixados para ouvir offline!"
-                    }
-                    _events.emit(AppEvent.ShowMessage(msg))
-                } else {
-                    _events.emit(AppEvent.ShowMessage("Não foi possível baixar o áudio."))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                if (batchDownloadJob === currentJob) {
-                    batchDownloadJob = null
-                    _batchDownloadState.value = BatchDownloadState()
-                }
-            }
-        }
-        batchDownloadJob = currentJob
+        batchAudioCoordinator.downloadChaptersAudio(activeChapters.value, chapterIndices)
     }
 
     fun exportAudioChaptersToUri(
@@ -2829,79 +2784,13 @@ class LuminaViewModel(
         destinationUri: Uri
     ) {
         val book = activeBook.value ?: return
-        val chapters = activeChapters.value
-        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
-            chapters.firstOrNull { it.chapterIndex == idx }
-        }
-        if (targets.isEmpty()) return
-
-        batchDownloadJob?.cancel()
-        lateinit var currentJob: Job
-        currentJob = viewModelScope.launch {
-            try {
-                val wavFiles = mutableListOf<java.io.File>()
-                targets.forEachIndexed { idx, ch ->
-                    val existingFile = ch.audioFilePath?.let { java.io.File(it) }?.takeIf { it.exists() }
-                    if (existingFile != null) {
-                        wavFiles.add(existingFile)
-                    } else {
-                        _batchDownloadState.value = BatchDownloadState(
-                            isDownloading = true,
-                            completedCount = idx,
-                            totalCount = targets.size,
-                            currentChapterTitle = "Sintetizando: ${ch.title}"
-                        )
-                        val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                            .map { it.anchorCharStart..it.anchorCharEnd }
-                        val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
-                        res.onSuccess { (audioPath, timingsJson) ->
-                            withContext(Dispatchers.IO) {
-                                dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
-                            }
-                            wavFiles.add(java.io.File(audioPath))
-                        }
-                    }
-                }
-
-                if (wavFiles.isEmpty()) {
-                    _events.emit(AppEvent.ShowMessage("Não foi possível gerar o áudio para exportação."))
-                    return@launch
-                }
-
-                _batchDownloadState.value = BatchDownloadState(
-                    isDownloading = true,
-                    completedCount = targets.size,
-                    totalCount = targets.size,
-                    currentChapterTitle = "Convertendo para ${format.extension.uppercase()}..."
-                )
-
-                val exportTitle = if (targets.size == 1) {
-                    "${targets.first().title} • ${book.title}"
-                } else {
-                    book.title
-                }
-                val exportRes = audioExportEngine.exportWavFilesToUri(
-                    wavFiles = wavFiles,
-                    format = format,
-                    targetUri = destinationUri,
-                    bookTitle = exportTitle,
-                    author = book.author
-                )
-                exportRes.onSuccess {
-                    _events.emit(AppEvent.ShowMessage("Áudio exportado em ${format.extension.uppercase()} com sucesso!"))
-                }.onFailure { err ->
-                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar áudio."))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                if (batchDownloadJob === currentJob) {
-                    batchDownloadJob = null
-                    _batchDownloadState.value = BatchDownloadState()
-                }
-            }
-        }
-        batchDownloadJob = currentJob
+        batchAudioCoordinator.exportAudioChaptersToUri(
+            book = book,
+            chapters = activeChapters.value,
+            chapterIndices = chapterIndices,
+            format = format,
+            destinationUri = destinationUri
+        )
     }
 
     fun exportAudioChaptersToTreeUri(
@@ -2910,81 +2799,17 @@ class LuminaViewModel(
         treeUri: Uri
     ) {
         val book = activeBook.value ?: return
-        val chapters = activeChapters.value
-        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
-            chapters.firstOrNull { it.chapterIndex == idx }
-        }
-        if (targets.isEmpty()) return
-
-        batchDownloadJob?.cancel()
-        lateinit var currentJob: Job
-        currentJob = viewModelScope.launch {
-            try {
-                val chapterWavPairs = mutableListOf<Triple<Int, String, java.io.File>>()
-                targets.forEachIndexed { idx, ch ->
-                    val existingFile = ch.audioFilePath?.let { java.io.File(it) }?.takeIf { it.exists() }
-                    if (existingFile != null) {
-                        chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, existingFile))
-                    } else {
-                        _batchDownloadState.value = BatchDownloadState(
-                            isDownloading = true,
-                            completedCount = idx,
-                            totalCount = targets.size,
-                            currentChapterTitle = "Sintetizando: ${ch.title}"
-                        )
-                        val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                            .map { it.anchorCharStart..it.anchorCharEnd }
-                        val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
-                        res.onSuccess { (audioPath, timingsJson) ->
-                            withContext(Dispatchers.IO) {
-                                dao.upsertChapter(ch.copy(audioFilePath = audioPath, wordTimingsJson = timingsJson))
-                            }
-                            chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, java.io.File(audioPath)))
-                        }
-                    }
-                }
-
-                if (chapterWavPairs.isEmpty()) {
-                    _events.emit(AppEvent.ShowMessage("Nenhum áudio pôde ser sintetizado."))
-                    return@launch
-                }
-
-                val res = audioExportEngine.exportChaptersIndividuallyToTree(
-                    chapters = chapterWavPairs,
-                    format = format,
-                    treeUri = treeUri,
-                    bookTitle = book.title,
-                    author = book.author,
-                    onProgress = { done, total, chTitle ->
-                        _batchDownloadState.value = BatchDownloadState(
-                            isDownloading = true,
-                            completedCount = done,
-                            totalCount = total,
-                            currentChapterTitle = if (chTitle.isNotBlank()) "Salvando: $chTitle" else "Finalizando..."
-                        )
-                    }
-                )
-                res.onSuccess { count ->
-                    _events.emit(AppEvent.ShowMessage("$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!"))
-                }.onFailure { err ->
-                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao exportar capítulos para a pasta."))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                if (batchDownloadJob === currentJob) {
-                    batchDownloadJob = null
-                    _batchDownloadState.value = BatchDownloadState()
-                }
-            }
-        }
-        batchDownloadJob = currentJob
+        batchAudioCoordinator.exportAudioChaptersToTreeUri(
+            book = book,
+            chapters = activeChapters.value,
+            chapterIndices = chapterIndices,
+            format = format,
+            treeUri = treeUri
+        )
     }
 
     fun cancelBatchAudioDownload() {
-        batchDownloadJob?.cancel()
-        batchDownloadJob = null
-        _batchDownloadState.value = BatchDownloadState()
+        batchAudioCoordinator.cancelAll()
     }
 
     fun switchTtsEngine(packageName: String) {
@@ -3516,7 +3341,7 @@ class LuminaViewModel(
     }
 
     override fun onCleared() {
-        batchDownloadJob?.cancel()
+        batchAudioCoordinator.cancelAll()
         autoOrganizeJob?.cancel()
         super.onCleared()
     }

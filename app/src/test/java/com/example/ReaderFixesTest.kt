@@ -7,8 +7,10 @@ import com.example.engine.MsWordBoundary
 import com.example.engine.PdfLayoutExtractor
 import com.example.engine.SegmentRange
 import com.example.engine.SpokenTextMapping
+import com.example.data.local.PdfWordBox
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.LuminaViewModel
+import com.example.ui.screens.mergePdfHighlightLineBounds
 import com.example.ui.sheets.estimateChapterTtsSeconds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -184,5 +186,26 @@ class ReaderFixesTest {
         assertEquals(12 to 50, LuminaViewModel.clampHighlightRange(12, 999, 50))
         assertEquals(20 to 20, LuminaViewModel.clampHighlightRange(20, 5, 50))
         assertEquals(0 to 0, LuminaViewModel.clampHighlightRange(4, 15, 0))
+    }
+
+    @Test
+    fun mergePdfHighlightLineBounds_mergesSameLineWordsAndSplitsNewLines() {
+        val boxes = listOf(
+            PdfWordBox("Terapia", 0.10f, 0.20f, 0.25f, 0.23f, 0, 7),
+            PdfWordBox("cognitiva", 0.27f, 0.20f, 0.45f, 0.23f, 8, 17),
+            PdfWordBox("aplicada", 0.10f, 0.26f, 0.30f, 0.29f, 18, 26)
+        )
+        val merged = mergePdfHighlightLineBounds(
+            boxes = boxes,
+            startOffset = 0,
+            endOffset = 26,
+            canvasW = 1000f,
+            canvasH = 1000f
+        )
+        assertEquals(2, merged.size)
+        assertEquals(100f, merged[0].left, 0.5f)
+        assertEquals(450f, merged[0].right, 0.5f)
+        assertEquals(100f, merged[1].left, 0.5f)
+        assertEquals(300f, merged[1].right, 0.5f)
     }
 }
