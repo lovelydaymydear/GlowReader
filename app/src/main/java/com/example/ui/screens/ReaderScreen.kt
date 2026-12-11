@@ -1660,6 +1660,9 @@ fun ReaderScreen(
                                         onApplyPdfHighlight = { chIdx: Int, s: Int, e: Int, txt: String, note: String, colorKey: String, markStyle: HighlightMarkStyle ->
                                             onSaveHighlight(s, e, txt, note, colorKey, markStyle, chIdx)
                                         },
+                                        onUpdatePdfHighlight = { hlId: String, note: String, colorKey: String, markStyle: HighlightMarkStyle, s: Int, e: Int, txt: String ->
+                                            onUpdateExistingHighlight(hlId, note, colorKey, markStyle, s, e, txt)
+                                        },
                                         onRemovePdfHighlights = { chIdx: Int, s: Int, e: Int ->
                                             onRemoveHighlightsInRange(chIdx, s, e)
                                         },
@@ -2524,6 +2527,7 @@ fun ReaderScreen(
                                     val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
                                         (audioState.isPlaying || audioState.totalSegments > 0)
                                     if (isThisChapterAudio) {
+                                        userBrowsingAwayFromTts = false
                                         onSeekAudioFraction(frac)
                                     } else if (isContinuousMode && continuousRows.isNotEmpty()) {
                                         val targetIdx = (frac * continuousRows.lastIndex.coerceAtLeast(0))
@@ -2547,8 +2551,14 @@ fun ReaderScreen(
                                     }
                                     onTogglePlayPause(resumeOffset, displayChapter.chapterIndex)
                                 },
-                                onSkipPrev = { onSkipSegment(-1) },
-                                onSkipNext = { onSkipSegment(1) },
+                                onSkipPrev = {
+                                    userBrowsingAwayFromTts = false
+                                    onSkipSegment(-1)
+                                },
+                                onSkipNext = {
+                                    userBrowsingAwayFromTts = false
+                                    onSkipSegment(1)
+                                },
                                 onOpenSleepTimer = { showSleepTimerSheet = true },
                                 onOpenDownloadSheet = { showBatchDownloadSheet = true },
                                 onCycleRate = onCycleSpeechRate
@@ -3959,51 +3969,48 @@ private fun ChapterSelectableTextBlock(
                                     if (word != null && coords != null && coords.isAttached) {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val startBox = tl.getBoundingBox(word.first)
-                                        val endBox = tl.getBoundingBox((word.last - 1).coerceAtLeast(word.first))
+                                        val endBox = tl.getBoundingBox(word.last.coerceIn(word.first, pText.length - 1))
                                         val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), startBox.top))
                                         val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), endBox.bottom))
                                         val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
                                         dragRange = word
-                                        onShowCustomMenu(rect, pRange.first + word.first, pRange.first + word.last)
+                                        onShowCustomMenu(rect, pRange.first + word.first, pRange.first + word.last + 1)
                                     }
                                 }
                             }
                         )
                     }
                     .pointerInput(pText, pRange.first) {
-                        var anchorChar = -1
-                        var lastChar = -1
+                        var anchorWordStart = -1
+                        var anchorWordEndInc = -1
                         detectDragGesturesAfterLongPress(
                             onDragStart = { startOffset ->
                                 val tl = textLayout ?: return@detectDragGesturesAfterLongPress
                                 if (pText.isEmpty()) return@detectDragGesturesAfterLongPress
                                 val hit = tl.getOffsetForPosition(startOffset).coerceIn(0, pText.length - 1)
-                                val word = expandToWordBounds(pText, hit) ?: (hit..(hit + 1).coerceAtMost(pText.length))
-                                anchorChar = word.first
-                                lastChar = word.last
-                                dragRange = anchorChar..lastChar
+                                val word = expandToWordBounds(pText, hit) ?: (hit..hit)
+                                anchorWordStart = word.first
+                                anchorWordEndInc = word.last
+                                dragRange = anchorWordStart..anchorWordEndInc
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             },
                             onDrag = { change, _ ->
                                 change.consume()
                                 val tl = textLayout ?: return@detectDragGesturesAfterLongPress
-                                if (anchorChar < 0 || pText.isEmpty()) return@detectDragGesturesAfterLongPress
+                                if (anchorWordStart < 0 || pText.isEmpty()) return@detectDragGesturesAfterLongPress
                                 val curOff = tl.getOffsetForPosition(change.position).coerceIn(0, pText.length - 1)
-                                val wordAtCur = expandToWordBounds(pText, curOff) ?: (curOff..(curOff + 1).coerceAtMost(pText.length))
-                                lastChar = if (curOff >= anchorChar) wordAtCur.last else wordAtCur.first
-                                val s = minOf(anchorChar, lastChar).coerceIn(0, pText.length)
-                                val e = maxOf(anchorChar, lastChar).coerceIn(s, pText.length)
-                                if (e > s) {
-                                    dragRange = s..e
-                                }
+                                val wordAtCur = expandToWordBounds(pText, curOff) ?: (curOff..curOff)
+                                val s = minOf(anchorWordStart, wordAtCur.first).coerceIn(0, pText.length - 1)
+                                val eInc = maxOf(anchorWordEndInc, wordAtCur.last).coerceIn(s, pText.length - 1)
+                                dragRange = s..eInc
                             },
                             onDragEnd = {
                                 val r = dragRange
                                 val tl = textLayout
                                 val coords = layoutCoords
-                                if (r != null && r.last > r.first && tl != null && coords != null && coords.isAttached && pText.isNotEmpty()) {
+                                if (r != null && r.last >= r.first && tl != null && coords != null && coords.isAttached && pText.isNotEmpty()) {
                                     val s = r.first.coerceIn(0, pText.length - 1)
-                                    val e = r.last.coerceIn(s + 1, pText.length)
+                                    val e = (r.last + 1).coerceIn(s + 1, pText.length)
                                     val startBox = tl.getBoundingBox(s)
                                     val endBox = tl.getBoundingBox(e - 1)
                                     val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
@@ -4011,13 +4018,13 @@ private fun ChapterSelectableTextBlock(
                                     val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
                                     onShowCustomMenu(rect, pRange.first + s, pRange.first + e)
                                 }
-                                anchorChar = -1
-                                lastChar = -1
+                                anchorWordStart = -1
+                                anchorWordEndInc = -1
                             },
                             onDragCancel = {
                                 dragRange = pSelRange
-                                anchorChar = -1
-                                lastChar = -1
+                                anchorWordStart = -1
+                                anchorWordEndInc = -1
                             }
                         )
                     }
@@ -4048,7 +4055,7 @@ private fun HighlightedChapterText(
             addStyle(SpanStyle(color = theme.onSurface), 0, pText.length)
             pHighlights.forEach { (hl, r) ->
                 val s = r.first.coerceIn(0, pText.length)
-                val e = r.last.coerceIn(s, pText.length)
+                val e = (r.last + 1).coerceIn(s, pText.length)
                 if (e > s) {
                     val style = preferences.markStyleFor(hl.id)
                     val resolved = resolveHighlightInk(
@@ -4094,7 +4101,7 @@ private fun HighlightedChapterText(
             }
             pSelRange?.let { r ->
                 val s = r.first.coerceIn(0, pText.length)
-                val e = r.last.coerceIn(s, pText.length)
+                val e = (r.last + 1).coerceIn(s, pText.length)
                 if (e > s) {
                     addStyle(
                         SpanStyle(
@@ -4147,7 +4154,7 @@ private fun HighlightedChapterText(
                 if (tl != null && pText.isNotEmpty()) {
                     pHighlights.forEach { (hl, r) ->
                         val s = r.first.coerceIn(0, pText.length)
-                        val e = r.last.coerceIn(s, pText.length)
+                        val e = (r.last + 1).coerceIn(s, pText.length)
                         if (e > s) {
                             val bounds = computeSpanLineBounds(tl, pText.length, s, e)
                             val style = preferences.markStyleFor(hl.id)
@@ -4190,7 +4197,7 @@ private fun HighlightedChapterText(
                 if (tl != null && pText.isNotEmpty()) {
                     pHighlights.forEach { (hl, r) ->
                         val s = r.first.coerceIn(0, pText.length)
-                        val e = r.last.coerceIn(s, pText.length)
+                        val e = (r.last + 1).coerceIn(s, pText.length)
                         if (e > s) {
                             val style = preferences.markStyleFor(hl.id)
                             val bounds = computeSpanLineBounds(tl, pText.length, s, e)

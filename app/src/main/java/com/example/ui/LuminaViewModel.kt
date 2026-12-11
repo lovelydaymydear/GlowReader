@@ -147,12 +147,8 @@ class LuminaViewModel(
     companion object {
         private const val TAG = "LuminaViewModel"
 
-        fun clampHighlightRange(startOffset: Int, endOffset: Int, contentLength: Int): Pair<Int, Int> {
-            val safeMax = contentLength.coerceAtLeast(0)
-            val safeStart = startOffset.coerceIn(0, safeMax)
-            val safeEnd = endOffset.coerceIn(safeStart, safeMax)
-            return safeStart to safeEnd
-        }
+        fun clampHighlightRange(startOffset: Int, endOffset: Int, contentLength: Int): Pair<Int, Int> =
+            HighlightAnnotationCoordinator.clampHighlightRange(startOffset, endOffset, contentLength)
     }
 
     private val isCloudSyncEnabled: Boolean
@@ -160,6 +156,17 @@ class LuminaViewModel(
 
     private val _events = MutableSharedFlow<AppEvent>()
     val events: SharedFlow<AppEvent> = _events.asSharedFlow()
+
+    private val highlightCoordinator by lazy {
+        HighlightAnnotationCoordinator(
+            dao = dao,
+            prefsStore = prefsStore,
+            cloudSync = cloudSync,
+            isCloudSyncEnabled = { isCloudSyncEnabled },
+            syncCloudAction = { label, block -> syncCloudAction(label, block) },
+            emitMessage = { msg -> _events.emit(AppEvent.ShowMessage(msg)) }
+        )
+    }
 
     val preferences: StateFlow<ReaderPreferences> = prefsStore.preferences
         .catch { err ->
@@ -439,6 +446,9 @@ class LuminaViewModel(
                     geminiService.userAiSettings = prefs.aiSettings
                     applyPrefsToTtsManager(prefs, initAndroidIfNeeded = isFirstEmission)
                     isFirstEmission = false
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to apply preferences to TTS/AI", err)
                 }
             }
         }
@@ -448,6 +458,10 @@ class LuminaViewModel(
                 (book?.title ?: "GlowReader") to chTitle
             }.collect { (bookTitle, chTitle) ->
                 runCatching { ttsManager.updateNotificationMetadata(bookTitle, chTitle) }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Failed to update TTS notification metadata", err)
+                    }
             }
         }
         viewModelScope.launch {
@@ -485,6 +499,9 @@ class LuminaViewModel(
                                 charOffset = safeOff,
                                 updatedAtMillis = now
                             )
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            Log.w(TAG, "Failed to persist last listened position", err)
                         }
                     }
                 }
@@ -670,8 +687,10 @@ class LuminaViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Cloud highlights sync warning", firestoreError ?: error)
-                    emit(Result.failure(firestoreError ?: error))
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Cloud highlights sync warning", root)
+                    _cloudSyncError.value = root.localizedMessage
+                    emit(Result.failure(root))
                 }
                 .collect { result ->
                     result.getOrNull()?.forEach { ch ->
@@ -692,6 +711,9 @@ class LuminaViewModel(
                                         createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                                     )
                                 )
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                Log.w(TAG, "Failed to reconcile cloud highlight ${ch.id}", err)
                             }
                         }
                     }
@@ -706,8 +728,10 @@ class LuminaViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Cloud bookmarks sync warning", firestoreError ?: error)
-                    emit(Result.failure(firestoreError ?: error))
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Cloud bookmarks sync warning", root)
+                    _cloudSyncError.value = root.localizedMessage
+                    emit(Result.failure(root))
                 }
                 .collect { result ->
                     result.getOrNull()?.forEach { cb ->
@@ -725,6 +749,9 @@ class LuminaViewModel(
                                         createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                                     )
                                 )
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                Log.w(TAG, "Failed to reconcile cloud bookmark ${cb.id}", err)
                             }
                         }
                     }
@@ -828,6 +855,9 @@ class LuminaViewModel(
                     prefsStore.applyVoiceProfileGlobally(savedBookVoice)
                     applyVoiceProfileToTtsManager(savedBookVoice)
                 }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Failed to restore per-book voice profile for $bookId", err)
             }
 
             val resolvedChapterIdx: Int
@@ -850,6 +880,9 @@ class LuminaViewModel(
             } else {
                 val listenedPos = runCatching {
                     prefsStore.preferences.first().lastListenedPositions[bookId]
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to read last listened position for $bookId", err)
                 }.getOrNull()
                 val (pickedCh, pickedOff) = ReaderPreferencesStore.resolveMostRecentPosition(
                     readChapterIndex = book.currentChapterIndex,
@@ -1524,14 +1557,22 @@ class LuminaViewModel(
         val listIdx = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
             .takeIf { it >= 0 }
             ?: chapterIndex.coerceIn(0, chapters.lastIndex)
-        val resolvedIdx = chapters[listIdx].chapterIndex
+        val targetCh = chapters[listIdx]
+        val resolvedIdx = targetCh.chapterIndex
         val safeOffset = charOffset.coerceAtLeast(0)
+        val scrollRatio = if (safeOffset > 0 && targetCh.contentText.isNotEmpty()) {
+            (safeOffset.toFloat() / targetCh.contentText.length.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
         val progress = ((listIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
         ttsManager.stopAllPlayback()
         _showTranslatedChapter.value = false
         _smartInsightState.value = AiTaskState.Idle
         _translationState.value = AiTaskState.Idle
+        _pendingScrollRatio.value = scrollRatio
+        _pendingScrollTarget.value = PendingScrollTarget(resolvedIdx, safeOffset, scrollRatio)
 
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -2004,49 +2045,21 @@ class LuminaViewModel(
         chapterIndex: Int? = null
     ) {
         val book = activeBook.value ?: return
-        val targetChIdx = chapterIndex ?: book.currentChapterIndex
-        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetChIdx }
-            ?: activeChapters.value.getOrNull(book.currentChapterIndex)
-            ?: return
-        val (safeStart, safeEnd) = clampHighlightRange(
-            startOffset = startOffset,
-            endOffset = endOffset,
-            contentLength = chapter.contentText.length
-        )
-        if (chapter.contentText.isNotEmpty() && safeEnd <= safeStart) return
-        val resolvedSelected = if (safeEnd > safeStart && chapter.contentText.isNotEmpty()) {
-            chapter.contentText.substring(safeStart, safeEnd).trim().ifEmpty { selectedText.trim() }
-        } else {
-            selectedText.trim()
-        }
-        val id = "hl_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val hl = HighlightEntity(
-            id = id,
-            bookId = book.id,
-            bookTitle = book.title,
-            chapterIndex = chapter.chapterIndex,
-            chapterTitle = chapter.title,
-            startOffset = safeStart,
-            endOffset = safeEnd,
-            selectedText = resolvedSelected.take(2000),
-            noteText = noteText.trim().take(4000),
-            colorKey = colorKey
-        )
+        val chapters = activeChapters.value
+        val prefs = preferences.value
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { dao.upsertHighlight(hl) }
-            prefsStore.setHighlightMarkStyle(id, markStyle)
-            prefsStore.setDefaultHighlightStyle(markStyle)
-            if (isCloudSyncEnabled) {
-                val synced = syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }
-                _events.emit(
-                    AppEvent.ShowMessage(
-                        if (synced) "${markStyle.labelPt} salvo e sincronizado!"
-                        else "${markStyle.labelPt} salvo localmente (sincronização pendente)."
-                    )
-                )
-            } else {
-                _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo offline!"))
-            }
+            highlightCoordinator.addHighlight(
+                book = book,
+                chapters = chapters,
+                preferences = prefs,
+                startOffset = startOffset,
+                endOffset = endOffset,
+                selectedText = selectedText,
+                noteText = noteText,
+                colorKey = colorKey,
+                markStyle = markStyle,
+                chapterIndex = chapterIndex
+            )
         }
     }
 
@@ -2061,160 +2074,63 @@ class LuminaViewModel(
     ) {
         viewModelScope.launch {
             val current = allHighlights.value.firstOrNull { it.id == highlightId } ?: return@launch
-            val chapter = activeChapters.value.firstOrNull {
-                it.bookId == current.bookId && it.chapterIndex == current.chapterIndex
-            } ?: withContext(Dispatchers.IO) {
-                dao.getChaptersForBookSafe(current.bookId)
-                    .firstOrNull { it.chapterIndex == current.chapterIndex }
-            }
-            val contentText = chapter?.contentText
-            val requestedStart = startOffset ?: current.startOffset
-            val requestedEnd = endOffset ?: current.endOffset
-            val (clampedStart, clampedEnd) = if (contentText != null) {
-                val (s, e) = clampHighlightRange(requestedStart, requestedEnd, contentText.length)
-                if (contentText.isNotEmpty() && e <= s) {
-                    clampHighlightRange(current.startOffset, current.endOffset, contentText.length)
-                } else {
-                    s to e
-                }
-            } else {
-                val s = requestedStart.coerceAtLeast(0)
-                s to requestedEnd.coerceAtLeast(s)
-            }
-            val resolvedSelected = if (contentText != null && clampedEnd > clampedStart) {
-                contentText.substring(clampedStart, clampedEnd).trim()
-                    .ifEmpty { selectedText?.trim() ?: current.selectedText }
-            } else {
-                selectedText?.trim()?.ifEmpty { current.selectedText } ?: current.selectedText
-            }.take(2000)
-            val cleanNote = noteText.trim().take(4000)
-
-            withContext(Dispatchers.IO) {
-                dao.upsertHighlight(
-                    current.copy(
-                        startOffset = clampedStart,
-                        endOffset = clampedEnd,
-                        selectedText = resolvedSelected,
-                        noteText = cleanNote,
-                        colorKey = colorKey
-                    )
-                )
-            }
-            if (markStyle != null) {
-                prefsStore.setHighlightMarkStyle(highlightId, markStyle)
-            }
-            if (isCloudSyncEnabled) {
-                val synced = syncCloudAction("atualizar destaque") {
-                    cloudSync.updateHighlight(
-                        highlightId = highlightId,
-                        noteText = cleanNote,
-                        colorKey = colorKey,
-                        startOffset = clampedStart,
-                        endOffset = clampedEnd,
-                        selectedText = resolvedSelected
-                    )
-                }
-                _events.emit(
-                    AppEvent.ShowMessage(
-                        if (synced) "Marcação atualizada." else "Marcação atualizada localmente (falha ao sincronizar)."
-                    )
-                )
-            } else {
-                _events.emit(AppEvent.ShowMessage("Marcação atualizada."))
-            }
+            highlightCoordinator.updateHighlight(
+                current = current,
+                chapters = activeChapters.value,
+                noteText = noteText,
+                colorKey = colorKey,
+                markStyle = markStyle,
+                startOffset = startOffset,
+                endOffset = endOffset,
+                selectedText = selectedText
+            )
         }
     }
 
     fun deleteHighlight(highlightId: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { dao.deleteHighlightById(highlightId) }
-            prefsStore.removeHighlightMarkStyle(highlightId)
-            if (isCloudSyncEnabled) {
-                syncCloudAction("remover destaque") { cloudSync.deleteHighlight(highlightId) }
-            }
-            _events.emit(AppEvent.ShowMessage("Marcação removida."))
+            highlightCoordinator.deleteHighlight(highlightId)
         }
     }
 
     fun deleteHighlightsInRange(chapterIndex: Int, startOffset: Int, endOffset: Int) {
         val book = activeBook.value ?: return
-        val safeStart = startOffset.coerceAtLeast(0)
-        val safeEnd = endOffset.coerceAtLeast(safeStart)
-        val targets = allHighlights.value.filter { hl ->
-            hl.bookId == book.id &&
-                hl.chapterIndex == chapterIndex &&
-                hl.startOffset < safeEnd &&
-                hl.endOffset > safeStart
-        }
-        if (targets.isEmpty()) return
+        val snapshot = allHighlights.value
         viewModelScope.launch {
-            targets.forEach { hl ->
-                withContext(Dispatchers.IO) { dao.deleteHighlightById(hl.id) }
-                prefsStore.removeHighlightMarkStyle(hl.id)
-                if (isCloudSyncEnabled) {
-                    syncCloudAction("remover destaque") { cloudSync.deleteHighlight(hl.id) }
-                }
-            }
-            _events.emit(
-                AppEvent.ShowMessage(
-                    if (targets.size == 1) "Marcação removida." else "${targets.size} marcações removidas."
-                )
+            highlightCoordinator.deleteHighlightsInRange(
+                book = book,
+                allHighlights = snapshot,
+                chapterIndex = chapterIndex,
+                startOffset = startOffset,
+                endOffset = endOffset
             )
         }
     }
 
     fun addManualBookmark(title: String, snippet: String, charOffset: Int, chapterIndex: Int? = null) {
         val book = activeBook.value ?: return
-        val targetChIdx = chapterIndex ?: book.currentChapterIndex
-        val id = "bm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val bm = BookmarkEntity(
-            id = id,
-            bookId = book.id,
-            chapterIndex = targetChIdx,
-            charOffset = charOffset.coerceAtLeast(0),
-            title = title.ifBlank { "Página marcada • Cap. ${targetChIdx + 1}" },
-            snippet = snippet.take(500),
-            smart = false
-        )
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
-            if (isCloudSyncEnabled) {
-                syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }
-            }
-            _events.emit(AppEvent.ShowMessage("Marcação salva!"))
+            highlightCoordinator.addManualBookmark(
+                book = book,
+                title = title,
+                snippet = snippet,
+                charOffset = charOffset,
+                chapterIndex = chapterIndex
+            )
         }
     }
 
     fun saveSmartBookmarkSuggestion(suggestion: SmartBookmarkSuggestion) {
         val book = activeBook.value ?: return
         val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
-        val offset = chapter.contentText.indexOf(suggestion.quoteSnippet, ignoreCase = true)
-            .coerceAtLeast(0)
-        val id = "bms_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val bm = BookmarkEntity(
-            id = id,
-            bookId = book.id,
-            chapterIndex = chapter.chapterIndex,
-            charOffset = offset,
-            title = suggestion.title.take(180),
-            snippet = "${suggestion.quoteSnippet} — ${suggestion.reason}".take(580),
-            smart = true
-        )
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
-            if (isCloudSyncEnabled) {
-                syncCloudAction("marcador inteligente") { cloudSync.saveBookmark(bm) }
-            }
-            _events.emit(AppEvent.ShowMessage("Marcação inteligente adicionada!"))
+            highlightCoordinator.saveSmartBookmarkSuggestion(book, chapter, suggestion)
         }
     }
 
     fun deleteBookmark(bookmarkId: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { dao.deleteBookmarkById(bookmarkId) }
-            if (isCloudSyncEnabled) {
-                syncCloudAction("remover marcador") { cloudSync.deleteBookmark(bookmarkId) }
-            }
+            highlightCoordinator.deleteBookmark(bookmarkId)
         }
     }
 
@@ -2416,6 +2332,9 @@ class LuminaViewModel(
                     }
                     bmp.recycle()
                     destFile.absolutePath
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to save custom cover from URI", err)
                 }.getOrNull()
             }
             if (savedPath != null) {
@@ -2449,6 +2368,9 @@ class LuminaViewModel(
                         rawUrlInput = normalizedCheck,
                         fallbackHex = book.coverColorHex
                     )
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to download custom cover from URL", err)
                 }.getOrNull()
             }
             if (savedResult != null) {

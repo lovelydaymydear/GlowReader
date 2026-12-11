@@ -199,6 +199,7 @@ fun PdfNormalViewer(
     onExtractPageOcr: (Bitmap, Int, String, Boolean) -> Unit,
     onConvertPdfToEpub: () -> Unit,
     onApplyPdfHighlight: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String, noteText: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
+    onUpdatePdfHighlight: ((highlightId: String, noteText: String, colorKey: String, markStyle: HighlightMarkStyle, startOffset: Int, endOffset: Int, selectedText: String) -> Unit)? = null,
     onRemovePdfHighlights: (chapterIndex: Int, startOffset: Int, endOffset: Int) -> Unit,
     onGoogleSearch: (String) -> Unit,
     onSearchInBook: (String) -> Unit,
@@ -606,20 +607,56 @@ fun PdfNormalViewer(
                                 hl.endOffset > sel.startChar
                         }
                     }
+                    val selChapter = remember(sel.chapterIndex, chapters) {
+                        chapters.firstOrNull { it.chapterIndex == sel.chapterIndex }
+                    }
+                    val selWordBoxes = remember(selChapter?.id, selChapter?.pdfWordBoxesJson) {
+                        parsePdfWordBoxesJson(selChapter?.pdfWordBoxesJson)
+                    }
                     PdfSelectionFloatingBar(
                         selection = sel,
                         overlappingHighlights = overlapping,
+                        canShrinkWord = sel.endBoxIdx > sel.startBoxIdx,
+                        canExpandWord = selChapter != null && sel.endBoxIdx < selWordBoxes.lastIndex,
                         preferences = preferences,
+                        onResizeWords = { delta ->
+                            val ch = selChapter
+                            if (ch != null && selWordBoxes.isNotEmpty()) {
+                                val nextEnd = (sel.endBoxIdx + delta)
+                                    .coerceIn(sel.startBoxIdx, selWordBoxes.lastIndex)
+                                pdfSelection = buildPdfSelection(
+                                    chapter = ch,
+                                    pageIndex = sel.pageIndex,
+                                    boxes = selWordBoxes,
+                                    startIdx = sel.startBoxIdx,
+                                    endIdx = nextEnd,
+                                    fallbackText = sel.selectedText
+                                )
+                            }
+                        },
                         onApplyHighlight = { style, colorKey ->
-                            onApplyPdfHighlight(
-                                sel.chapterIndex,
-                                sel.startChar,
-                                sel.endChar,
-                                sel.selectedText,
-                                "",
-                                colorKey,
-                                style
-                            )
+                            val singleExisting = overlapping.singleOrNull()
+                            if (singleExisting != null && onUpdatePdfHighlight != null) {
+                                onUpdatePdfHighlight(
+                                    singleExisting.id,
+                                    singleExisting.noteText,
+                                    colorKey,
+                                    style,
+                                    sel.startChar,
+                                    sel.endChar,
+                                    sel.selectedText
+                                )
+                            } else {
+                                onApplyPdfHighlight(
+                                    sel.chapterIndex,
+                                    sel.startChar,
+                                    sel.endChar,
+                                    sel.selectedText,
+                                    "",
+                                    colorKey,
+                                    style
+                                )
+                            }
                             pdfSelection = null
                         },
                         onRemoveHighlights = {
@@ -1017,7 +1054,10 @@ private fun buildPdfSelection(
 private fun PdfSelectionFloatingBar(
     selection: PdfSelectionState,
     overlappingHighlights: List<HighlightEntity>,
+    canShrinkWord: Boolean,
+    canExpandWord: Boolean,
     preferences: ReaderPreferences,
+    onResizeWords: (Int) -> Unit,
     onApplyHighlight: (HighlightMarkStyle, String) -> Unit,
     onRemoveHighlights: () -> Unit,
     onDictionary: () -> Unit,
@@ -1139,6 +1179,20 @@ private fun PdfSelectionFloatingBar(
                         onClick = onRemoveHighlights,
                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp)) },
                         label = { Text("Limpar") }
+                    )
+                }
+                if (canShrinkWord) {
+                    AssistChip(
+                        onClick = { onResizeWords(-1) },
+                        label = { Text("-1 pal.") },
+                        modifier = Modifier.testTag("pdf_selection_shrink_word")
+                    )
+                }
+                if (canExpandWord) {
+                    AssistChip(
+                        onClick = { onResizeWords(1) },
+                        label = { Text("+1 pal.") },
+                        modifier = Modifier.testTag("pdf_selection_expand_word")
                     )
                 }
             }
