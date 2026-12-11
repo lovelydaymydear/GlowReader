@@ -855,6 +855,7 @@ class TtsAudiobookManager(context: Context) {
         if (wasPlaying) pausePlayback()
         dialogueVoiceEnabled = enabled
         androidDialogueVoiceName = cleanAndroidDia
+        bypassOnlineForSession = false
         engineSupportsRangeStart = false
         clearNativePrefetchCache()
         prefetchedMsSegments.clear()
@@ -869,7 +870,8 @@ class TtsAudiobookManager(context: Context) {
             it.copy(
                 isDialogueVoiceEnabled = enabled,
                 androidDialogueVoiceName = cleanAndroidDia,
-                totalSegments = currentSegments.size
+                totalSegments = currentSegments.size,
+                statusMessage = null
             )
         }
         if (wasPlaying && curChId != null && currentSegments.isNotEmpty()) {
@@ -903,13 +905,18 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun resolveMsVoiceForSegment(segment: SegmentRange): String =
-        if (dialogueVoiceEnabled && segment.isDialogue) msDialogueVoice else msNarrationVoice
+        if (dialogueVoiceEnabled && segment.isDialogue && msDialogueVoice.isNotBlank()) {
+            msDialogueVoice
+        } else {
+            msNarrationVoice.ifBlank { "pt-BR-FranciscaNeural" }
+        }
 
     private fun applyAndroidVoiceForRole(engine: TextToSpeech, isDialogue: Boolean) {
+        val narrationVoice = androidNarrationVoiceName ?: _state.value.activeVoiceName
         val targetName = if (dialogueVoiceEnabled && isDialogue && !androidDialogueVoiceName.isNullOrBlank()) {
             androidDialogueVoiceName
         } else {
-            androidNarrationVoiceName ?: _state.value.activeVoiceName
+            narrationVoice
         }
         if (!targetName.isNullOrBlank()) {
             runCatching {
@@ -1083,7 +1090,7 @@ class TtsAudiobookManager(context: Context) {
     fun buildCurrentVoiceStamp(): String = if (useMicrosoftOnline) {
         "ONLINE|$ttsOnlineBackend|$msNarrationVoice|${if (dialogueVoiceEnabled) msDialogueVoice else ""}"
     } else {
-        "ANDROID|${androidNarrationVoiceName.orEmpty()}|${_state.value.activeEnginePackage.orEmpty()}"
+        "ANDROID|${(androidNarrationVoiceName ?: _state.value.activeVoiceName).orEmpty()}|${_state.value.activeEnginePackage.orEmpty()}"
     }
 
     fun isOfflineAudioMatchingCurrentVoice(wavPath: String?): Boolean {
@@ -1278,7 +1285,7 @@ class TtsAudiobookManager(context: Context) {
             )
         }
 
-        if (useMicrosoftOnline) {
+        if (useMicrosoftOnline && !bypassOnlineForSession) {
             playNativeRustSegment(chapterId, 0)
             return
         }
@@ -1410,6 +1417,10 @@ class TtsAudiobookManager(context: Context) {
 
     fun initEngine(enginePackage: String?, preferredVoiceName: String? = null) {
         hasRequestedEngineInit = true
+        val preservedVoice = preferredVoiceName?.trim()?.takeIf { it.isNotBlank() }
+            ?: androidNarrationVoiceName?.trim()?.takeIf { it.isNotBlank() }
+            ?: _state.value.activeVoiceName?.trim()?.takeIf { it.isNotBlank() }
+
         runCatching { stopAllPlayback() }
         runCatching { tts?.shutdown() }
         tts = null
@@ -1461,17 +1472,18 @@ class TtsAudiobookManager(context: Context) {
                             }
                     }.getOrDefault(emptyList())
 
-                    if (!preferredVoiceName.isNullOrBlank()) {
-                        androidNarrationVoiceName = preferredVoiceName
+                    if (!preservedVoice.isNullOrBlank()) {
+                        androidNarrationVoiceName = preservedVoice
                         runCatching {
-                            engine.voices?.firstOrNull { it?.name == preferredVoiceName }?.let { engine.voice = it }
+                            engine.voices?.firstOrNull { it?.name == preservedVoice }?.let { engine.voice = it }
                         }
                     }
 
                     runCatching { engine.setSpeechRate(_state.value.speechRate) }
                     runCatching { engine.setPitch(_state.value.pitch) }
                     runCatching { attachUtteranceListener(engine) }
-                    val resolvedVoiceName = androidNarrationVoiceName ?: runCatching { engine.voice?.name }.getOrNull()
+                    val resolvedVoiceName = androidNarrationVoiceName
+                        ?: runCatching { engine.voice?.name }.getOrNull()
                     androidNarrationVoiceName = resolvedVoiceName
 
                     _state.update {
@@ -1528,13 +1540,14 @@ class TtsAudiobookManager(context: Context) {
         val curChId = _state.value.activeChapterId
         val curSegIdx = _state.value.currentSegmentIndex
         androidNarrationVoiceName = voiceName
+        bypassOnlineForSession = false
         engineSupportsRangeStart = false
         val engine = tts
         val voice = engine?.let { runCatching { it.voices?.firstOrNull { v -> v?.name == voiceName } }.getOrNull() }
         if (voice != null && engine != null) {
             runCatching { engine.voice = voice }
         }
-        _state.update { it.copy(activeVoiceName = voiceName) }
+        _state.update { it.copy(activeVoiceName = voiceName, statusMessage = null) }
         if (wasPlayingAndroid && curChId != null && curSegIdx in currentSegments.indices) {
             playLiveTtsFromSegment(curChId, curSegIdx)
         }
@@ -1570,7 +1583,6 @@ class TtsAudiobookManager(context: Context) {
         val relOffset = (clampedAbs - segment.startChar).coerceIn(0, segment.text.length)
         if (relOffset == 0) return segment
 
-        // Snap backward to the start of the word containing clampedAbs so the word isn't clipped mid-syllable
         var wordStartRel = relOffset
         while (wordStartRel > 0 && !segment.text[wordStartRel - 1].isWhitespace()) {
             wordStartRel--
@@ -1628,12 +1640,15 @@ class TtsAudiobookManager(context: Context) {
         prepareChapter(chapterId, chapterText, mediaRanges)
 
         val safeStartOffset = startCharOffset.coerceIn(0, chapterText.length.coerceAtLeast(0))
+        val hasValidOfflineWav = !offlineAudioPath.isNullOrBlank() &&
+            File(offlineAudioPath).exists() &&
+            isOfflineAudioMatchingCurrentVoice(offlineAudioPath)
 
-        if (!offlineAudioPath.isNullOrBlank() && File(offlineAudioPath).exists()) {
+        if (hasValidOfflineWav) {
             val timings = decodeWordTimings(wordTimingsJson).ifEmpty {
-                buildEstimatedWordTimings(chapterText, estimateWavDurationMs(File(offlineAudioPath)))
+                buildEstimatedWordTimings(chapterText, estimateWavDurationMs(File(offlineAudioPath!!)))
             }
-            playOfflineAudio(chapterId, offlineAudioPath, timings, safeStartOffset)
+            playOfflineAudio(chapterId, offlineAudioPath!!, timings, safeStartOffset)
         } else {
             val segIdx = currentSegments.indexOfFirst { safeStartOffset in it.startChar..it.endChar }
                 .takeIf { it >= 0 }
@@ -2119,6 +2134,8 @@ class TtsAudiobookManager(context: Context) {
         text: String,
         mediaRanges: List<IntRange> = emptyList()
     ) {
+        bypassOnlineForSession = false
+        consecutiveOnlineFailures = 0
         if (currentText != text || _state.value.activeChapterId != chapterId || currentExcludedMediaRanges != mediaRanges) {
             currentText = text
             currentExcludedMediaRanges = mediaRanges
@@ -2435,7 +2452,6 @@ class TtsAudiobookManager(context: Context) {
                         return@launch
                     }
                 } else {
-                    // Start playback as soon as initial audio arrives instead of waiting long
                     val bufferDeadline = SystemClock.elapsedRealtime() + 140L
                     var reachedEof = false
                     var readError = false
@@ -2500,7 +2516,6 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
 
-            // Kick off next segment prefetch in background right after current segment begins
             prefetchNativePcmSegment(chapterId, segmentIndex + 1)
 
             val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
@@ -2932,11 +2947,13 @@ class TtsAudiobookManager(context: Context) {
     private fun fallbackFromNativeRust(chapterId: String, segmentIndex: Int, reason: String) {
         consecutiveOnlineFailures++
         if (tts != null) {
-            if (consecutiveOnlineFailures >= 5) {
+            if (consecutiveOnlineFailures >= 3) {
                 bypassOnlineForSession = true
-                onStatusError?.invoke("Conexão instável no Rust. Usando voz do aparelho temporariamente.")
+                val msg = "Conexão instável no áudio online ($reason). Usando voz do aparelho."
+                _state.update { it.copy(statusMessage = msg) }
+                onStatusError?.invoke(msg)
             } else {
-                Log.w(TAG, "Rust/Edge online hiccup on seg $segmentIndex ($consecutiveOnlineFailures/5): $reason")
+                Log.w(TAG, "Rust/Edge online hiccup on seg $segmentIndex ($consecutiveOnlineFailures/3): $reason")
             }
             playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
         } else {
