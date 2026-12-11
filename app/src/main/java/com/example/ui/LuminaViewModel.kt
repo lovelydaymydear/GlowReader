@@ -146,6 +146,13 @@ class LuminaViewModel(
 
     companion object {
         private const val TAG = "LuminaViewModel"
+
+        fun clampHighlightRange(startOffset: Int, endOffset: Int, contentLength: Int): Pair<Int, Int> {
+            val safeMax = contentLength.coerceAtLeast(0)
+            val safeStart = startOffset.coerceIn(0, safeMax)
+            val safeEnd = endOffset.coerceIn(safeStart, safeMax)
+            return safeStart to safeEnd
+        }
     }
 
     private val isCloudSyncEnabled: Boolean
@@ -542,7 +549,7 @@ class LuminaViewModel(
                     }
                     _activeBookId.value = starter.book.id
                     if (isCloudSyncEnabled) {
-                        runCatching { cloudSync.syncNewBook(starter.book) }
+                        syncCloudAction("novo livro") { cloudSync.syncNewBook(starter.book) }
                     }
                 } else if (_activeBookId.value == null) {
                     val initialBookId = list.first().id
@@ -614,15 +621,15 @@ class LuminaViewModel(
             runCatching {
                 val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                 for (b in localBooks) {
-                    runCatching { cloudSync.syncNewBook(b) }
+                    syncCloudAction("livro") { cloudSync.syncNewBook(b) }
                 }
                 val localHighlights = withContext(Dispatchers.IO) { dao.observeAllHighlights().first() }
                 for (hl in localHighlights) {
-                    runCatching { cloudSync.saveHighlight(hl) }
+                    syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }
                 }
                 val localBookmarks = withContext(Dispatchers.IO) { dao.observeAllBookmarks().first() }
                 for (bm in localBookmarks) {
-                    runCatching { cloudSync.saveBookmark(bm) }
+                    syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -767,8 +774,11 @@ class LuminaViewModel(
             var chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
             if (chapters.isEmpty() && !book.sourceUrl.isNullOrBlank()) {
                 _isImporting.value = true
-                val res = conversionEngine.importFromWebUrl(book.sourceUrl, autoUpdateOverride = book.autoUpdateChapters)
-                _isImporting.value = false
+                val res = try {
+                    conversionEngine.importFromWebUrl(book.sourceUrl, autoUpdateOverride = book.autoUpdateChapters)
+                } finally {
+                    _isImporting.value = false
+                }
                 res.onSuccess { bundle ->
                     val updatedChapters = bundle.chapters.mapIndexed { idx, ch ->
                         ch.copy(id = "${book.id}_$idx", bookId = book.id)
@@ -833,7 +843,9 @@ class LuminaViewModel(
                     dao.updateProgress(bookId, resolvedChapterIdx, resolvedOffset, progress, System.currentTimeMillis())
                 }
                 if (isCloudSyncEnabled) {
-                    runCatching { cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress) }
+                    syncCloudAction("progresso") {
+                        cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress)
+                    }
                 }
             } else {
                 val listenedPos = runCatching {
@@ -942,7 +954,9 @@ class LuminaViewModel(
                 dao.updateProgress(book.id, targetChapter.chapterIndex, safeOffset, progress, now)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateReadingProgress(book.id, targetChapter.chapterIndex, safeOffset, progress) }
+                syncCloudAction("progresso") {
+                    cloudSync.updateReadingProgress(book.id, targetChapter.chapterIndex, safeOffset, progress)
+                }
             }
         }
     }
@@ -1035,7 +1049,7 @@ class LuminaViewModel(
                         }
                     }
                     if (isCloudSyncEnabled) {
-                        runCatching { cloudSync.syncNewBook(savedBook) }
+                        syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
                     }
                     _activeBookId.value = savedBook.id
                     _geminiChatMessages.value = emptyList()
@@ -1090,7 +1104,7 @@ class LuminaViewModel(
                     bundle.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
                 if (isCloudSyncEnabled) {
-                    runCatching { cloudSync.syncNewBook(bundle.book) }
+                    syncCloudAction("link web") { cloudSync.syncNewBook(bundle.book) }
                 }
                 _activeBookId.value = bundle.book.id
                 _geminiChatMessages.value = emptyList()
@@ -1130,8 +1144,11 @@ class LuminaViewModel(
             }
             _isCheckingUpdates.value = true
             val existing = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
-            val res = conversionEngine.fetchNewChaptersForBook(book, existing)
-            _isCheckingUpdates.value = false
+            val res = try {
+                conversionEngine.fetchNewChaptersForBook(book, existing)
+            } finally {
+                _isCheckingUpdates.value = false
+            }
             res.onSuccess { update ->
                 withContext(Dispatchers.IO) {
                     if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
@@ -1188,40 +1205,43 @@ class LuminaViewModel(
             _isCheckingUpdates.value = true
             var totalAdded = 0
             var updatedBooks = 0
-            for (book in candidates) {
-                val existing = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(book.id) }
-                val res = conversionEngine.fetchNewChaptersForBook(book, existing)
-                res.onSuccess { update ->
-                    withContext(Dispatchers.IO) {
-                        if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
-                            dao.updateBookCover(
-                                bookId = book.id,
-                                coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
-                                coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
-                            )
-                        }
-                        if (update.newChapters.isNotEmpty()) {
-                            update.newChapters.chunked(20).forEach { dao.upsertChapters(it) }
-                            dao.updateNewChaptersInfo(
-                                bookId = book.id,
-                                totalChapters = existing.size + update.newChapters.size,
-                                newChaptersCount = book.newChaptersCount + update.newChapters.size,
-                                lastCheckedAtMillis = update.checkedAtMillis
-                            )
-                            totalAdded += update.newChapters.size
-                            updatedBooks++
-                        } else {
-                            dao.updateNewChaptersInfo(
-                                bookId = book.id,
-                                totalChapters = existing.size.coerceAtLeast(1),
-                                newChaptersCount = book.newChaptersCount,
-                                lastCheckedAtMillis = update.checkedAtMillis
-                            )
+            try {
+                for (book in candidates) {
+                    val existing = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(book.id) }
+                    val res = conversionEngine.fetchNewChaptersForBook(book, existing)
+                    res.onSuccess { update ->
+                        withContext(Dispatchers.IO) {
+                            if (!update.updatedCoverImagePath.isNullOrBlank() || !update.updatedCoverColorHex.isNullOrBlank()) {
+                                dao.updateBookCover(
+                                    bookId = book.id,
+                                    coverImagePath = update.updatedCoverImagePath ?: book.coverImagePath,
+                                    coverColorHex = update.updatedCoverColorHex ?: book.coverColorHex
+                                )
+                            }
+                            if (update.newChapters.isNotEmpty()) {
+                                update.newChapters.chunked(20).forEach { dao.upsertChapters(it) }
+                                dao.updateNewChaptersInfo(
+                                    bookId = book.id,
+                                    totalChapters = existing.size + update.newChapters.size,
+                                    newChaptersCount = book.newChaptersCount + update.newChapters.size,
+                                    lastCheckedAtMillis = update.checkedAtMillis
+                                )
+                                totalAdded += update.newChapters.size
+                                updatedBooks++
+                            } else {
+                                dao.updateNewChaptersInfo(
+                                    bookId = book.id,
+                                    totalChapters = existing.size.coerceAtLeast(1),
+                                    newChaptersCount = book.newChaptersCount,
+                                    lastCheckedAtMillis = update.checkedAtMillis
+                                )
+                            }
                         }
                     }
                 }
+            } finally {
+                _isCheckingUpdates.value = false
             }
-            _isCheckingUpdates.value = false
             if (totalAdded > 0) {
                 _events.emit(AppEvent.ShowMessage("$totalAdded novo(s) capítulo(s) em $updatedBooks história(s)!"))
             } else if (!silentIfNone) {
@@ -1449,7 +1469,7 @@ class LuminaViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { dao.updateCollectionTag(bookId, tag) }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateBookCollection(bookId, tag) }
+                syncCloudAction("coleção") { cloudSync.updateBookCollection(bookId, tag) }
             }
         }
     }
@@ -1467,7 +1487,7 @@ class LuminaViewModel(
                 dao.deleteBookById(bookId)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.deleteBook(bookId) }
+                syncCloudAction("exclusão de livro") { cloudSync.deleteBook(bookId) }
             }
             _events.emit(AppEvent.ShowMessage("Livro removido da biblioteca."))
         }
@@ -1489,7 +1509,9 @@ class LuminaViewModel(
                 dao.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex) }
+                syncCloudAction("detalhes do livro") {
+                    cloudSync.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
+                }
             }
             _events.emit(AppEvent.ShowMessage("Detalhes do livro atualizados!"))
         }
@@ -1516,7 +1538,9 @@ class LuminaViewModel(
                 dao.updateProgress(book.id, resolvedIdx, safeOffset, progress, now)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress) }
+                syncCloudAction("capítulo") {
+                    cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress)
+                }
             }
         }
     }
@@ -1538,7 +1562,9 @@ class LuminaViewModel(
                 dao.updateProgress(book.id, resolvedIdx, 0, progress, now)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateReadingProgress(book.id, resolvedIdx, 0, progress) }
+                syncCloudAction("capítulo contínuo") {
+                    cloudSync.updateReadingProgress(book.id, resolvedIdx, 0, progress)
+                }
             }
         }
     }
@@ -1588,13 +1614,16 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         viewModelScope.launch {
             _isImporting.value = true
-            prefsStore.setOcrLanguage(ocrLanguage)
-            val res = if (useAiVision) {
-                geminiService.extractPdfPageStructured(bitmap, ocrLanguage)
-            } else {
-                com.example.engine.OcrPdfEngine.recognizePdfPage(bitmap, ocrLanguage)
+            val res = try {
+                prefsStore.setOcrLanguage(ocrLanguage)
+                if (useAiVision) {
+                    geminiService.extractPdfPageStructured(bitmap, ocrLanguage)
+                } else {
+                    com.example.engine.OcrPdfEngine.recognizePdfPage(bitmap, ocrLanguage)
+                }
+            } finally {
+                _isImporting.value = false
             }
-            _isImporting.value = false
             res.onSuccess { structured ->
                 val clean = structured.cleanText
                     .replace(Regex("(?i)\\[/?glow(?:[=_:\\s][^\\]]*)?\\]"), "")
@@ -1635,7 +1664,9 @@ class LuminaViewModel(
         if (book.format != "PDF") return
         val chapters = activeChapters.value
         val ocrLanguage = preferences.value.ocrLanguage
-        viewModelScope.launch {
+        batchDownloadJob?.cancel()
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             _isConvertingPdfToEpub.value = true
             _batchDownloadState.value = BatchDownloadState(
                 isDownloading = true,
@@ -1652,16 +1683,21 @@ class LuminaViewModel(
                     useOfflineOcr = true,
                     useAiForScannedPages = useAiForScannedPages,
                     onProgress = { done, total ->
-                        _batchDownloadState.value = BatchDownloadState(
-                            isDownloading = true,
-                            completedCount = done,
-                            totalCount = total,
-                            currentChapterTitle = "Convertendo pág. $done de $total para Reflow..."
-                        )
+                        if (batchDownloadJob === currentJob) {
+                            _batchDownloadState.value = BatchDownloadState(
+                                isDownloading = true,
+                                completedCount = done,
+                                totalCount = total,
+                                currentChapterTitle = "Convertendo pág. $done de $total para Reflow..."
+                            )
+                        }
                     }
                 )
             } finally {
-                _batchDownloadState.value = BatchDownloadState()
+                if (batchDownloadJob === currentJob) {
+                    batchDownloadJob = null
+                    _batchDownloadState.value = BatchDownloadState()
+                }
                 _isConvertingPdfToEpub.value = false
             }
 
@@ -1672,13 +1708,14 @@ class LuminaViewModel(
                     converted.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
                 if (isCloudSyncEnabled) {
-                    runCatching { cloudSync.syncNewBook(converted.book) }
+                    syncCloudAction("conversão PDF") { cloudSync.syncNewBook(converted.book) }
                 }
                 _events.emit(AppEvent.ShowMessage("PDF convertido para Reflow com ${converted.chapters.size} páginas e imagens preservadas!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao converter PDF para EPUB."))
             }
         }
+        batchDownloadJob = currentJob
     }
 
     fun speakChapterMediaBlock(chapterId: String, mediaBlockId: String) {
@@ -1935,7 +1972,7 @@ class LuminaViewModel(
                     )
                     val newHeadingsJson = com.example.data.local.encodeChapterHeadingsJson(cleanedHeadings)
                     val newMediaJson = encodeChapterMediaBlocksJson(remappedBlocks)
-                    if (detContent != chapter.contentText || newHeadingsJson != ch.headingsJson) {
+                    if (detContent != chapter.contentText || newHeadingsJson != chapter.headingsJson) {
                         withContext(Dispatchers.IO) {
                             dao.upsertChapter(
                                 chapter.copy(
@@ -1971,8 +2008,17 @@ class LuminaViewModel(
         val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetChIdx }
             ?: activeChapters.value.getOrNull(book.currentChapterIndex)
             ?: return
-        val safeStart = startOffset.coerceAtLeast(0)
-        val safeEnd = endOffset.coerceAtLeast(safeStart)
+        val (safeStart, safeEnd) = clampHighlightRange(
+            startOffset = startOffset,
+            endOffset = endOffset,
+            contentLength = chapter.contentText.length
+        )
+        if (chapter.contentText.isNotEmpty() && safeEnd <= safeStart) return
+        val resolvedSelected = if (safeEnd > safeStart && chapter.contentText.isNotEmpty()) {
+            chapter.contentText.substring(safeStart, safeEnd).trim().ifEmpty { selectedText.trim() }
+        } else {
+            selectedText.trim()
+        }
         val id = "hl_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val hl = HighlightEntity(
             id = id,
@@ -1982,7 +2028,7 @@ class LuminaViewModel(
             chapterTitle = chapter.title,
             startOffset = safeStart,
             endOffset = safeEnd,
-            selectedText = selectedText.trim().take(2000),
+            selectedText = resolvedSelected.take(2000),
             noteText = noteText.trim().take(4000),
             colorKey = colorKey
         )
@@ -1991,8 +2037,13 @@ class LuminaViewModel(
             prefsStore.setHighlightMarkStyle(id, markStyle)
             prefsStore.setDefaultHighlightStyle(markStyle)
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.saveHighlight(hl) }
-                _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo e sincronizado!"))
+                val synced = syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }
+                _events.emit(
+                    AppEvent.ShowMessage(
+                        if (synced) "${markStyle.labelPt} salvo e sincronizado!"
+                        else "${markStyle.labelPt} salvo localmente (sincronização pendente)."
+                    )
+                )
             } else {
                 _events.emit(AppEvent.ShowMessage("${markStyle.labelPt} salvo offline!"))
             }
@@ -2003,20 +2054,74 @@ class LuminaViewModel(
         highlightId: String,
         noteText: String,
         colorKey: String,
-        markStyle: HighlightMarkStyle? = null
+        markStyle: HighlightMarkStyle? = null,
+        startOffset: Int? = null,
+        endOffset: Int? = null,
+        selectedText: String? = null
     ) {
         viewModelScope.launch {
             val current = allHighlights.value.firstOrNull { it.id == highlightId } ?: return@launch
+            val chapter = activeChapters.value.firstOrNull {
+                it.bookId == current.bookId && it.chapterIndex == current.chapterIndex
+            } ?: withContext(Dispatchers.IO) {
+                dao.getChaptersForBookSafe(current.bookId)
+                    .firstOrNull { it.chapterIndex == current.chapterIndex }
+            }
+            val contentText = chapter?.contentText
+            val requestedStart = startOffset ?: current.startOffset
+            val requestedEnd = endOffset ?: current.endOffset
+            val (clampedStart, clampedEnd) = if (contentText != null) {
+                val (s, e) = clampHighlightRange(requestedStart, requestedEnd, contentText.length)
+                if (contentText.isNotEmpty() && e <= s) {
+                    clampHighlightRange(current.startOffset, current.endOffset, contentText.length)
+                } else {
+                    s to e
+                }
+            } else {
+                val s = requestedStart.coerceAtLeast(0)
+                s to requestedEnd.coerceAtLeast(s)
+            }
+            val resolvedSelected = if (contentText != null && clampedEnd > clampedStart) {
+                contentText.substring(clampedStart, clampedEnd).trim()
+                    .ifEmpty { selectedText?.trim() ?: current.selectedText }
+            } else {
+                selectedText?.trim()?.ifEmpty { current.selectedText } ?: current.selectedText
+            }.take(2000)
+            val cleanNote = noteText.trim().take(4000)
+
             withContext(Dispatchers.IO) {
-                dao.upsertHighlight(current.copy(noteText = noteText, colorKey = colorKey))
+                dao.upsertHighlight(
+                    current.copy(
+                        startOffset = clampedStart,
+                        endOffset = clampedEnd,
+                        selectedText = resolvedSelected,
+                        noteText = cleanNote,
+                        colorKey = colorKey
+                    )
+                )
             }
             if (markStyle != null) {
                 prefsStore.setHighlightMarkStyle(highlightId, markStyle)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateHighlight(highlightId, noteText, colorKey) }
+                val synced = syncCloudAction("atualizar destaque") {
+                    cloudSync.updateHighlight(
+                        highlightId = highlightId,
+                        noteText = cleanNote,
+                        colorKey = colorKey,
+                        startOffset = clampedStart,
+                        endOffset = clampedEnd,
+                        selectedText = resolvedSelected
+                    )
+                }
+                _events.emit(
+                    AppEvent.ShowMessage(
+                        if (synced) "Marcação atualizada." else "Marcação atualizada localmente (falha ao sincronizar)."
+                    )
+                )
+            } else {
+                _events.emit(AppEvent.ShowMessage("Marcação atualizada."))
             }
-            _events.emit(AppEvent.ShowMessage("Marcação atualizada."))
         }
     }
 
@@ -2025,7 +2130,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) { dao.deleteHighlightById(highlightId) }
             prefsStore.removeHighlightMarkStyle(highlightId)
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.deleteHighlight(highlightId) }
+                syncCloudAction("remover destaque") { cloudSync.deleteHighlight(highlightId) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação removida."))
         }
@@ -2033,11 +2138,13 @@ class LuminaViewModel(
 
     fun deleteHighlightsInRange(chapterIndex: Int, startOffset: Int, endOffset: Int) {
         val book = activeBook.value ?: return
+        val safeStart = startOffset.coerceAtLeast(0)
+        val safeEnd = endOffset.coerceAtLeast(safeStart)
         val targets = allHighlights.value.filter { hl ->
             hl.bookId == book.id &&
                 hl.chapterIndex == chapterIndex &&
-                hl.startOffset < endOffset &&
-                hl.endOffset > startOffset
+                hl.startOffset < safeEnd &&
+                hl.endOffset > safeStart
         }
         if (targets.isEmpty()) return
         viewModelScope.launch {
@@ -2045,7 +2152,7 @@ class LuminaViewModel(
                 withContext(Dispatchers.IO) { dao.deleteHighlightById(hl.id) }
                 prefsStore.removeHighlightMarkStyle(hl.id)
                 if (isCloudSyncEnabled) {
-                    runCatching { cloudSync.deleteHighlight(hl.id) }
+                    syncCloudAction("remover destaque") { cloudSync.deleteHighlight(hl.id) }
                 }
             }
             _events.emit(
@@ -2072,7 +2179,7 @@ class LuminaViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.saveBookmark(bm) }
+                syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação salva!"))
         }
@@ -2096,7 +2203,7 @@ class LuminaViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.saveBookmark(bm) }
+                syncCloudAction("marcador inteligente") { cloudSync.saveBookmark(bm) }
             }
             _events.emit(AppEvent.ShowMessage("Marcação inteligente adicionada!"))
         }
@@ -2106,7 +2213,7 @@ class LuminaViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { dao.deleteBookmarkById(bookmarkId) }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.deleteBookmark(bookmarkId) }
+                syncCloudAction("remover marcador") { cloudSync.deleteBookmark(bookmarkId) }
             }
         }
     }
@@ -2422,37 +2529,37 @@ class LuminaViewModel(
                     val ocrLang = preferences.value.ocrLanguage
                     _isImporting.value = true
                     _events.emit(AppEvent.ShowMessage("Extraindo texto da pág. ${pageIdx + 1} ($ocrLang) para leitura em voz..."))
-                    val bmp = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val pdfFile = java.io.File(book.localFilePath ?: return@runCatching null)
-                            if (!pdfFile.exists()) return@runCatching null
-                            android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                                android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
-                                    if (pageIdx !in 0 until renderer.pageCount) return@runCatching null
-                                    renderer.openPage(pageIdx).use { page ->
-                                        val rawW = (page.width * 1.9f).coerceAtLeast(1f)
-                                        val rawH = (page.height * 1.9f).coerceAtLeast(1f)
-                                        val capScale = minOf(1f, 1650f / maxOf(rawW, rawH))
-                                        val w = (rawW * capScale).toInt().coerceIn(240, 1650)
-                                        val h = (rawH * capScale).toInt().coerceIn(240, 1650)
-                                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
-                                            bitmap.eraseColor(android.graphics.Color.WHITE)
-                                            page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    var bmp: Bitmap? = null
+                    val res = try {
+                        bmp = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val pdfFile = java.io.File(book.localFilePath ?: return@runCatching null)
+                                if (!pdfFile.exists()) return@runCatching null
+                                android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                                    android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
+                                        if (pageIdx !in 0 until renderer.pageCount) return@runCatching null
+                                        renderer.openPage(pageIdx).use { page ->
+                                            val rawW = (page.width * 1.9f).coerceAtLeast(1f)
+                                            val rawH = (page.height * 1.9f).coerceAtLeast(1f)
+                                            val capScale = minOf(1f, 1650f / maxOf(rawW, rawH))
+                                            val w = (rawW * capScale).toInt().coerceIn(240, 1650)
+                                            val h = (rawH * capScale).toInt().coerceIn(240, 1650)
+                                            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
+                                                bitmap.eraseColor(android.graphics.Color.WHITE)
+                                                page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        }.getOrNull()
-                    }
-                    if (bmp == null) {
-                        _isImporting.value = false
-                        _events.emit(AppEvent.ShowMessage("Não foi possível renderizar esta página PDF para OCR."))
-                        return@launch
-                    }
-                    val res = try {
+                            }.getOrNull()
+                        }
+                        if (bmp == null) {
+                            _events.emit(AppEvent.ShowMessage("Não foi possível renderizar esta página PDF para OCR."))
+                            return@launch
+                        }
                         com.example.engine.OcrPdfEngine.recognizePdfPage(bmp, ocrLang)
                     } finally {
-                        if (!bmp.isRecycled) runCatching { bmp.recycle() }
+                        bmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
                         _isImporting.value = false
                     }
                     val structured = res.getOrNull()
@@ -2603,7 +2710,9 @@ class LuminaViewModel(
                 dao.updateProgress(book.id, nextIdx, 0, progress, now)
             }
             if (isCloudSyncEnabled) {
-                runCatching { cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress) }
+                syncCloudAction("avanço de capítulo") {
+                    cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress)
+                }
             }
             togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = nextIdx)
         }
@@ -3457,6 +3566,30 @@ class LuminaViewModel(
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível abrir em outro leitor."))
             }
+        }
+    }
+
+    private suspend fun syncCloudAction(
+        actionName: String,
+        block: suspend () -> Result<Unit>
+    ): Boolean {
+        return try {
+            val res = block()
+            if (res.isSuccess) {
+                _cloudSyncError.value = null
+                true
+            } else {
+                val err = res.exceptionOrNull()
+                Log.w(TAG, "Cloud sync failed ($actionName)", err)
+                _cloudSyncError.value = "Sincronização ($actionName): ${err?.localizedMessage ?: "falha temporária"}"
+                false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Cloud sync threw ($actionName)", e)
+            _cloudSyncError.value = "Sincronização ($actionName): ${e.localizedMessage ?: "falha temporária"}"
+            false
         }
     }
 

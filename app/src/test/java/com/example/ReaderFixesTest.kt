@@ -8,6 +8,7 @@ import com.example.engine.PdfLayoutExtractor
 import com.example.engine.SegmentRange
 import com.example.engine.SpokenTextMapping
 import com.example.engine.TtsAudiobookManager
+import com.example.ui.LuminaViewModel
 import com.example.ui.sheets.estimateChapterTtsSeconds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -175,5 +176,13 @@ class ReaderFixesTest {
         assertTrue("Expected positive duration in minutes/hours, got $seconds", seconds in 500..20000)
         val fastSeconds = estimateChapterTtsSeconds(largeText, speechRate = 2.0f)
         assertTrue(fastSeconds < seconds)
+    }
+
+    @Test
+    fun clampHighlightRange_boundsNegativeExceedingInvertedAndEmptyContent() {
+        assertEquals(0 to 10, LuminaViewModel.clampHighlightRange(-5, 10, 50))
+        assertEquals(12 to 50, LuminaViewModel.clampHighlightRange(12, 999, 50))
+        assertEquals(20 to 20, LuminaViewModel.clampHighlightRange(20, 5, 50))
+        assertEquals(0 to 0, LuminaViewModel.clampHighlightRange(4, 15, 0))
     }
 }

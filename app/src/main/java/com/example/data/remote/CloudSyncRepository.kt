@@ -330,7 +330,14 @@ class CloudSyncRepository(
         }
     }
 
-    suspend fun updateHighlight(highlightId: String, noteText: String, colorKey: String): Result<Unit> {
+    suspend fun updateHighlight(
+        highlightId: String,
+        noteText: String,
+        colorKey: String,
+        startOffset: Int? = null,
+        endOffset: Int? = null,
+        selectedText: String? = null
+    ): Result<Unit> {
         val docId = sanitizeDocId(highlightId)
         var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/highlights/$docId"
         return try {
@@ -341,13 +348,21 @@ class CloudSyncRepository(
             val safeColor = colorKey.trim().uppercase().let { raw ->
                 if (raw.matches(Regex("^[A-Z0-9_]{1,32}$"))) raw else "AMBER"
             }
-            docRef.update(
-                mapOf(
-                    "noteText" to noteText.take(4000),
-                    "colorKey" to safeColor,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any>(
+                "noteText" to noteText.take(4000),
+                "colorKey" to safeColor,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (startOffset != null && endOffset != null) {
+                val safeStart = startOffset.coerceAtLeast(0)
+                val safeEnd = endOffset.coerceAtLeast(safeStart)
+                payload["startOffset"] = safeStart
+                payload["endOffset"] = safeEnd
+            }
+            if (selectedText != null) {
+                payload["selectedText"] = selectedText.take(2000).ifBlank { "..." }
+            }
+            docRef.update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

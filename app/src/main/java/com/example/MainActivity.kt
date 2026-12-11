@@ -1945,6 +1945,9 @@ private fun ReaderTabHost(
         onSaveHighlight = { s, e, txt, note, color, markStyle, chIdx ->
             viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)
         },
+        onUpdateExistingHighlight = { id, note, color, markStyle, s, e, txt ->
+            viewModel.updateHighlight(id, note, color, markStyle, s, e, txt)
+        },
         onRemoveHighlightsInRange = { chIdx, s, e ->
             viewModel.deleteHighlightsInRange(chIdx, s, e)
         },

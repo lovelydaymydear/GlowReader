@@ -187,6 +187,8 @@ import com.example.ui.ChapterSearchMatch
 import com.example.ui.GeminiChatMessage
 import com.example.ui.PendingScrollTarget
 import com.example.ui.components.AudiobookPlayerScreen
+import com.example.ui.components.ModernAudiobookDock
+import com.example.ui.components.TextLineBounds
 import com.example.ui.components.computeSpanLineBounds
 import com.example.ui.components.drawHighlightBackgroundOrUnderline
 import com.example.ui.components.drawHighlightForegroundOverlay
@@ -228,7 +230,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private fun DrawScope.drawActiveWordPill(
-    boundsList: List<Rect>,
+    boundsList: List<TextLineBounds>,
     haloColor: Color,
     pillFillColor: Color,
     borderColor: Color,
@@ -279,7 +281,7 @@ private fun matchesWholeWord(container: String, word: String): Boolean {
     return pattern.containsMatchIn(container)
 }
 
-private fun extractSentenceAround(text: String, offset: Int): String {
+internal fun extractSentenceAround(text: String, offset: Int): String {
     if (text.isEmpty()) return ""
     val safe = offset.coerceIn(0, text.lastIndex)
     var start = safe
@@ -553,6 +555,7 @@ fun ReaderScreen(
     onOcrLanguageChange: (String) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onSaveHighlight: (Int, Int, String, String, String, HighlightMarkStyle, Int?) -> Unit,
+    onUpdateExistingHighlight: (String, String, String, HighlightMarkStyle?, Int?, Int?, String?) -> Unit = { _, _, _, _, _, _, _ -> },
     onRemoveHighlightsInRange: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onAddBookmark: (String, String, Int, Int?) -> Unit,
     onExportEpub: () -> Unit,
@@ -2280,7 +2283,7 @@ fun ReaderScreen(
                         }
                     }
 
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = activeInnerTab == ReaderInnerTab.READ &&
                             !preferences.audiobookPlayerMode &&
                             !isAudiobookFullActive &&
@@ -2458,6 +2461,17 @@ fun ReaderScreen(
                                         colorKey,
                                         markStyle,
                                         sel.chapterIndex
+                                    )
+                                },
+                                onUpdateHighlight = { hlId, note, colorKey, markStyle ->
+                                    onUpdateExistingHighlight(
+                                        hlId,
+                                        note,
+                                        colorKey,
+                                        markStyle,
+                                        sel.startOffset,
+                                        sel.endOffset,
+                                        sel.selectedText
                                     )
                                 },
                                 onRemoveHighlights = {
@@ -2683,15 +2697,28 @@ fun ReaderScreen(
                         onApplyHighlight = { markStyle, colorKey ->
                             val sel = selectionFromFloatingMenu(openDictionary = false)
                             if (sel != null) {
-                                onSaveHighlight(
-                                    sel.startOffset,
-                                    sel.endOffset,
-                                    sel.selectedText,
-                                    "",
-                                    colorKey,
-                                    markStyle,
-                                    sel.chapterIndex
-                                )
+                                val singleExisting = overlapping.singleOrNull()
+                                if (singleExisting != null) {
+                                    onUpdateExistingHighlight(
+                                        singleExisting.id,
+                                        singleExisting.noteText,
+                                        colorKey,
+                                        markStyle,
+                                        sel.startOffset,
+                                        sel.endOffset,
+                                        sel.selectedText
+                                    )
+                                } else {
+                                    onSaveHighlight(
+                                        sel.startOffset,
+                                        sel.endOffset,
+                                        sel.selectedText,
+                                        "",
+                                        colorKey,
+                                        markStyle,
+                                        sel.chapterIndex
+                                    )
+                                }
                             }
                         },
                         onRemoveHighlights = {
@@ -2918,15 +2945,20 @@ fun ReaderScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderInnerTabsRow(
     activeInnerTab: ReaderInnerTab,
     onSelectTab: (ReaderInnerTab) -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val tabStyle = preferencesTabVisualStyle(theme)
+    val layoutProfile = LocalLayoutProfile.current
+    val tabStyle = layoutProfile.innerTabStyle
     val selectedIndex = ReaderInnerTab.entries.indexOf(activeInnerTab).coerceAtLeast(0)
-    if (tabStyle == ReaderInnerTabVisualStyle.PILL_CAPSULE) {
+    if (tabStyle == ReaderInnerTabVisualStyle.PILL_CHIPS ||
+        tabStyle == ReaderInnerTabVisualStyle.SEGMENTED_CARDS ||
+        tabStyle == ReaderInnerTabVisualStyle.BOOKMARK_TABS
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2938,7 +2970,9 @@ private fun ReaderInnerTabsRow(
                 val selected = tab == activeInnerTab
                 Surface(
                     onClick = { onSelectTab(tab) },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(
+                        if (tabStyle == ReaderInnerTabVisualStyle.BOOKMARK_TABS) 10.dp else 14.dp
+                    ),
                     color = if (selected) theme.primaryContainer else Color.Transparent,
                     border = if (selected) BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)) else null,
                     modifier = Modifier.testTag(tab.tag)
@@ -2983,11 +3017,6 @@ private fun ReaderInnerTabsRow(
             }
         }
     }
-}
-
-@Composable
-private fun preferencesTabVisualStyle(theme: com.example.ui.theme.ReaderThemeColors): ReaderInnerTabVisualStyle {
-    return if (theme.isDark) ReaderInnerTabVisualStyle.PILL_CAPSULE else ReaderInnerTabVisualStyle.UNDERLINE
 }
 
 @Composable
@@ -4024,50 +4053,28 @@ private fun HighlightedChapterText(
                     val style = preferences.markStyleFor(hl.id)
                     val resolved = resolveHighlightInk(
                         colorKey = hl.colorKey,
-                        customColors = preferences.customHighlightColors,
-                        isDark = theme.isDark
+                        customColors = preferences.customHighlightColors
                     )
-                    val baseColor = resolved.swatch
-                    when (style) {
-                        HighlightMarkStyle.FILL -> {
-                            addStyle(
-                                SpanStyle(
-                                    background = baseColor.copy(alpha = preferences.highlightOpacity),
-                                    color = if (theme.isDark) Color.White else theme.onSurface
-                                ),
-                                s,
-                                e
-                            )
-                        }
-                        HighlightMarkStyle.UNDERLINE, HighlightMarkStyle.DOUBLE_UNDERLINE, HighlightMarkStyle.WAVY -> {
-                            addStyle(
-                                SpanStyle(
-                                    color = baseColor.copy(alpha = preferences.highlightOpacity.coerceAtLeast(0.45f)),
-                                    textDecoration = TextDecoration.Underline
-                                ),
-                                s,
-                                e
-                            )
-                        }
-                        HighlightMarkStyle.STRIKETHROUGH -> {
-                            addStyle(
-                                SpanStyle(
-                                    color = baseColor.copy(alpha = preferences.highlightOpacity.coerceAtLeast(0.45f)),
-                                    textDecoration = TextDecoration.LineThrough
-                                ),
-                                s,
-                                e
-                            )
-                        }
-                        HighlightMarkStyle.OUTLINE -> {
-                            addStyle(
-                                SpanStyle(
-                                    color = if (theme.isDark) Color.White else theme.onSurface
-                                ),
-                                s,
-                                e
-                            )
-                        }
+                    val fillBg = resolved.colorFor(theme.isDark)
+                    val usesLightFill = when (style) {
+                        HighlightMarkStyle.FILL,
+                        HighlightMarkStyle.NEON_GLOW,
+                        HighlightMarkStyle.GRADIENT_WASH,
+                        HighlightMarkStyle.CALLIGRAPHY_TAPE -> true
+                        HighlightMarkStyle.SOFT_PILL,
+                        HighlightMarkStyle.UNDERLINE,
+                        HighlightMarkStyle.DOUBLE_UNDERLINE,
+                        HighlightMarkStyle.DASHED_UNDERLINE,
+                        HighlightMarkStyle.DOTTED_UNDERLINE,
+                        HighlightMarkStyle.WAVY,
+                        HighlightMarkStyle.OUTLINE,
+                        HighlightMarkStyle.BRACKET_SIDE,
+                        HighlightMarkStyle.STRIKETHROUGH -> false
+                    }
+                    if (usesLightFill && fillBg.luminance() > 0.6f && preferences.highlightOpacity > 0.65f) {
+                        addStyle(SpanStyle(color = Color(0xFF12151E)), s, e)
+                    } else if (theme.isDark && usesLightFill) {
+                        addStyle(SpanStyle(color = Color.White), s, e)
                     }
                 }
             }
@@ -4146,14 +4153,15 @@ private fun HighlightedChapterText(
                             val style = preferences.markStyleFor(hl.id)
                             val resolved = resolveHighlightInk(
                                 colorKey = hl.colorKey,
-                                customColors = preferences.customHighlightColors,
-                                isDark = theme.isDark
+                                customColors = preferences.customHighlightColors
                             )
                             drawHighlightBackgroundOrUnderline(
                                 boundsList = bounds,
                                 style = style,
-                                color = resolved.swatch,
-                                opacity = preferences.highlightOpacity
+                                swatchColor = resolved.swatch,
+                                fillBgColor = resolved.colorFor(theme.isDark),
+                                isDark = theme.isDark,
+                                opacityScale = preferences.highlightOpacity
                             )
                         }
                     }
@@ -4185,20 +4193,16 @@ private fun HighlightedChapterText(
                         val e = r.last.coerceIn(s, pText.length)
                         if (e > s) {
                             val style = preferences.markStyleFor(hl.id)
-                            if (style != HighlightMarkStyle.FILL) {
-                                val bounds = computeSpanLineBounds(tl, pText.length, s, e)
-                                val resolved = resolveHighlightInk(
-                                    colorKey = hl.colorKey,
-                                    customColors = preferences.customHighlightColors,
-                                    isDark = theme.isDark
-                                )
-                                drawHighlightForegroundOverlay(
-                                    boundsList = bounds,
-                                    style = style,
-                                    color = resolved.swatch,
-                                    opacity = preferences.highlightOpacity
-                                )
-                            }
+                            val bounds = computeSpanLineBounds(tl, pText.length, s, e)
+                            val resolved = resolveHighlightInk(
+                                colorKey = hl.colorKey,
+                                customColors = preferences.customHighlightColors
+                            )
+                            drawHighlightForegroundOverlay(
+                                boundsList = bounds,
+                                style = style,
+                                swatchColor = resolved.swatch
+                            )
                         }
                     }
                 }
@@ -4412,9 +4416,9 @@ private fun FloatingCustomSelectionToolbar(
     }
 }
 
-private enum class NarrationReturnDirection { UP, DOWN }
+internal enum class NarrationReturnDirection { UP, DOWN }
 
-private fun computeNarrationReturnIndicator(
+internal fun computeNarrationReturnIndicator(
     isAudioPlaying: Boolean,
     activeAudioChapterId: String?,
     chapters: List<ChapterEntity>,
@@ -4497,7 +4501,7 @@ private fun NotesAudioMiniBar(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = state.activeLabel.ifBlank { "Ouvindo notas" },
+                    text = state.currentTitle.ifBlank { "Ouvindo notas" },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = theme.onPrimaryContainer,
                     maxLines = 1,
@@ -4557,252 +4561,26 @@ private fun AudiobookAndProgressDock(
     onOpenDownloadSheet: () -> Unit,
     onCycleRate: () -> Unit
 ) {
-    val isThisChapterAudio = audioState.activeChapterId == chapter.id &&
-        (audioState.isPlaying || audioState.totalSegments > 0)
-    val effectiveFraction = if (isThisChapterAudio) {
-        audioState.currentProgressFraction.coerceIn(0f, 1f)
-    } else {
-        chapterScrollFraction.coerceIn(0f, 1f)
-    }
-    var isScrubbing by remember(chapter.id) { mutableStateOf(false) }
-    var scrubFraction by remember(chapter.id) { mutableFloatStateOf(effectiveFraction) }
-    LaunchedEffect(effectiveFraction, isScrubbing) {
-        if (!isScrubbing) {
-            scrubFraction = effectiveFraction
-        }
-    }
-    val safeRate = speechRate.coerceIn(0.5f, 3.0f)
-    val remainingChapterSecDynamic = if (isScrubbing) {
-        ((1f - scrubFraction.coerceIn(0f, 1f)) * (remainingChapterSec / (1f - effectiveFraction.coerceAtMost(0.99f)).coerceAtLeast(0.01f)))
-            .roundToInt()
-            .coerceAtLeast(0)
-    } else {
-        remainingChapterSec
-    }
-    val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    val isGlassStyle = layoutStyle == ReaderLayoutStyle.GLOW_GLASS ||
-        layoutStyle == ReaderLayoutStyle.FLOATING_CAPSULE ||
-        layoutStyle == ReaderLayoutStyle.BENTO_MODULAR ||
-        layoutStyle == ReaderLayoutStyle.NEON_DECK
-    val dockContainerColor = when (layoutStyle) {
-        ReaderLayoutStyle.GLOW_GLASS, ReaderLayoutStyle.FLOATING_CAPSULE, ReaderLayoutStyle.SIDE_DOCK, ReaderLayoutStyle.BENTO_MODULAR -> theme.glassSurfaceStrong
-        ReaderLayoutStyle.NEON_DECK -> theme.glassSurfaceStrong
-        ReaderLayoutStyle.EDITORIAL, ReaderLayoutStyle.RETRO_BOOKSHOP, ReaderLayoutStyle.MAGAZINE_FOLIO -> theme.surface
-        ReaderLayoutStyle.COMPACT_FOCUS, ReaderLayoutStyle.ZEN_TOP_TABS, ReaderLayoutStyle.STUDIO_MINIMAL -> theme.surface.copy(alpha = 0.94f)
-        ReaderLayoutStyle.TOP_COMMAND -> theme.surface
-    }
-    Surface(
-        color = dockContainerColor,
-        border = if (isGlassStyle || layoutStyle == ReaderLayoutStyle.NEON_DECK) {
-            BorderStroke(0.9.dp, if (layoutStyle == ReaderLayoutStyle.NEON_DECK) theme.primary.copy(alpha = 0.5f) else theme.glassBorder)
-        } else null,
-        shape = if (isGlassStyle) {
-            RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        } else {
-            RoundedCornerShape(0.dp)
-        },
-        tonalElevation = if (isGlassStyle) 0.dp else 4.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("reader_bottom_dock")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (audioState.isPlaying) theme.primary else theme.onSurfaceVariant.copy(alpha = 0.45f)
-                            )
-                    )
-                    Text(
-                        text = if (audioState.isPlaying) {
-                            "Lendo • Cap. ${chapterIndex + 1}/$totalChapters"
-                        } else {
-                            "Cap. ${chapterIndex + 1}/$totalChapters • ${(effectiveFraction * 100).roundToInt()}%"
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = theme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = "Livro ${(bookProgressFraction * 100).roundToInt()}% • ~${formatDurationMinutes(remainingBookSec)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.primary,
-                    maxLines = 1
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "${(scrubFraction * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.onSurfaceVariant
-                )
-                Slider(
-                    value = scrubFraction.coerceIn(0f, 1f),
-                    onValueChange = {
-                        isScrubbing = true
-                        scrubFraction = it
-                    },
-                    onValueChangeFinished = {
-                        val target = scrubFraction.coerceIn(0f, 1f)
-                        isScrubbing = false
-                        onSeekFraction(target)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(22.dp)
-                )
-                Text(
-                    text = "-${formatDurationShort(remainingChapterSecDynamic)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.onSurfaceVariant
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilledIconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("reader_play_pause_btn")
-                ) {
-                    Icon(
-                        imageVector = if (audioState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (audioState.isPlaying) "Pausar narração" else "Reproduzir narração",
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onSkipPrev,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = layoutProfile.playerIcons.skipPrevIcon,
-                        contentDescription = "Trecho anterior",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = layoutProfile.playerIcons.skipNextIcon,
-                        contentDescription = "Próximo trecho",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                AssistChip(
-                    onClick = onOpenVoiceSynthesis,
-                    label = { Text(voiceChipLabel, maxLines = 1) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = layoutProfile.playerIcons.voiceIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    modifier = Modifier.testTag("dock_voice_synthesis_btn")
-                )
-                AssistChip(
-                    onClick = onCycleRate,
-                    label = { Text(String.format("%.1fx", safeRate), maxLines = 1) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = layoutProfile.playerIcons.speedIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                )
-                AssistChip(
-                    onClick = onOpenSleepTimer,
-                    label = {
-                        Text(
-                            if (sleepTimerState.isActive) {
-                                when (sleepTimerState.mode) {
-                                    SleepTimerMode.MINUTES -> "${(sleepTimerState.remainingSeconds / 60).coerceAtLeast(1)}m"
-                                    SleepTimerMode.END_OF_CHAPTER, SleepTimerMode.CHAPTERS -> "${sleepTimerState.remainingChapters}c"
-                                    SleepTimerMode.OFF -> "Dormir"
-                                }
-                            } else {
-                                "Dormir"
-                            },
-                            maxLines = 1
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = layoutProfile.playerIcons.sleepIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    modifier = Modifier.testTag("dock_sleep_timer_btn")
-                )
-                AssistChip(
-                    onClick = onOpenDownloadSheet,
-                    label = {
-                        Text(
-                            if (batchDownloadState.isDownloading) {
-                                "${(batchDownloadState.progressFraction * 100).roundToInt()}%"
-                            } else {
-                                "Baixar"
-                            },
-                            maxLines = 1
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = layoutProfile.playerIcons.downloadIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    modifier = Modifier.testTag("dock_batch_download_btn")
-                )
-            }
-        }
-    }
-}
-
-private fun formatDurationMinutes(seconds: Int): String {
-    val safe = seconds.coerceAtLeast(0)
-    val mins = safe / 60
-    return if (mins < 60) "${mins.coerceAtLeast(1)}m" else "${mins / 60}h${mins % 60}m"
-}
-
-private fun formatDurationShort(seconds: Int): String {
-    val safe = seconds.coerceAtLeast(0)
-    val mins = safe / 60
-    val secs = safe % 60
-    return if (mins > 0) "${mins}m${secs.toString().padStart(2, '0')}s" else "${secs}s"
+    ModernAudiobookDock(
+        chapter = chapter,
+        chapterIndex = chapterIndex,
+        totalChapters = totalChapters,
+        chapterScrollFraction = chapterScrollFraction,
+        bookProgressFraction = bookProgressFraction,
+        remainingChapterSec = remainingChapterSec,
+        remainingBookSec = remainingBookSec,
+        audioState = audioState,
+        sleepTimerState = sleepTimerState,
+        batchDownloadState = batchDownloadState,
+        voiceChipLabel = voiceChipLabel,
+        speechRate = speechRate,
+        onOpenVoiceSynthesis = onOpenVoiceSynthesis,
+        onSeekFraction = onSeekFraction,
+        onTogglePlayPause = onTogglePlayPause,
+        onSkipPrev = onSkipPrev,
+        onSkipNext = onSkipNext,
+        onOpenSleepTimer = onOpenSleepTimer,
+        onOpenDownloadSheet = onOpenDownloadSheet,
+        onCycleRate = onCycleRate
+    )
 }

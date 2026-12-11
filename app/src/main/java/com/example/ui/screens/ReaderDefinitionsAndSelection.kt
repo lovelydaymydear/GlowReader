@@ -170,6 +170,7 @@ fun InReaderSelectionPanel(
     onListenNoteText: (title: String, text: String) -> Unit = { _, _ -> },
     onAddBookmarkHere: () -> Unit,
     onSaveHighlight: (note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
+    onUpdateHighlight: ((highlightId: String, note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit)? = null,
     onRemoveHighlights: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -182,8 +183,8 @@ fun InReaderSelectionPanel(
     var selectedColorKey by remember(selectedText, existingFirst?.id) {
         mutableStateOf(existingFirst?.colorKey ?: HighlightInkColor.AMBER.key)
     }
-    var showNoteBox by remember { mutableStateOf(false) }
-    var noteText by remember { mutableStateOf("") }
+    var showNoteBox by remember(existingFirst?.id) { mutableStateOf(existingFirst?.noteText?.isNotBlank() == true) }
+    var noteText by remember(existingFirst?.id) { mutableStateOf(existingFirst?.noteText.orEmpty()) }
     var showDictionaryInline by remember(selectedText, initialShowDictionary) {
         mutableStateOf(initialShowDictionary)
     }
@@ -378,9 +379,14 @@ fun InReaderSelectionPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val canUpdateSingle = existingFirst != null && overlappingHighlights.size == 1 && onUpdateHighlight != null
                 Button(
                     onClick = {
-                        onSaveHighlight(noteText, selectedColorKey, selectedMarkStyle)
+                        if (canUpdateSingle) {
+                            onUpdateHighlight!!.invoke(existingFirst!!.id, noteText, selectedColorKey, selectedMarkStyle)
+                        } else {
+                            onSaveHighlight(noteText, selectedColorKey, selectedMarkStyle)
+                        }
                         onDismiss()
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -388,7 +394,14 @@ fun InReaderSelectionPanel(
                         .weight(1f)
                         .testTag("inline_apply_highlight")
                 ) {
-                    Text("Aplicar ${selectedMarkStyle.shortLabelPt}", maxLines = 1)
+                    Text(
+                        text = if (canUpdateSingle) {
+                            "Atualizar ${selectedMarkStyle.shortLabelPt}"
+                        } else {
+                            "Aplicar ${selectedMarkStyle.shortLabelPt}"
+                        },
+                        maxLines = 1
+                    )
                 }
                 if (overlappingHighlights.isNotEmpty()) {
                     OutlinedButton(
