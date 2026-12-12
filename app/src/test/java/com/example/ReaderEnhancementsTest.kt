@@ -8,6 +8,7 @@ import com.example.data.local.ChapterEntity
 import com.example.data.local.HighlightEntity
 import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
+import com.example.data.local.PdfWordBox
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.UserAiSettings
 import com.example.data.remote.GeminiReaderService
@@ -23,6 +24,7 @@ import com.example.engine.OcrPdfEngine
 import com.example.engine.SegmentRange
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.PendingScrollTarget
+import com.example.ui.components.adjustJustifiedSpanBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1334,5 +1336,102 @@ class ReaderEnhancementsTest {
         assertTrue("1979 should span full year speech (~190..1200ms), got ${timings[1].startMs}..${timings[1].endMs}", timings[1].endMs >= 1150L)
         assertEquals("aconteceu.", text.substring(timings[2].startChar, timings[2].endChar))
         assertTrue("aconteceu. should start around 1220ms, got ${timings[2].startMs}", timings[2].startMs >= 1200L)
+    }
+
+    @Test
+    fun adjustJustifiedSpanBounds_correctsRightShiftAndHyphenatedEnds() {
+        val line = "cada sob o título Cognitive"
+        val wordStart = line.indexOf("Cognitive")
+        val wordEnd = wordStart + "Cognitive".length
+        // Unjustified raw box ends at 868f, while justified line reaches 900f across 4 space gaps (+32f = +8f/gap)
+        val (adjLeft, adjRight) = adjustJustifiedSpanBounds(
+            lineText = line,
+            sliceStartInLine = wordStart,
+            sliceEndInLine = wordEnd,
+            rawSliceLeft = 720f,
+            rawSliceRight = 868f,
+            rawFullLineLeft = 0f,
+            rawFullLineRight = 868f,
+            actualLineLeft = 0f,
+            actualLineRight = 900f,
+            lineHeightPx = 50f,
+            brokeMidWordWithHyphen = false,
+            isJustifiedLine = true
+        )
+        assertEquals(752f, adjLeft, 0.5f)
+        assertEquals(900f, adjRight, 0.5f)
+
+        val hyLine = "para realizar tudo sob orien"
+        val hyStart = hyLine.indexOf("orien")
+        val hyEnd = hyLine.length
+        // 4 gaps (+8f each = +32f) + ~12f auto-hyphen width (50f * 0.24f) => rawFullLineRight = 856f, actual = 900f
+        val (hyLeft, hyRight) = adjustJustifiedSpanBounds(
+            lineText = hyLine,
+            sliceStartInLine = hyStart,
+            sliceEndInLine = hyEnd,
+            rawSliceLeft = 760f,
+            rawSliceRight = 856f,
+            rawFullLineLeft = 0f,
+            rawFullLineRight = 856f,
+            actualLineLeft = 0f,
+            actualLineRight = 900f,
+            lineHeightPx = 50f,
+            brokeMidWordWithHyphen = true,
+            isJustifiedLine = true
+        )
+        assertEquals(792f, hyLeft, 0.5f)
+        assertEquals(888f, hyRight, 0.5f)
+    }
+
+    @Test
+    fun ocrPdfEngine_forcesCalibrationForUncalibratedOrPartialBoxesAndAlignsHyphenatedPieces() {
+        val text = "Desenvolver estratégias eficazes."
+        val uncalibrated = listOf(
+            PdfWordBox("Desenvolver", 0.1f, 0.1f, 0.3f, 0.13f, 0, 11, calibrated = false),
+            PdfWordBox("estratégias", 0.32f, 0.1f, 0.55f, 0.13f, 12, 23, calibrated = false),
+            PdfWordBox("eficazes", 0.57f, 0.1f, 0.78f, 0.13f, 24, 32, calibrated = false)
+        )
+        assertTrue(OcrPdfEngine.needsPdfBoxCalibration(uncalibrated, text))
+
+        val fragmentCalibrated = listOf(
+            PdfWordBox("Desenvolver", 0.1f, 0.1f, 0.3f, 0.13f, 0, 11, calibrated = true),
+            PdfWordBox("tra", 0.32f, 0.1f, 0.40f, 0.13f, 12, 23, calibrated = true),
+            PdfWordBox("eficazes", 0.57f, 0.1f, 0.78f, 0.13f, 24, 32, calibrated = true)
+        )
+        assertTrue(OcrPdfEngine.needsPdfBoxCalibration(fragmentCalibrated, text))
+
+        val ocrSplitPieces = listOf(
+            PdfWordBox("Desenvolver", 0.1f, 0.1f, 0.3f, 0.13f, 0, 0),
+            PdfWordBox("estraté", 0.32f, 0.1f, 0.48f, 0.13f, 0, 0),
+            PdfWordBox("gias", 0.1f, 0.15f, 0.22f, 0.18f, 0, 0),
+            PdfWordBox("eficazes", 0.24f, 0.15f, 0.45f, 0.18f, 0, 0)
+        )
+        val aligned = OcrPdfEngine.alignOcrBoxesToChapterText(ocrSplitPieces, text)
+        assertEquals(4, aligned.size)
+        assertEquals("estratégias", text.substring(aligned[1].chapterCharStart, aligned[1].chapterCharEnd))
+        assertEquals("estratégias", text.substring(aligned[2].chapterCharStart, aligned[2].chapterCharEnd))
+        assertEquals("eficazes", text.substring(aligned[3].chapterCharStart, aligned[3].chapterCharEnd))
+    }
+
+    @Test
+    fun pdfLayoutExtractor_coalescesAdjacentTJFragmentsAndUncalibratedFlag() {
+        val stream = "BT /F1 12 Tf 80 700 Td [(indi) -40 (vi) -40 (duos) -350 (hoje)] TJ ET"
+        val pdfBytes = buildString {
+            append("%PDF-1.4\n")
+            append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+            append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+            append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R >>\nendobj\n")
+            append("4 0 obj\n<< /Length ${stream.length} >>\nstream\n$stream\nendstream\nendobj\n")
+            append("%%EOF\n")
+        }.toByteArray(Charsets.ISO_8859_1)
+
+        val pages = com.example.engine.PdfLayoutExtractor.extractPages(pdfBytes, maxPages = 1)
+        assertEquals(1, pages.size)
+        val boxes = pages[0].wordBoxes
+        assertEquals(2, boxes.size)
+        assertEquals("individuos", boxes[0].text)
+        assertEquals("hoje", boxes[1].text)
+        assertFalse(boxes[0].calibrated)
+        assertTrue(OcrPdfEngine.needsPdfBoxCalibration(boxes, pages[0].cleanText))
     }
 }

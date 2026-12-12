@@ -1060,16 +1060,20 @@ private fun PdfRenderedPageItem(
 
                 // 2. Active TTS Segment wash
                 if (activeAudioSegment != null) {
-                    wordBoxes.filter { wb ->
-                        wb.chapterCharStart <= activeAudioSegment.last && wb.chapterCharEnd > activeAudioSegment.first &&
-                            wb.text.any { it.isLetterOrDigit() }
-                    }.forEach { wb ->
+                    val segLineBounds = mergePdfHighlightLineBounds(
+                        boxes = wordBoxes,
+                        startOffset = activeAudioSegment.first,
+                        endOffset = activeAudioSegment.last + 1,
+                        canvasW = canvasW,
+                        canvasH = canvasH
+                    )
+                    segLineBounds.forEach { b ->
                         drawRoundRect(
                             color = theme.primary.copy(alpha = 0.14f),
-                            topLeft = Offset(wb.leftNorm * canvasW - 2f, wb.topNorm * canvasH - 1f),
+                            topLeft = Offset(b.left - 2f, b.top - 1f),
                             size = Size(
-                                ((wb.rightNorm - wb.leftNorm) * canvasW + 4f).coerceAtLeast(4f),
-                                ((wb.bottomNorm - wb.topNorm) * canvasH + 2f).coerceAtLeast(6f)
+                                (b.right - b.left + 4f).coerceAtLeast(4f),
+                                (b.bottom - b.top + 2f).coerceAtLeast(6f)
                             ),
                             cornerRadius = CornerRadius(4f, 4f)
                         )

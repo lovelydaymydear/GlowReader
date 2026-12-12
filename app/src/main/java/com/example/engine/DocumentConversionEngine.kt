@@ -1093,7 +1093,7 @@ class DocumentConversionEngine(private val context: Context) {
         val coverHex = totalRendererPages.third
         val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(2000)
         val outlinesByPage = pdfOutlines.groupBy { it.pageIndex }
-        val maxBoxLimit = if (availableHeapBytes() < 48L * 1024L * 1024L) 380 else 720
+        val maxBoxLimit = if (availableHeapBytes() < 48L * 1024L * 1024L) 520 else 950
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
         val initialChapters = (0 until pageCount).map { pageIdx ->
@@ -1375,7 +1375,7 @@ class DocumentConversionEngine(private val context: Context) {
                                 contentText = reflowed,
                                 headingsJson = encodeChapterHeadingsJson(pageHeadings),
                                 mediaBlocksJson = encodeChapterMediaBlocksJson(mediaBlocks),
-                                pdfWordBoxesJson = encodePdfWordBoxesJson(wordBoxes.take(380)),
+                                pdfWordBoxesJson = encodePdfWordBoxesJson(wordBoxes.take(950)),
                                 pdfPageIndex = pageIdx
                             )
                         )

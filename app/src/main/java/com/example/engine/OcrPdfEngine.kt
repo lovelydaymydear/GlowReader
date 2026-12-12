@@ -216,10 +216,11 @@ object OcrPdfEngine {
         val trimmed = chapterText.trim()
         if (trimmed.isEmpty() || isScannedPlaceholderText(trimmed)) return false
         if (boxes.isEmpty()) return true
+        if (boxes.any { !it.calibrated }) return true
 
-        val expectedWords = ALIGN_WORD_REGEX.findAll(trimmed).take(60).toList()
-        if (expectedWords.size < 3) return false
-        if (boxes.size < (expectedWords.size * 0.45f).toInt().coerceAtLeast(2)) return true
+        val allExpectedWords = ALIGN_WORD_REGEX.findAll(trimmed).toList()
+        if (allExpectedWords.size < 3) return false
+        if (boxes.size < (allExpectedWords.size * 0.78f).toInt().coerceAtLeast(2)) return true
 
         val sampleBoxes = if (boxes.size <= 60) boxes else {
             val step = (boxes.size / 60).coerceAtLeast(1)
@@ -227,18 +228,17 @@ object OcrPdfEngine {
         }
         var validCount = 0
         for (b in sampleBoxes) {
+            if (b.rightNorm <= b.leftNorm || b.bottomNorm <= b.topNorm) continue
             if (b.chapterCharStart < 0 || b.chapterCharEnd > chapterText.length || b.chapterCharEnd <= b.chapterCharStart) {
                 continue
             }
             val sliceNorm = normalizeForBoxAlignment(chapterText.substring(b.chapterCharStart, b.chapterCharEnd))
             val boxNorm = normalizeForBoxAlignment(b.text)
-            if (boxNorm.isEmpty() || sliceNorm == boxNorm ||
-                (boxNorm.length >= 2 && (sliceNorm.contains(boxNorm) || boxNorm.contains(sliceNorm)))
-            ) {
+            if (boxNorm.isEmpty() || sliceNorm == boxNorm) {
                 validCount++
             }
         }
-        return validCount.toFloat() / sampleBoxes.size.coerceAtLeast(1) < 0.72f
+        return validCount.toFloat() / sampleBoxes.size.coerceAtLeast(1) < 0.85f
     }
 
     fun alignOcrBoxesToChapterText(
@@ -251,14 +251,34 @@ object OcrPdfEngine {
 
         val tokenNorms = rawAlignMatches.map { normalizeForBoxAlignment(it.value) }
         var tokenCursor = 0
+        var lastMatchedTokenIdx = -1
+        var lastMatchedNorm = ""
         val aligned = ArrayList<PdfWordBox>(boxes.size)
 
         for (box in boxes) {
             val boxNorm = normalizeForBoxAlignment(box.text)
             if (boxNorm.isEmpty()) continue
 
+            // Continuation piece of a line-break hyphenated word (e.g. "estraté-" + "gias" -> "estratégias").
+            val nextTokenMatchesExactly = tokenCursor <= rawAlignMatches.lastIndex && tokenNorms[tokenCursor] == boxNorm
+            if (lastMatchedTokenIdx >= 0 &&
+                !nextTokenMatchesExactly &&
+                boxNorm.length >= 2 &&
+                lastMatchedNorm.length > boxNorm.length &&
+                lastMatchedNorm.endsWith(boxNorm)
+            ) {
+                val range = rawAlignMatches[lastMatchedTokenIdx].range
+                aligned.add(
+                    box.copy(
+                        chapterCharStart = range.first,
+                        chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length)
+                    )
+                )
+                continue
+            }
+
             var matchedIdx = -1
-            val maxLook = minOf(tokenCursor + 10, rawAlignMatches.lastIndex)
+            val maxLook = minOf(tokenCursor + 6, rawAlignMatches.lastIndex)
             for (probe in tokenCursor..maxLook) {
                 val tNorm = tokenNorms[probe]
                 if (tNorm == boxNorm ||
@@ -271,7 +291,7 @@ object OcrPdfEngine {
             if (matchedIdx < 0 && tokenCursor <= maxLook) {
                 for (probe in tokenCursor..maxLook) {
                     val tNorm = tokenNorms[probe]
-                    if (boxNorm.length >= 3 && tNorm.length >= 3 && (tNorm.contains(boxNorm) || boxNorm.contains(tNorm))) {
+                    if (boxNorm.length >= 4 && tNorm.length >= 4 && (tNorm.contains(boxNorm) || boxNorm.contains(tNorm))) {
                         matchedIdx = probe
                         break
                     }
@@ -286,6 +306,8 @@ object OcrPdfEngine {
                         chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length)
                     )
                 )
+                lastMatchedTokenIdx = matchedIdx
+                lastMatchedNorm = tokenNorms[matchedIdx]
                 tokenCursor = matchedIdx + 1
             } else if (box.chapterCharStart in 0 until chapterText.length) {
                 val safeEnd = box.chapterCharEnd.coerceIn(box.chapterCharStart + 1, chapterText.length)

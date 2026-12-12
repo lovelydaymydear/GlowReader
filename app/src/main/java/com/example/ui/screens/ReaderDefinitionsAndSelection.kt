@@ -23,10 +23,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,6 +79,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
@@ -1438,12 +1441,18 @@ fun BatchAudioDownloadSheet(
         mutableStateOf(setOf(currentChapterIndex))
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text("Baixar Audiolivro Offline", style = MaterialTheme.typography.headlineSmall)
             Text(
@@ -1523,14 +1532,14 @@ fun BatchAudioDownloadSheet(
 
             Text("Ou selecione capítulos específicos:", style = MaterialTheme.typography.titleMedium)
 
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .weight(1f, fill = false)
+                    .heightIn(min = 72.dp, max = 230.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                chapters.forEach { ch ->
+                items(chapters, key = { it.chapterIndex }) { ch ->
                     val alreadyDownloaded = !ch.audioFilePath.isNullOrBlank() && File(ch.audioFilePath).exists()
                     val isChecked = ch.chapterIndex in selectedIndices
                     Row(
@@ -1691,7 +1700,7 @@ fun BatchAudioDownloadSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

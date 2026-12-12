@@ -4029,10 +4029,13 @@ private fun ChapterSelectableTextBlock(
                                     val word = if (isNearRenderedGlyph) expandToWordBounds(pText, centerOff) else null
                                     if (word != null) {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        val startBox = tl.getBoundingBox(word.first)
-                                        val endBox = tl.getBoundingBox(word.last.coerceIn(word.first, pText.length - 1))
-                                        val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), startBox.top))
-                                        val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), endBox.bottom))
+                                        val wordBounds = computeSpanLineBounds(tl, pText.length, word.first, word.last + 1)
+                                        val localLeft = wordBounds.minOfOrNull { it.left } ?: tl.getBoundingBox(word.first).left
+                                        val localTop = wordBounds.minOfOrNull { it.top } ?: tl.getBoundingBox(word.first).top
+                                        val localRight = wordBounds.maxOfOrNull { it.right } ?: tl.getBoundingBox(word.last.coerceIn(word.first, pText.length - 1)).right
+                                        val localBottom = wordBounds.maxOfOrNull { it.bottom } ?: tl.getBoundingBox(word.last.coerceIn(word.first, pText.length - 1)).bottom
+                                        val topLeftRoot = coords.localToRoot(Offset(localLeft, localTop))
+                                        val bottomRightRoot = coords.localToRoot(Offset(localRight, localBottom))
                                         val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
                                         dragRange = word
                                         currentOnShowCustomMenu(rect, pRange.first + word.first, pRange.first + word.last + 1)
@@ -4072,10 +4075,13 @@ private fun ChapterSelectableTextBlock(
                                 if (r != null && r.last >= r.first && tl != null && coords != null && coords.isAttached && pText.isNotEmpty()) {
                                     val s = r.first.coerceIn(0, pText.length - 1)
                                     val e = (r.last + 1).coerceIn(s + 1, pText.length)
-                                    val startBox = tl.getBoundingBox(s)
-                                    val endBox = tl.getBoundingBox(e - 1)
-                                    val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
-                                    val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), maxOf(startBox.bottom, endBox.bottom)))
+                                    val spanBounds = computeSpanLineBounds(tl, pText.length, s, e)
+                                    val localLeft = spanBounds.minOfOrNull { it.left } ?: tl.getBoundingBox(s).left
+                                    val localTop = spanBounds.minOfOrNull { it.top } ?: tl.getBoundingBox(s).top
+                                    val localRight = spanBounds.maxOfOrNull { it.right } ?: tl.getBoundingBox(e - 1).right
+                                    val localBottom = spanBounds.maxOfOrNull { it.bottom } ?: tl.getBoundingBox(e - 1).bottom
+                                    val topLeftRoot = coords.localToRoot(Offset(localLeft, localTop))
+                                    val bottomRightRoot = coords.localToRoot(Offset(localRight, localBottom))
                                     val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
                                     currentOnShowCustomMenu(rect, pRange.first + s, pRange.first + e)
                                 }

@@ -867,7 +867,7 @@ object PdfLayoutExtractor {
         val activeWidth = if (rotationDeg == 90 || rotationDeg == 270) boxHeight else boxWidth
         val activeHeight = if (rotationDeg == 90 || rotationDeg == 270) boxWidth else boxHeight
 
-        val maxBoxesForPage = if (availableHeapBytes() < 48L * 1024L * 1024L) 450 else 900
+        val maxBoxesForPage = if (availableHeapBytes() < 48L * 1024L * 1024L) 520 else 950
         val sortedByY = displayRuns.sortedWith(compareByDescending<TextRun> { it.yPt }.thenBy { it.xPt })
         val lines = mutableListOf<MutableList<TextRun>>()
         for (run in sortedByY) {
@@ -906,10 +906,17 @@ object PdfLayoutExtractor {
                 sb.append(if (isParagraphGap) "\n\n" else "\n")
             }
 
-            val lineWordPairs = mutableListOf<Pair<String, FloatArray>>()
-            val lineTextBuilder = StringBuilder()
-            var lastEndX: Float? = null
+            data class CoalescedChunk(
+                var text: String,
+                val leftPt: Float,
+                var rightPt: Float,
+                var topPt: Float,
+                var bottomPt: Float,
+                var fontSizePt: Float,
+                var spacerBefore: String = ""
+            )
 
+            val coalescedChunks = mutableListOf<CoalescedChunk>()
             for (run in orderedRuns) {
                 val cleaned = run.text
                     .replace('\u0000', ' ')
@@ -917,45 +924,85 @@ object PdfLayoutExtractor {
                     .replace(LINE_WS_REGEX, " ")
                 if (cleaned.isBlank()) continue
 
-                if (lastEndX != null) {
-                    val gap = run.xPt - lastEndX
+                val runRightPt = run.xPt + run.approxWidthPt
+                val runTopPt = run.yPt + run.fontSizePt * 0.88f
+                val runBottomPt = run.yPt - run.fontSizePt * 0.24f
+                val prev = coalescedChunks.lastOrNull()
+                if (prev == null) {
+                    coalescedChunks.add(
+                        CoalescedChunk(
+                            text = cleaned,
+                            leftPt = run.xPt,
+                            rightPt = runRightPt,
+                            topPt = runTopPt,
+                            bottomPt = runBottomPt,
+                            fontSizePt = run.fontSizePt
+                        )
+                    )
+                } else {
+                    val gap = run.xPt - prev.rightPt
                     val needsTabSpacer = gap > max(20f, run.fontSizePt * 1.45f)
                     val needsSpace = gap > max(2.8f, run.fontSizePt * 0.28f)
-                    if (needsTabSpacer && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
-                        lineTextBuilder.append("  ")
-                    } else if (needsSpace && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
-                        lineTextBuilder.append(' ')
+                    val endsOrStartsWithSpace = prev.text.lastOrNull()?.isWhitespace() == true ||
+                        cleaned.firstOrNull()?.isWhitespace() == true
+                    if (!needsSpace && !needsTabSpacer && !endsOrStartsWithSpace) {
+                        prev.text += cleaned
+                        prev.rightPt = max(prev.rightPt, runRightPt)
+                        prev.topPt = max(prev.topPt, runTopPt)
+                        prev.bottomPt = minOf(prev.bottomPt, runBottomPt)
+                        prev.fontSizePt = max(prev.fontSizePt, run.fontSizePt)
+                    } else {
+                        val spacer = when {
+                            needsTabSpacer && !endsOrStartsWithSpace -> "  "
+                            needsSpace && !endsOrStartsWithSpace -> " "
+                            else -> ""
+                        }
+                        coalescedChunks.add(
+                            CoalescedChunk(
+                                text = cleaned,
+                                leftPt = run.xPt,
+                                rightPt = runRightPt,
+                                topPt = runTopPt,
+                                bottomPt = runBottomPt,
+                                fontSizePt = run.fontSizePt,
+                                spacerBefore = spacer
+                            )
+                        )
                     }
                 }
+            }
 
-                val runStartInLine = lineTextBuilder.length
-                lineTextBuilder.append(cleaned)
-                val runLen = cleaned.length.coerceAtLeast(1)
+            val lineWordPairs = mutableListOf<Pair<String, FloatArray>>()
+            val lineTextBuilder = StringBuilder()
+
+            for (chunk in coalescedChunks) {
+                if (chunk.spacerBefore.isNotEmpty() && lineTextBuilder.isNotEmpty() && !lineTextBuilder.endsWith(" ")) {
+                    lineTextBuilder.append(chunk.spacerBefore)
+                }
+                val chunkStartInLine = lineTextBuilder.length
+                lineTextBuilder.append(chunk.text)
+                val chunkLen = chunk.text.length.coerceAtLeast(1)
 
                 if (wordBoxes.size < maxBoxesForPage) {
-                    val runLeftNorm = ((run.xPt - activeLeft) / activeWidth).coerceIn(0f, 0.98f)
-                    val runWidthNorm = (run.approxWidthPt / activeWidth).coerceIn(0.008f, 1f - runLeftNorm)
-                    val topPt = run.yPt + run.fontSizePt * 0.88f
-                    val bottomPt = run.yPt - run.fontSizePt * 0.24f
-                    val topNorm = (1f - ((topPt - activeBottom) / activeHeight)).coerceIn(0f, 0.98f)
-                    val bottomNorm = (1f - ((bottomPt - activeBottom) / activeHeight)).coerceIn(topNorm + 0.008f, 1f)
+                    val runLeftNorm = ((chunk.leftPt - activeLeft) / activeWidth).coerceIn(0f, 0.98f)
+                    val runWidthNorm = ((chunk.rightPt - chunk.leftPt) / activeWidth).coerceIn(0.008f, 1f - runLeftNorm)
+                    val topNorm = (1f - ((chunk.topPt - activeBottom) / activeHeight)).coerceIn(0f, 0.98f)
+                    val bottomNorm = (1f - ((chunk.bottomPt - activeBottom) / activeHeight)).coerceIn(topNorm + 0.008f, 1f)
 
-                    WORD_TOKEN_REGEX.findAll(cleaned).forEach { m ->
+                    WORD_TOKEN_REGEX.findAll(chunk.text).forEach { m ->
                         if (wordBoxes.size + lineWordPairs.size < maxBoxesForPage) {
-                            val fracStart = m.range.first.toFloat() / runLen
-                            val fracEnd = (m.range.last + 1).toFloat() / runLen
+                            val fracStart = m.range.first.toFloat() / chunkLen
+                            val fracEnd = (m.range.last + 1).toFloat() / chunkLen
                             val wLeft = (runLeftNorm + runWidthNorm * fracStart).coerceIn(0f, 0.98f)
                             val wRight = (runLeftNorm + runWidthNorm * fracEnd).coerceIn(wLeft + 0.004f, 1f)
-                            val wordStartIdx = runStartInLine + m.range.first
-                            val wordEndIdx = runStartInLine + m.range.last + 1
+                            val wordStartIdx = chunkStartInLine + m.range.first
+                            val wordEndIdx = chunkStartInLine + m.range.last + 1
                             lineWordPairs.add(
                                 m.value to floatArrayOf(wLeft, topNorm, wRight, bottomNorm, wordStartIdx.toFloat(), wordEndIdx.toFloat())
                             )
                         }
                     }
                 }
-
-                lastEndX = run.xPt + run.approxWidthPt
             }
 
             val rawLine = lineTextBuilder.toString().trim()
@@ -975,7 +1022,8 @@ object PdfLayoutExtractor {
                                 rightNorm = coords[2],
                                 bottomNorm = coords[3],
                                 chapterCharStart = lineOffsetInChapter + ws,
-                                chapterCharEnd = lineOffsetInChapter + we
+                                chapterCharEnd = lineOffsetInChapter + we,
+                                calibrated = false
                             )
                         )
                     }
@@ -1223,7 +1271,7 @@ object PdfLayoutExtractor {
                             } else {
                                 val kern = part.toFloatOrNull() ?: 0f
                                 val kernShiftUnscaled = (-kern / 1000f) * fontSize * hz
-                                if (kern <= -160f) {
+                                if (kern <= -240f) {
                                     flushPiece(kernShiftUnscaled)
                                 } else {
                                     val combined = multiplyMatrices(tm, ctm)

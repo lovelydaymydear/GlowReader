@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,6 +120,73 @@ private fun isHiddenOrSpaceGlyph(ch: Char): Boolean {
         ch == '\uFEFF' || ch == '\u00AD'
 }
 
+internal fun adjustJustifiedSpanBounds(
+    lineText: String,
+    sliceStartInLine: Int,
+    sliceEndInLine: Int,
+    rawSliceLeft: Float,
+    rawSliceRight: Float,
+    rawFullLineLeft: Float,
+    rawFullLineRight: Float,
+    actualLineLeft: Float,
+    actualLineRight: Float,
+    lineHeightPx: Float,
+    brokeMidWordWithHyphen: Boolean,
+    isJustifiedLine: Boolean
+): Pair<Float, Float> {
+    if (!isJustifiedLine || lineText.isEmpty() || sliceEndInLine <= sliceStartInLine) {
+        return rawSliceLeft to rawSliceRight
+    }
+    var firstVisible = -1
+    var lastVisible = -1
+    for (i in lineText.indices) {
+        if (!isHiddenOrSpaceGlyph(lineText[i])) {
+            if (firstVisible < 0) firstVisible = i
+            lastVisible = i
+        }
+    }
+    if (firstVisible < 0 || lastVisible <= firstVisible) {
+        return rawSliceLeft to rawSliceRight
+    }
+
+    var totalGaps = 0
+    var gapsBeforeStart = 0
+    var gapsBeforeLastChar = 0
+    val safeStart = sliceStartInLine.coerceIn(0, lineText.length - 1)
+    val safeLast = (sliceEndInLine - 1).coerceIn(safeStart, lineText.length - 1)
+    var inGap = false
+    for (i in (firstVisible + 1)..lastVisible) {
+        val isWs = isHiddenOrSpaceGlyph(lineText[i])
+        if (isWs && !inGap) {
+            totalGaps++
+            if (i <= safeStart) gapsBeforeStart++
+            if (i <= safeLast) gapsBeforeLastChar++
+            inGap = true
+        } else if (!isWs) {
+            inGap = false
+        }
+    }
+    if (totalGaps <= 0) {
+        return rawSliceLeft to rawSliceRight
+    }
+
+    val autoHyphenEst = if (brokeMidWordWithHyphen) (lineHeightPx * 0.24f).coerceAtLeast(0f) else 0f
+    val rawLineSpan = rawFullLineRight - rawFullLineLeft
+    val actualLineSpan = (actualLineRight - actualLineLeft) - autoHyphenEst
+    val extraGap = actualLineSpan - rawLineSpan
+    val baseShift = actualLineLeft - rawFullLineLeft
+    if (extraGap <= 1.5f && kotlin.math.abs(baseShift) <= 1.5f) {
+        return rawSliceLeft to rawSliceRight
+    }
+
+    val perGapShift = if (extraGap > 1.5f) extraGap / totalGaps.toFloat() else 0f
+    val adjLeft = (rawSliceLeft + baseShift + gapsBeforeStart * perGapShift)
+        .coerceIn(actualLineLeft, actualLineRight)
+    val adjRight = (rawSliceRight + baseShift + gapsBeforeLastChar * perGapShift)
+        .coerceIn(adjLeft, actualLineRight)
+    return adjLeft to adjRight
+}
+
 fun computeSpanLineBounds(
     layout: TextLayoutResult,
     textLength: Int,
@@ -158,17 +226,22 @@ fun computeSpanLineBounds(
     val safeEnd = trimEnd
     if (safeEnd <= safeStart) return emptyList()
 
+    val isJustifyConfigured = layout.layoutInput.style.textAlign == TextAlign.Justify
+
     return runCatching {
         val startLine = layout.getLineForOffset(safeStart).coerceIn(0, layout.lineCount - 1)
         val endLine = layout.getLineForOffset((safeEnd - 1).coerceAtLeast(safeStart))
             .coerceIn(startLine, layout.lineCount - 1)
         buildList {
             for (line in startLine..endLine) {
-                val lineStart = if (line == startLine) safeStart else layout.getLineStart(line)
-                val lineEnd = if (line == endLine) safeEnd else layout.getLineEnd(line, visibleEnd = true)
-                val clampedStart = lineStart.coerceIn(0, effectiveLen)
-                val clampedEnd = lineEnd.coerceIn(clampedStart, effectiveLen)
+                val fullLineStart = layout.getLineStart(line).coerceIn(0, effectiveLen)
+                val fullLineEnd = layout.getLineEnd(line, visibleEnd = true).coerceIn(fullLineStart, effectiveLen)
+                val lineStart = if (line == startLine) safeStart else fullLineStart
+                val lineEnd = if (line == endLine) safeEnd else fullLineEnd
+                val clampedStart = lineStart.coerceIn(fullLineStart, fullLineEnd)
+                val clampedEnd = lineEnd.coerceIn(clampedStart, fullLineEnd)
                 if (clampedEnd <= clampedStart) continue
+
                 var minLeft = Float.MAX_VALUE
                 var maxRight = -Float.MAX_VALUE
                 for (c in clampedStart until clampedEnd) {
@@ -180,12 +253,56 @@ fun computeSpanLineBounds(
                     }
                 }
                 if (minLeft < Float.MAX_VALUE && maxRight > minLeft) {
+                    val lineTop = layout.getLineTop(line)
+                    val lineBottom = layout.getLineBottom(line)
+                    val isJustifiedLine = isJustifyConfigured &&
+                        line < layout.lineCount - 1 &&
+                        fullLineEnd < effectiveLen &&
+                        layoutText[fullLineEnd] != '\n'
+
+                    var finalLeft = minLeft
+                    var finalRight = maxRight
+                    if (isJustifiedLine && fullLineEnd > fullLineStart) {
+                        var fullMinLeft = Float.MAX_VALUE
+                        var fullMaxRight = -Float.MAX_VALUE
+                        for (c in fullLineStart until fullLineEnd) {
+                            if (isHiddenOrSpaceGlyph(layoutText[c])) continue
+                            val box = layout.getBoundingBox(c)
+                            if (box.width > 0.2f) {
+                                if (box.left < fullMinLeft) fullMinLeft = box.left
+                                if (box.right > fullMaxRight) fullMaxRight = box.right
+                            }
+                        }
+                        if (fullMinLeft < Float.MAX_VALUE && fullMaxRight > fullMinLeft) {
+                            val brokeMidWordWithHyphen = !isHiddenOrSpaceGlyph(layoutText[fullLineEnd - 1]) &&
+                                !isHiddenOrSpaceGlyph(layoutText[fullLineEnd]) &&
+                                layoutText[fullLineEnd - 1].isLetter() &&
+                                layoutText[fullLineEnd].isLetter()
+                            val adjusted = adjustJustifiedSpanBounds(
+                                lineText = layoutText.subSequence(fullLineStart, fullLineEnd).toString(),
+                                sliceStartInLine = clampedStart - fullLineStart,
+                                sliceEndInLine = clampedEnd - fullLineStart,
+                                rawSliceLeft = minLeft,
+                                rawSliceRight = maxRight,
+                                rawFullLineLeft = fullMinLeft,
+                                rawFullLineRight = fullMaxRight,
+                                actualLineLeft = layout.getLineLeft(line),
+                                actualLineRight = layout.getLineRight(line),
+                                lineHeightPx = (lineBottom - lineTop).coerceAtLeast(1f),
+                                brokeMidWordWithHyphen = brokeMidWordWithHyphen,
+                                isJustifiedLine = true
+                            )
+                            finalLeft = adjusted.first
+                            finalRight = adjusted.second
+                        }
+                    }
+
                     add(
                         TextLineBounds(
-                            left = minLeft,
-                            top = layout.getLineTop(line),
-                            right = maxRight,
-                            bottom = layout.getLineBottom(line)
+                            left = finalLeft,
+                            top = lineTop,
+                            right = finalRight,
+                            bottom = lineBottom
                         )
                     )
                 }
