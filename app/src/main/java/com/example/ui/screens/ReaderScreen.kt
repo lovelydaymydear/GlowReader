@@ -455,6 +455,7 @@ fun ReaderScreen(
     dictionaryState: AiTaskState<DictionaryLookupResult>,
     showTranslatedChapter: Boolean,
     isImporting: Boolean,
+    isLoadingChapters: Boolean = false,
     isCheckingUpdates: Boolean = false,
     isConvertingPdfToEpub: Boolean = false,
     isRepairingReflow: Boolean = false,
@@ -584,13 +585,26 @@ fun ReaderScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Nenhum livro aberto no leitor", style = MaterialTheme.typography.titleLarge)
-                    Button(onClick = onGoToLibrary) {
-                        Text("Escolher na Biblioteca")
+                if (book != null && (isLoadingChapters || isImporting)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = "Carregando páginas de \"${book.title}\"...",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Nenhum livro aberto no leitor", style = MaterialTheme.typography.titleLarge)
+                        Button(onClick = onGoToLibrary) {
+                            Text("Escolher na Biblioteca")
+                        }
                     }
                 }
             }

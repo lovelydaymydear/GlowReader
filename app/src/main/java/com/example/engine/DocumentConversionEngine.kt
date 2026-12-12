@@ -1295,7 +1295,7 @@ class DocumentConversionEngine(private val context: Context) {
                                     val bmp = Bitmap.createBitmap(
                                         (page.width * 1.2f).toInt().coerceIn(480, 1100),
                                         (page.height * 1.2f).toInt().coerceIn(640, 1500),
-                                        Bitmap.Config.RGB_565
+                                        Bitmap.Config.ARGB_8888
                                     )
                                     bmp.eraseColor(Color.WHITE)
                                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -1414,11 +1414,18 @@ class DocumentConversionEngine(private val context: Context) {
 
     fun isPdfCoverQuarantined(bookId: String): Boolean {
         val quarantine = pdfCoverQuarantineFile(bookId)
-        if (quarantine.exists()) return true
+        if (quarantine.exists()) {
+            val content = runCatching { quarantine.readText().trim() }.getOrDefault("")
+            if (content.startsWith("v2_")) {
+                return true
+            }
+            // Clear stale pre-v2 quarantine caused by earlier RGB_565 PdfRenderer pixel-format rejection.
+            runCatching { quarantine.delete() }
+        }
         val attempt = pdfCoverAttemptFile(bookId)
         if (attempt.exists()) {
             // Prior launch terminated abruptly inside native PdfRenderer for this book.
-            runCatching { quarantine.writeText(System.currentTimeMillis().toString()) }
+            runCatching { quarantine.writeText("v2_native:${System.currentTimeMillis()}") }
             runCatching { attempt.delete() }
             return true
         }
@@ -1426,7 +1433,7 @@ class DocumentConversionEngine(private val context: Context) {
     }
 
     fun markPdfCoverQuarantined(bookId: String) {
-        runCatching { pdfCoverQuarantineFile(bookId).writeText(System.currentTimeMillis().toString()) }
+        runCatching { pdfCoverQuarantineFile(bookId).writeText("v2_err:${System.currentTimeMillis()}") }
         runCatching { pdfCoverAttemptFile(bookId).delete() }
     }
 
@@ -1506,7 +1513,7 @@ class DocumentConversionEngine(private val context: Context) {
         }
         val outW = (srcW * scale).toInt().coerceIn(200, 720)
         val outH = (srcH * scale).toInt().coerceIn(200, 960)
-        val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+        val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         created.eraseColor(Color.WHITE)
         page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
         return created

@@ -105,7 +105,7 @@ interface ReaderDao {
     )
     suspend fun getChapterTruncatedFallback(bookId: String, offset: Int): ChapterEntity?
 
-    suspend fun getChaptersForBookSafe(bookId: String, pageSize: Int = 12): List<ChapterEntity> {
+    suspend fun getChaptersForBookSafe(bookId: String, pageSize: Int = 40): List<ChapterEntity> {
         val totalCount = runCatching { getChapterCountForBook(bookId) }.getOrDefault(0)
         if (totalCount <= 0) return emptyList()
         val all = mutableListOf<ChapterEntity>()

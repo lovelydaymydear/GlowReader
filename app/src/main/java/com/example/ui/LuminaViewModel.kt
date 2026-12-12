@@ -73,8 +73,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -229,28 +231,53 @@ class LuminaViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    @Volatile
+    private var preloadedBookChapters: Pair<String, List<ChapterEntity>>? = null
+
+    private val _isLoadingChapters = MutableStateFlow(false)
+    val isLoadingChapters: StateFlow<Boolean> = _isLoadingChapters.asStateFlow()
+
     val activeChapters: StateFlow<List<ChapterEntity>> = _activeBookId
         .flatMapLatest { id ->
             if (id == null) {
+                _isLoadingChapters.value = false
                 flowOf(emptyList())
             } else {
-                dao.observeChapterChangeToken(id)
-                    .mapLatest {
-                        try {
-                            dao.getChaptersForBookSafe(id)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t: Throwable) {
-                            Log.e(TAG, "Failed to load chapters for book $id", t)
-                            emptyList()
-                        }
+                flow {
+                    val cached = preloadedBookChapters?.takeIf { it.first == id }?.second
+                    if (!cached.isNullOrEmpty()) {
+                        emit(cached)
+                        _isLoadingChapters.value = false
+                    } else {
+                        _isLoadingChapters.value = true
                     }
-                    .flowOn(Dispatchers.IO)
+                    var skipFirstDbReload = !cached.isNullOrEmpty()
+                    dao.observeChapterChangeToken(id)
+                        .distinctUntilChanged()
+                        .collect {
+                            if (skipFirstDbReload) {
+                                skipFirstDbReload = false
+                                return@collect
+                            }
+                            val loaded = try {
+                                dao.getChaptersForBookSafe(id)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "Failed to load chapters for book $id", t)
+                                emptyList()
+                            }
+                            preloadedBookChapters = id to loaded
+                            _isLoadingChapters.value = false
+                            emit(loaded)
+                        }
+                }.flowOn(Dispatchers.IO)
             }
         }
         .catch { err ->
             if (err is CancellationException) throw err
             Log.e(TAG, "Active chapters flow error", err)
+            _isLoadingChapters.value = false
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -373,8 +400,10 @@ class LuminaViewModel(
     val batchDownloadState: StateFlow<BatchDownloadState>
         get() = batchAudioCoordinator.state
     private var autoOrganizeJob: Job? = null
+    private var pdfRepairJob: Job? = null
     private val organizedBookIds = mutableSetOf<String>()
     private val hygieneCheckedBookIds = mutableSetOf<String>()
+    private val repairedPdfOutlineBookIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private val _aiTestState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
     val aiTestState: StateFlow<AiTaskState<String>> = _aiTestState.asStateFlow()
@@ -840,24 +869,6 @@ class LuminaViewModel(
                 withContext(Dispatchers.IO) { dao.clearNewChaptersBadge(bookId) }
             }
 
-            if (isPdfCoverNeedsRepair(book, includeSmartCoverUpgrade = true)) {
-                withContext(Dispatchers.IO) {
-                    conversionEngine.ensurePdfCoverRendered(book)?.let { (cPath, cHex) ->
-                        dao.updateBookCover(book.id, cPath, cHex)
-                    }
-                }
-            }
-
-            val repairedPdfChapters = withContext(Dispatchers.IO) {
-                conversionEngine.repairPdfChaptersFromOutlinesIfNeeded(book, chapters)
-            }
-            if (repairedPdfChapters != null) {
-                withContext(Dispatchers.IO + NonCancellable) {
-                    repairedPdfChapters.chunked(20).forEach { dao.upsertChapters(it) }
-                }
-                chapters = repairedPdfChapters
-            }
-
             runCatching {
                 val savedBookVoice = prefsStore.preferences.first().bookVoiceProfiles[bookId]
                 if (savedBookVoice != null) {
@@ -939,12 +950,48 @@ class LuminaViewModel(
                 _bookSearchQuery.value = ""
                 _smartIndexState.value = AiTaskState.Idle
             }
+            preloadedBookChapters = bookId to chapters
             _activeBookId.value = bookId
             _showTranslatedChapter.value = false
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = AiTaskState.Idle
             _events.emit(AppEvent.OpenBookInReader(bookId))
+            scheduleBackgroundPdfRepair(book, chapters)
             scheduleAutoBookOrganization(bookId)
+        }
+    }
+
+    private fun scheduleBackgroundPdfRepair(book: BookEntity, initialChapters: List<ChapterEntity>) {
+        if (!book.format.equals("PDF", ignoreCase = true)) return
+        pdfRepairJob?.cancel()
+        pdfRepairJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (isPdfCoverNeedsRepair(book, includeSmartCoverUpgrade = true)) {
+                    conversionEngine.ensurePdfCoverRendered(book)?.let { (cPath, cHex) ->
+                        dao.updateBookCover(book.id, cPath, cHex)
+                    }
+                }
+                if (repairedPdfOutlineBookIds.add(book.id)) {
+                    val repaired = conversionEngine.repairPdfChaptersFromOutlinesIfNeeded(book, initialChapters)
+                    if (repaired != null) {
+                        val changedOnly = if (repaired.size == initialChapters.size) {
+                            initialChapters.zip(repaired).mapNotNull { (old, neu) ->
+                                if (old != neu) neu else null
+                            }
+                        } else {
+                            repaired
+                        }
+                        if (changedOnly.isNotEmpty()) {
+                            withContext(NonCancellable) {
+                                changedOnly.chunked(25).forEach { dao.upsertChapters(it) }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Background PDF repair skipped for ${book.id}", err)
+            }
         }
     }
 
@@ -1093,6 +1140,7 @@ class LuminaViewModel(
                     if (isCloudSyncEnabled) {
                         syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
                     }
+                    preloadedBookChapters = savedBook.id to bundle.chapters
                     _activeBookId.value = savedBook.id
                     _geminiChatMessages.value = emptyList()
                     _events.emit(AppEvent.ShowMessage("Livro '${savedBook.title}' importado e salvo offline!"))
@@ -1729,7 +1777,7 @@ class LuminaViewModel(
             try {
                 val ocrCopy = withContext(Dispatchers.Default) {
                     if (bitmap.isRecycled) null
-                    else runCatching { bitmap.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
+                    else runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
                 } ?: run {
                     completedPdfCalibrations.remove(cacheKey)
                     return@launch
@@ -1744,7 +1792,7 @@ class LuminaViewModel(
                     return@launch
                 }
                 val latestChapter = withContext(Dispatchers.IO) {
-                    dao.getChaptersForBookSafe(book.id).firstOrNull { it.id == existingChapter.id }
+                    dao.getChapterById(existingChapter.id)
                 } ?: existingChapter
                 val isPlaceholder = com.example.engine.OcrPdfEngine.isScannedPlaceholderText(latestChapter.contentText)
                 val updatedText = if (isPlaceholder && structured.cleanText.isNotBlank()) {
@@ -2551,7 +2599,7 @@ class LuminaViewModel(
                                             val w = (rawW * capScale).toInt().coerceIn(240, maxDimLimit.toInt())
                                             val h = (rawH * capScale).toInt().coerceIn(240, maxDimLimit.toInt())
                                             try {
-                                                Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { bitmap ->
+                                                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
                                                     bitmap.eraseColor(android.graphics.Color.WHITE)
                                                     page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                                 }

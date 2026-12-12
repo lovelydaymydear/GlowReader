@@ -136,20 +136,33 @@ private class PdfRenderSession(val filePath: String) {
     private var renderer: PdfRenderer? = null
     var pageCount: Int = 0
         private set
+    @Volatile
+    var lastOpenError: String? = null
+        private set
 
     suspend fun open(): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (renderer != null) return@withLock pageCount
             val f = File(filePath)
-            if (!f.exists()) return@withLock 0
-            runCatching {
+            if (!f.exists() || !f.canRead() || f.length() <= 0L) {
+                lastOpenError = "Ficheiro PDF indisponível no dispositivo."
+                return@withLock 0
+            }
+            try {
                 val fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
                 val r = PdfRenderer(fd)
                 pfd = fd
                 renderer = r
                 pageCount = r.pageCount.coerceAtLeast(0)
+                lastOpenError = if (pageCount == 0) "Este PDF não possui páginas renderizáveis." else null
                 pageCount
-            }.getOrDefault(0)
+            } catch (sec: SecurityException) {
+                lastOpenError = "PDF protegido por palavra-passe ou restrição de leitura."
+                0
+            } catch (t: Throwable) {
+                lastOpenError = t.localizedMessage ?: "Não foi possível abrir o PDF."
+                0
+            }
         }
     }
 
@@ -159,7 +172,7 @@ private class PdfRenderSession(val filePath: String) {
             if (pageIdx !in 0 until pageCount) return@withLock null
             val rt = Runtime.getRuntime()
             val freeHeap = (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())).coerceAtLeast(0L)
-            val resolvedMaxDim = maxDimPx ?: if (freeHeap < 48L * 1024L * 1024L) 900 else 1200
+            val resolvedMaxDim = maxDimPx ?: if (freeHeap < 48L * 1024L * 1024L) 860 else 1180
 
             fun renderWithScaleLimit(targetMaxDim: Int): Bitmap? {
                 return try {
@@ -172,7 +185,8 @@ private class PdfRenderSession(val filePath: String) {
                         ).coerceAtLeast(0.45f)
                         val w = (pw * scale).toInt().coerceIn(200, targetMaxDim)
                         val h = (ph * scale).toInt().coerceIn(200, targetMaxDim)
-                        Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { bmp ->
+                        // Android PdfRenderer.Page.render requires Bitmap.Config.ARGB_8888
+                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
                             bmp.eraseColor(AndroidColor.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         }
@@ -186,7 +200,7 @@ private class PdfRenderSession(val filePath: String) {
 
             renderWithScaleLimit(resolvedMaxDim) ?: run {
                 System.gc()
-                renderWithScaleLimit((resolvedMaxDim * 0.7f).toInt().coerceAtLeast(640))
+                renderWithScaleLimit((resolvedMaxDim * 0.68f).toInt().coerceAtLeast(600))
             }
         }
     }
@@ -233,12 +247,17 @@ fun PdfNormalViewer(
 
     val session = remember(pdfPath) { PdfRenderSession(pdfPath) }
     var totalPages by remember(pdfPath) { mutableIntStateOf(chapters.size.coerceAtLeast(1)) }
+    var openError by remember(pdfPath) { mutableStateOf<String?>(null) }
     val bitmapCache = remember(pdfPath) { mutableStateMapOf<Int, Bitmap>() }
 
     LaunchedEffect(pdfPath) {
         val openedCount = session.open()
         if (openedCount > 0) {
             totalPages = openedCount
+            openError = null
+        } else {
+            openError = session.lastOpenError ?: "Não foi possível abrir as páginas deste PDF."
+            totalPages = 0
         }
     }
 
@@ -469,12 +488,28 @@ fun PdfNormalViewer(
                 }
         ) {
             if (totalPages <= 0) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "Não foi possível abrir as páginas deste PDF.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = theme.onSurfaceVariant
-                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = openError ?: "Não foi possível abrir as páginas deste PDF.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = theme.onSurfaceVariant
+                        )
+                        if (chapters.any { it.contentText.isNotBlank() }) {
+                            AssistChip(
+                                onClick = onConvertPdfToEpub,
+                                label = { Text("Ler em Texto Reflow") }
+                            )
+                        }
+                    }
                 }
             } else if (preferences.pdfNaturalScrollVertical) {
                 LazyColumn(
@@ -749,26 +784,38 @@ private fun PdfRenderedPageItem(
     onClearSelection: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val bitmap by produceState<Bitmap?>(initialValue = bitmapCache[pageIndex], key1 = pageIndex, key2 = session.filePath) {
+    val initialCached = bitmapCache[pageIndex]?.takeIf { !it.isRecycled }
+    val renderState by produceState(
+        initialValue = (initialCached to false),
+        key1 = pageIndex,
+        key2 = session.filePath
+    ) {
         val cached = bitmapCache[pageIndex]
         if (cached != null && !cached.isRecycled) {
-            value = cached
+            value = cached to false
             return@produceState
         }
-        session.open()
-        val rendered = session.renderPage(pageIndex)
+        val opened = session.open()
+        val rendered = if (opened > 0) session.renderPage(pageIndex) else null
         if (rendered != null) {
+            val rt = Runtime.getRuntime()
+            val freeHeap = (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())).coerceAtLeast(0L)
+            val maxCacheEntries = if (freeHeap < 48L * 1024L * 1024L) 4 else 5
             // Evict from cache map without manual recycle so Compose RenderThread never draws a recycled bitmap
-            if (bitmapCache.size >= 5) {
+            if (bitmapCache.size >= maxCacheEntries) {
                 val furthestKey = bitmapCache.keys.maxByOrNull { abs(it - pageIndex) }
-                if (furthestKey != null && furthestKey != pageIndex && abs(furthestKey - pageIndex) > 2) {
+                if (furthestKey != null && furthestKey != pageIndex && abs(furthestKey - pageIndex) > 1) {
                     bitmapCache.remove(furthestKey)
                 }
             }
             bitmapCache[pageIndex] = rendered
-            value = rendered
+            value = rendered to false
+        } else {
+            value = null to true
         }
     }
+    val bitmap = renderState.first
+    val renderFailed = renderState.second
 
     val wordBoxes = remember(pageChapter?.id, pageChapter?.pdfWordBoxesJson) {
         parsePdfWordBoxesJson(pageChapter?.pdfWordBoxesJson)
@@ -815,6 +862,32 @@ private fun PdfRenderedPageItem(
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (renderFailed) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFFF5F6FA))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = session.lastOpenError ?: "Falha ao renderizar a página ${pageIndex + 1}.",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFF334155)
+                    )
+                    val fallbackText = pageChapter?.contentText?.trim().orEmpty()
+                    if (fallbackText.isNotEmpty() && !OcrPdfEngine.isScannedPlaceholderText(fallbackText)) {
+                        Text(
+                            text = fallbackText.take(650),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF475569),
+                            maxLines = 12,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                }
             } else {
                 Box(
                     modifier = Modifier

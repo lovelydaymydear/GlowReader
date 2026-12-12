@@ -417,6 +417,7 @@ private fun LuminaMainShell(
     val notesAudioState by viewModel.notesAudioState.collectAsStateWithLifecycle()
     val batchDownloadState by viewModel.batchDownloadState.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
+    val isLoadingChapters by viewModel.isLoadingChapters.collectAsStateWithLifecycle()
     val webImportProgress by viewModel.webImportProgress.collectAsStateWithLifecycle()
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
@@ -910,6 +911,7 @@ private fun LuminaMainShell(
                                             dictionaryState = dictionaryState,
                                             showTranslatedChapter = showTranslatedChapter,
                                             isImporting = isImporting,
+                                            isLoadingChapters = isLoadingChapters,
                                             isCheckingUpdates = isCheckingUpdates,
                                             isConvertingPdfToEpub = isConvertingPdfToEpub,
                                             isRepairingReflow = isRepairingReflow,
@@ -1776,6 +1778,7 @@ private fun ReaderTabHost(
     dictionaryState: com.example.ui.AiTaskState<com.example.data.remote.DictionaryLookupResult>,
     showTranslatedChapter: Boolean,
     isImporting: Boolean,
+    isLoadingChapters: Boolean,
     isCheckingUpdates: Boolean,
     isConvertingPdfToEpub: Boolean,
     isRepairingReflow: Boolean,
@@ -1816,6 +1819,7 @@ private fun ReaderTabHost(
         dictionaryState = dictionaryState,
         showTranslatedChapter = showTranslatedChapter,
         isImporting = isImporting,
+        isLoadingChapters = isLoadingChapters,
         isCheckingUpdates = isCheckingUpdates,
         isConvertingPdfToEpub = isConvertingPdfToEpub,
         isRepairingReflow = isRepairingReflow,
