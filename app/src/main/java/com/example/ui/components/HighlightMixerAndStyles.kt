@@ -112,17 +112,50 @@ data class TextLineBounds(
     val bottom: Float
 )
 
+private fun isHiddenOrSpaceGlyph(ch: Char): Boolean {
+    return ch.isWhitespace() ||
+        ch == '\u00A0' || ch == '\u2007' || ch == '\u202F' ||
+        ch == '\u200B' || ch == '\u200C' || ch == '\u200D' ||
+        ch == '\uFEFF' || ch == '\u00AD'
+}
+
 fun computeSpanLineBounds(
     layout: TextLayoutResult,
     textLength: Int,
     startOffset: Int,
-    endOffset: Int
+    endOffset: Int,
+    trimWordEdgePunctuation: Boolean = false
 ): List<TextLineBounds> {
-    val layoutTextLen = layout.layoutInput.text.length
-    val effectiveLen = minOf(textLength, layoutTextLen)
+    val layoutText = layout.layoutInput.text
+    val effectiveLen = minOf(textLength, layoutText.length)
     if (effectiveLen <= 0 || layout.lineCount <= 0) return emptyList()
-    val safeStart = startOffset.coerceIn(0, effectiveLen - 1)
-    val safeEnd = endOffset.coerceIn(safeStart + 1, effectiveLen)
+    var trimStart = startOffset.coerceIn(0, effectiveLen - 1)
+    var trimEnd = endOffset.coerceIn(trimStart + 1, effectiveLen)
+    while (trimStart < trimEnd && isHiddenOrSpaceGlyph(layoutText[trimStart])) {
+        trimStart++
+    }
+    while (trimEnd > trimStart && isHiddenOrSpaceGlyph(layoutText[trimEnd - 1])) {
+        trimEnd--
+    }
+    if (trimWordEdgePunctuation && trimEnd > trimStart) {
+        var hasAlnum = false
+        for (i in trimStart until trimEnd) {
+            if (layoutText[i].isLetterOrDigit()) {
+                hasAlnum = true
+                break
+            }
+        }
+        if (hasAlnum) {
+            while (trimStart < trimEnd && !layoutText[trimStart].isLetterOrDigit()) {
+                trimStart++
+            }
+            while (trimEnd > trimStart && !layoutText[trimEnd - 1].isLetterOrDigit()) {
+                trimEnd--
+            }
+        }
+    }
+    val safeStart = trimStart
+    val safeEnd = trimEnd
     if (safeEnd <= safeStart) return emptyList()
 
     return runCatching {
@@ -139,6 +172,7 @@ fun computeSpanLineBounds(
                 var minLeft = Float.MAX_VALUE
                 var maxRight = -Float.MAX_VALUE
                 for (c in clampedStart until clampedEnd) {
+                    if (isHiddenOrSpaceGlyph(layoutText[c])) continue
                     val box = layout.getBoundingBox(c)
                     if (box.width > 0.2f) {
                         if (box.left < minLeft) minLeft = box.left

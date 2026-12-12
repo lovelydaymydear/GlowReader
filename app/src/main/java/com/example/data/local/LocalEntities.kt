@@ -163,10 +163,10 @@ fun encodePdfWordBoxesJson(boxes: List<PdfWordBox>): String? {
         arr.put(
             JSONObject().apply {
                 put("t", w.text)
-                put("l", w.leftNorm.toDouble())
-                put("to", w.topNorm.toDouble())
-                put("r", w.rightNorm.toDouble())
-                put("b", w.bottomNorm.toDouble())
+                put("l", Math.round(w.leftNorm * 10000.0) / 10000.0)
+                put("to", Math.round(w.topNorm * 10000.0) / 10000.0)
+                put("r", Math.round(w.rightNorm * 10000.0) / 10000.0)
+                put("b", Math.round(w.bottomNorm * 10000.0) / 10000.0)
                 put("cs", w.chapterCharStart)
                 put("ce", w.chapterCharEnd)
             }

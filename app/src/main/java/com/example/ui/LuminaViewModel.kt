@@ -1086,7 +1086,7 @@ class LuminaViewModel(
                     )
                     withContext(Dispatchers.IO + NonCancellable) {
                         dao.upsertBook(savedBook)
-                        bundle.chapters.chunked(120).forEach { batch ->
+                        bundle.chapters.chunked(25).forEach { batch ->
                             dao.upsertChapters(batch)
                         }
                     }
@@ -1705,6 +1705,80 @@ class LuminaViewModel(
                 _events.emit(AppEvent.ShowMessage("OCR ($ocrLanguage) concluído: texto e palavras prontos para destaque e voz!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro na extração OCR."))
+            }
+        }
+    }
+
+    private val inFlightPdfCalibrations = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val completedPdfCalibrations = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun calibratePdfPageBoxes(
+        bitmap: Bitmap,
+        pageNumber: Int,
+        ocrLanguage: String = preferences.value.ocrLanguage
+    ) {
+        val book = activeBook.value ?: return
+        val existingChapter = activeChapters.value.firstOrNull { it.pdfPageIndex == pageNumber }
+            ?: activeChapters.value.getOrNull(pageNumber)
+            ?: return
+        val cacheKey = "${existingChapter.id}_$ocrLanguage"
+        if (bitmap.isRecycled || !completedPdfCalibrations.add(cacheKey)) return
+        if (!inFlightPdfCalibrations.add(cacheKey)) return
+
+        viewModelScope.launch {
+            try {
+                val ocrCopy = withContext(Dispatchers.Default) {
+                    if (bitmap.isRecycled) null
+                    else runCatching { bitmap.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
+                } ?: run {
+                    completedPdfCalibrations.remove(cacheKey)
+                    return@launch
+                }
+                val structured = try {
+                    com.example.engine.OcrPdfEngine.recognizePdfPage(ocrCopy, ocrLanguage).getOrNull()
+                } finally {
+                    if (!ocrCopy.isRecycled) runCatching { ocrCopy.recycle() }
+                }
+                if (structured == null || structured.wordBoxes.isEmpty()) {
+                    completedPdfCalibrations.remove(cacheKey)
+                    return@launch
+                }
+                val latestChapter = withContext(Dispatchers.IO) {
+                    dao.getChaptersForBookSafe(book.id).firstOrNull { it.id == existingChapter.id }
+                } ?: existingChapter
+                val isPlaceholder = com.example.engine.OcrPdfEngine.isScannedPlaceholderText(latestChapter.contentText)
+                val updatedText = if (isPlaceholder && structured.cleanText.isNotBlank()) {
+                    structured.cleanText
+                } else {
+                    latestChapter.contentText
+                }
+                val alignedBoxes = com.example.engine.OcrPdfEngine.alignOcrBoxesToChapterText(
+                    boxes = structured.wordBoxes,
+                    chapterText = updatedText
+                )
+                if (alignedBoxes.isEmpty()) return@launch
+                val updatedTitle = if (isPlaceholder && latestChapter.title.startsWith("Página ")) {
+                    "Página ${pageNumber + 1} (OCR $ocrLanguage)"
+                } else {
+                    latestChapter.title
+                }
+                withContext(Dispatchers.IO) {
+                    dao.upsertChapter(
+                        latestChapter.copy(
+                            title = updatedTitle,
+                            contentText = updatedText,
+                            pdfWordBoxesJson = encodePdfWordBoxesJson(alignedBoxes),
+                            pdfPageIndex = pageNumber
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                completedPdfCalibrations.remove(cacheKey)
+                throw e
+            } catch (_: Throwable) {
+                completedPdfCalibrations.remove(cacheKey)
+            } finally {
+                inFlightPdfCalibrations.remove(cacheKey)
             }
         }
     }
@@ -2468,14 +2542,22 @@ class LuminaViewModel(
                                     android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
                                         if (pageIdx !in 0 until renderer.pageCount) return@runCatching null
                                         renderer.openPage(pageIdx).use { page ->
-                                            val rawW = (page.width * 1.9f).coerceAtLeast(1f)
-                                            val rawH = (page.height * 1.9f).coerceAtLeast(1f)
-                                            val capScale = minOf(1f, 1650f / maxOf(rawW, rawH))
-                                            val w = (rawW * capScale).toInt().coerceIn(240, 1650)
-                                            val h = (rawH * capScale).toInt().coerceIn(240, 1650)
-                                            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
-                                                bitmap.eraseColor(android.graphics.Color.WHITE)
-                                                page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            val rt = Runtime.getRuntime()
+                                            val freeHeap = (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())).coerceAtLeast(0L)
+                                            val maxDimLimit = if (freeHeap < 64L * 1024L * 1024L) 1200f else 1600f
+                                            val rawW = (page.width * 1.8f).coerceAtLeast(1f)
+                                            val rawH = (page.height * 1.8f).coerceAtLeast(1f)
+                                            val capScale = minOf(1f, maxDimLimit / maxOf(rawW, rawH))
+                                            val w = (rawW * capScale).toInt().coerceIn(240, maxDimLimit.toInt())
+                                            val h = (rawH * capScale).toInt().coerceIn(240, maxDimLimit.toInt())
+                                            try {
+                                                Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { bitmap ->
+                                                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                                                    page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                }
+                                            } catch (_: OutOfMemoryError) {
+                                                System.gc()
+                                                null
                                             }
                                         }
                                     }

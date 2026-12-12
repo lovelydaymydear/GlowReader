@@ -3309,8 +3309,10 @@ class TtsAudiobookManager(context: Context) {
                                     var cumMs = 0L
                                     val iSegLen = (item.segment.endChar - item.segment.startChar).coerceAtLeast(1)
 
+                                    var wIdx = 0
                                     for (wRange in item.words) {
                                         if (!isActive || item.uttGen != playbackGeneration || !_state.value.isPlaying) break
+                                        if (wIdx > 0 && !ch.isEmpty) break
                                         val targetEpoch = anchorMs + cumMs
                                         val waitMs = (targetEpoch - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                                         if (waitMs > 0L) delay(waitMs)
@@ -3334,6 +3336,7 @@ class TtsAudiobookManager(context: Context) {
                                                 .roundToInt().toLong().coerceIn(70L, 800L)
                                             cumMs += durMs
                                         }
+                                        wIdx++
                                     }
                                 }
                             }
@@ -3571,18 +3574,16 @@ class TtsAudiobookManager(context: Context) {
 
         val absS = (minStart + rawRelStart).coerceIn(minStart, maxEnd - 1)
         val absE = (minStart + maxOf(rawRelEnd, rawRelStart + 1)).coerceIn(absS + 1, maxEnd)
-        val slice = text.substring(absS, absE)
-        if (slice.trim().none { it.isLetterOrDigit() }) return emptyList()
-
-        val tokens = Regex("\\S+").findAll(slice).mapNotNull { m ->
-            if (m.value.none { it.isLetterOrDigit() }) return@mapNotNull null
-            var ws = absS + m.range.first
-            var we = absS + m.range.last + 1
-            while (ws > minStart && (text[ws - 1].isLetterOrDigit() || text[ws - 1] == '-' || text[ws - 1] == '\'')) ws--
-            while (we < maxEnd && (text[we].isLetterOrDigit() || text[we] == '-' || text[we] == '\'')) we++
+        val slices = findSpeakableWordSlices(text.substring(absS, absE), baseOffset = absS)
+        return slices.mapNotNull { slice ->
+            var ws = slice.range.first
+            var we = slice.range.last + 1
+            while (ws > minStart && (text[ws - 1].isLetterOrDigit() || isInternalWordConnector(text, ws - 1))) ws--
+            while (we < maxEnd && (text[we].isLetterOrDigit() || isInternalWordConnector(text, we))) we++
+            while (ws < we && (isTtsWhitespaceOrInvisible(text[ws]) || !text[ws].isLetterOrDigit())) ws++
+            while (we > ws && (isTtsWhitespaceOrInvisible(text[we - 1]) || !text[we - 1].isLetterOrDigit())) we--
             if (we > ws) ws until we else null
-        }.toList()
-        return tokens
+        }.distinct()
     }
 
     private fun snapRangeToFullWord(
@@ -3599,16 +3600,18 @@ class TtsAudiobookManager(context: Context) {
         var s = (minStart + rawRelStart).coerceIn(minStart, maxEnd - 1)
         var e = (minStart + maxOf(rawRelEnd, rawRelStart + 1)).coerceIn(s + 1, maxEnd)
 
-        while (s < maxEnd && (text[s].isWhitespace() || (!text[s].isLetterOrDigit() && s + 1 < maxEnd))) s++
-        if (s >= maxEnd || text[s].isWhitespace()) return null
+        while (s < maxEnd && (isTtsWhitespaceOrInvisible(text[s]) || !text[s].isLetterOrDigit())) s++
+        if (s >= maxEnd || isTtsWhitespaceOrInvisible(text[s]) || !text[s].isLetterOrDigit()) return null
         if (e <= s) e = (s + 1).coerceAtMost(maxEnd)
 
-        while (s > minStart && (text[s - 1].isLetterOrDigit() || text[s - 1] == '-' || text[s - 1] == '\'')) {
+        while (s > minStart && (text[s - 1].isLetterOrDigit() || isInternalWordConnector(text, s - 1))) {
             s--
         }
-        while (e < maxEnd && (text[e].isLetterOrDigit() || text[e] == '-' || text[e] == '\'')) {
+        while (e < maxEnd && (text[e].isLetterOrDigit() || isInternalWordConnector(text, e))) {
             e++
         }
+        while (s < e && !text[s].isLetterOrDigit()) s++
+        while (e > s && !text[e - 1].isLetterOrDigit()) e--
         return if (e > s) s until e else null
     }
 
@@ -3703,15 +3706,23 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun extractWordsInSegment(segment: SegmentRange): List<IntRange> {
-        val wordRegex = Regex("\\S+")
-        return wordRegex.findAll(segment.text).map { match ->
-            (segment.startChar + match.range.first) until (segment.startChar + match.range.last + 1)
-        }.toList()
+        return findSpeakableWordSlices(segment.text, baseOffset = segment.startChar).mapNotNull { slice ->
+            var ws = slice.range.first
+            var we = slice.range.last + 1
+            val segStart = segment.startChar
+            val segEnd = segment.endChar
+            while (ws < we && !currentText.getOrNull(ws)?.isLetterOrDigit().let { it == true }) {
+                if (ws < segEnd) ws++ else break
+            }
+            while (we > ws && !currentText.getOrNull(we - 1)?.isLetterOrDigit().let { it == true }) {
+                if (we > segStart) we-- else break
+            }
+            if (we > ws) ws until we else slice.range
+        }
     }
 
     private fun findFirstWordInSegment(segment: SegmentRange): IntRange? {
-        val m = Regex("\\S+").find(segment.text) ?: return null
-        return (segment.startChar + m.range.first) until (segment.startChar + m.range.last + 1)
+        return extractWordsInSegment(segment).firstOrNull()
     }
 
     private fun findWordAtOrAfterOffset(segment: SegmentRange, charOffset: Int): IntRange? {
@@ -4333,6 +4344,56 @@ class TtsAudiobookManager(context: Context) {
             return 0L
         }
 
+        internal fun isTtsWhitespaceOrInvisible(ch: Char): Boolean {
+            return ch.isWhitespace() ||
+                ch == '\u00A0' || ch == '\u2007' || ch == '\u202F' ||
+                ch == '\u200B' || ch == '\u200C' || ch == '\u200D' ||
+                ch == '\uFEFF' || ch == '\u00AD'
+        }
+
+        internal fun isInternalWordConnector(text: String, idx: Int): Boolean {
+            if (idx <= 0 || idx + 1 >= text.length) return false
+            val ch = text[idx]
+            if (ch != '-' && ch != '\'' && ch != '’' && ch != '\u2010' && ch != '\u2011') return false
+            return text[idx - 1].isLetterOrDigit() && text[idx + 1].isLetterOrDigit()
+        }
+
+        internal data class TtsWordSlice(val range: IntRange, val value: String)
+
+        internal fun findSpeakableWordSlices(text: String, baseOffset: Int = 0): List<TtsWordSlice> {
+            if (text.isEmpty()) return emptyList()
+            val out = mutableListOf<TtsWordSlice>()
+            val n = text.length
+            var i = 0
+            while (i < n) {
+                while (i < n && isTtsWhitespaceOrInvisible(text[i])) i++
+                if (i >= n) break
+                val start = i
+                while (i < n && !isTtsWhitespaceOrInvisible(text[i])) i++
+                val token = text.substring(start, i)
+                if (token.any { it.isLetterOrDigit() }) {
+                    out.add(TtsWordSlice((baseOffset + start) until (baseOffset + i), token))
+                }
+            }
+            return out
+        }
+
+        internal fun findBoundaryTokenSlices(text: String, baseOffset: Int = 0): List<TtsWordSlice> {
+            if (text.isEmpty()) return emptyList()
+            val out = mutableListOf<TtsWordSlice>()
+            val n = text.length
+            var i = 0
+            while (i < n) {
+                while (i < n && isTtsWhitespaceOrInvisible(text[i])) i++
+                if (i >= n) break
+                val start = i
+                while (i < n && !isTtsWhitespaceOrInvisible(text[i])) i++
+                val token = text.substring(start, i)
+                out.add(TtsWordSlice((baseOffset + start) until (baseOffset + i), token))
+            }
+            return out
+        }
+
         internal fun mapMsBoundariesToSegmentTimings(
             segment: SegmentRange,
             boundaries: List<MsWordBoundary>,
@@ -4354,7 +4415,7 @@ class TtsAudiobookManager(context: Context) {
             }
             val useSpokenMap = matchSourceText === spokenMapping?.spokenText && spokenMapping != null
 
-            val wordMatches = Regex("\\S+").findAll(matchSourceText).toList()
+            val wordMatches = findBoundaryTokenSlices(matchSourceText)
             if (wordMatches.isEmpty() || boundaries.isEmpty()) return emptyList()
 
             val cleanBounds = boundaries.mapNotNull { b ->
@@ -4418,13 +4479,16 @@ class TtsAudiobookManager(context: Context) {
                     continue
                 }
 
-                val maxLookB = minOf(bCursor + 3, cleanBounds.lastIndex)
+                val maxLookB = minOf(bCursor + 8, cleanBounds.lastIndex)
                 var chosenBStart = -1
                 var chosenBEnd = -1
 
                 for (tryB in bCursor..maxLookB) {
                     val (_, bNorm) = cleanBounds[tryB]
-                    if (bNorm == wNorm || (wNorm.length >= 2 && bNorm.contains(wNorm)) || (bNorm.length >= 2 && wNorm.startsWith(bNorm))) {
+                    if (bNorm == wNorm ||
+                        (wNorm.length >= 2 && bNorm.length >= 2 && bNorm.contains(wNorm)) ||
+                        (bNorm.length >= 2 && wNorm.startsWith(bNorm))
+                    ) {
                         chosenBStart = tryB
                         chosenBEnd = tryB
                         if (wNorm.length > bNorm.length) {
@@ -4432,7 +4496,9 @@ class TtsAudiobookManager(context: Context) {
                             var probe = tryB + 1
                             while (probe < cleanBounds.size && assembled.length < wNorm.length) {
                                 val nextNorm = cleanBounds[probe].second
-                                if (wNorm.startsWith(assembled + nextNorm) || wNorm.contains(nextNorm)) {
+                                if (wNorm.startsWith(assembled + nextNorm) ||
+                                    (nextNorm.length >= 2 && wNorm.contains(nextNorm))
+                                ) {
                                     assembled += nextNorm
                                     chosenBEnd = probe
                                     probe++
@@ -4442,6 +4508,27 @@ class TtsAudiobookManager(context: Context) {
                             }
                         }
                         break
+                    }
+                }
+
+                // When TTS expands digits/symbols (e.g. "1979" -> "mil novecentos e setenta e nove"),
+                // lock onto the next matching text word up to 12 boundaries ahead so sync never drifts.
+                if (chosenBStart < 0 && wNorm.any { it.isDigit() }) {
+                    val anchorWindowEnd = minOf(bCursor + 12, cleanBounds.lastIndex)
+                    val nextW = (wCursor + 1..minOf(wCursor + 3, wordMatches.lastIndex))
+                        .firstOrNull { wordNorms[it].any { ch -> ch.isLetter() } }
+                    if (nextW != null) {
+                        val nextWNorm = wordNorms[nextW]
+                        val anchorB = (bCursor + 1..anchorWindowEnd).firstOrNull { probeB ->
+                            val bNorm = cleanBounds[probeB].second
+                            bNorm == nextWNorm ||
+                                (nextWNorm.length >= 3 && bNorm.length >= 3 &&
+                                    (bNorm.contains(nextWNorm) || nextWNorm.contains(bNorm)))
+                        }
+                        if (anchorB != null && anchorB > bCursor) {
+                            chosenBStart = bCursor
+                            chosenBEnd = anchorB - 1
+                        }
                     }
                 }
 
@@ -4457,9 +4544,14 @@ class TtsAudiobookManager(context: Context) {
 
                 var matchedAheadWord = -1
                 val curBNorm = cleanBounds[bCursor].second
-                for (tryW in (wCursor + 1)..minOf(wCursor + 2, wordMatches.lastIndex)) {
+                for (tryW in (wCursor + 1)..minOf(wCursor + 4, wordMatches.lastIndex)) {
                     val aheadNorm = wordNorms[tryW]
-                    if (aheadNorm.isNotEmpty() && (aheadNorm == curBNorm || aheadNorm.contains(curBNorm) || curBNorm.contains(aheadNorm))) {
+                    if (aheadNorm.isNotEmpty() && (
+                            aheadNorm == curBNorm ||
+                                (aheadNorm.length >= 3 && curBNorm.length >= 3 &&
+                                    (aheadNorm.contains(curBNorm) || curBNorm.contains(aheadNorm)))
+                            )
+                    ) {
                         matchedAheadWord = tryW
                         break
                     }
@@ -4534,7 +4626,7 @@ class TtsAudiobookManager(context: Context) {
             pcmBytes: ByteArray,
             sampleRate: Int = NATIVE_PCM_SAMPLE_RATE
         ): List<WordTiming> {
-            val wordMatches = Regex("\\S+").findAll(segment.text).toList()
+            val wordMatches = findSpeakableWordSlices(segment.text)
             if (wordMatches.isEmpty()) return emptyList()
 
             val safeRate = sampleRate.coerceAtLeast(8000)

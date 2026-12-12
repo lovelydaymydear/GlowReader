@@ -1077,7 +1077,7 @@ class DocumentConversionEngine(private val context: Context) {
                 PdfLayoutExtractor.extractPagesAndOutlinesFromFile(
                     pdfFile = pdfFile,
                     maxPageBudgetBytes = maxBudgetBytes,
-                    maxOutlineBudgetBytes = maxOf(maxBudgetBytes, 12L * 1024L * 1024L),
+                    maxOutlineBudgetBytes = maxBudgetBytes,
                     maxPages = maxExtractPages
                 )
             }.getOrElse {
@@ -1093,6 +1093,7 @@ class DocumentConversionEngine(private val context: Context) {
         val coverHex = totalRendererPages.third
         val pageCount = maxOf(totalRendererPages.first, extractedPages.size, 1).coerceAtMost(2000)
         val outlinesByPage = pdfOutlines.groupBy { it.pageIndex }
+        val maxBoxLimit = if (availableHeapBytes() < 48L * 1024L * 1024L) 380 else 720
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
         val initialChapters = (0 until pageCount).map { pageIdx ->
@@ -1115,7 +1116,14 @@ class DocumentConversionEngine(private val context: Context) {
             val textPrimaryTitle = textHeadings.firstOrNull { it.level == 1 && it.charOffset < 420 }?.title
                 ?: textHeadings.firstOrNull { it.charOffset < 280 }?.title
             val detectedTitle = outlinePrimaryTitle ?: textPrimaryTitle
-            val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.take(380)
+            val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.let { rawBoxes ->
+                val limited = rawBoxes.take(maxBoxLimit)
+                if (rawPageText != null && rawPageText != extracted.cleanText) {
+                    OcrPdfEngine.alignOcrBoxesToChapterText(limited, pageText)
+                } else {
+                    limited
+                }
+            }
             ChapterEntity(
                 id = "${bookId}_$pageIdx",
                 bookId = bookId,
@@ -1159,6 +1167,9 @@ class DocumentConversionEngine(private val context: Context) {
         existingChapters: List<ChapterEntity>
     ): List<ChapterEntity>? = withContext(Dispatchers.IO) {
         if (!book.format.equals("PDF", ignoreCase = true) || existingChapters.size < 4) return@withContext null
+        if (existingChapters.size > 400 && !hasComfortableHeapForBytes(64L * 1024L * 1024L)) {
+            return@withContext null
+        }
         val pdfFile = book.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
 
         val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
@@ -1168,7 +1179,11 @@ class DocumentConversionEngine(private val context: Context) {
         }
 
         val outlines = if (pdfFile != null) {
-            val outlineBudget = if (hasComfortableHeapForBytes(14L * 1024L * 1024L)) 14L * 1024L * 1024L else 8L * 1024L * 1024L
+            val outlineBudget = if (hasComfortableHeapForBytes(64L * 1024L * 1024L)) {
+                6L * 1024L * 1024L
+            } else {
+                3L * 1024L * 1024L
+            }
             runCatching {
                 PdfLayoutExtractor.extractOutlinesFromFile(pdfFile, maxBudgetBytes = outlineBudget)
             }.getOrDefault(emptyList())
@@ -1236,7 +1251,11 @@ class DocumentConversionEngine(private val context: Context) {
 
             val extractedPages = if (pdfFile.length() > 0) {
                 runCatching {
-                    val maxPdfBytes = if (hasComfortableHeapForBytes(12L * 1024L * 1024L)) 12L * 1024L * 1024L else 6L * 1024L * 1024L
+                    val maxPdfBytes = if (hasComfortableHeapForBytes(64L * 1024L * 1024L)) {
+                        6L * 1024L * 1024L
+                    } else {
+                        3L * 1024L * 1024L
+                    }
                     PdfLayoutExtractor.extractPagesFromFile(pdfFile, maxBudgetBytes = maxPdfBytes, maxPages = 1000)
                 }.getOrDefault(emptyList()).associateBy { it.pageIndex }
             } else {
@@ -1487,7 +1506,7 @@ class DocumentConversionEngine(private val context: Context) {
         }
         val outW = (srcW * scale).toInt().coerceIn(200, 720)
         val outH = (srcH * scale).toInt().coerceIn(200, 960)
-        val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
         created.eraseColor(Color.WHITE)
         page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
         return created
@@ -3616,8 +3635,16 @@ class DocumentConversionEngine(private val context: Context) {
                         val joinedWord = tailMatch.groupValues[2] + headMatch.groupValues[1] + headMatch.groupValues[2]
                         val newNextText = joinedWord + headMatch.groupValues[3]
                         if (newCurText.isNotEmpty() && newNextText.isNotEmpty()) {
-                            out[i] = cur.copy(contentText = newCurText)
-                            out[i + 1] = next.copy(contentText = newNextText)
+                            val newCurBoxesJson = cur.pdfWordBoxesJson?.let { rawJson ->
+                                val parsed = com.example.data.local.parsePdfWordBoxesJson(rawJson)
+                                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, newCurText))
+                            }
+                            val newNextBoxesJson = next.pdfWordBoxesJson?.let { rawJson ->
+                                val parsed = com.example.data.local.parsePdfWordBoxesJson(rawJson)
+                                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, newNextText))
+                            }
+                            out[i] = cur.copy(contentText = newCurText, pdfWordBoxesJson = newCurBoxesJson ?: cur.pdfWordBoxesJson)
+                            out[i + 1] = next.copy(contentText = newNextText, pdfWordBoxesJson = newNextBoxesJson ?: next.pdfWordBoxesJson)
                         }
                     }
                 }

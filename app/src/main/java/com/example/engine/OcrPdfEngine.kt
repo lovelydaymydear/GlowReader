@@ -203,6 +203,114 @@ object OcrPdfEngine {
         }
     }
 
+    private val ALIGN_WORD_REGEX = Regex("""[\p{L}\p{N}]+(?:['’\-\u2010\u2011][\p{L}\p{N}]+)*""")
+
+    fun isScannedPlaceholderText(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.contains("(digitalizada ou sem camada de texto)", ignoreCase = true)) return true
+        return trimmed.length < 48 && Regex("^Página\\s+\\d+\\b", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)
+    }
+
+    fun needsPdfBoxCalibration(boxes: List<PdfWordBox>, chapterText: String): Boolean {
+        val trimmed = chapterText.trim()
+        if (trimmed.isEmpty() || isScannedPlaceholderText(trimmed)) return false
+        if (boxes.isEmpty()) return true
+
+        val expectedWords = ALIGN_WORD_REGEX.findAll(trimmed).take(60).toList()
+        if (expectedWords.size < 3) return false
+        if (boxes.size < (expectedWords.size * 0.45f).toInt().coerceAtLeast(2)) return true
+
+        val sampleBoxes = if (boxes.size <= 60) boxes else {
+            val step = (boxes.size / 60).coerceAtLeast(1)
+            boxes.filterIndexed { idx, _ -> idx % step == 0 }.take(60)
+        }
+        var validCount = 0
+        for (b in sampleBoxes) {
+            if (b.chapterCharStart < 0 || b.chapterCharEnd > chapterText.length || b.chapterCharEnd <= b.chapterCharStart) {
+                continue
+            }
+            val sliceNorm = normalizeForBoxAlignment(chapterText.substring(b.chapterCharStart, b.chapterCharEnd))
+            val boxNorm = normalizeForBoxAlignment(b.text)
+            if (boxNorm.isEmpty() || sliceNorm == boxNorm ||
+                (boxNorm.length >= 2 && (sliceNorm.contains(boxNorm) || boxNorm.contains(sliceNorm)))
+            ) {
+                validCount++
+            }
+        }
+        return validCount.toFloat() / sampleBoxes.size.coerceAtLeast(1) < 0.72f
+    }
+
+    fun alignOcrBoxesToChapterText(
+        boxes: List<PdfWordBox>,
+        chapterText: String
+    ): List<PdfWordBox> {
+        if (boxes.isEmpty() || chapterText.isEmpty()) return emptyList()
+        val rawAlignMatches = ALIGN_WORD_REGEX.findAll(chapterText).toList()
+        if (rawAlignMatches.isEmpty()) return alignWordBoxesToCleanedText(boxes, chapterText)
+
+        val tokenNorms = rawAlignMatches.map { normalizeForBoxAlignment(it.value) }
+        var tokenCursor = 0
+        val aligned = ArrayList<PdfWordBox>(boxes.size)
+
+        for (box in boxes) {
+            val boxNorm = normalizeForBoxAlignment(box.text)
+            if (boxNorm.isEmpty()) continue
+
+            var matchedIdx = -1
+            val maxLook = minOf(tokenCursor + 10, rawAlignMatches.lastIndex)
+            for (probe in tokenCursor..maxLook) {
+                val tNorm = tokenNorms[probe]
+                if (tNorm == boxNorm ||
+                    (boxNorm.length >= 3 && (tNorm.startsWith(boxNorm) || boxNorm.startsWith(tNorm)))
+                ) {
+                    matchedIdx = probe
+                    break
+                }
+            }
+            if (matchedIdx < 0 && tokenCursor <= maxLook) {
+                for (probe in tokenCursor..maxLook) {
+                    val tNorm = tokenNorms[probe]
+                    if (boxNorm.length >= 3 && tNorm.length >= 3 && (tNorm.contains(boxNorm) || boxNorm.contains(tNorm))) {
+                        matchedIdx = probe
+                        break
+                    }
+                }
+            }
+
+            if (matchedIdx >= 0) {
+                val range = rawAlignMatches[matchedIdx].range
+                aligned.add(
+                    box.copy(
+                        chapterCharStart = range.first,
+                        chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length)
+                    )
+                )
+                tokenCursor = matchedIdx + 1
+            } else if (box.chapterCharStart in 0 until chapterText.length) {
+                val safeEnd = box.chapterCharEnd.coerceIn(box.chapterCharStart + 1, chapterText.length)
+                aligned.add(
+                    box.copy(
+                        chapterCharStart = box.chapterCharStart,
+                        chapterCharEnd = safeEnd
+                    )
+                )
+            }
+        }
+        return aligned
+    }
+
+    private fun normalizeForBoxAlignment(raw: String): String {
+        val decomposed = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+        val sb = StringBuilder(decomposed.length)
+        for (ch in decomposed) {
+            if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt() && ch.isLetterOrDigit()) {
+                sb.append(ch.lowercaseChar())
+            }
+        }
+        return sb.toString()
+    }
+
     private fun alignWordBoxesToCleanedText(
         boxes: List<PdfWordBox>,
         cleanedText: String

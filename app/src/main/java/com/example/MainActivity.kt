@@ -1939,6 +1939,13 @@ private fun ReaderTabHost(
                 useAiVision = useAi
             )
         },
+        onCalibratePdfPageBoxes = { bmp, pageIdx, lang ->
+            viewModel.calibratePdfPageBoxes(
+                bitmap = bmp,
+                pageNumber = pageIdx,
+                ocrLanguage = lang
+            )
+        },
         onPdfNaturalScrollVerticalChange = { vertical -> viewModel.setPdfNaturalScrollVertical(vertical) },
         onOcrLanguageChange = { lang -> viewModel.setOcrLanguage(lang) },
         onOpenAiSettings = onOpenAiSettings,

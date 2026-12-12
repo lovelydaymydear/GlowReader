@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -152,26 +153,41 @@ private class PdfRenderSession(val filePath: String) {
         }
     }
 
-    suspend fun renderPage(pageIdx: Int, maxDimPx: Int = 1480): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun renderPage(pageIdx: Int, maxDimPx: Int? = null): Bitmap? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val r = renderer ?: return@withLock null
             if (pageIdx !in 0 until pageCount) return@withLock null
-            runCatching {
-                r.openPage(pageIdx).use { page ->
-                    val pw = page.width.coerceAtLeast(1)
-                    val ph = page.height.coerceAtLeast(1)
-                    val scale = minOf(
-                        maxDimPx.toFloat() / maxOf(pw, ph).toFloat(),
-                        2.2f
-                    ).coerceAtLeast(0.5f)
-                    val w = (pw * scale).toInt().coerceIn(200, maxDimPx)
-                    val h = (ph * scale).toInt().coerceIn(200, maxDimPx)
-                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
-                        bmp.eraseColor(AndroidColor.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            val rt = Runtime.getRuntime()
+            val freeHeap = (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())).coerceAtLeast(0L)
+            val resolvedMaxDim = maxDimPx ?: if (freeHeap < 48L * 1024L * 1024L) 900 else 1200
+
+            fun renderWithScaleLimit(targetMaxDim: Int): Bitmap? {
+                return try {
+                    r.openPage(pageIdx).use { page ->
+                        val pw = page.width.coerceAtLeast(1)
+                        val ph = page.height.coerceAtLeast(1)
+                        val scale = minOf(
+                            targetMaxDim.toFloat() / maxOf(pw, ph).toFloat(),
+                            2.0f
+                        ).coerceAtLeast(0.45f)
+                        val w = (pw * scale).toInt().coerceIn(200, targetMaxDim)
+                        val h = (ph * scale).toInt().coerceIn(200, targetMaxDim)
+                        Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { bmp ->
+                            bmp.eraseColor(AndroidColor.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        }
                     }
+                } catch (_: OutOfMemoryError) {
+                    null
+                } catch (_: Throwable) {
+                    null
                 }
-            }.getOrNull()
+            }
+
+            renderWithScaleLimit(resolvedMaxDim) ?: run {
+                System.gc()
+                renderWithScaleLimit((resolvedMaxDim * 0.7f).toInt().coerceAtLeast(640))
+            }
         }
     }
 
@@ -197,6 +213,7 @@ fun PdfNormalViewer(
     onPdfNaturalScrollVerticalChange: (Boolean) -> Unit,
     onOcrLanguageChange: (String) -> Unit,
     onExtractPageOcr: (Bitmap, Int, String, Boolean) -> Unit,
+    onCalibratePdfPageBoxes: (Bitmap, Int, String) -> Unit = { _, _, _ -> },
     onConvertPdfToEpub: () -> Unit,
     onApplyPdfHighlight: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String, noteText: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
     onUpdatePdfHighlight: ((highlightId: String, noteText: String, colorKey: String, markStyle: HighlightMarkStyle, startOffset: Int, endOffset: Int, selectedText: String) -> Unit)? = null,
@@ -488,6 +505,7 @@ fun PdfNormalViewer(
                             preferences = preferences,
                             audioState = audioState,
                             activeSelection = pdfSelection?.takeIf { it.pageIndex == pageIdx },
+                            onCalibratePageBoxes = onCalibratePdfPageBoxes,
                             onSelectWordRange = { sel ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 pdfSelection = sel
@@ -528,6 +546,7 @@ fun PdfNormalViewer(
                             preferences = preferences,
                             audioState = audioState,
                             activeSelection = pdfSelection?.takeIf { it.pageIndex == currentPageIdx },
+                            onCalibratePageBoxes = onCalibratePdfPageBoxes,
                             onSelectWordRange = { sel ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 pdfSelection = sel
@@ -725,6 +744,7 @@ private fun PdfRenderedPageItem(
     preferences: ReaderPreferences,
     audioState: AudioPlaybackUiState,
     activeSelection: PdfSelectionState?,
+    onCalibratePageBoxes: (Bitmap, Int, String) -> Unit,
     onSelectWordRange: (PdfSelectionState) -> Unit,
     onClearSelection: () -> Unit
 ) {
@@ -738,14 +758,11 @@ private fun PdfRenderedPageItem(
         session.open()
         val rendered = session.renderPage(pageIndex)
         if (rendered != null) {
-            // Trim far-away cached pages to prevent memory bloat on huge PDFs
-            if (bitmapCache.size > 10) {
+            // Evict from cache map without manual recycle so Compose RenderThread never draws a recycled bitmap
+            if (bitmapCache.size >= 5) {
                 val furthestKey = bitmapCache.keys.maxByOrNull { abs(it - pageIndex) }
-                if (furthestKey != null && abs(furthestKey - pageIndex) > 4) {
-                    val removed = bitmapCache.remove(furthestKey)
-                    if (removed != null && !removed.isRecycled) {
-                        runCatching { removed.recycle() }
-                    }
+                if (furthestKey != null && furthestKey != pageIndex && abs(furthestKey - pageIndex) > 2) {
+                    bitmapCache.remove(furthestKey)
                 }
             }
             bitmapCache[pageIndex] = rendered
@@ -755,6 +772,16 @@ private fun PdfRenderedPageItem(
 
     val wordBoxes = remember(pageChapter?.id, pageChapter?.pdfWordBoxesJson) {
         parsePdfWordBoxesJson(pageChapter?.pdfWordBoxesJson)
+    }
+
+    LaunchedEffect(bitmap, pageChapter?.id, pageChapter?.pdfWordBoxesJson, preferences.ocrLanguage) {
+        val bmp = bitmap
+        val ch = pageChapter
+        if (bmp != null && !bmp.isRecycled && ch != null &&
+            OcrPdfEngine.needsPdfBoxCalibration(wordBoxes, ch.contentText)
+        ) {
+            onCalibratePageBoxes(bmp, pageIndex, preferences.ocrLanguage)
+        }
     }
 
     val ratio = remember(bitmap) {
@@ -799,111 +826,127 @@ private fun PdfRenderedPageItem(
                 }
             }
 
+            val currentWordBoxes by rememberUpdatedState(wordBoxes)
+            val currentPageChapter by rememberUpdatedState(pageChapter)
+            val currentPageHighlights by rememberUpdatedState(pageHighlights)
+            val currentActiveSelection by rememberUpdatedState(activeSelection)
+            val currentTapWordQuickMenuEnabled by rememberUpdatedState(preferences.tapWordQuickMenuEnabled)
+            val currentOnSelectWordRange by rememberUpdatedState(onSelectWordRange)
+            val currentOnClearSelection by rememberUpdatedState(onClearSelection)
+
             // Highlight, TTS Word/Segment, and Selection overlay synced to normalized word boxes
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(wordBoxes, pageChapter?.chapterIndex) {
+                    .pointerInput(pageIndex, pageChapter?.id) {
+                        fun selectAtNormalized(
+                            nx: Float,
+                            ny: Float,
+                            allowRawWordWhenQuickMenuOff: Boolean
+                        ) {
+                            val boxes = currentWordBoxes
+                            val ch = currentPageChapter ?: return
+                            if (boxes.isEmpty()) return
+                            val hitIdx = findNearestWordBoxIndex(boxes, nx, ny)
+                            if (hitIdx < 0) return
+                            val wb = boxes[hitIdx]
+                            val hitHl = currentPageHighlights.firstOrNull { hl ->
+                                wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
+                            }
+                            if (hitHl == null && !allowRawWordWhenQuickMenuOff && !currentTapWordQuickMenuEnabled) {
+                                return
+                            }
+                            val (startBox, endBox) = if (hitHl != null) {
+                                val matching = boxes.indices.filter { idx ->
+                                    val b = boxes[idx]
+                                    b.chapterCharStart < hitHl.endOffset && b.chapterCharEnd > hitHl.startOffset
+                                }
+                                if (matching.isNotEmpty()) matching.first() to matching.last() else hitIdx to hitIdx
+                            } else {
+                                hitIdx to hitIdx
+                            }
+                            currentOnSelectWordRange(
+                                buildPdfSelection(
+                                    chapter = ch,
+                                    pageIndex = pageIndex,
+                                    boxes = boxes,
+                                    startIdx = startBox,
+                                    endIdx = endBox,
+                                    fallbackText = wb.text
+                                )
+                            )
+                        }
+
                         detectTapGestures(
                             onTap = { tapOffset ->
-                                if (activeSelection != null) {
-                                    onClearSelection()
+                                if (currentActiveSelection != null) {
+                                    currentOnClearSelection()
                                     return@detectTapGestures
                                 }
-                                if (wordBoxes.isNotEmpty() && pageChapter != null && size.width > 0 && size.height > 0) {
+                                if (size.width > 0 && size.height > 0) {
                                     val nx = (tapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
                                     val ny = (tapOffset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                    val hitIdx = findNearestWordBoxIndex(wordBoxes, nx, ny)
-                                    if (hitIdx >= 0) {
-                                        val wb = wordBoxes[hitIdx]
-                                        val hitHl = pageHighlights.firstOrNull { hl ->
-                                            wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
-                                        }
-                                        val (startBox, endBox) = if (hitHl != null) {
-                                            val matching = wordBoxes.indices.filter { idx ->
-                                                val b = wordBoxes[idx]
-                                                b.chapterCharStart < hitHl.endOffset && b.chapterCharEnd > hitHl.startOffset
-                                            }
-                                            if (matching.isNotEmpty()) matching.first() to matching.last() else hitIdx to hitIdx
-                                        } else {
-                                            hitIdx to hitIdx
-                                        }
-                                        onSelectWordRange(
-                                            buildPdfSelection(
-                                                chapter = pageChapter,
-                                                pageIndex = pageIndex,
-                                                boxes = wordBoxes,
-                                                startIdx = startBox,
-                                                endIdx = endBox,
-                                                fallbackText = wb.text
-                                            )
-                                        )
-                                    }
+                                    selectAtNormalized(nx, ny, allowRawWordWhenQuickMenuOff = false)
                                 }
                             },
-                            onLongPress = { tapOffset ->
-                                if (wordBoxes.isNotEmpty() && pageChapter != null && size.width > 0 && size.height > 0) {
-                                    val nx = (tapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    val ny = (tapOffset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                    val hitIdx = findNearestWordBoxIndex(wordBoxes, nx, ny)
-                                    if (hitIdx >= 0) {
-                                        onSelectWordRange(
-                                            buildPdfSelection(
-                                                chapter = pageChapter,
-                                                pageIndex = pageIndex,
-                                                boxes = wordBoxes,
-                                                startIdx = hitIdx,
-                                                endIdx = hitIdx,
-                                                fallbackText = wordBoxes[hitIdx].text
-                                            )
-                                        )
-                                    }
+                            onDoubleTap = { doubleTapOffset ->
+                                if (size.width > 0 && size.height > 0) {
+                                    val nx = (doubleTapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    val ny = (doubleTapOffset.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                    selectAtNormalized(nx, ny, allowRawWordWhenQuickMenuOff = true)
                                 }
                             }
                         )
                     }
-                    .pointerInput(wordBoxes, pageChapter?.chapterIndex) {
-                        if (wordBoxes.isEmpty() || pageChapter == null) return@pointerInput
+                    .pointerInput(pageIndex, pageChapter?.id) {
                         var anchorIdx = -1
                         detectDragGesturesAfterLongPress(
                             onDragStart = { startOffset ->
+                                val boxes = currentWordBoxes
+                                val ch = currentPageChapter ?: return@detectDragGesturesAfterLongPress
+                                if (boxes.isEmpty()) return@detectDragGesturesAfterLongPress
                                 val nx = (startOffset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                 val ny = (startOffset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                anchorIdx = findNearestWordBoxIndex(wordBoxes, nx, ny)
+                                anchorIdx = findNearestWordBoxIndex(boxes, nx, ny)
                                 if (anchorIdx >= 0) {
-                                    onSelectWordRange(
+                                    currentOnSelectWordRange(
                                         buildPdfSelection(
-                                            chapter = pageChapter,
+                                            chapter = ch,
                                             pageIndex = pageIndex,
-                                            boxes = wordBoxes,
+                                            boxes = boxes,
                                             startIdx = anchorIdx,
                                             endIdx = anchorIdx,
-                                            fallbackText = wordBoxes[anchorIdx].text
+                                            fallbackText = boxes[anchorIdx].text
                                         )
                                     )
                                 }
                             },
                             onDrag = { change, _ ->
-                                if (anchorIdx >= 0) {
+                                val boxes = currentWordBoxes
+                                val ch = currentPageChapter ?: return@detectDragGesturesAfterLongPress
+                                if (anchorIdx in boxes.indices) {
+                                    change.consume()
                                     val nx = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     val ny = (change.position.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                    val curIdx = findNearestWordBoxIndex(wordBoxes, nx, ny)
+                                    val curIdx = findNearestWordBoxIndex(boxes, nx, ny)
                                     if (curIdx >= 0) {
                                         val sIdx = minOf(anchorIdx, curIdx)
                                         val eIdx = maxOf(anchorIdx, curIdx)
-                                        onSelectWordRange(
+                                        currentOnSelectWordRange(
                                             buildPdfSelection(
-                                                chapter = pageChapter,
+                                                chapter = ch,
                                                 pageIndex = pageIndex,
-                                                boxes = wordBoxes,
+                                                boxes = boxes,
                                                 startIdx = sIdx,
                                                 endIdx = eIdx,
-                                                fallbackText = wordBoxes[sIdx].text
+                                                fallbackText = boxes[sIdx].text
                                             )
                                         )
                                     }
                                 }
-                            }
+                            },
+                            onDragEnd = { anchorIdx = -1 },
+                            onDragCancel = { anchorIdx = -1 }
                         )
                     }
             ) {
@@ -945,7 +988,8 @@ private fun PdfRenderedPageItem(
                 // 2. Active TTS Segment wash
                 if (activeAudioSegment != null) {
                     wordBoxes.filter { wb ->
-                        wb.chapterCharStart <= activeAudioSegment.last && wb.chapterCharEnd > activeAudioSegment.first
+                        wb.chapterCharStart <= activeAudioSegment.last && wb.chapterCharEnd > activeAudioSegment.first &&
+                            wb.text.any { it.isLetterOrDigit() }
                     }.forEach { wb ->
                         drawRoundRect(
                             color = theme.primary.copy(alpha = 0.14f),
@@ -962,7 +1006,8 @@ private fun PdfRenderedPageItem(
                 // 3. Active TTS Word Pill
                 if (activeAudioWord != null) {
                     wordBoxes.filter { wb ->
-                        wb.chapterCharStart <= activeAudioWord.last && wb.chapterCharEnd > activeAudioWord.first
+                        wb.chapterCharStart <= activeAudioWord.last && wb.chapterCharEnd > activeAudioWord.first &&
+                            wb.text.any { it.isLetterOrDigit() }
                     }.forEach { wb ->
                         val l = wb.leftNorm * canvasW - 3f
                         val t = wb.topNorm * canvasH - 2f
@@ -1008,20 +1053,30 @@ private fun PdfRenderedPageItem(
 
 private fun findNearestWordBoxIndex(boxes: List<PdfWordBox>, nx: Float, ny: Float): Int {
     val direct = boxes.indexOfFirst { wb ->
-        nx in (wb.leftNorm - 0.015f)..(wb.rightNorm + 0.015f) &&
-            ny in (wb.topNorm - 0.012f)..(wb.bottomNorm + 0.012f)
+        nx in (wb.leftNorm - 0.008f)..(wb.rightNorm + 0.008f) &&
+            ny in (wb.topNorm - 0.006f)..(wb.bottomNorm + 0.006f)
     }
     if (direct >= 0) return direct
 
     var bestIdx = -1
     var bestDist = Float.MAX_VALUE
     boxes.forEachIndexed { idx, wb ->
-        val cx = (wb.leftNorm + wb.rightNorm) * 0.5f
-        val cy = (wb.topNorm + wb.bottomNorm) * 0.5f
-        val d = abs(nx - cx) + abs(ny - cy) * 2.2f
-        if (d < bestDist && d < 0.08f) {
-            bestDist = d
-            bestIdx = idx
+        val dx = when {
+            nx < wb.leftNorm -> wb.leftNorm - nx
+            nx > wb.rightNorm -> nx - wb.rightNorm
+            else -> 0f
+        }
+        val dy = when {
+            ny < wb.topNorm -> wb.topNorm - ny
+            ny > wb.bottomNorm -> ny - wb.bottomNorm
+            else -> 0f
+        }
+        if (dx <= 0.022f && dy <= 0.015f) {
+            val d = dx + dy * 1.8f
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = idx
+            }
         }
     }
     return bestIdx

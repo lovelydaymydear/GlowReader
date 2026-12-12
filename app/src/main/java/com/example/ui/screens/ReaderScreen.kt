@@ -298,6 +298,13 @@ internal fun extractSentenceAround(text: String, offset: Int): String {
     return text.substring(start, end).trim()
 }
 
+private fun isInternalSelectionConnector(text: String, idx: Int): Boolean {
+    if (idx <= 0 || idx + 1 >= text.length) return false
+    val ch = text[idx]
+    if (ch != '-' && ch != '\'' && ch != '’' && ch != '\u2010' && ch != '\u2011') return false
+    return text[idx - 1].isLetterOrDigit() && text[idx + 1].isLetterOrDigit()
+}
+
 private fun expandToWordBounds(text: String, offset: Int): IntRange? {
     if (text.isEmpty()) return null
     var idx = offset.coerceIn(0, text.lastIndex)
@@ -305,13 +312,15 @@ private fun expandToWordBounds(text: String, offset: Int): IntRange? {
         if (idx > 0 && text[idx - 1].isLetterOrDigit()) idx-- else return null
     }
     var start = idx
-    while (start > 0 && (text[start - 1].isLetterOrDigit() || text[start - 1] in charArrayOf('-', '\'', '’'))) {
+    while (start > 0 && (text[start - 1].isLetterOrDigit() || isInternalSelectionConnector(text, start - 1))) {
         start--
     }
     var end = idx + 1
-    while (end < text.length && (text[end].isLetterOrDigit() || text[end] in charArrayOf('-', '\'', '’'))) {
+    while (end < text.length && (text[end].isLetterOrDigit() || isInternalSelectionConnector(text, end))) {
         end++
     }
+    while (start < end && !text[start].isLetterOrDigit()) start++
+    while (end > start && !text[end - 1].isLetterOrDigit()) end--
     return if (end > start) start until end else null
 }
 
@@ -551,6 +560,7 @@ fun ReaderScreen(
     onLookupDictionaryWithSource: (String, String, String?) -> Unit = { t, s, _ -> onLookupDictionary(t, s) },
     onTranslateSelectionInline: (String, String) -> Unit = { _, _ -> },
     onExtractPdfPageOcr: (Bitmap, Int, String, Boolean) -> Unit = { bmp, idx, _, _ -> onExtractPdfPageWithGemini(bmp, idx) },
+    onCalibratePdfPageBoxes: (Bitmap, Int, String) -> Unit = { _, _, _ -> },
     onPdfNaturalScrollVerticalChange: (Boolean) -> Unit = {},
     onOcrLanguageChange: (String) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
@@ -1656,6 +1666,7 @@ fun ReaderScreen(
                                         onPdfNaturalScrollVerticalChange = onPdfNaturalScrollVerticalChange,
                                         onOcrLanguageChange = onOcrLanguageChange,
                                         onExtractPageOcr = onExtractPdfPageOcr,
+                                        onCalibratePdfPageBoxes = onCalibratePdfPageBoxes,
                                         onConvertPdfToEpub = onConvertPdfToEpub,
                                         onApplyPdfHighlight = { chIdx: Int, s: Int, e: Int, txt: String, note: String, colorKey: String, markStyle: HighlightMarkStyle ->
                                             onSaveHighlight(s, e, txt, note, colorKey, markStyle, chIdx)
@@ -1856,6 +1867,12 @@ fun ReaderScreen(
                                                                         activeSelection = null
                                                                     },
                                                                     onWordTapped = { localOffset ->
+                                                                        if (localOffset < 0) {
+                                                                            if (preferences.autoHideTabsOnRead) {
+                                                                                isReaderChromeHidden = !isReaderChromeHidden
+                                                                            }
+                                                                            return@ChapterSelectableTextBlock
+                                                                        }
                                                                         val offset = (safeStart + localOffset).coerceIn(0, (chText.length - 1).coerceAtLeast(0))
                                                                         if (preferences.tapWordQuickMenuEnabled) {
                                                                             val hitHighlight = chHighlights.firstOrNull { hl ->
@@ -2089,6 +2106,12 @@ fun ReaderScreen(
                                                             activeSelection = null
                                                         },
                                                         onWordTapped = { offset ->
+                                                            if (offset < 0) {
+                                                                if (preferences.autoHideTabsOnRead) {
+                                                                    isReaderChromeHidden = !isReaderChromeHidden
+                                                                }
+                                                                return@ChapterBodyWithMedia
+                                                            }
                                                             if (preferences.tapWordQuickMenuEnabled) {
                                                                 val hitHighlight = chapterHighlights.firstOrNull { hl ->
                                                                     offset in hl.startOffset until hl.endOffset
@@ -3371,7 +3394,8 @@ private fun TtsHighlightedMediaText(
                         layout = tl,
                         textLength = text.length,
                         startOffset = localWordRange.first.coerceIn(0, text.length - 1),
-                        endOffset = (localWordRange.last + 1).coerceIn(1, text.length)
+                        endOffset = (localWordRange.last + 1).coerceIn(1, text.length),
+                        trimWordEdgePunctuation = true
                     )
                     drawActiveWordPill(
                         boundsList = wordBounds,
@@ -3922,6 +3946,13 @@ private fun ChapterSelectableTextBlock(
                     onTtsTextLayoutUpdate(textLayout, layoutCoords, pRange.first)
                 }
             }
+            val currentTextLayout by rememberUpdatedState(textLayout)
+            val currentLayoutCoords by rememberUpdatedState(layoutCoords)
+            val currentHasOpenSelection by rememberUpdatedState(hasOpenSelection)
+            val currentPSelRange by rememberUpdatedState(pSelRange)
+            val currentOnWordTapped by rememberUpdatedState(onWordTapped)
+            val currentOnShowCustomMenu by rememberUpdatedState(onShowCustomMenu)
+            val currentOnClearSelection by rememberUpdatedState(onClearSelection)
             HighlightedChapterText(
                 pText = pText,
                 pHighlights = pHighlights,
@@ -3946,27 +3977,43 @@ private fun ChapterSelectableTextBlock(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(pText, pRange.first, hasOpenSelection, pSelRange) {
+                    .pointerInput(pText, pRange.first) {
                         detectTapGestures(
                             onTap = { tapOffset ->
-                                if (hasOpenSelection || pSelRange != null) {
+                                if (currentHasOpenSelection || currentPSelRange != null) {
                                     dragRange = null
-                                    onClearSelection()
+                                    currentOnClearSelection()
                                     return@detectTapGestures
                                 }
-                                val tl = textLayout
-                                val off = if (tl != null && pText.isNotEmpty()) {
-                                    tl.getOffsetForPosition(tapOffset).coerceIn(0, (pText.length - 1).coerceAtLeast(0))
-                                } else 0
-                                onWordTapped(pRange.first + off)
+                                val tl = currentTextLayout
+                                if (tl == null || pText.isEmpty()) {
+                                    currentOnWordTapped(-1)
+                                    return@detectTapGestures
+                                }
+                                val off = tl.getOffsetForPosition(tapOffset).coerceIn(0, pText.length - 1)
+                                val charBox = runCatching { tl.getBoundingBox(off) }.getOrNull()
+                                val isNearRenderedGlyph = charBox != null &&
+                                    tapOffset.x >= charBox.left - 24f &&
+                                    tapOffset.x <= charBox.right + 24f &&
+                                    tapOffset.y >= charBox.top - 16f &&
+                                    tapOffset.y <= charBox.bottom + 16f
+                                if (isNearRenderedGlyph) {
+                                    currentOnWordTapped(pRange.first + off)
+                                } else {
+                                    currentOnWordTapped(-1)
+                                }
                             },
                             onDoubleTap = { doubleTapOffset ->
-                                val tl = textLayout
-                                if (tl != null && pText.isNotEmpty()) {
+                                val tl = currentTextLayout
+                                val coords = currentLayoutCoords
+                                if (tl != null && pText.isNotEmpty() && coords != null && coords.isAttached) {
                                     val centerOff = tl.getOffsetForPosition(doubleTapOffset).coerceIn(0, pText.length - 1)
-                                    val word = expandToWordBounds(pText, centerOff)
-                                    val coords = layoutCoords
-                                    if (word != null && coords != null && coords.isAttached) {
+                                    val charBox = runCatching { tl.getBoundingBox(centerOff) }.getOrNull()
+                                    val isNearRenderedGlyph = charBox != null &&
+                                        doubleTapOffset.x >= charBox.left - 28f &&
+                                        doubleTapOffset.x <= charBox.right + 28f
+                                    val word = if (isNearRenderedGlyph) expandToWordBounds(pText, centerOff) else null
+                                    if (word != null) {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val startBox = tl.getBoundingBox(word.first)
                                         val endBox = tl.getBoundingBox(word.last.coerceIn(word.first, pText.length - 1))
@@ -3974,7 +4021,7 @@ private fun ChapterSelectableTextBlock(
                                         val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), endBox.bottom))
                                         val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
                                         dragRange = word
-                                        onShowCustomMenu(rect, pRange.first + word.first, pRange.first + word.last + 1)
+                                        currentOnShowCustomMenu(rect, pRange.first + word.first, pRange.first + word.last + 1)
                                     }
                                 }
                             }
@@ -3985,7 +4032,7 @@ private fun ChapterSelectableTextBlock(
                         var anchorWordEndInc = -1
                         detectDragGesturesAfterLongPress(
                             onDragStart = { startOffset ->
-                                val tl = textLayout ?: return@detectDragGesturesAfterLongPress
+                                val tl = currentTextLayout ?: return@detectDragGesturesAfterLongPress
                                 if (pText.isEmpty()) return@detectDragGesturesAfterLongPress
                                 val hit = tl.getOffsetForPosition(startOffset).coerceIn(0, pText.length - 1)
                                 val word = expandToWordBounds(pText, hit) ?: (hit..hit)
@@ -3996,7 +4043,7 @@ private fun ChapterSelectableTextBlock(
                             },
                             onDrag = { change, _ ->
                                 change.consume()
-                                val tl = textLayout ?: return@detectDragGesturesAfterLongPress
+                                val tl = currentTextLayout ?: return@detectDragGesturesAfterLongPress
                                 if (anchorWordStart < 0 || pText.isEmpty()) return@detectDragGesturesAfterLongPress
                                 val curOff = tl.getOffsetForPosition(change.position).coerceIn(0, pText.length - 1)
                                 val wordAtCur = expandToWordBounds(pText, curOff) ?: (curOff..curOff)
@@ -4006,8 +4053,8 @@ private fun ChapterSelectableTextBlock(
                             },
                             onDragEnd = {
                                 val r = dragRange
-                                val tl = textLayout
-                                val coords = layoutCoords
+                                val tl = currentTextLayout
+                                val coords = currentLayoutCoords
                                 if (r != null && r.last >= r.first && tl != null && coords != null && coords.isAttached && pText.isNotEmpty()) {
                                     val s = r.first.coerceIn(0, pText.length - 1)
                                     val e = (r.last + 1).coerceIn(s + 1, pText.length)
@@ -4016,13 +4063,13 @@ private fun ChapterSelectableTextBlock(
                                     val topLeftRoot = coords.localToRoot(Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
                                     val bottomRightRoot = coords.localToRoot(Offset(maxOf(startBox.right, endBox.right), maxOf(startBox.bottom, endBox.bottom)))
                                     val rect = Rect(topLeftRoot.x, topLeftRoot.y, bottomRightRoot.x, bottomRightRoot.y)
-                                    onShowCustomMenu(rect, pRange.first + s, pRange.first + e)
+                                    currentOnShowCustomMenu(rect, pRange.first + s, pRange.first + e)
                                 }
                                 anchorWordStart = -1
                                 anchorWordEndInc = -1
                             },
                             onDragCancel = {
-                                dragRange = pSelRange
+                                dragRange = currentPSelRange
                                 anchorWordStart = -1
                                 anchorWordEndInc = -1
                             }
@@ -4177,7 +4224,8 @@ private fun HighlightedChapterText(
                             layout = tl,
                             textLength = pText.length,
                             startOffset = pWordRange.first.coerceIn(0, pText.length - 1),
-                            endOffset = (pWordRange.last + 1).coerceIn(1, pText.length)
+                            endOffset = (pWordRange.last + 1).coerceIn(1, pText.length),
+                            trimWordEdgePunctuation = true
                         )
                         drawActiveWordPill(
                             boundsList = wordBounds,
