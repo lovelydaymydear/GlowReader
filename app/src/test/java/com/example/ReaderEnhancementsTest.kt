@@ -1712,5 +1712,37 @@ class ReaderEnhancementsTest {
             )
         )
     }
+
+    @Test
+    fun webViewTerminationRecovery_andWattpadPartIdExtraction_behaveSafely() {
+        assertEquals(
+            com.example.ui.sheets.WebViewTerminationAction.AUTO_RECOVER,
+            com.example.ui.sheets.resolveWebViewTerminationAction(didCrash = false, autoRecoveredCount = 0)
+        )
+        assertEquals(
+            com.example.ui.sheets.WebViewTerminationAction.SHOW_CRASH_FALLBACK,
+            com.example.ui.sheets.resolveWebViewTerminationAction(didCrash = false, autoRecoveredCount = 1)
+        )
+        assertEquals(
+            com.example.ui.sheets.WebViewTerminationAction.SHOW_CRASH_FALLBACK,
+            com.example.ui.sheets.resolveWebViewTerminationAction(didCrash = true, autoRecoveredCount = 0)
+        )
+
+        assertEquals(
+            "123456789",
+            com.example.engine.extractWattpadPartIdFromUrl("https://www.wattpad.com/123456789-capitulo-um")
+        )
+        assertEquals(
+            "987654",
+            com.example.engine.extractWattpadPartIdFromUrl("https://www.wattpad.com/story/555/987654-parte-2?utm_source=x")
+        )
+        assertNull(
+            com.example.engine.extractWattpadPartIdFromUrl("https://www.wattpad.com/story/555-minha-historia")
+        )
+        assertNull(
+            com.example.engine.extractWattpadPartIdFromUrl("https://archiveofourown.org/works/12345")
+        )
+    }
 }
+
 

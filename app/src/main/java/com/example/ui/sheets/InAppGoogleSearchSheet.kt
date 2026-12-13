@@ -74,18 +74,52 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.CoverUrlResolver
 import com.example.ui.theme.LocalReaderTheme
+import java.util.Collections
+import java.util.WeakHashMap
 
-private fun destroyWebViewSafely(webView: WebView?) {
+internal enum class WebViewTerminationAction {
+    AUTO_RECOVER,
+    SHOW_CRASH_FALLBACK
+}
+
+internal fun resolveWebViewTerminationAction(
+    didCrash: Boolean,
+    autoRecoveredCount: Int
+): WebViewTerminationAction {
+    return if (!didCrash && autoRecoveredCount < 1) {
+        WebViewTerminationAction.AUTO_RECOVER
+    } else {
+        WebViewTerminationAction.SHOW_CRASH_FALLBACK
+    }
+}
+
+private val destroyedWebViews: MutableSet<WebView> =
+    Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+private fun destroyWebViewSafely(
+    webView: WebView?,
+    rendererAlreadyGone: Boolean = false
+) {
     if (webView == null) return
+    if (!destroyedWebViews.add(webView)) return
     runCatching {
-        webView.stopLoading()
+        if (!rendererAlreadyGone) {
+            webView.stopLoading()
+            webView.onPause()
+            webView.loadUrl("about:blank")
+            webView.clearHistory()
+        }
+        webView.setOnLongClickListener(null)
         webView.webChromeClient = null
+        webView.webViewClient = WebViewClient()
         webView.removeJavascriptInterface("LuminaCoverBridge")
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.removeAllViews()
-        webView.clearHistory()
         webView.destroy()
     }
 }
@@ -130,15 +164,17 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
   }
 
   function reportUrl(url) {
-    if (url && !isNoiseUrl(url) && window.LuminaCoverBridge) {
-      window.LuminaCoverBridge.onImageSelected(url);
-    }
+    try {
+      if (url && !isNoiseUrl(url) && window.LuminaCoverBridge) {
+        window.LuminaCoverBridge.onImageSelected(url);
+      }
+    } catch (e) {}
   }
 
   function scanExpandedPreview() {
     if (!window.LuminaCoverBridge) return false;
     var links = document.querySelectorAll('a[href*="/imgres"], a[href*="imgurl="]');
-    var minLinkIdx = Math.max(0, links.length - 40);
+    var minLinkIdx = Math.max(0, links.length - 30);
     for (var j = links.length - 1; j >= minLinkIdx; j--) {
       var u = extractFromImgresHref(links[j].href);
       if (u && !isNoiseUrl(u)) {
@@ -150,7 +186,7 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
       }
     }
     var imgs = document.querySelectorAll('img');
-    var maxImgs = Math.min(imgs.length, 60);
+    var maxImgs = Math.min(imgs.length, 40);
     for (var i = 0; i < maxImgs; i++) {
       var im = imgs[i];
       var src = im.getAttribute('data-iurl') || im.currentSrc || im.src || '';
@@ -203,15 +239,10 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
         reportUrl(candidate);
       }
     }
-    scheduleScan(320);
+    scheduleScan(380);
   }, true);
 
-  if (window.MutationObserver && document.body) {
-    var obs = new MutationObserver(function() {
-      scheduleScan(500);
-    });
-    obs.observe(document.body, { childList: true, subtree: true });
-  }
+  scheduleScan(700);
 })();
 """
 
@@ -242,6 +273,8 @@ fun InAppGoogleSearchSheet(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewInstanceKey by remember { mutableIntStateOf(0) }
     var rendererCrashed by remember { mutableStateOf(false) }
+    var autoRecoveredCount by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val coverBridge = remember(coverPickerMode) {
         if (!coverPickerMode) null
@@ -264,11 +297,27 @@ fun InAppGoogleSearchSheet(
         }
     }
 
+    DisposableEffect(lifecycleOwner, webViewRef, rendererCrashed) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewRef ?: return@LifecycleEventObserver
+            if (rendererCrashed) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     DisposableEffect(webViewInstanceKey) {
         onDispose {
             val wv = webViewRef
             webViewRef = null
-            destroyWebViewSafely(wv)
+            destroyWebViewSafely(wv, rendererAlreadyGone = rendererCrashed)
         }
     }
 
@@ -481,8 +530,14 @@ fun InAppGoogleSearchSheet(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->
                                     WebView(ctx).apply {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                            settings.safeBrowsingEnabled = false
+                                        }
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
+                                        settings.databaseEnabled = false
+                                        settings.setGeolocationEnabled(false)
                                         settings.builtInZoomControls = true
                                         settings.displayZoomControls = false
                                         settings.loadWithOverviewMode = true
@@ -490,7 +545,7 @@ fun InAppGoogleSearchSheet(
                                         settings.allowFileAccess = false
                                         settings.allowContentAccess = false
                                         settings.mediaPlaybackRequiresUserGesture = true
-                                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                         if (coverBridge != null) {
                                             addJavascriptInterface(coverBridge, "LuminaCoverBridge")
                                             setOnLongClickListener {
@@ -558,18 +613,28 @@ fun InAppGoogleSearchSheet(
                                                 view: WebView?,
                                                 detail: RenderProcessGoneDetail?
                                             ): Boolean {
+                                                val didCrash = detail?.didCrash() == true
                                                 Log.w(
                                                     "InAppGoogleSearchSheet",
-                                                    "WebView renderer process gone (didCrash=${detail?.didCrash()})"
+                                                    "WebView renderer process gone (didCrash=$didCrash)"
                                                 )
                                                 if (webViewRef == view) {
                                                     webViewRef = null
                                                 }
-                                                destroyWebViewSafely(view)
+                                                destroyWebViewSafely(view, rendererAlreadyGone = true)
                                                 loadingProgress = 0
                                                 canGoBack = false
                                                 canGoForward = false
-                                                rendererCrashed = true
+                                                when (resolveWebViewTerminationAction(didCrash, autoRecoveredCount)) {
+                                                    WebViewTerminationAction.AUTO_RECOVER -> {
+                                                        autoRecoveredCount++
+                                                        rendererCrashed = false
+                                                        webViewInstanceKey++
+                                                    }
+                                                    WebViewTerminationAction.SHOW_CRASH_FALLBACK -> {
+                                                        rendererCrashed = true
+                                                    }
+                                                }
                                                 return true
                                             }
                                         }
@@ -578,10 +643,11 @@ fun InAppGoogleSearchSheet(
                                     }
                                 },
                                 onRelease = { wv ->
+                                    val wasDead = rendererCrashed
                                     if (webViewRef == wv) {
                                         webViewRef = null
                                     }
-                                    destroyWebViewSafely(wv)
+                                    destroyWebViewSafely(wv, rendererAlreadyGone = wasDead)
                                 }
                             )
                         }

@@ -704,13 +704,36 @@ class WattpadScraper(
         url: String,
         onProgress: (Int, Int) -> Unit
     ): FanficWork? = withContext(Dispatchers.Main) {
-        val webView = WebView(context)
+        val webView = runCatching { WebView(context) }.getOrNull() ?: return@withContext null
         var rendererGone = false
+        var webViewDestroyed = false
+        fun destroyScraperWebView(rendererAlreadyGone: Boolean) {
+            if (webViewDestroyed) return
+            webViewDestroyed = true
+            runCatching {
+                if (!rendererAlreadyGone) {
+                    webView.stopLoading()
+                    webView.onPause()
+                    webView.loadUrl("about:blank")
+                    webView.clearHistory()
+                }
+                webView.webViewClient = WebViewClient()
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.removeAllViews()
+                webView.destroy()
+            }
+        }
         try {
             webView.visibility = View.GONE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                webView.settings.safeBrowsingEnabled = false
+            }
             webView.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                databaseEnabled = false
+                setGeolocationEnabled(false)
                 loadsImagesAutomatically = false
                 blockNetworkImage = true
                 allowFileAccess = false
@@ -723,7 +746,7 @@ class WattpadScraper(
             runCatching { CookieManager.getInstance().setAcceptCookie(true) }
 
             suspend fun loadAndWait(targetUrl: String) {
-                if (rendererGone) return
+                if (rendererGone || webViewDestroyed) return
                 val finished = CompletableDeferred<Unit>()
                 webView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {
@@ -751,12 +774,7 @@ class WattpadScraper(
                         )
                         rendererGone = true
                         if (!finished.isCompleted) finished.complete(Unit)
-                        runCatching {
-                            (view?.parent as? ViewGroup)?.removeView(view)
-                            view?.stopLoading()
-                            view?.removeAllViews()
-                            view?.destroy()
-                        }
+                        destroyScraperWebView(rendererAlreadyGone = true)
                         return true
                     }
                 }
@@ -769,7 +787,7 @@ class WattpadScraper(
             }
 
             suspend fun evalJs(script: String): String {
-                if (rendererGone) return ""
+                if (rendererGone || webViewDestroyed) return ""
                 val res = CompletableDeferred<String>()
                 runCatching {
                     webView.evaluateJavascript(script) { raw ->
@@ -831,36 +849,67 @@ class WattpadScraper(
             if (total == 0) return@withContext null
 
             val chapters = mutableListOf<FanficChapter>()
+            var webViewChapterLoads = 0
             for (i in 0 until total) {
-                if (rendererGone) break
                 val item = tocArr.optJSONObject(i) ?: continue
                 val chTitle = item.optString("title").trim().ifBlank { "Capítulo ${i + 1}" }
                 val chUrl = item.optString("url").trim().takeIf { it.isNotBlank() } ?: continue
 
-                loadAndWait(chUrl)
-                if (rendererGone) break
-                var preHtml = ""
-                repeat(12) {
-                    if (rendererGone) return@repeat
-                    val extracted = evalJs(
-                        """
-                        (function(){
-                          var pres = document.querySelectorAll('main pre, .part-content pre, pre, .panel-reading p');
-                          if (!pres || pres.length === 0) return '';
-                          var buf = '';
-                          for (var i=0; i<pres.length; i++){
-                            buf += pres[i].outerHTML + '\n';
-                          }
-                          return buf.trim();
-                        })();
-                        """.trimIndent()
-                    )
-                    if (extracted.length > 40) {
-                        preHtml = extracted
-                        return@repeat
+                // Prefer lightweight HTTP API/HTML per chapter once TOC is resolved to minimize renderer memory pressure
+                var preHtml = withContext(Dispatchers.IO) {
+                    val partId = extractWattpadPartIdFromUrl(chUrl)
+                    val apiRaw = if (partId != null) {
+                        runCatching {
+                            fetchRawJson("https://www.wattpad.com/apiv2/storytext?id=$partId")
+                        }.getOrNull()
+                    } else null
+                    val rawCandidate = apiRaw?.takeIf { it.length > 40 }
+                        ?: runCatching { fetchHtml(chUrl) }.getOrNull()
+                    if (rawCandidate.isNullOrBlank()) {
+                        ""
+                    } else {
+                        val doc = Jsoup.parse(rawCandidate, chUrl)
+                        FanficScraperHelper.selectFirstMeaningfulHtml(
+                            doc,
+                            listOf("main pre", ".part-content pre", "pre", ".panel-reading", "body")
+                        )
                     }
-                    delay(450L)
                 }
+
+                if (preHtml.isBlank() && !rendererGone && !webViewDestroyed) {
+                    loadAndWait(chUrl)
+                    if (!rendererGone && !webViewDestroyed) {
+                        webViewChapterLoads++
+                        repeat(12) {
+                            if (rendererGone || webViewDestroyed) return@repeat
+                            val extracted = evalJs(
+                                """
+                                (function(){
+                                  var pres = document.querySelectorAll('main pre, .part-content pre, pre, .panel-reading p');
+                                  if (!pres || pres.length === 0) return '';
+                                  var buf = '';
+                                  for (var i=0; i<pres.length; i++){
+                                    buf += pres[i].outerHTML + '\n';
+                                  }
+                                  return buf.trim();
+                                })();
+                                """.trimIndent()
+                            )
+                            if (extracted.length > 40) {
+                                preHtml = extracted
+                                return@repeat
+                            }
+                            delay(450L)
+                        }
+                        if (webViewChapterLoads % 8 == 0 && !rendererGone && !webViewDestroyed) {
+                            runCatching {
+                                webView.clearHistory()
+                                webView.clearCache(false)
+                            }
+                        }
+                    }
+                }
+
                 if (preHtml.isNotBlank()) {
                     chapters.add(
                         FanficChapter(
@@ -882,16 +931,16 @@ class WattpadScraper(
                 chapters = chapters
             )
         } finally {
-            runCatching {
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.clearHistory()
-                (webView.parent as? ViewGroup)?.removeView(webView)
-                webView.removeAllViews()
-                webView.destroy()
-            }
+            destroyScraperWebView(rendererAlreadyGone = rendererGone)
         }
     }
+}
+
+internal fun extractWattpadPartIdFromUrl(url: String): String? {
+    val clean = url.trim()
+    if (!clean.contains("wattpad.com", ignoreCase = true)) return null
+    val match = Regex("wattpad\\.com/(?:story/\\d+/)?(\\d+)(?:-|/|$|\\?)").find(clean)
+    return match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
 }
 
 class GenericTocFanficScraper(
