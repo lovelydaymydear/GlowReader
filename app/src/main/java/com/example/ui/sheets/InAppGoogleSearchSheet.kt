@@ -1,13 +1,19 @@
 package com.example.ui.sheets
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -52,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +77,19 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.engine.CoverUrlResolver
 import com.example.ui.theme.LocalReaderTheme
 
+private fun destroyWebViewSafely(webView: WebView?) {
+    if (webView == null) return
+    runCatching {
+        webView.stopLoading()
+        webView.webChromeClient = null
+        webView.removeJavascriptInterface("LuminaCoverBridge")
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.removeAllViews()
+        webView.clearHistory()
+        webView.destroy()
+    }
+}
+
 private class GoogleCoverPickerBridge(
     private val mainHandler: Handler,
     private val onCandidateImageUrl: (String) -> Unit
@@ -87,6 +107,8 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
 (function() {
   if (window.__luminaCoverHooked) return;
   window.__luminaCoverHooked = true;
+
+  var scanTimer = null;
 
   function isNoiseUrl(url) {
     if (!url) return true;
@@ -114,8 +136,10 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
   }
 
   function scanExpandedPreview() {
+    if (!window.LuminaCoverBridge) return false;
     var links = document.querySelectorAll('a[href*="/imgres"], a[href*="imgurl="]');
-    for (var j = links.length - 1; j >= 0; j--) {
+    var minLinkIdx = Math.max(0, links.length - 40);
+    for (var j = links.length - 1; j >= minLinkIdx; j--) {
       var u = extractFromImgresHref(links[j].href);
       if (u && !isNoiseUrl(u)) {
         var r = links[j].getBoundingClientRect();
@@ -126,7 +150,8 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
       }
     }
     var imgs = document.querySelectorAll('img');
-    for (var i = 0; i < imgs.length; i++) {
+    var maxImgs = Math.min(imgs.length, 60);
+    for (var i = 0; i < maxImgs; i++) {
       var im = imgs[i];
       var src = im.getAttribute('data-iurl') || im.currentSrc || im.src || '';
       if (!src || isNoiseUrl(src)) continue;
@@ -140,6 +165,14 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
       }
     }
     return false;
+  }
+
+  function scheduleScan(delayMs) {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(function() {
+      scanTimer = null;
+      scanExpandedPreview();
+    }, delayMs || 420);
   }
 
   document.addEventListener('click', function(ev) {
@@ -170,18 +203,15 @@ private const val GOOGLE_IMAGE_PICKER_JS = """
         reportUrl(candidate);
       }
     }
-    setTimeout(scanExpandedPreview, 280);
-    setTimeout(scanExpandedPreview, 750);
+    scheduleScan(320);
   }, true);
 
   if (window.MutationObserver && document.body) {
     var obs = new MutationObserver(function() {
-      scanExpandedPreview();
+      scheduleScan(500);
     });
     obs.observe(document.body, { childList: true, subtree: true });
   }
-
-  setInterval(scanExpandedPreview, 900);
 })();
 """
 
@@ -210,6 +240,8 @@ fun InAppGoogleSearchSheet(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewInstanceKey by remember { mutableIntStateOf(0) }
+    var rendererCrashed by remember { mutableStateOf(false) }
 
     val coverBridge = remember(coverPickerMode) {
         if (!coverPickerMode) null
@@ -225,18 +257,18 @@ fun InAppGoogleSearchSheet(
 
     BackHandler {
         val wv = webViewRef
-        if (wv != null && wv.canGoBack()) {
+        if (!rendererCrashed && wv != null && wv.canGoBack()) {
             wv.goBack()
         } else {
             onDismiss()
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(webViewInstanceKey) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            val wv = webViewRef
             webViewRef = null
+            destroyWebViewSafely(wv)
         }
     }
 
@@ -246,6 +278,22 @@ fun InAppGoogleSearchSheet(
             "https://www.google.com/search?tbm=isch&q=$encoded"
         } else {
             "https://www.google.com/search?q=$encoded"
+        }
+    }
+
+    fun reloadOrRecover(targetUrl: String? = null) {
+        if (targetUrl != null) {
+            currentUrl = targetUrl
+        }
+        val wv = webViewRef
+        if (rendererCrashed || wv == null) {
+            rendererCrashed = false
+            loadingProgress = 0
+            webViewInstanceKey++
+        } else if (targetUrl != null) {
+            wv.loadUrl(targetUrl)
+        } else {
+            wv.reload()
         }
     }
 
@@ -298,17 +346,17 @@ fun InAppGoogleSearchSheet(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = { webViewRef?.goBack() },
-                                    enabled = canGoBack
+                                    enabled = !rendererCrashed && canGoBack
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar página")
                                 }
                                 IconButton(
                                     onClick = { webViewRef?.goForward() },
-                                    enabled = canGoForward
+                                    enabled = !rendererCrashed && canGoForward
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Avançar página")
                                 }
-                                IconButton(onClick = { webViewRef?.reload() }) {
+                                IconButton(onClick = { reloadOrRecover() }) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = "Recarregar")
                                 }
                                 if (!coverPickerMode) {
@@ -343,9 +391,7 @@ fun InAppGoogleSearchSheet(
                                     onClick = {
                                         val q = queryText.trim()
                                         if (q.isNotEmpty()) {
-                                            val url = buildSearchUrl(q)
-                                            currentUrl = url
-                                            webViewRef?.loadUrl(url)
+                                            reloadOrRecover(buildSearchUrl(q))
                                         }
                                     }
                                 ) {
@@ -357,9 +403,7 @@ fun InAppGoogleSearchSheet(
                                 onSearch = {
                                     val q = queryText.trim()
                                     if (q.isNotEmpty()) {
-                                        val url = buildSearchUrl(q)
-                                        currentUrl = url
-                                        webViewRef?.loadUrl(url)
+                                        reloadOrRecover(buildSearchUrl(q))
                                     }
                                 }
                             ),
@@ -369,7 +413,7 @@ fun InAppGoogleSearchSheet(
                     }
                 }
 
-                if (loadingProgress in 1..99) {
+                if (!rendererCrashed && loadingProgress in 1..99) {
                     LinearProgressIndicator(
                         progress = { loadingProgress / 100f },
                         modifier = Modifier
@@ -380,78 +424,168 @@ fun InAppGoogleSearchSheet(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.builtInZoomControls = true
-                                settings.displayZoomControls = false
-                                settings.loadWithOverviewMode = true
-                                settings.useWideViewPort = true
-                                if (coverBridge != null) {
-                                    addJavascriptInterface(coverBridge, "LuminaCoverBridge")
-                                    setOnLongClickListener {
-                                        val hit = hitTestResult
-                                        val extra = hit.extra
-                                        if (!extra.isNullOrBlank() &&
-                                            (hit.type == WebView.HitTestResult.IMAGE_TYPE ||
-                                                hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
-                                        ) {
-                                            detectedCoverUrl = CoverUrlResolver.unwrapImageSearchUrl(extra)
-                                        }
-                                        false
-                                    }
+                    if (rendererCrashed) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "A visualização da página foi interrompida",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = theme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Recarregue a página aqui ou abra diretamente no navegador do aparelho.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = theme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { reloadOrRecover() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = theme.primary),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Recarregar")
                                 }
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        loadingProgress = newProgress
-                                    }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Navegador")
                                 }
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        val uri = request?.url ?: return false
-                                        val scheme = uri.scheme?.lowercase().orEmpty()
-                                        if (scheme == "http" || scheme == "https") {
-                                            val rawStr = uri.toString()
-                                            if (coverPickerMode) {
-                                                val unwrapped = CoverUrlResolver.unwrapImageSearchUrl(rawStr)
-                                                if (unwrapped != rawStr) {
-                                                    detectedCoverUrl = unwrapped
-                                                }
-                                            }
-                                            currentUrl = rawStr
-                                            return false
-                                        }
-                                        return true
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        if (!url.isNullOrBlank()) {
-                                            currentUrl = url
-                                            if (coverPickerMode) {
-                                                val unwrapped = CoverUrlResolver.unwrapImageSearchUrl(url)
-                                                if (unwrapped != url) {
-                                                    detectedCoverUrl = unwrapped
-                                                }
-                                            }
-                                        }
-                                        canGoBack = view?.canGoBack() == true
-                                        canGoForward = view?.canGoForward() == true
-                                        if (coverPickerMode) {
-                                            view?.evaluateJavascript(GOOGLE_IMAGE_PICKER_JS, null)
-                                        }
-                                    }
-                                }
-                                webViewRef = this
-                                loadUrl(currentUrl)
                             }
                         }
-                    )
+                    } else {
+                        key(webViewInstanceKey) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.builtInZoomControls = true
+                                        settings.displayZoomControls = false
+                                        settings.loadWithOverviewMode = true
+                                        settings.useWideViewPort = true
+                                        settings.allowFileAccess = false
+                                        settings.allowContentAccess = false
+                                        settings.mediaPlaybackRequiresUserGesture = true
+                                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                        if (coverBridge != null) {
+                                            addJavascriptInterface(coverBridge, "LuminaCoverBridge")
+                                            setOnLongClickListener {
+                                                val hit = hitTestResult
+                                                val extra = hit.extra
+                                                if (!extra.isNullOrBlank() &&
+                                                    (hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+                                                        hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
+                                                ) {
+                                                    detectedCoverUrl = CoverUrlResolver.unwrapImageSearchUrl(extra)
+                                                }
+                                                false
+                                            }
+                                        }
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                                if (webViewRef == view && !rendererCrashed) {
+                                                    loadingProgress = newProgress
+                                                }
+                                            }
+                                        }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean {
+                                                val uri = request?.url ?: return false
+                                                val scheme = uri.scheme?.lowercase().orEmpty()
+                                                if (scheme == "http" || scheme == "https") {
+                                                    val rawStr = uri.toString()
+                                                    if (coverPickerMode) {
+                                                        val unwrapped = CoverUrlResolver.unwrapImageSearchUrl(rawStr)
+                                                        if (unwrapped != rawStr) {
+                                                            detectedCoverUrl = unwrapped
+                                                        }
+                                                    }
+                                                    currentUrl = rawStr
+                                                    return false
+                                                }
+                                                return true
+                                            }
+
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                if (webViewRef != view || rendererCrashed) return
+                                                if (!url.isNullOrBlank()) {
+                                                    currentUrl = url
+                                                    if (coverPickerMode) {
+                                                        val unwrapped = CoverUrlResolver.unwrapImageSearchUrl(url)
+                                                        if (unwrapped != url) {
+                                                            detectedCoverUrl = unwrapped
+                                                        }
+                                                    }
+                                                }
+                                                canGoBack = view?.canGoBack() == true
+                                                canGoForward = view?.canGoForward() == true
+                                                if (coverPickerMode) {
+                                                    runCatching {
+                                                        view?.evaluateJavascript(GOOGLE_IMAGE_PICKER_JS, null)
+                                                    }
+                                                }
+                                            }
+
+                                            @TargetApi(Build.VERSION_CODES.O)
+                                            override fun onRenderProcessGone(
+                                                view: WebView?,
+                                                detail: RenderProcessGoneDetail?
+                                            ): Boolean {
+                                                Log.w(
+                                                    "InAppGoogleSearchSheet",
+                                                    "WebView renderer process gone (didCrash=${detail?.didCrash()})"
+                                                )
+                                                if (webViewRef == view) {
+                                                    webViewRef = null
+                                                }
+                                                destroyWebViewSafely(view)
+                                                loadingProgress = 0
+                                                canGoBack = false
+                                                canGoForward = false
+                                                rendererCrashed = true
+                                                return true
+                                            }
+                                        }
+                                        webViewRef = this
+                                        loadUrl(currentUrl)
+                                    }
+                                },
+                                onRelease = { wv ->
+                                    if (webViewRef == wv) {
+                                        webViewRef = null
+                                    }
+                                    destroyWebViewSafely(wv)
+                                }
+                            )
+                        }
+                    }
                 }
 
                 AnimatedVisibility(visible = coverPickerMode) {

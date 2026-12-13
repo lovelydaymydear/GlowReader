@@ -1,11 +1,17 @@
 package com.example.engine
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.content.Context
+import android.os.Build
+import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
@@ -699,6 +705,7 @@ class WattpadScraper(
         onProgress: (Int, Int) -> Unit
     ): FanficWork? = withContext(Dispatchers.Main) {
         val webView = WebView(context)
+        var rendererGone = false
         try {
             webView.visibility = View.GONE
             webView.settings.apply {
@@ -706,12 +713,17 @@ class WattpadScraper(
                 domStorageEnabled = true
                 loadsImagesAutomatically = false
                 blockNetworkImage = true
+                allowFileAccess = false
+                allowContentAccess = false
+                mediaPlaybackRequiresUserGesture = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 userAgentString =
                     "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             }
             runCatching { CookieManager.getInstance().setAcceptCookie(true) }
 
             suspend fun loadAndWait(targetUrl: String) {
+                if (rendererGone) return
                 val finished = CompletableDeferred<Unit>()
                 webView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {
@@ -727,27 +739,58 @@ class WattpadScraper(
                             finished.complete(Unit)
                         }
                     }
+
+                    @TargetApi(Build.VERSION_CODES.O)
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        Log.w(
+                            "WattpadScraper",
+                            "Invisible WebView renderer process gone (didCrash=${detail?.didCrash()})"
+                        )
+                        rendererGone = true
+                        if (!finished.isCompleted) finished.complete(Unit)
+                        runCatching {
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                            view?.stopLoading()
+                            view?.removeAllViews()
+                            view?.destroy()
+                        }
+                        return true
+                    }
                 }
-                webView.loadUrl(targetUrl)
+                runCatching {
+                    webView.loadUrl(targetUrl)
+                }.onFailure {
+                    if (!finished.isCompleted) finished.complete(Unit)
+                }
                 withTimeoutOrNull(12_000L) { finished.await() }
             }
 
             suspend fun evalJs(script: String): String {
+                if (rendererGone) return ""
                 val res = CompletableDeferred<String>()
-                webView.evaluateJavascript(script) { raw ->
-                    val cleaned = if (raw == null || raw == "null") "" else {
-                        runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(raw)
+                runCatching {
+                    webView.evaluateJavascript(script) { raw ->
+                        val cleaned = if (raw == null || raw == "null") "" else {
+                            runCatching { JSONArray("[$raw]").getString(0) }.getOrDefault(raw)
+                        }
+                        if (!res.isCompleted) res.complete(cleaned)
                     }
-                    if (!res.isCompleted) res.complete(cleaned)
+                }.onFailure {
+                    if (!res.isCompleted) res.complete("")
                 }
                 return withTimeoutOrNull(4_000L) { res.await() }.orEmpty()
             }
 
             loadAndWait(url)
+            if (rendererGone) return@withContext null
 
             // Wait for dynamic TOC rendering (ul.table-of-contents a)
             var tocJson = ""
             repeat(12) {
+                if (rendererGone) return@repeat
                 val check = evalJs(
                     """
                     (function(){
@@ -777,6 +820,7 @@ class WattpadScraper(
                 }
                 delay(500L)
             }
+            if (rendererGone) return@withContext null
 
             val metaObj = runCatching { JSONObject(tocJson) }.getOrNull() ?: return@withContext null
             val storyTitle = metaObj.optString("title").trim().ifBlank { "Fanfic Wattpad" }
@@ -788,13 +832,16 @@ class WattpadScraper(
 
             val chapters = mutableListOf<FanficChapter>()
             for (i in 0 until total) {
+                if (rendererGone) break
                 val item = tocArr.optJSONObject(i) ?: continue
                 val chTitle = item.optString("title").trim().ifBlank { "Capítulo ${i + 1}" }
                 val chUrl = item.optString("url").trim().takeIf { it.isNotBlank() } ?: continue
 
                 loadAndWait(chUrl)
+                if (rendererGone) break
                 var preHtml = ""
                 repeat(12) {
+                    if (rendererGone) return@repeat
                     val extracted = evalJs(
                         """
                         (function(){
@@ -837,6 +884,10 @@ class WattpadScraper(
         } finally {
             runCatching {
                 webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.clearHistory()
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.removeAllViews()
                 webView.destroy()
             }
         }
