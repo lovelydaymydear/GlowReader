@@ -1053,7 +1053,7 @@ class LuminaViewModel(
         _pendingScrollRatio.value = ratio
         _pendingScrollTarget.value = PendingScrollTarget(resolvedChIdx, safeCharOffset, ratio)
         if (resolvedChIdx != book.currentChapterIndex) {
-            selectChapter(resolvedChIdx, charOffset = safeCharOffset)
+            selectChapter(resolvedChIdx, charOffset = safeCharOffset, stopPlayback = false)
         } else {
             saveReadingPosition(resolvedChIdx, safeCharOffset)
         }
@@ -1642,7 +1642,7 @@ class LuminaViewModel(
         }
     }
 
-    fun selectChapter(chapterIndex: Int, charOffset: Int = 0) {
+    fun selectChapter(chapterIndex: Int, charOffset: Int = 0, stopPlayback: Boolean = true) {
         val book = activeBook.value ?: return
         val chapters = activeChapters.value
         if (chapters.isEmpty()) return
@@ -1659,10 +1659,16 @@ class LuminaViewModel(
         }
         val progress = ((listIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
-        ttsManager.stopAllPlayback()
-        _showTranslatedChapter.value = false
-        _smartInsightState.value = AiTaskState.Idle
-        _translationState.value = AiTaskState.Idle
+        val ttsState = ttsManager.state.value
+        val returningToActiveAudioChapter = ttsState.activeChapterId != null && ttsState.activeChapterId == targetCh.id
+        if (shouldStopPlaybackOnChapterSelect(stopPlayback, ttsState.activeChapterId, targetCh.id, ttsState.isPlaying)) {
+            ttsManager.stopAllPlayback()
+        }
+        if (!returningToActiveAudioChapter) {
+            _showTranslatedChapter.value = false
+            _smartInsightState.value = AiTaskState.Idle
+            _translationState.value = AiTaskState.Idle
+        }
         _pendingScrollRatio.value = scrollRatio
         _pendingScrollTarget.value = PendingScrollTarget(resolvedIdx, safeOffset, scrollRatio)
 
@@ -3515,3 +3521,17 @@ class LuminaViewModel(
         super.onCleared()
     }
 }
+
+internal fun shouldStopPlaybackOnChapterSelect(
+    stopPlayback: Boolean,
+    activeAudioChapterId: String?,
+    targetChapterId: String?,
+    isPlaying: Boolean
+): Boolean {
+    if (!stopPlayback) return false
+    if (isPlaying && !activeAudioChapterId.isNullOrBlank() && activeAudioChapterId == targetChapterId) {
+        return false
+    }
+    return true
+}
+

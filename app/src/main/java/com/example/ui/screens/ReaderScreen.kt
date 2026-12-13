@@ -704,6 +704,7 @@ fun ReaderScreen(
     var pdfCurrentPageIdx by remember(book.id) {
         mutableIntStateOf(((currentChapter.pdfPageIndex.takeIf { it >= 0 }) ?: currentChapter.chapterIndex).coerceAtLeast(0))
     }
+    var pdfNarrationJumpTick by remember(book.id) { mutableIntStateOf(0) }
     var userBrowsingAwayFromTts by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
     var scrollInteractionTick by remember(book.id) { mutableIntStateOf(0) }
     var narrationPillDismissed by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
@@ -1661,12 +1662,25 @@ fun ReaderScreen(
                                     PdfNormalViewer(
                                         pdfPath = book.localFilePath,
                                         targetChapterIndex = book.currentChapterIndex,
+                                        jumpToPageTick = pdfNarrationJumpTick,
                                         chapters = chapters,
                                         allBookHighlights = allBookHighlights,
                                         preferences = preferences,
                                         audioState = audioState,
                                         isExtracting = isImporting,
                                         isConvertingPdfToEpub = isConvertingPdfToEpub,
+                                        isReaderChromeHidden = isReaderChromeHidden,
+                                        onToggleReaderChrome = {
+                                            when {
+                                                floatingMenuState != null || activeSelection != null -> {
+                                                    floatingMenuState = null
+                                                    activeSelection = null
+                                                }
+                                                preferences.autoHideTabsOnRead -> {
+                                                    isReaderChromeHidden = !isReaderChromeHidden
+                                                }
+                                            }
+                                        },
                                         onPageChanged = { pageIdx: Int ->
                                             if (pageIdx != pdfCurrentPageIdx) {
                                                 pdfCurrentPageIdx = pageIdx
@@ -1861,6 +1875,7 @@ fun ReaderScreen(
                                                                     } else null,
                                                                     preferences = preferences,
                                                                     hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                                    isReaderChromeHidden = isReaderChromeHidden,
                                                                     onShowCustomMenu = { rect, localS, localE ->
                                                                         val gS = (safeStart + localS).coerceIn(0, chText.length)
                                                                         val gE = (safeStart + localE).coerceIn(gS, chText.length)
@@ -1882,45 +1897,66 @@ fun ReaderScreen(
                                                                         activeSelection = null
                                                                     },
                                                                     onWordTapped = { localOffset ->
-                                                                        if (localOffset < 0) {
-                                                                            if (preferences.autoHideTabsOnRead) {
-                                                                                isReaderChromeHidden = !isReaderChromeHidden
-                                                                            }
-                                                                            return@ChapterSelectableTextBlock
-                                                                        }
-                                                                        val offset = (safeStart + localOffset).coerceIn(0, (chText.length - 1).coerceAtLeast(0))
-                                                                        if (preferences.tapWordQuickMenuEnabled) {
-                                                                            val hitHighlight = chHighlights.firstOrNull { hl ->
+                                                                        val hasGlyphHit = localOffset >= 0
+                                                                        val offset = if (hasGlyphHit) {
+                                                                            (safeStart + localOffset).coerceIn(0, (chText.length - 1).coerceAtLeast(0))
+                                                                        } else -1
+                                                                        val hitHighlight = if (hasGlyphHit) {
+                                                                            chHighlights.firstOrNull { hl ->
                                                                                 offset in hl.startOffset until hl.endOffset
                                                                             }
-                                                                            if (hitHighlight != null) {
-                                                                                val s = hitHighlight.startOffset.coerceIn(0, chText.length)
-                                                                                val e = hitHighlight.endOffset.coerceIn(s, chText.length)
-                                                                                if (e > s) {
-                                                                                    activeSelection = ActiveTextSelection(
+                                                                        } else null
+                                                                        when (
+                                                                            resolveReaderTextTapOutcome(
+                                                                                hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                                                autoHideTabsOnRead = preferences.autoHideTabsOnRead,
+                                                                                isReaderChromeHidden = isReaderChromeHidden,
+                                                                                tapWordQuickMenuEnabled = preferences.tapWordQuickMenuEnabled,
+                                                                                hasHitHighlight = hitHighlight != null,
+                                                                                hasHitWordOrGlyph = hasGlyphHit
+                                                                            )
+                                                                        ) {
+                                                                            ReaderTextTapOutcome.DISMISS_SELECTION -> {
+                                                                                floatingMenuState = null
+                                                                                activeSelection = null
+                                                                            }
+                                                                            ReaderTextTapOutcome.REVEAL_CHROME -> {
+                                                                                isReaderChromeHidden = false
+                                                                            }
+                                                                            ReaderTextTapOutcome.HIDE_CHROME -> {
+                                                                                isReaderChromeHidden = true
+                                                                            }
+                                                                            ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU -> {
+                                                                                if (hitHighlight != null) {
+                                                                                    val s = hitHighlight.startOffset.coerceIn(0, chText.length)
+                                                                                    val e = hitHighlight.endOffset.coerceIn(s, chText.length)
+                                                                                    if (e > s) {
+                                                                                        activeSelection = ActiveTextSelection(
+                                                                                            chapterIndex = chItem.chapterIndex,
+                                                                                            chapterText = chText,
+                                                                                            selectedText = chText.substring(s, e),
+                                                                                            contextSentence = extractSentenceAround(chText, s),
+                                                                                            startOffset = s,
+                                                                                            endOffset = e,
+                                                                                            anchorOffset = s,
+                                                                                            scopeMode = SelectionScopeMode.SENTENCE
+                                                                                        )
+                                                                                    }
+                                                                                } else if (hasGlyphHit) {
+                                                                                    val sel = buildSelectionForScope(
                                                                                         chapterIndex = chItem.chapterIndex,
-                                                                                        chapterText = chText,
-                                                                                        selectedText = chText.substring(s, e),
-                                                                                        contextSentence = extractSentenceAround(chText, s),
-                                                                                        startOffset = s,
-                                                                                        endOffset = e,
-                                                                                        anchorOffset = s,
-                                                                                        scopeMode = SelectionScopeMode.SENTENCE
+                                                                                        text = chText,
+                                                                                        offset = offset,
+                                                                                        mode = SelectionScopeMode.WORD
                                                                                     )
-                                                                                }
-                                                                            } else {
-                                                                                val sel = buildSelectionForScope(
-                                                                                    chapterIndex = chItem.chapterIndex,
-                                                                                    text = chText,
-                                                                                    offset = offset,
-                                                                                    mode = SelectionScopeMode.WORD
-                                                                                )
-                                                                                if (sel != null) {
-                                                                                    activeSelection = sel
+                                                                                    if (sel != null) {
+                                                                                        activeSelection = sel
+                                                                                    } else if (preferences.autoHideTabsOnRead) {
+                                                                                        isReaderChromeHidden = !isReaderChromeHidden
+                                                                                    }
                                                                                 }
                                                                             }
-                                                                        } else if (preferences.autoHideTabsOnRead) {
-                                                                            isReaderChromeHidden = !isReaderChromeHidden
+                                                                            ReaderTextTapOutcome.NO_OP -> Unit
                                                                         }
                                                                     },
                                                                     onTtsTextLayoutUpdate = if (isSliceAudioActive) {
@@ -2100,6 +2136,7 @@ fun ReaderScreen(
                                                         } else null,
                                                         preferences = preferences,
                                                         hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                        isReaderChromeHidden = isReaderChromeHidden,
                                                         onShowCustomMenu = { rect, sOff, eOff ->
                                                             val safeS = sOff.coerceIn(0, displayedText.length)
                                                             val safeE = eOff.coerceIn(safeS, displayedText.length)
@@ -2121,44 +2158,63 @@ fun ReaderScreen(
                                                             activeSelection = null
                                                         },
                                                         onWordTapped = { offset ->
-                                                            if (offset < 0) {
-                                                                if (preferences.autoHideTabsOnRead) {
-                                                                    isReaderChromeHidden = !isReaderChromeHidden
-                                                                }
-                                                                return@ChapterBodyWithMedia
-                                                            }
-                                                            if (preferences.tapWordQuickMenuEnabled) {
-                                                                val hitHighlight = chapterHighlights.firstOrNull { hl ->
+                                                            val hasGlyphHit = offset >= 0
+                                                            val hitHighlight = if (hasGlyphHit) {
+                                                                chapterHighlights.firstOrNull { hl ->
                                                                     offset in hl.startOffset until hl.endOffset
                                                                 }
-                                                                if (hitHighlight != null) {
-                                                                    val s = hitHighlight.startOffset.coerceIn(0, displayedText.length)
-                                                                    val e = hitHighlight.endOffset.coerceIn(s, displayedText.length)
-                                                                    if (e > s) {
-                                                                        activeSelection = ActiveTextSelection(
+                                                            } else null
+                                                            when (
+                                                                resolveReaderTextTapOutcome(
+                                                                    hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                                    autoHideTabsOnRead = preferences.autoHideTabsOnRead,
+                                                                    isReaderChromeHidden = isReaderChromeHidden,
+                                                                    tapWordQuickMenuEnabled = preferences.tapWordQuickMenuEnabled,
+                                                                    hasHitHighlight = hitHighlight != null,
+                                                                    hasHitWordOrGlyph = hasGlyphHit
+                                                                )
+                                                            ) {
+                                                                ReaderTextTapOutcome.DISMISS_SELECTION -> {
+                                                                    floatingMenuState = null
+                                                                    activeSelection = null
+                                                                }
+                                                                ReaderTextTapOutcome.REVEAL_CHROME -> {
+                                                                    isReaderChromeHidden = false
+                                                                }
+                                                                ReaderTextTapOutcome.HIDE_CHROME -> {
+                                                                    isReaderChromeHidden = true
+                                                                }
+                                                                ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU -> {
+                                                                    if (hitHighlight != null) {
+                                                                        val s = hitHighlight.startOffset.coerceIn(0, displayedText.length)
+                                                                        val e = hitHighlight.endOffset.coerceIn(s, displayedText.length)
+                                                                        if (e > s) {
+                                                                            activeSelection = ActiveTextSelection(
+                                                                                chapterIndex = currentChapter.chapterIndex,
+                                                                                chapterText = displayedText,
+                                                                                selectedText = displayedText.substring(s, e),
+                                                                                contextSentence = extractSentenceAround(displayedText, s),
+                                                                                startOffset = s,
+                                                                                endOffset = e,
+                                                                                anchorOffset = s,
+                                                                                scopeMode = SelectionScopeMode.SENTENCE
+                                                                            )
+                                                                        }
+                                                                    } else if (hasGlyphHit) {
+                                                                        val sel = buildSelectionForScope(
                                                                             chapterIndex = currentChapter.chapterIndex,
-                                                                            chapterText = displayedText,
-                                                                            selectedText = displayedText.substring(s, e),
-                                                                            contextSentence = extractSentenceAround(displayedText, s),
-                                                                            startOffset = s,
-                                                                            endOffset = e,
-                                                                            anchorOffset = s,
-                                                                            scopeMode = SelectionScopeMode.SENTENCE
+                                                                            text = displayedText,
+                                                                            offset = offset,
+                                                                            mode = SelectionScopeMode.WORD
                                                                         )
-                                                                    }
-                                                                } else {
-                                                                    val sel = buildSelectionForScope(
-                                                                        chapterIndex = currentChapter.chapterIndex,
-                                                                        text = displayedText,
-                                                                        offset = offset,
-                                                                        mode = SelectionScopeMode.WORD
-                                                                    )
-                                                                    if (sel != null) {
-                                                                        activeSelection = sel
+                                                                        if (sel != null) {
+                                                                            activeSelection = sel
+                                                                        } else if (preferences.autoHideTabsOnRead) {
+                                                                            isReaderChromeHidden = !isReaderChromeHidden
+                                                                        }
                                                                     }
                                                                 }
-                                                            } else if (preferences.autoHideTabsOnRead) {
-                                                                isReaderChromeHidden = !isReaderChromeHidden
+                                                                ReaderTextTapOutcome.NO_OP -> Unit
                                                             }
                                                         },
                                                         onDescribeMedia = { mediaId ->
@@ -2364,9 +2420,14 @@ fun ReaderScreen(
                                                 userBrowsingAwayFromTts = false
                                                 narrationPillDismissed = false
                                                 showNarrationPillTransient = false
-                                                suppressPositionSyncUntilMs = System.currentTimeMillis() + 1000L
+                                                suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
                                                 onJumpToLocation(targetAudioCh.chapterIndex, targetAudioOffset)
-                                                if (isContinuousMode && continuousRows.isNotEmpty()) {
+                                                if (isPdfNormalMode) {
+                                                    val targetPage = (targetAudioCh.pdfPageIndex.takeIf { it >= 0 } ?: targetAudioCh.chapterIndex)
+                                                        .coerceAtLeast(0)
+                                                    pdfCurrentPageIdx = targetPage
+                                                    pdfNarrationJumpTick++
+                                                } else if (isContinuousMode && continuousRows.isNotEmpty()) {
                                                     val targetRowIdx = findContinuousRowIndexForAudio(
                                                         rows = continuousRows,
                                                         chapterId = targetAudioCh.id,
@@ -2883,7 +2944,12 @@ fun ReaderScreen(
                 suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
                 activeInnerTab = ReaderInnerTab.READ
                 onJumpToLocation(targetIdx, targetCharOffset)
-                if (isContinuousMode && continuousRows.isNotEmpty()) {
+                if (isPdfNormalMode) {
+                    val targetCh = chapters.firstOrNull { it.chapterIndex == targetIdx } ?: chapters.getOrNull(targetIdx)
+                    val targetPage = (targetCh?.pdfPageIndex?.takeIf { it >= 0 } ?: targetIdx).coerceAtLeast(0)
+                    pdfCurrentPageIdx = targetPage
+                    pdfNarrationJumpTick++
+                } else if (isContinuousMode && continuousRows.isNotEmpty()) {
                     val targetRowIdx = findContinuousRowIndexForChapter(
                         rows = continuousRows,
                         chapterIndex = targetIdx,
@@ -3198,6 +3264,7 @@ private fun ChapterBodyWithMedia(
     activeWordRange: IntRange?,
     preferences: ReaderPreferences,
     hasOpenSelection: Boolean,
+    isReaderChromeHidden: Boolean = false,
     onShowCustomMenu: (Rect, Int, Int) -> Unit,
     onClearSelection: () -> Unit,
     onWordTapped: (Int) -> Unit,
@@ -3218,9 +3285,10 @@ private fun ChapterBodyWithMedia(
             activeWordRange = activeWordRange,
             preferences = preferences,
             hasOpenSelection = hasOpenSelection,
+            isReaderChromeHidden = isReaderChromeHidden,
             onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, start + s, start + e) },
             onClearSelection = onClearSelection,
-            onWordTapped = { localOff -> onWordTapped(start + localOff) },
+            onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(start + localOff) },
             onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
         )
         return
@@ -3248,9 +3316,10 @@ private fun ChapterBodyWithMedia(
                     activeWordRange = activeWordRange,
                     preferences = preferences,
                     hasOpenSelection = hasOpenSelection,
+                    isReaderChromeHidden = isReaderChromeHidden,
                     onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, segStart + s, segStart + e) },
                     onClearSelection = onClearSelection,
-                    onWordTapped = { localOff -> onWordTapped(segStart + localOff) },
+                    onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(segStart + localOff) },
                     onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
                 )
             }
@@ -3300,9 +3369,10 @@ private fun ChapterBodyWithMedia(
                 activeWordRange = activeWordRange,
                 preferences = preferences,
                 hasOpenSelection = hasOpenSelection,
+                isReaderChromeHidden = isReaderChromeHidden,
                 onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, tailStart + s, tailStart + e) },
                 onClearSelection = onClearSelection,
-                onWordTapped = { localOff -> onWordTapped(tailStart + localOff) },
+                onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(tailStart + localOff) },
                 onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
             )
         }
@@ -3876,6 +3946,7 @@ private fun ChapterSelectableTextBlock(
     activeWordRange: IntRange?,
     preferences: ReaderPreferences,
     hasOpenSelection: Boolean,
+    isReaderChromeHidden: Boolean = false,
     onShowCustomMenu: (Rect, Int, Int) -> Unit,
     onClearSelection: () -> Unit,
     onWordTapped: (Int) -> Unit,
@@ -3964,6 +4035,8 @@ private fun ChapterSelectableTextBlock(
             val currentTextLayout by rememberUpdatedState(textLayout)
             val currentLayoutCoords by rememberUpdatedState(layoutCoords)
             val currentHasOpenSelection by rememberUpdatedState(hasOpenSelection)
+            val currentAutoHideTabsOnRead by rememberUpdatedState(preferences.autoHideTabsOnRead)
+            val currentIsReaderChromeHidden by rememberUpdatedState(isReaderChromeHidden)
             val currentPSelRange by rememberUpdatedState(pSelRange)
             val currentOnWordTapped by rememberUpdatedState(onWordTapped)
             val currentOnShowCustomMenu by rememberUpdatedState(onShowCustomMenu)
@@ -4000,6 +4073,10 @@ private fun ChapterSelectableTextBlock(
                                     currentOnClearSelection()
                                     return@detectTapGestures
                                 }
+                                if (currentAutoHideTabsOnRead && currentIsReaderChromeHidden) {
+                                    currentOnWordTapped(-1)
+                                    return@detectTapGestures
+                                }
                                 val tl = currentTextLayout
                                 if (tl == null || pText.isEmpty()) {
                                     currentOnWordTapped(-1)
@@ -4019,6 +4096,12 @@ private fun ChapterSelectableTextBlock(
                                 }
                             },
                             onDoubleTap = { doubleTapOffset ->
+                                if (currentAutoHideTabsOnRead && currentIsReaderChromeHidden &&
+                                    !currentHasOpenSelection && currentPSelRange == null
+                                ) {
+                                    currentOnWordTapped(-1)
+                                    return@detectTapGestures
+                                }
                                 val tl = currentTextLayout
                                 val coords = currentLayoutCoords
                                 if (tl != null && pText.isNotEmpty() && coords != null && coords.isAttached) {
@@ -4652,3 +4735,33 @@ private fun AudiobookAndProgressDock(
         onCycleRate = onCycleRate
     )
 }
+
+internal enum class ReaderTextTapOutcome {
+    DISMISS_SELECTION,
+    REVEAL_CHROME,
+    OPEN_HIGHLIGHT_OR_WORD_MENU,
+    HIDE_CHROME,
+    NO_OP
+}
+
+internal fun resolveReaderTextTapOutcome(
+    hasOpenSelection: Boolean,
+    autoHideTabsOnRead: Boolean,
+    isReaderChromeHidden: Boolean,
+    tapWordQuickMenuEnabled: Boolean,
+    hasHitHighlight: Boolean,
+    hasHitWordOrGlyph: Boolean,
+    allowHighlightWhenQuickMenuOff: Boolean = false
+): ReaderTextTapOutcome {
+    if (hasOpenSelection) return ReaderTextTapOutcome.DISMISS_SELECTION
+    if (autoHideTabsOnRead && isReaderChromeHidden) return ReaderTextTapOutcome.REVEAL_CHROME
+    if (hasHitHighlight && (tapWordQuickMenuEnabled || allowHighlightWhenQuickMenuOff)) {
+        return ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU
+    }
+    if (hasHitWordOrGlyph && tapWordQuickMenuEnabled) {
+        return ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU
+    }
+    if (autoHideTabsOnRead) return ReaderTextTapOutcome.HIDE_CHROME
+    return ReaderTextTapOutcome.NO_OP
+}
+

@@ -8,6 +8,8 @@ import android.media.AudioManager
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -303,6 +305,7 @@ class TtsAudiobookManager(context: Context) {
     private val onlineBoundarySemaphore = Semaphore(1)
     @Volatile private var consecutiveOnlineFailures: Int = 0
     @Volatile private var consecutiveRustFailures: Int = 0
+    @Volatile private var consecutiveSilentLiveCompletions: Int = 0
     @Volatile private var preferDirectMsForSession: Boolean = false
     @Volatile private var bypassOnlineForSession: Boolean = false
     @Volatile private var onlineCooldownUntilMs: Long = 0L
@@ -471,6 +474,7 @@ class TtsAudiobookManager(context: Context) {
 
     private fun resetOnlineSessionHealth(resetRustFallback: Boolean = true) {
         consecutiveOnlineFailures = 0
+        consecutiveSilentLiveCompletions = 0
         bypassOnlineForSession = false
         onlineCooldownUntilMs = 0L
         if (resetRustFallback) {
@@ -479,8 +483,27 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        }.getOrDefault(false)
+    }
+
     private fun prefetchNativePcmSegment(chapterId: String, segmentIndex: Int) {
-        if (!useMicrosoftOnline || isBilingualActive) return
+        if (!useMicrosoftOnline || isBilingualActive || !isNetworkAvailable()) return
         if (bypassOnlineForSession || onlineCooldownUntilMs > SystemClock.elapsedRealtime()) return
         val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
             preferDirectMsForSession ||
@@ -1000,20 +1023,82 @@ class TtsAudiobookManager(context: Context) {
             ?: voices.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
     }
 
-    private fun applyAndroidVoiceForRole(engine: TextToSpeech, isDialogue: Boolean) {
+    private fun findOfflineFallbackAndroidVoice(engine: TextToSpeech, preferredLang: String?): Voice? {
+        val voices = runCatching { engine.voices.orEmpty().filterNotNull() }.getOrDefault(emptyList())
+        if (voices.isEmpty()) return null
+        val targetLang = preferredLang?.takeIf { it.isNotBlank() }
+            ?: engine.voice?.locale?.language?.takeIf { it.isNotBlank() }
+            ?: "pt"
+        val offlineMatchingLang = voices.filter {
+            !it.isNetworkConnectionRequired && it.locale?.language.equals(targetLang, ignoreCase = true)
+        }
+        val pool = offlineMatchingLang.ifEmpty {
+            voices.filter { !it.isNetworkConnectionRequired }
+        }
+        return pool.maxByOrNull { v ->
+            var score = 0
+            if (v.locale?.language.equals(targetLang, ignoreCase = true)) score += 100
+            if (v.locale?.country.equals("BR", ignoreCase = true)) score += 30
+            else if (v.locale?.country.equals("PT", ignoreCase = true)) score += 20
+            score += v.quality / 100
+            score
+        }
+    }
+
+    private fun hasUsableOfflineAndroidVoice(engine: TextToSpeech?): Boolean {
+        val eng = engine ?: return false
+        val voices = runCatching { eng.voices.orEmpty().filterNotNull() }.getOrDefault(emptyList())
+        if (voices.isEmpty()) {
+            val active = runCatching { eng.voice }.getOrNull()
+            return active == null || !active.isNetworkConnectionRequired
+        }
+        val preferredLang = msNarrationVoice.substringBefore('-').takeIf { it.isNotBlank() }
+            ?: runCatching { eng.voice?.locale?.language }.getOrNull()
+            ?: "pt"
+        if (voices.any { !it.isNetworkConnectionRequired && it.locale?.language.equals(preferredLang, ignoreCase = true) }) {
+            return true
+        }
+        val active = runCatching { eng.voice }.getOrNull()
+        return active != null && !active.isNetworkConnectionRequired
+    }
+
+    private fun applyAndroidVoiceForRole(
+        engine: TextToSpeech,
+        isDialogue: Boolean,
+        networkAvailable: Boolean = isNetworkAvailable()
+    ) {
         val narrationVoice = androidNarrationVoiceName ?: _state.value.activeVoiceName
         val targetName = if (dialogueVoiceEnabled && isDialogue && !androidDialogueVoiceName.isNullOrBlank()) {
             androidDialogueVoiceName
         } else {
             narrationVoice
         }
-        if (!targetName.isNullOrBlank()) {
-            runCatching {
-                val matched = findMatchingAndroidVoice(engine, targetName)
-                if (matched != null && engine.voice?.name != matched.name) {
-                    engine.voice = matched
+        val matched = if (!targetName.isNullOrBlank()) {
+            findMatchingAndroidVoice(engine, targetName)
+        } else null
+
+        if (!networkAvailable) {
+            if (matched != null && !matched.isNetworkConnectionRequired) {
+                if (engine.voice?.name != matched.name) {
+                    runCatching { engine.voice = matched }
                 }
+                return
             }
+            val currentVoice = runCatching { engine.voice }.getOrNull()
+            if (matched?.isNetworkConnectionRequired == true || currentVoice?.isNetworkConnectionRequired == true) {
+                val offlineVoice = findOfflineFallbackAndroidVoice(
+                    engine = engine,
+                    preferredLang = msNarrationVoice.substringBefore('-').takeIf { it.isNotBlank() }
+                )
+                if (offlineVoice != null && currentVoice?.name != offlineVoice.name) {
+                    runCatching { engine.voice = offlineVoice }
+                }
+                return
+            }
+        }
+
+        if (matched != null && engine.voice?.name != matched.name) {
+            runCatching { engine.voice = matched }
         }
     }
 
@@ -2281,15 +2366,39 @@ class TtsAudiobookManager(context: Context) {
         bypassMicrosoft: Boolean = false,
         initialWordOverride: IntRange? = null
     ) {
+        val networkAvailable = isNetworkAvailable()
         val inOnlineCooldown = bypassOnlineForSession || (onlineCooldownUntilMs > SystemClock.elapsedRealtime())
         if (useMicrosoftOnline && !isBilingualActive && !bypassMicrosoft && !inOnlineCooldown) {
-            playNativeRustSegment(chapterId, segmentIndex, initialWordOverride = initialWordOverride)
-            return
+            if (networkAvailable) {
+                playNativeRustSegment(chapterId, segmentIndex, initialWordOverride = initialWordOverride)
+                return
+            } else {
+                onlineCooldownUntilMs = SystemClock.elapsedRealtime() + 45_000L
+                val engineRef = tts
+                if (engineRef == null || !hasUsableOfflineAndroidVoice(engineRef)) {
+                    stopNativeAudioTrackAndSession()
+                    val msg = "Sem internet e este capítulo não foi baixado offline."
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            activeSegmentRange = null,
+                            activeWordRange = null,
+                            statusMessage = msg
+                        )
+                    }
+                    onStatusError?.invoke(msg)
+                    syncNotificationState()
+                    if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
+                    return
+                }
+            }
         }
         val engine = tts ?: run {
             _state.update {
                 it.copy(
                     isPlaying = false,
+                    activeSegmentRange = null,
+                    activeWordRange = null,
                     statusMessage = "Motor de voz TTS indisponível neste dispositivo."
                 )
             }
@@ -2315,7 +2424,22 @@ class TtsAudiobookManager(context: Context) {
         utteranceSegments.clear()
         utteranceMappings.clear()
 
-        applyAndroidVoiceForRole(engine, segment.isDialogue)
+        applyAndroidVoiceForRole(engine, segment.isDialogue, networkAvailable)
+        if (!networkAvailable && !hasUsableOfflineAndroidVoice(engine)) {
+            val msg = "Sem internet e sem voz offline instalada para este capítulo."
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    activeSegmentRange = null,
+                    activeWordRange = null,
+                    statusMessage = msg
+                )
+            }
+            onStatusError?.invoke(msg)
+            syncNotificationState()
+            if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
+            return
+        }
 
         val progress = if (currentSegments.size <= 1) 0f
         else segmentIndex.toFloat() / currentSegments.size.coerceAtLeast(1)
@@ -2477,7 +2601,7 @@ class TtsAudiobookManager(context: Context) {
                     currentProgressFraction = progress.coerceIn(0f, 1f),
                     remainingDurationSec = remSec,
                     activeSegmentRange = segment.startChar until segment.endChar,
-                    activeWordRange = initialWord,
+                    activeWordRange = null,
                     activeSegmentIsDialogue = segment.isDialogue,
                     statusMessage = null
                 )
@@ -2768,7 +2892,7 @@ class TtsAudiobookManager(context: Context) {
                         if (playedFrames >= targetPlayFrames || SystemClock.elapsedRealtime() >= waitDeadline) break
                         delay(16L)
                     }
-                    true
+                    shouldTreatPcmStreamAsCompleted(hadError = false, writtenPcmBytes = writtenPcmBytes.get())
                 }
             } else {
                 val fullStreamedPcm = ByteArrayOutputStream()
@@ -2907,7 +3031,7 @@ class TtsAudiobookManager(context: Context) {
                             delay(16L)
                         }
                     }
-                    !hadError
+                    shouldTreatPcmStreamAsCompleted(hadError = hadError, writtenPcmBytes = writtenPcmBytes.get())
                 }
             }
 
@@ -3165,9 +3289,18 @@ class TtsAudiobookManager(context: Context) {
 
     private fun fallbackFromNativeRust(chapterId: String, segmentIndex: Int, reason: String) {
         consecutiveOnlineFailures++
-        if (tts != null) {
-            if (consecutiveOnlineFailures >= 3) {
-                onlineCooldownUntilMs = SystemClock.elapsedRealtime() + 20_000L
+        val networkAvailable = isNetworkAvailable()
+        val engineRef = tts
+        if (!networkAvailable) {
+            onlineCooldownUntilMs = SystemClock.elapsedRealtime() + 45_000L
+        }
+        if (engineRef != null && (networkAvailable || hasUsableOfflineAndroidVoice(engineRef))) {
+            if (!networkAvailable) {
+                val msg = "Sem internet: reproduzindo o próximo trecho com voz offline do aparelho."
+                _state.update { it.copy(statusMessage = msg) }
+                onStatusError?.invoke(msg)
+            } else if (consecutiveOnlineFailures >= 3) {
+                onlineCooldownUntilMs = SystemClock.elapsedRealtime() + 45_000L
                 val msg = "Sem resposta das vozes online ($reason). Usando voz do aparelho temporariamente."
                 _state.update { it.copy(statusMessage = msg) }
                 onStatusError?.invoke(msg)
@@ -3176,13 +3309,20 @@ class TtsAudiobookManager(context: Context) {
             }
             playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
         } else {
+            val finalMsg = if (!networkAvailable) {
+                "Sem internet e este capítulo não foi baixado offline."
+            } else {
+                reason
+            }
             _state.update {
                 it.copy(
                     isPlaying = false,
-                    statusMessage = reason
+                    activeSegmentRange = null,
+                    activeWordRange = null,
+                    statusMessage = finalMsg
                 )
             }
-            onStatusError?.invoke(reason)
+            onStatusError?.invoke(finalMsg)
             syncNotificationState()
             if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
         }
@@ -3630,11 +3770,19 @@ class TtsAudiobookManager(context: Context) {
                     val finishedSeg = utteranceSegments.remove(utteranceId)
                     utteranceMappings.remove(utteranceId)
                     utteranceSpeakLeadShifts.remove(utteranceId)
-                    utteranceRangeReceived.remove(utteranceId)
+                    val hadRange = utteranceRangeReceived.remove(utteranceId) == true
                     queuedLiveUtterances.remove(utteranceId)
 
-                    if (startedAt != null && finishedSeg != null && finishedSeg.text.length >= 12) {
-                        val elapsedSec = ((SystemClock.elapsedRealtime() - startedAt) / 1000f - 0.14f).coerceAtLeast(0.25f)
+                    val elapsedMs = startedAt?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: -1L
+                    val suspiciousSilent = finishedSeg != null && isSuspiciousSilentTtsCompletion(
+                        hadRangeStart = hadRange,
+                        textLength = finishedSeg.text.length,
+                        hasSpeakable = hasSpeakableContent(finishedSeg.text),
+                        elapsedMs = elapsedMs
+                    )
+
+                    if (!suspiciousSilent && startedAt != null && finishedSeg != null && finishedSeg.text.length >= 12 && elapsedMs >= 200L) {
+                        val elapsedSec = (elapsedMs / 1000f - 0.14f).coerceAtLeast(0.25f)
                         val rate = _state.value.speechRate.coerceAtLeast(0.5f)
                         val totalWeight = estimateSegmentEffectiveWeight(finishedSeg.text)
                         val normalizedWps = (totalWeight / elapsedSec) / rate
@@ -3694,11 +3842,41 @@ class TtsAudiobookManager(context: Context) {
                             scope.launch {
                                 if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
                                 fallbackWordJob?.cancel()
+                                if (suspiciousSilent) {
+                                    consecutiveSilentLiveCompletions++
+                                    if (consecutiveSilentLiveCompletions >= 2 || !isNetworkAvailable()) {
+                                        cancelRangeSyncJobs()
+                                        queuedLiveUtterances.clear()
+                                        playbackGeneration++
+                                        runCatching { engine.stop() }
+                                        val msg = if (!isNetworkAvailable()) {
+                                            "Sem internet e sem áudio offline disponível para este capítulo."
+                                        } else {
+                                            "Voz do aparelho sem resposta de áudio neste trecho."
+                                        }
+                                        _state.update {
+                                            it.copy(
+                                                isPlaying = false,
+                                                activeSegmentRange = null,
+                                                activeWordRange = null,
+                                                statusMessage = msg
+                                            )
+                                        }
+                                        onStatusError?.invoke(msg)
+                                        syncNotificationState()
+                                        if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
+                                        return@launch
+                                    }
+                                } else {
+                                    consecutiveSilentLiveCompletions = 0
+                                }
                                 val nextIdx = segIdx + 1
                                 if (nextIdx < currentSegments.size) {
                                     val expectedNextId = "live_${uttGen}_${chapterId}_$nextIdx"
                                     if (!queuedLiveUtterances.contains(expectedNextId)) {
-                                        playLiveTtsFromSegment(chapterId, nextIdx)
+                                        val keepBypass = useMicrosoftOnline &&
+                                            (!isNetworkAvailable() || consecutiveOnlineFailures > 0 || onlineCooldownUntilMs > SystemClock.elapsedRealtime())
+                                        playLiveTtsFromSegment(chapterId, nextIdx, bypassMicrosoft = keepBypass)
                                     }
                                 } else {
                                     cancelRangeSyncJobs()
@@ -3723,6 +3901,34 @@ class TtsAudiobookManager(context: Context) {
                             scope.launch {
                                 if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
                                 fallbackWordJob?.cancel()
+                                if (suspiciousSilent) {
+                                    consecutiveSilentLiveCompletions++
+                                    if (consecutiveSilentLiveCompletions >= 2 || !isNetworkAvailable()) {
+                                        cancelRangeSyncJobs()
+                                        queuedLiveUtterances.clear()
+                                        playbackGeneration++
+                                        runCatching { engine.stop() }
+                                        val msg = if (!isNetworkAvailable()) {
+                                            "Sem internet e sem áudio offline disponível para este capítulo."
+                                        } else {
+                                            "Voz do aparelho sem resposta de áudio neste trecho."
+                                        }
+                                        _state.update {
+                                            it.copy(
+                                                isPlaying = false,
+                                                activeSegmentRange = null,
+                                                activeWordRange = null,
+                                                statusMessage = msg
+                                            )
+                                        }
+                                        onStatusError?.invoke(msg)
+                                        syncNotificationState()
+                                        if (!_notesAudioState.value.isPlaying) abandonAudioFocus()
+                                        return@launch
+                                    }
+                                } else {
+                                    consecutiveSilentLiveCompletions = 0
+                                }
                                 if (currentTranslatedSegments.getOrNull(segIdx) != null) {
                                     playBilingualSegment(chapterId, segIdx, phase = "TRANSLATION")
                                 } else {
@@ -5302,3 +5508,20 @@ class TtsAudiobookManager(context: Context) {
             }
     }
 }
+
+internal fun shouldTreatPcmStreamAsCompleted(
+    hadError: Boolean,
+    writtenPcmBytes: Long
+): Boolean = !hadError && writtenPcmBytes >= 64L
+
+internal fun isSuspiciousSilentTtsCompletion(
+    hadRangeStart: Boolean,
+    textLength: Int,
+    hasSpeakable: Boolean,
+    elapsedMs: Long
+): Boolean {
+    if (hadRangeStart) return false
+    if (!hasSpeakable || textLength < 14) return false
+    return elapsedMs in 0L..120L
+}
+

@@ -218,12 +218,15 @@ private class PdfRenderSession(val filePath: String) {
 fun PdfNormalViewer(
     pdfPath: String,
     targetChapterIndex: Int,
+    jumpToPageTick: Int = 0,
     chapters: List<ChapterEntity>,
     allBookHighlights: List<HighlightEntity>,
     preferences: ReaderPreferences,
     audioState: AudioPlaybackUiState,
     isExtracting: Boolean,
     isConvertingPdfToEpub: Boolean,
+    isReaderChromeHidden: Boolean = false,
+    onToggleReaderChrome: () -> Unit = {},
     onPageChanged: (Int) -> Unit,
     onPdfNaturalScrollVerticalChange: (Boolean) -> Unit,
     onOcrLanguageChange: (String) -> Unit,
@@ -318,6 +321,14 @@ fun PdfNormalViewer(
         else {
             val ch = chapters.firstOrNull { it.id == audioState.activeChapterId }
             ch?.pdfPageIndex?.takeIf { it >= 0 } ?: ch?.chapterIndex
+        }
+    }
+    LaunchedEffect(jumpToPageTick) {
+        if (jumpToPageTick <= 0 || totalPages <= 0) return@LaunchedEffect
+        val bounded = (activeAudioPageIdx ?: targetPageFromChapter).coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+        currentPageIdx = bounded
+        if (preferences.pdfNaturalScrollVertical) {
+            runCatching { listState.animateScrollToItem(bounded) }
         }
     }
     LaunchedEffect(activeAudioPageIdx, preferences.pdfNaturalScrollVertical) {
@@ -466,6 +477,10 @@ fun PdfNormalViewer(
         }
 
         // Main PDF Viewport
+        val latestPdfSelection by rememberUpdatedState(pdfSelection)
+        val latestAutoHideTabsOnRead by rememberUpdatedState(preferences.autoHideTabsOnRead)
+        val latestIsReaderChromeHidden by rememberUpdatedState(isReaderChromeHidden)
+        val latestOnToggleReaderChrome by rememberUpdatedState(onToggleReaderChrome)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -484,6 +499,15 @@ fun PdfNormalViewer(
                                 x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
                                 y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY)
                             )
+                        }
+                    }
+                }
+                .pointerInput(pdfPath) {
+                    detectTapGestures {
+                        if (latestPdfSelection != null) {
+                            pdfSelection = null
+                        } else if (latestAutoHideTabsOnRead || latestIsReaderChromeHidden) {
+                            latestOnToggleReaderChrome()
                         }
                     }
                 }
@@ -541,6 +565,8 @@ fun PdfNormalViewer(
                             preferences = preferences,
                             audioState = audioState,
                             activeSelection = pdfSelection?.takeIf { it.pageIndex == pageIdx },
+                            isReaderChromeHidden = isReaderChromeHidden,
+                            onToggleReaderChrome = onToggleReaderChrome,
                             onCalibratePageBoxes = onCalibratePdfPageBoxes,
                             onSelectWordRange = { sel ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -582,6 +608,8 @@ fun PdfNormalViewer(
                             preferences = preferences,
                             audioState = audioState,
                             activeSelection = pdfSelection?.takeIf { it.pageIndex == currentPageIdx },
+                            isReaderChromeHidden = isReaderChromeHidden,
+                            onToggleReaderChrome = onToggleReaderChrome,
                             onCalibratePageBoxes = onCalibratePdfPageBoxes,
                             onSelectWordRange = { sel ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -780,6 +808,8 @@ private fun PdfRenderedPageItem(
     preferences: ReaderPreferences,
     audioState: AudioPlaybackUiState,
     activeSelection: PdfSelectionState?,
+    isReaderChromeHidden: Boolean = false,
+    onToggleReaderChrome: () -> Unit = {},
     onCalibratePageBoxes: (Bitmap, Int, String) -> Unit,
     onSelectWordRange: (PdfSelectionState) -> Unit,
     onClearSelection: () -> Unit
@@ -905,6 +935,9 @@ private fun PdfRenderedPageItem(
             val currentPageHighlights by rememberUpdatedState(pageHighlights)
             val currentActiveSelection by rememberUpdatedState(activeSelection)
             val currentTapWordQuickMenuEnabled by rememberUpdatedState(preferences.tapWordQuickMenuEnabled)
+            val currentAutoHideTabsOnRead by rememberUpdatedState(preferences.autoHideTabsOnRead)
+            val currentIsReaderChromeHidden by rememberUpdatedState(isReaderChromeHidden)
+            val currentOnToggleReaderChrome by rememberUpdatedState(onToggleReaderChrome)
             val currentOnSelectWordRange by rememberUpdatedState(onSelectWordRange)
             val currentOnClearSelection by rememberUpdatedState(onClearSelection)
 
@@ -913,42 +946,64 @@ private fun PdfRenderedPageItem(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(pageIndex, pageChapter?.id) {
-                        fun selectAtNormalized(
+                        fun handleTapAtNormalized(
                             nx: Float,
                             ny: Float,
                             allowRawWordWhenQuickMenuOff: Boolean
                         ) {
                             val boxes = currentWordBoxes
-                            val ch = currentPageChapter ?: return
-                            if (boxes.isEmpty()) return
-                            val hitIdx = findNearestWordBoxIndex(boxes, nx, ny)
-                            if (hitIdx < 0) return
-                            val wb = boxes[hitIdx]
-                            val hitHl = currentPageHighlights.firstOrNull { hl ->
-                                wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
-                            }
-                            if (hitHl == null && !allowRawWordWhenQuickMenuOff && !currentTapWordQuickMenuEnabled) {
-                                return
-                            }
-                            val (startBox, endBox) = if (hitHl != null) {
-                                val matching = boxes.indices.filter { idx ->
-                                    val b = boxes[idx]
-                                    b.chapterCharStart < hitHl.endOffset && b.chapterCharEnd > hitHl.startOffset
+                            val ch = currentPageChapter
+                            val hitIdx = if (ch != null && boxes.isNotEmpty()) findNearestWordBoxIndex(boxes, nx, ny) else -1
+                            val wb = if (hitIdx >= 0) boxes[hitIdx] else null
+                            val hitHl = if (wb != null) {
+                                currentPageHighlights.firstOrNull { hl ->
+                                    wb.chapterCharStart < hl.endOffset && wb.chapterCharEnd > hl.startOffset
                                 }
-                                if (matching.isNotEmpty()) matching.first() to matching.last() else hitIdx to hitIdx
+                            } else null
+                            val outcome = if (allowRawWordWhenQuickMenuOff) {
+                                if (ch != null && wb != null) ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU else ReaderTextTapOutcome.NO_OP
                             } else {
-                                hitIdx to hitIdx
-                            }
-                            currentOnSelectWordRange(
-                                buildPdfSelection(
-                                    chapter = ch,
-                                    pageIndex = pageIndex,
-                                    boxes = boxes,
-                                    startIdx = startBox,
-                                    endIdx = endBox,
-                                    fallbackText = wb.text
+                                resolveReaderTextTapOutcome(
+                                    hasOpenSelection = currentActiveSelection != null,
+                                    autoHideTabsOnRead = currentAutoHideTabsOnRead,
+                                    isReaderChromeHidden = currentIsReaderChromeHidden,
+                                    tapWordQuickMenuEnabled = currentTapWordQuickMenuEnabled,
+                                    hasHitHighlight = hitHl != null,
+                                    hasHitWordOrGlyph = wb != null,
+                                    allowHighlightWhenQuickMenuOff = true
                                 )
-                            )
+                            }
+                            when (outcome) {
+                                ReaderTextTapOutcome.DISMISS_SELECTION -> currentOnClearSelection()
+                                ReaderTextTapOutcome.REVEAL_CHROME,
+                                ReaderTextTapOutcome.HIDE_CHROME -> currentOnToggleReaderChrome()
+                                ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU -> {
+                                    if (ch != null && wb != null) {
+                                        val (startBox, endBox) = if (hitHl != null) {
+                                            val matching = boxes.indices.filter { idx ->
+                                                val b = boxes[idx]
+                                                b.chapterCharStart < hitHl.endOffset && b.chapterCharEnd > hitHl.startOffset
+                                            }
+                                            if (matching.isNotEmpty()) matching.first() to matching.last() else hitIdx to hitIdx
+                                        } else {
+                                            hitIdx to hitIdx
+                                        }
+                                        currentOnSelectWordRange(
+                                            buildPdfSelection(
+                                                chapter = ch,
+                                                pageIndex = pageIndex,
+                                                boxes = boxes,
+                                                startIdx = startBox,
+                                                endIdx = endBox,
+                                                fallbackText = wb.text
+                                            )
+                                        )
+                                    } else if (currentAutoHideTabsOnRead) {
+                                        currentOnToggleReaderChrome()
+                                    }
+                                }
+                                ReaderTextTapOutcome.NO_OP -> Unit
+                            }
                         }
 
                         detectTapGestures(
@@ -957,17 +1012,27 @@ private fun PdfRenderedPageItem(
                                     currentOnClearSelection()
                                     return@detectTapGestures
                                 }
+                                if (currentAutoHideTabsOnRead && currentIsReaderChromeHidden) {
+                                    currentOnToggleReaderChrome()
+                                    return@detectTapGestures
+                                }
                                 if (size.width > 0 && size.height > 0) {
                                     val nx = (tapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
                                     val ny = (tapOffset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                    selectAtNormalized(nx, ny, allowRawWordWhenQuickMenuOff = false)
+                                    handleTapAtNormalized(nx, ny, allowRawWordWhenQuickMenuOff = false)
+                                } else if (currentAutoHideTabsOnRead) {
+                                    currentOnToggleReaderChrome()
                                 }
                             },
                             onDoubleTap = { doubleTapOffset ->
+                                if (currentAutoHideTabsOnRead && currentIsReaderChromeHidden && currentActiveSelection == null) {
+                                    currentOnToggleReaderChrome()
+                                    return@detectTapGestures
+                                }
                                 if (size.width > 0 && size.height > 0) {
                                     val nx = (doubleTapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
                                     val ny = (doubleTapOffset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                    selectAtNormalized(nx, ny, allowRawWordWhenQuickMenuOff = true)
+                                    handleTapAtNormalized(nx, ny, allowRawWordWhenQuickMenuOff = true)
                                 }
                             }
                         )

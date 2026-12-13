@@ -1573,4 +1573,144 @@ class ReaderEnhancementsTest {
         assertTrue(com.example.ui.theme.HighlightMarkStyle.WAVY in styles)
         assertTrue(com.example.ui.theme.HighlightMarkStyle.CALLIGRAPHY_TAPE in styles)
     }
+
+    @Test
+    fun shouldStopPlaybackOnChapterSelect_preservesAudioWhenJumpingBackToNarration() {
+        assertFalse(
+            com.example.ui.shouldStopPlaybackOnChapterSelect(
+                stopPlayback = false,
+                activeAudioChapterId = "ch_1",
+                targetChapterId = "ch_1",
+                isPlaying = true
+            )
+        )
+        assertFalse(
+            com.example.ui.shouldStopPlaybackOnChapterSelect(
+                stopPlayback = true,
+                activeAudioChapterId = "ch_2",
+                targetChapterId = "ch_2",
+                isPlaying = true
+            )
+        )
+        assertTrue(
+            com.example.ui.shouldStopPlaybackOnChapterSelect(
+                stopPlayback = true,
+                activeAudioChapterId = "ch_1",
+                targetChapterId = "ch_3",
+                isPlaying = true
+            )
+        )
+        assertTrue(
+            com.example.ui.shouldStopPlaybackOnChapterSelect(
+                stopPlayback = true,
+                activeAudioChapterId = "ch_1",
+                targetChapterId = "ch_1",
+                isPlaying = false
+            )
+        )
+    }
+
+    @Test
+    fun resolveReaderTextTapOutcome_revealsHiddenChromeBeforeWordMenuAndDismissesSelection() {
+        assertEquals(
+            com.example.ui.screens.ReaderTextTapOutcome.DISMISS_SELECTION,
+            com.example.ui.screens.resolveReaderTextTapOutcome(
+                hasOpenSelection = true,
+                autoHideTabsOnRead = true,
+                isReaderChromeHidden = true,
+                tapWordQuickMenuEnabled = true,
+                hasHitHighlight = true,
+                hasHitWordOrGlyph = true
+            )
+        )
+        // Even with tapWordQuickMenuEnabled = true and tapping directly on a word, hidden chrome must reappear first
+        assertEquals(
+            com.example.ui.screens.ReaderTextTapOutcome.REVEAL_CHROME,
+            com.example.ui.screens.resolveReaderTextTapOutcome(
+                hasOpenSelection = false,
+                autoHideTabsOnRead = true,
+                isReaderChromeHidden = true,
+                tapWordQuickMenuEnabled = true,
+                hasHitHighlight = false,
+                hasHitWordOrGlyph = true
+            )
+        )
+        // When chrome is visible and a word is tapped with quick menu enabled, open word/highlight menu
+        assertEquals(
+            com.example.ui.screens.ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU,
+            com.example.ui.screens.resolveReaderTextTapOutcome(
+                hasOpenSelection = false,
+                autoHideTabsOnRead = true,
+                isReaderChromeHidden = false,
+                tapWordQuickMenuEnabled = true,
+                hasHitHighlight = false,
+                hasHitWordOrGlyph = true
+            )
+        )
+        // When chrome is visible and user taps blank space (or word with quick menu disabled) while autoHide is on, hide chrome
+        assertEquals(
+            com.example.ui.screens.ReaderTextTapOutcome.HIDE_CHROME,
+            com.example.ui.screens.resolveReaderTextTapOutcome(
+                hasOpenSelection = false,
+                autoHideTabsOnRead = true,
+                isReaderChromeHidden = false,
+                tapWordQuickMenuEnabled = true,
+                hasHitHighlight = false,
+                hasHitWordOrGlyph = false
+            )
+        )
+        assertEquals(
+            com.example.ui.screens.ReaderTextTapOutcome.HIDE_CHROME,
+            com.example.ui.screens.resolveReaderTextTapOutcome(
+                hasOpenSelection = false,
+                autoHideTabsOnRead = true,
+                isReaderChromeHidden = false,
+                tapWordQuickMenuEnabled = false,
+                hasHitHighlight = false,
+                hasHitWordOrGlyph = true
+            )
+        )
+    }
+
+    @Test
+    fun offlineTtsCompletionGuards_rejectZeroByteStreamsAndSilentInstantCompletions() {
+        assertFalse(com.example.engine.shouldTreatPcmStreamAsCompleted(hadError = true, writtenPcmBytes = 4096L))
+        assertFalse(com.example.engine.shouldTreatPcmStreamAsCompleted(hadError = false, writtenPcmBytes = 0L))
+        assertFalse(com.example.engine.shouldTreatPcmStreamAsCompleted(hadError = false, writtenPcmBytes = 32L))
+        assertTrue(com.example.engine.shouldTreatPcmStreamAsCompleted(hadError = false, writtenPcmBytes = 64L))
+
+        assertTrue(
+            com.example.engine.isSuspiciousSilentTtsCompletion(
+                hadRangeStart = false,
+                textLength = 42,
+                hasSpeakable = true,
+                elapsedMs = 15L
+            )
+        )
+        assertFalse(
+            com.example.engine.isSuspiciousSilentTtsCompletion(
+                hadRangeStart = true,
+                textLength = 42,
+                hasSpeakable = true,
+                elapsedMs = 15L
+            )
+        )
+        assertFalse(
+            com.example.engine.isSuspiciousSilentTtsCompletion(
+                hadRangeStart = false,
+                textLength = 8,
+                hasSpeakable = true,
+                elapsedMs = 15L
+            )
+        )
+        assertFalse(
+            com.example.engine.isSuspiciousSilentTtsCompletion(
+                hadRangeStart = false,
+                textLength = 42,
+                hasSpeakable = true,
+                elapsedMs = 260L
+            )
+        )
+    }
 }
+
