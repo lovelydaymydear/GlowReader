@@ -106,6 +106,7 @@ import com.example.engine.OcrPdfEngine
 import com.example.ui.components.TextLineBounds
 import com.example.ui.components.drawHighlightBackgroundOrUnderline
 import com.example.ui.components.drawHighlightForegroundOverlay
+import com.example.ui.components.icon
 import com.example.ui.theme.HighlightInkColor
 import com.example.ui.theme.HighlightMarkStyle
 import com.example.ui.theme.LocalReaderTheme
@@ -1340,36 +1341,12 @@ private fun PdfSelectionFloatingBar(
                         }
                     }
                 }
-                FilterChip(
-                    selected = selectedStyle == HighlightMarkStyle.FILL,
-                    onClick = {
-                        selectedStyle = HighlightMarkStyle.FILL
-                        onApplyHighlight(HighlightMarkStyle.FILL, selectedColorKey)
-                    },
-                    label = { Text("Pintar") }
-                )
-                FilterChip(
-                    selected = selectedStyle == HighlightMarkStyle.UNDERLINE,
-                    onClick = {
-                        selectedStyle = HighlightMarkStyle.UNDERLINE
-                        onApplyHighlight(HighlightMarkStyle.UNDERLINE, selectedColorKey)
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.FormatUnderlined, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    label = { Text("Sublinhar") }
-                )
-                FilterChip(
-                    selected = selectedStyle == HighlightMarkStyle.STRIKETHROUGH,
-                    onClick = {
-                        selectedStyle = HighlightMarkStyle.STRIKETHROUGH
-                        onApplyHighlight(HighlightMarkStyle.STRIKETHROUGH, selectedColorKey)
-                    },
-                    label = { Text("Rasurar") }
-                )
                 if (overlappingHighlights.isNotEmpty()) {
                     AssistChip(
                         onClick = onRemoveHighlights,
                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Limpar") }
+                        label = { Text("Limpar") },
+                        modifier = Modifier.testTag("pdf_clear_highlight_chip")
                     )
                 }
                 if (canShrinkWord) {
@@ -1384,6 +1361,27 @@ private fun PdfSelectionFloatingBar(
                         onClick = { onResizeWords(1) },
                         label = { Text("+1 pal.") },
                         modifier = Modifier.testTag("pdf_selection_expand_word")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HighlightMarkStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = selectedStyle == style,
+                        onClick = {
+                            selectedStyle = style
+                            onApplyHighlight(style, selectedColorKey)
+                        },
+                        leadingIcon = { Icon(style.icon(), contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(style.shortLabelPt, maxLines = 1) },
+                        modifier = Modifier.testTag("pdf_style_${style.name.lowercase()}")
                     )
                 }
             }

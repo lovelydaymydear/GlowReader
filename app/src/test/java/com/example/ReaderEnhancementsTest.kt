@@ -1481,5 +1481,96 @@ class ReaderEnhancementsTest {
         assertFalse(split[2].isDialogue)
         assertEquals("Ela sorriu.", split[2].text)
     }
-}
 
+    @Test
+    fun pdfRunningHeaderFilter_blocksRepeatedTitleEchoAndPromotesRealHeadingsAndPrintedToc() {
+        val pages = listOf(
+            "TERAPIA COGNITIVO-\nSUMÁRIO\nIntrodução 3\nCapítulo 1 Fundamentos 5\n1",
+            "TERAPIA COGNITIVO-TERAPIA COGNITIVO-\nPrefácio da terceira edição com notas.\n2",
+            "TERAPIA COGNITIVO-TERAPIA COGNITIVO-\nINTRODUÇÃO\nA terapia cognitivo-comportamental ajuda pacientes.\n3",
+            "TERAPIA COGNITIVO-\nContinuação da introdução clínica.\n4",
+            "TERAPIA COGNITIVO-\nCapítulo 1 Fundamentos\nConteúdo inicial do capítulo.\n5",
+            "TERAPIA COGNITIVO-\nMais detalhes do capítulo.\n6"
+        )
+        val noise = com.example.engine.detectRepeatingPdfHeadersFooters(
+            pageTexts = pages,
+            bookTitleHint = "TCC TEORIA A PRATICA TERAPIA COGNITIVO"
+        )
+        assertTrue(noise.any { it.contains("TERAPIA COGNITIVO-") })
+        assertTrue(
+            com.example.engine.DocumentConversionEngine.isLikelyBookRunningHeader(
+                "TERAPIA COGNITIVO-TERAPIA COGNITIVO-",
+                "TCC TEORIA E PRATICA",
+                noise
+            )
+        )
+
+        val brokenChapters = pages.mapIndexed { idx, txt ->
+            val cleaned = com.example.engine.stripRunningHeaderFooterFromText(txt, noise)
+            val headings = com.example.engine.DocumentConversionEngine.extractSubchapterHeadings(
+                text = cleaned,
+                chapterTitle = "",
+                bookTitleHint = "TCC TEORIA E PRATICA",
+                repeatingNoise = noise
+            )
+            assertFalse(headings.any { it.title.contains("TERAPIA COGNITIVO-") })
+            com.example.data.local.ChapterEntity(
+                id = "pdf_test_$idx",
+                bookId = "pdf_test",
+                chapterIndex = idx,
+                title = if (idx == 0) "TERAPIA COGNITIVO-TERAPIA COGNITIVO-" else "TERAPIA COGNITIVO-TERAPIA COGNITIVO- • Pág. ${idx + 1}",
+                contentText = cleaned,
+                headingsJson = com.example.data.local.encodeChapterHeadingsJson(headings),
+                pdfPageIndex = idx
+            )
+        }
+        val enriched = com.example.engine.DocumentConversionEngine.enrichPdfChaptersWithPrintedToc(
+            chapters = brokenChapters,
+            bookTitleHint = "TCC TEORIA E PRATICA",
+            repeatingNoise = noise
+        )
+        val repaired = com.example.engine.DocumentConversionEngine.propagatePdfContinuationTitlesAndCrossPageHyphens(
+            chapters = enriched,
+            bookTitleHint = "TCC TEORIA E PRATICA",
+            repeatingNoise = noise
+        )
+
+        assertFalse(repaired[1].title.contains("TERAPIA COGNITIVO-TERAPIA"))
+        assertEquals("Introdução", repaired[2].title)
+        assertTrue(repaired[3].title.startsWith("Introdução • Pág. 4"))
+        assertEquals("Capítulo 1 Fundamentos", repaired[4].title)
+        assertTrue(repaired[5].title.startsWith("Capítulo 1 Fundamentos • Pág. 6"))
+    }
+
+    @Test
+    fun mapMsBoundariesToSegmentTimings_anchorsTrimmedStreamToSpeechOnsetWhenRequested() {
+        val text = "Olá leitor atento."
+        val seg = SegmentRange(0, 0, text.length, text)
+        val boundaries = listOf(
+            MsWordBoundary("Olá", startMs = 140L, endMs = 360L),
+            MsWordBoundary("leitor", startMs = 380L, endMs = 740L),
+            MsWordBoundary("atento", startMs = 760L, endMs = 1120L)
+        )
+        val anchored = TtsAudiobookManager.mapMsBoundariesToSegmentTimings(
+            segment = seg,
+            boundaries = boundaries,
+            leadingTrimmedMs = 15L,
+            fallbackTotalMs = 1050L,
+            anchorToTrimmedOnset = true
+        )
+        assertEquals(3, anchored.size)
+        assertEquals(10L, anchored[0].startMs)
+        assertEquals(250L, anchored[1].startMs)
+        assertEquals(630L, anchored[2].startMs)
+    }
+
+    @Test
+    fun highlightMarkStyles_includeCreativePresetsBeyondBasicThree() {
+        val styles = com.example.ui.theme.HighlightMarkStyle.entries
+        assertTrue(styles.size >= 10)
+        assertTrue(com.example.ui.theme.HighlightMarkStyle.NEON_GLOW in styles)
+        assertTrue(com.example.ui.theme.HighlightMarkStyle.GRADIENT_WASH in styles)
+        assertTrue(com.example.ui.theme.HighlightMarkStyle.WAVY in styles)
+        assertTrue(com.example.ui.theme.HighlightMarkStyle.CALLIGRAPHY_TAPE in styles)
+    }
+}

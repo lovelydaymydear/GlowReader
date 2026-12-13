@@ -1096,11 +1096,26 @@ class DocumentConversionEngine(private val context: Context) {
         val maxBoxLimit = if (availableHeapBytes() < 48L * 1024L * 1024L) 520 else 950
 
         val extractedByPage = extractedPages.associateBy { it.pageIndex }
-        val initialChapters = (0 until pageCount).map { pageIdx ->
-            val extracted = extractedByPage[pageIdx]
-            val rawPageText = extracted?.cleanText?.takeIf { it.isNotBlank() }
+        val normalizedPageTexts = HashMap<Int, String>(extractedByPage.size)
+        extractedByPage.forEach { (pageIdx, ex) ->
+            val rawClean = ex.cleanText.takeIf { it.isNotBlank() }
                 ?.let { normalizeAndOrganizeBookText(it, isPdfOrOcr = true) }
                 ?.takeIf { !PdfLayoutExtractor.isLikelyGarbledPdfText(it) }
+            if (!rawClean.isNullOrBlank()) {
+                normalizedPageTexts[pageIdx] = rawClean
+            }
+        }
+        val runningNoise = detectRepeatingPdfHeadersFooters(
+            pageTexts = extractedPages.map { it.cleanText } + normalizedPageTexts.values,
+            bookTitleHint = fallbackTitle
+        )
+        val initialChapters = (0 until pageCount).map { pageIdx ->
+            val extracted = extractedByPage[pageIdx]
+            val rawNormalized = normalizedPageTexts[pageIdx]
+            val rawPageText = rawNormalized?.let { txt ->
+                if (runningNoise.isEmpty()) txt
+                else stripRunningHeaderFooterFromText(txt, runningNoise).ifBlank { txt }
+            }
             val pageText = rawPageText?.takeIf { it.isNotBlank() }
                 ?: "Página ${pageIdx + 1} (digitalizada ou sem camada de texto). Use o menu 'OCR' acima para extrair o texto em Português ou outro idioma, ou converta para Reflow."
             val outlineBookmarks = outlinesByPage[pageIdx].orEmpty()
@@ -1108,13 +1123,23 @@ class DocumentConversionEngine(private val context: Context) {
                 ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
             }
             val textHeadings = if (rawPageText != null) {
-                extractSubchapterHeadings(pageText, outlineBookmarks.firstOrNull()?.title.orEmpty())
+                extractSubchapterHeadings(
+                    text = pageText,
+                    chapterTitle = outlineBookmarks.firstOrNull()?.title.orEmpty(),
+                    bookTitleHint = fallbackTitle,
+                    repeatingNoise = runningNoise
+                )
             } else emptyList()
             val pageHeadings = mergeHeadings(outlineHeadings, textHeadings)
             val outlinePrimaryTitle = outlineBookmarks.firstOrNull { it.level == 1 }?.title
                 ?: outlineBookmarks.firstOrNull()?.title
-            val textPrimaryTitle = textHeadings.firstOrNull { it.level == 1 && it.charOffset < 420 }?.title
-                ?: textHeadings.firstOrNull { it.charOffset < 280 }?.title
+            val textPrimaryTitle = textHeadings.firstOrNull {
+                it.level == 1 && it.charOffset < 750 &&
+                    !isLikelyBookRunningHeader(it.title, fallbackTitle, runningNoise)
+            }?.title ?: textHeadings.firstOrNull {
+                it.level <= 2 && it.charOffset < 360 &&
+                    !isLikelyBookRunningHeader(it.title, fallbackTitle, runningNoise)
+            }?.title
             val detectedTitle = outlinePrimaryTitle ?: textPrimaryTitle
             val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.let { rawBoxes ->
                 val limited = rawBoxes.take(maxBoxLimit)
@@ -1136,7 +1161,13 @@ class DocumentConversionEngine(private val context: Context) {
             )
         }
         val chapters = propagatePdfContinuationTitlesAndCrossPageHyphens(
-            enrichPdfChaptersWithPrintedToc(initialChapters)
+            chapters = enrichPdfChaptersWithPrintedToc(
+                chapters = initialChapters,
+                bookTitleHint = fallbackTitle,
+                repeatingNoise = runningNoise
+            ),
+            bookTitleHint = fallbackTitle,
+            repeatingNoise = runningNoise
         )
 
         val resolvedCoverPath = coverPath ?: SmartCoverGenerator(context).generateCover(
@@ -1172,9 +1203,26 @@ class DocumentConversionEngine(private val context: Context) {
         }
         val pdfFile = book.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
 
-        val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
-        val genericCount = existingChapters.count { genericPageRegex.matches(it.title.trim()) }
-        if (genericCount == 0) {
+        val runningNoise = detectRepeatingPdfHeadersFooters(
+            pageTexts = existingChapters.map { it.contentText },
+            bookTitleHint = book.title
+        )
+        val normalizedTitleCounts = existingChapters
+            .map { baseTitleBeforeContinuation(it.title).lowercase().trim() }
+            .filter { it.isNotEmpty() && !GENERIC_PAGE_TITLE_REGEX.matches(it) }
+            .groupingBy { it }
+            .eachCount()
+        val repeatedTitleKeys = normalizedTitleCounts.filterValues { it >= 3 }.keys
+
+        val needsRepair = existingChapters.any { ch ->
+            val t = ch.title.trim()
+            val base = baseTitleBeforeContinuation(t).lowercase().trim()
+            GENERIC_PAGE_TITLE_REGEX.matches(t) ||
+                CONTINUATION_PAGE_TITLE_REGEX.matches(t) ||
+                base in repeatedTitleKeys ||
+                isLikelyBookRunningHeader(t, book.title, runningNoise)
+        }
+        if (!needsRepair) {
             return@withContext null
         }
 
@@ -1197,38 +1245,75 @@ class DocumentConversionEngine(private val context: Context) {
             val outlineHeadings = pageOutlines.map { bm ->
                 ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
             }
-            val currentHeadings = parseChapterHeadingsJson(ch.headingsJson)
-            val fallbackHeadings = if (outlineHeadings.isEmpty()) {
-                extractSubchapterHeadings(ch.contentText, ch.title)
+            val cleanedText = if (runningNoise.isNotEmpty()) {
+                stripRunningHeaderFooterFromText(ch.contentText, runningNoise).ifBlank { ch.contentText }
             } else {
-                currentHeadings
+                ch.contentText
             }
-            val mergedHeadings = mergeHeadings(outlineHeadings, if (fallbackHeadings.isNotEmpty()) fallbackHeadings else currentHeadings)
+            val currentHeadings = parseChapterHeadingsJson(ch.headingsJson)
+                .filterNot { isLikelyBookRunningHeader(it.title, book.title, runningNoise) }
+            val extractedFresh = extractSubchapterHeadings(
+                text = cleanedText,
+                chapterTitle = outlineHeadings.firstOrNull()?.title.orEmpty(),
+                bookTitleHint = book.title,
+                repeatingNoise = runningNoise
+            ).filterNot { isLikelyBookRunningHeader(it.title, book.title, runningNoise) }
+
+            val mergedHeadings = mergeHeadings(
+                outlineHeadings,
+                if (extractedFresh.isNotEmpty()) extractedFresh else currentHeadings
+            )
             val candidateTitle = pageOutlines.firstOrNull { it.level == 1 }?.title
                 ?: pageOutlines.firstOrNull()?.title
-                ?: mergedHeadings.firstOrNull { it.level == 1 && it.charOffset < 420 }?.title
-                ?: mergedHeadings.firstOrNull { it.charOffset < 280 }?.title
+                ?: mergedHeadings.firstOrNull {
+                    it.level == 1 && it.charOffset < 750 &&
+                        !isLikelyBookRunningHeader(it.title, book.title, runningNoise)
+                }?.title
+                ?: mergedHeadings.firstOrNull {
+                    it.level <= 2 && it.charOffset < 360 &&
+                        !isLikelyBookRunningHeader(it.title, book.title, runningNoise)
+                }?.title
 
-            val isGenericTitle = genericPageRegex.matches(ch.title.trim())
-            val newTitle = if (isGenericTitle && !candidateTitle.isNullOrBlank()) {
-                candidateTitle.take(120)
+            val curTitleTrim = ch.title.trim()
+            val curBaseLower = baseTitleBeforeContinuation(curTitleTrim).lowercase().trim()
+            val isBadOrPlaceholderTitle = GENERIC_PAGE_TITLE_REGEX.matches(curTitleTrim) ||
+                CONTINUATION_PAGE_TITLE_REGEX.matches(curTitleTrim) ||
+                curBaseLower in repeatedTitleKeys ||
+                isLikelyBookRunningHeader(curTitleTrim, book.title, runningNoise)
+
+            val fallbackPageTitle = "Página ${pageIdx + 1}"
+            val newTitle = if (isBadOrPlaceholderTitle) {
+                candidateTitle?.take(120) ?: fallbackPageTitle
             } else {
                 ch.title
             }
-            val newHeadingsJson = if (mergedHeadings.size > currentHeadings.size) {
-                encodeChapterHeadingsJson(mergedHeadings)
+            val newHeadingsJson = encodeChapterHeadingsJson(mergedHeadings)
+            val newBoxesJson = if (cleanedText != ch.contentText && !ch.pdfWordBoxesJson.isNullOrBlank()) {
+                val parsed = com.example.data.local.parsePdfWordBoxesJson(ch.pdfWordBoxesJson)
+                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, cleanedText))
             } else {
-                ch.headingsJson
+                ch.pdfWordBoxesJson
             }
-            if (newTitle != ch.title || newHeadingsJson != ch.headingsJson) {
+            if (newTitle != ch.title || newHeadingsJson != ch.headingsJson || cleanedText != ch.contentText) {
                 changedAny = true
-                ch.copy(title = newTitle, headingsJson = newHeadingsJson)
+                ch.copy(
+                    title = newTitle,
+                    contentText = cleanedText,
+                    headingsJson = newHeadingsJson,
+                    pdfWordBoxesJson = newBoxesJson
+                )
             } else {
                 ch
             }
         }
         val finalUpdated = propagatePdfContinuationTitlesAndCrossPageHyphens(
-            enrichPdfChaptersWithPrintedToc(outlineAndTextUpdated)
+            chapters = enrichPdfChaptersWithPrintedToc(
+                chapters = outlineAndTextUpdated,
+                bookTitleHint = book.title,
+                repeatingNoise = runningNoise
+            ),
+            bookTitleHint = book.title,
+            repeatingNoise = runningNoise
         )
         if (finalUpdated != existingChapters) {
             changedAny = true
@@ -3622,8 +3707,74 @@ class DocumentConversionEngine(private val context: Context) {
             return INLINE_HYPHEN_BREAK_REGEX.replace(cleanSoft) { m -> "${m.groupValues[1]}${m.groupValues[2]}" }
         }
 
+        private fun baseTitleBeforeContinuation(title: String): String {
+            val t = title.trim()
+            val idx = t.indexOf(" • Pág.")
+            return if (idx > 0) t.substring(0, idx).trim() else t
+        }
+
+        internal fun isLikelyBookRunningHeader(
+            candidate: String,
+            bookTitleHint: String = "",
+            repeatingNoise: Set<String> = emptySet()
+        ): Boolean {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return false
+            val base = baseTitleBeforeContinuation(trimmed)
+            val sig = base.replace(Regex("""\s+"""), " ").replace(Regex("""\d+"""), "#")
+            val looseBase = base.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+
+            if (base in repeatingNoise || sig in repeatingNoise) return true
+            if (looseBase.length >= 4 && repeatingNoise.any {
+                    it.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim() == looseBase
+                }
+            ) {
+                return true
+            }
+
+            // Broken trailing hyphen on an ALL-CAPS running header (e.g. "TERAPIA COGNITIVO-")
+            val letters = base.filter { it.isLetter() }
+            if (base.endsWith("-") && letters.length >= 4 && letters.all { it.isUpperCase() }) {
+                return true
+            }
+
+            // Duplicated running-header echo glued together (e.g. "TERAPIA COGNITIVO-TERAPIA COGNITIVO-")
+            if (base.length >= 16) {
+                val compact = base.uppercase().replace(Regex("""\s+"""), " ").trim()
+                val probe = compact.take(10)
+                val secondHit = compact.indexOf(probe, startIndex = 6)
+                if (secondHit in 8 until compact.length - 6) {
+                    return true
+                }
+            }
+
+            val cleanBook = bookTitleHint.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+            if (cleanBook.length >= 6 && looseBase.length >= 6) {
+                val structuralStart = Regex(
+                    "^(?:cap[ií]tulo|chapter|cap\\.?|parte|part|introdu[çc][ãa]o|apresenta[çc][ãa]o|sum[áa]rio|conte[úu]do|pref[áa]cio|conclus[ãa]o|pr[oó]logo|ep[ií]logo|ap[êe]ndice|anexo)\\b",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(base)
+                if (!structuralStart) {
+                    if (looseBase == cleanBook || (cleanBook.contains(looseBase) && looseBase.length >= 10 && letters.all { it.isUpperCase() })) {
+                        return true
+                    }
+                    val bookTokens = cleanBook.split(' ').filter { it.length >= 4 }.toSet()
+                    val candTokens = looseBase.split(' ').filter { it.length >= 4 }
+                    if (bookTokens.isNotEmpty() && candTokens.size >= 2) {
+                        val overlap = candTokens.count { it in bookTokens }
+                        if (overlap == candTokens.size || (overlap >= 2 && overlap.toFloat() / candTokens.size.toFloat() >= 0.7f && letters.all { it.isUpperCase() })) {
+                            return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+
         internal fun propagatePdfContinuationTitlesAndCrossPageHyphens(
-            chapters: List<ChapterEntity>
+            chapters: List<ChapterEntity>,
+            bookTitleHint: String = "",
+            repeatingNoise: Set<String> = emptySet()
         ): List<ChapterEntity> {
             if (chapters.isEmpty()) return chapters
             val out = chapters.toMutableList()
@@ -3657,19 +3808,37 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             }
 
-            // Propagate active chapter title into bare continuation pages instead of "Página N"
+            // Promote any genuine level-1 chapter heading on placeholder/continuation pages, then propagate cleanly
             var activeChapterTitle: String? = null
             for (i in out.indices) {
                 val ch = out[i]
                 val t = ch.title.trim()
                 val isGeneric = GENERIC_PAGE_TITLE_REGEX.matches(t)
                 val isAlreadyContinuation = CONTINUATION_PAGE_TITLE_REGEX.matches(t)
-                if (!isGeneric && !isAlreadyContinuation && t.isNotBlank()) {
+                val isHeaderNoise = isLikelyBookRunningHeader(t, bookTitleHint, repeatingNoise)
+                val promotedHeading = if (isGeneric || isAlreadyContinuation || isHeaderNoise) {
+                    parseChapterHeadingsJson(ch.headingsJson)
+                        .firstOrNull {
+                            it.level == 1 && it.charOffset < 750 &&
+                                !isLikelyBookRunningHeader(it.title, bookTitleHint, repeatingNoise)
+                        }?.title?.take(120)
+                } else null
+
+                if (promotedHeading != null) {
+                    out[i] = ch.copy(title = promotedHeading)
+                    activeChapterTitle = promotedHeading
+                } else if (!isGeneric && !isAlreadyContinuation && !isHeaderNoise && t.isNotBlank()) {
                     activeChapterTitle = t
-                } else if (isGeneric && activeChapterTitle != null) {
+                } else if ((isGeneric || isHeaderNoise || isAlreadyContinuation) && activeChapterTitle != null) {
                     val pageNum = (if (ch.pdfPageIndex >= 0) ch.pdfPageIndex else ch.chapterIndex) + 1
                     val baseTitle = activeChapterTitle!!.take(86)
-                    out[i] = ch.copy(title = "$baseTitle • Pág. $pageNum")
+                    val targetTitle = "$baseTitle • Pág. $pageNum"
+                    if (ch.title != targetTitle) {
+                        out[i] = ch.copy(title = targetTitle)
+                    }
+                } else if (isHeaderNoise) {
+                    val pageNum = (if (ch.pdfPageIndex >= 0) ch.pdfPageIndex else ch.chapterIndex) + 1
+                    out[i] = ch.copy(title = "Página $pageNum")
                 }
             }
             return out
@@ -3926,15 +4095,26 @@ class DocumentConversionEngine(private val context: Context) {
             return out.joinToString(" ").trim()
         }
 
-        fun enrichPdfChaptersWithPrintedToc(chapters: List<ChapterEntity>): List<ChapterEntity> {
+        fun enrichPdfChaptersWithPrintedToc(
+            chapters: List<ChapterEntity>,
+            bookTitleHint: String = "",
+            repeatingNoise: Set<String> = emptySet()
+        ): List<ChapterEntity> {
             if (chapters.size < 6) return chapters
             val genericPageRegex = Regex("^Página\\s+\\d+$", RegexOption.IGNORE_CASE)
-            val titledCount = chapters.count { !genericPageRegex.matches(it.title.trim()) }
-            if (titledCount >= maxOf(6, chapters.size / 6)) return chapters
+            fun isReplaceableTitle(title: String): Boolean {
+                val t = title.trim()
+                return genericPageRegex.matches(t) ||
+                    CONTINUATION_PAGE_TITLE_REGEX.matches(t) ||
+                    isLikelyBookRunningHeader(t, bookTitleHint, repeatingNoise)
+            }
+            val genuineTitledCount = chapters.count { !isReplaceableTitle(it.title) }
+            if (genuineTitledCount >= maxOf(6, chapters.size / 5)) return chapters
 
             val tocKeywords = Regex("(sum[áa]rio|conte[úu]do|[íi]ndice|table of contents|contents)", RegexOption.IGNORE_CASE)
             val tocEntryRegex = Regex("^(.{3,95}?)\\s*(?:\\.{2,}|_{2,}|\\s{2,})\\s*(\\d{1,4})\\s*$")
             val compactTocRegex = Regex("^((?:cap[ií]tulo|chapter|cap\\.?|parte|part|se[çc][ãa]o|ap[êe]ndice|\\d+\\.?).{2,85}?)\\s+(\\d{1,4})\\s*$", RegexOption.IGNORE_CASE)
+            val insideTocSingleSpaceRegex = Regex("^([\\p{L}\\d][\\p{L}\\p{N}\\s,:;()\\-–—'\"/&]{2,86}?)\\s+(\\d{1,4})\\s*$")
 
             val parsedEntries = mutableListOf<Pair<String, Int>>()
             val tocPageIndices = HashSet<Int>()
@@ -3955,12 +4135,18 @@ class DocumentConversionEngine(private val context: Context) {
                 for (rawLine in txt.lineSequence()) {
                     val line = normalizeSpacedTitleLine(rawLine)
                     if (line.length < 5 || line.length > 115) continue
-                    val m = tocEntryRegex.matchEntire(line) ?: compactTocRegex.matchEntire(line)
+                    val m = tocEntryRegex.matchEntire(line)
+                        ?: compactTocRegex.matchEntire(line)
+                        ?: if (insideToc && !line.endsWith(".") && line.count { it == ' ' } <= 11) {
+                            insideTocSingleSpaceRegex.matchEntire(line)
+                        } else null
                     if (m != null) {
                         val entryTitle = m.groupValues[1].trim().trimEnd('.', '·', '-', '–', ' ')
                         val printedPage = m.groupValues[2].toIntOrNull() ?: continue
                         if (entryTitle.length >= 3 && printedPage in 1..chapters.size + 40 &&
-                            !genericPageRegex.matches(entryTitle)
+                            !genericPageRegex.matches(entryTitle) &&
+                            !isLikelyBookRunningHeader(entryTitle, bookTitleHint, repeatingNoise) &&
+                            !entryTitle.endsWith(".")
                         ) {
                             parsedEntries.add(entryTitle to printedPage)
                             matchesOnPage++
@@ -4012,8 +4198,9 @@ class DocumentConversionEngine(private val context: Context) {
 
             return chapters.map { ch ->
                 val tocTitle = tocByChapterIdx[ch.chapterIndex]
-                if (tocTitle != null && genericPageRegex.matches(ch.title.trim())) {
+                if (tocTitle != null && isReplaceableTitle(ch.title)) {
                     val existing = parseChapterHeadingsJson(ch.headingsJson)
+                        .filterNot { isLikelyBookRunningHeader(it.title, bookTitleHint, repeatingNoise) }
                     val merged = mergeHeadings(listOf(ChapterHeading(tocTitle, 0, 1)), existing)
                     ch.copy(
                         title = tocTitle,
@@ -4023,7 +4210,12 @@ class DocumentConversionEngine(private val context: Context) {
             }
         }
 
-        fun extractSubchapterHeadings(text: String, chapterTitle: String = ""): List<ChapterHeading> {
+        fun extractSubchapterHeadings(
+            text: String,
+            chapterTitle: String = "",
+            bookTitleHint: String = "",
+            repeatingNoise: Set<String> = emptySet()
+        ): List<ChapterHeading> {
             if (text.isBlank()) return emptyList()
             val out = mutableListOf<ChapterHeading>()
             var offset = 0
@@ -4078,13 +4270,16 @@ class DocumentConversionEngine(private val context: Context) {
                 if (trimmed.length in 3..98 &&
                     !trimmed.startsWith("[") &&
                     !trimmed.endsWith(",") &&
-                    !trimmed.endsWith(";")
+                    !trimmed.endsWith(";") &&
+                    !isLikelyBookRunningHeader(trimmed, bookTitleHint, repeatingNoise)
                 ) {
                     val mdMatch = markdownRegex.matchEntire(trimmed)
                     if (mdMatch != null) {
                         val lvl = mdMatch.groupValues[1].length.coerceIn(1, 3)
                         val title = mdMatch.groupValues[2].trim()
-                        if (title.isNotEmpty()) out.add(ChapterHeading(title = title, charOffset = offset, level = lvl))
+                        if (title.isNotEmpty() && !isLikelyBookRunningHeader(title, bookTitleHint, repeatingNoise)) {
+                            out.add(ChapterHeading(title = title, charOffset = offset, level = lvl))
+                        }
                     } else if (standaloneChapterRegex.matches(trimmed)) {
                         var combined = trimmed.trimEnd('.')
                         var j = i + 1
@@ -4094,7 +4289,8 @@ class DocumentConversionEngine(private val context: Context) {
                                 if (nextTrimmed.length in 3..90 &&
                                     !nextTrimmed.endsWith(",") &&
                                     !nextTrimmed.endsWith(";") &&
-                                    !standaloneChapterRegex.matches(nextTrimmed)
+                                    !standaloneChapterRegex.matches(nextTrimmed) &&
+                                    !isLikelyBookRunningHeader(nextTrimmed, bookTitleHint, repeatingNoise)
                                 ) {
                                     combined = "$combined — $nextTrimmed"
                                 }
@@ -4129,7 +4325,7 @@ class DocumentConversionEngine(private val context: Context) {
                         } else if (trimmed.length in 5..55 &&
                             trimmed.count { it.isLetter() } >= 4 &&
                             trimmed.filter { it.isLetter() }.all { it.isUpperCase() } &&
-                            trimmed.lastOrNull() !in setOf('.', '!', '?', ',')
+                            trimmed.lastOrNull() !in setOf('.', '!', '?', ',', '-', '–', '—', ':')
                         ) {
                             out.add(ChapterHeading(title = trimmed, charOffset = offset, level = 2))
                         } else if (!isFrontOrBackMatter && looksLikeStandaloneHeading(trimmed, lines.drop(i + 1).firstOrNull { it.isNotBlank() })) {

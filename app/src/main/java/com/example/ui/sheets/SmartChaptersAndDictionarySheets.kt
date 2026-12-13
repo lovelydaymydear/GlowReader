@@ -1557,9 +1557,13 @@ fun SmartIndexAndChaptersSheet(
                                     }
                                 }
 
-                                if (headings.isNotEmpty()) {
-                                    headings.take(14).forEachIndexed { hIdx, heading ->
-                                        val subDurSec = chHeadDurs.getOrNull(hIdx) ?: 15
+                                val visibleSubheadings = headings.filterNot { h ->
+                                    h.charOffset < 120 && h.title.trim().equals(ch.title.trim(), ignoreCase = true)
+                                }
+                                if (visibleSubheadings.isNotEmpty()) {
+                                    visibleSubheadings.take(14).forEachIndexed { hIdx, heading ->
+                                        val origIdx = headings.indexOf(heading).takeIf { it >= 0 } ?: hIdx
+                                        val subDurSec = chHeadDurs.getOrNull(origIdx) ?: 15
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()

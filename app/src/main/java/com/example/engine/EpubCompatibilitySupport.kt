@@ -828,31 +828,77 @@ internal fun sliceHtmlByFragmentAnchors(
 }
 
 private fun runningHeaderFooterSignature(rawLine: String): String {
-    val t = rawLine.trim()
+    val t = rawLine.trim().replace(Regex("""\s+"""), " ")
     if (t.isEmpty()) return ""
     return t.replace(Regex("""\d+"""), "#")
 }
 
-internal fun detectRepeatingPdfHeadersFooters(pageTexts: List<String>): Set<String> {
+private fun normalizeLooseHeaderKey(raw: String): String {
+    return raw.lowercase()
+        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+        .trim()
+}
+
+internal fun detectRepeatingPdfHeadersFooters(
+    pageTexts: List<String>,
+    bookTitleHint: String = ""
+): Set<String> {
     if (pageTexts.size < 4) return emptySet()
     val firstCounts = HashMap<String, Int>()
     val lastCounts = HashMap<String, Int>()
+    val looseCounts = HashMap<String, Int>()
     for (txt in pageTexts) {
         val lines = txt.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) continue
-        val firstSig = runningHeaderFooterSignature(lines.first())
-        val lastSig = runningHeaderFooterSignature(lines.last())
-        if (firstSig.length in 2..90 && !firstSig.startsWith("[")) {
-            firstCounts[firstSig] = (firstCounts[firstSig] ?: 0) + 1
+        val topCandidates = lines.take(2)
+        val bottomCandidates = lines.takeLast(2)
+        val seenTopOnPage = HashSet<String>()
+        for (line in topCandidates) {
+            val sig = runningHeaderFooterSignature(line)
+            if (sig.length in 2..110 && !sig.startsWith("[")) {
+                if (seenTopOnPage.add(sig)) {
+                    firstCounts[sig] = (firstCounts[sig] ?: 0) + 1
+                }
+                val loose = normalizeLooseHeaderKey(line)
+                if (loose.length >= 4) {
+                    looseCounts[loose] = (looseCounts[loose] ?: 0) + 1
+                }
+            }
         }
-        if (lastSig.length in 2..90 && !lastSig.startsWith("[")) {
-            lastCounts[lastSig] = (lastCounts[lastSig] ?: 0) + 1
+        val seenBotOnPage = HashSet<String>()
+        for (line in bottomCandidates) {
+            val sig = runningHeaderFooterSignature(line)
+            if (sig.length in 2..110 && !sig.startsWith("[")) {
+                if (seenBotOnPage.add(sig)) {
+                    lastCounts[sig] = (lastCounts[sig] ?: 0) + 1
+                }
+            }
         }
     }
-    val minRepeats = maxOf(4, (pageTexts.size * 0.28).toInt())
+    val minRepeats = if (pageTexts.size >= 8) {
+        maxOf(3, (pageTexts.size * 0.16).toInt())
+    } else {
+        minOf(pageTexts.size, maxOf(3, (pageTexts.size * 0.25).toInt()))
+    }
     val noise = HashSet<String>()
     firstCounts.forEach { (sig, count) -> if (count >= minRepeats) noise.add(sig) }
     lastCounts.forEach { (sig, count) -> if (count >= minRepeats) noise.add(sig) }
+
+    val cleanBookKey = normalizeLooseHeaderKey(bookTitleHint)
+    val bookTokens = cleanBookKey.split(' ').filter { it.length >= 4 }.toSet()
+    if (bookTokens.isNotEmpty()) {
+        looseCounts.forEach { (loose, count) ->
+            if (count >= 2) {
+                val candTokens = loose.split(' ').filter { it.length >= 4 }
+                val overlap = candTokens.count { it in bookTokens }
+                val echoesTitle = (cleanBookKey.contains(loose) && loose.length >= 8) ||
+                    (candTokens.isNotEmpty() && overlap >= 2 && overlap.toFloat() / candTokens.size.toFloat() >= 0.6f)
+                if (echoesTitle) {
+                    firstCounts.keys.filter { normalizeLooseHeaderKey(it) == loose }.forEach { noise.add(it) }
+                }
+            }
+        }
+    }
     return noise
 }
 
@@ -861,21 +907,38 @@ internal fun stripRunningHeaderFooterFromText(
     repeatingLines: Set<String>
 ): String {
     if (repeatingLines.isEmpty() || text.isBlank()) return text
+    val looseNoise = repeatingLines.mapNotNull {
+        normalizeLooseHeaderKey(it).takeIf { k -> k.length >= 4 }
+    }.toHashSet()
     val lines = text.lines().toMutableList()
     var changed = false
-    while (lines.isNotEmpty()) {
+    var strippedTop = 0
+    while (lines.isNotEmpty() && strippedTop < 3) {
         val first = lines.first().trim()
         val firstSig = runningHeaderFooterSignature(first)
-        if (first.isEmpty() || first in repeatingLines || firstSig in repeatingLines) {
+        val firstLoose = normalizeLooseHeaderKey(first)
+        val matchesNoise = first.isEmpty() ||
+            first in repeatingLines ||
+            firstSig in repeatingLines ||
+            (firstLoose.isNotEmpty() && firstLoose in looseNoise)
+        if (matchesNoise) {
             lines.removeAt(0)
+            if (first.isNotEmpty()) strippedTop++
             changed = true
         } else break
     }
-    while (lines.isNotEmpty()) {
+    var strippedBottom = 0
+    while (lines.isNotEmpty() && strippedBottom < 3) {
         val last = lines.last().trim()
         val lastSig = runningHeaderFooterSignature(last)
-        if (last.isEmpty() || last in repeatingLines || lastSig in repeatingLines) {
+        val lastLoose = normalizeLooseHeaderKey(last)
+        val matchesNoise = last.isEmpty() ||
+            last in repeatingLines ||
+            lastSig in repeatingLines ||
+            (lastLoose.isNotEmpty() && lastLoose in looseNoise)
+        if (matchesNoise) {
             lines.removeAt(lines.lastIndex)
+            if (last.isNotEmpty()) strippedBottom++
             changed = true
         } else break
     }

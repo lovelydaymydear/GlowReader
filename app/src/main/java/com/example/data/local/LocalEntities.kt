@@ -205,19 +205,24 @@ fun parsePdfWordBoxesJson(raw: String?): List<PdfWordBox> {
     }.getOrDefault(emptyList())
 }
 
+private fun escapeChapterHeadingJson(raw: String): String = buildString(raw.length + 8) {
+    for (ch in raw) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+        }
+    }
+}
+
 fun encodeChapterHeadingsJson(headings: List<ChapterHeading>): String? {
     if (headings.isEmpty()) return null
-    val arr = JSONArray()
-    headings.forEach { h ->
-        arr.put(
-            JSONObject().apply {
-                put("title", h.title)
-                put("charOffset", h.charOffset)
-                put("level", h.level)
-            }
-        )
+    return headings.joinToString(prefix = "[", postfix = "]", separator = ",") { h ->
+        """{"title":"${escapeChapterHeadingJson(h.title)}","charOffset":${h.charOffset},"level":${h.level}}"""
     }
-    return arr.toString()
 }
 
 fun parseChapterHeadingsJson(raw: String?): List<ChapterHeading> {

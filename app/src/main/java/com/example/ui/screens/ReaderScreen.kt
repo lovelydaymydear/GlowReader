@@ -192,6 +192,7 @@ import com.example.ui.components.TextLineBounds
 import com.example.ui.components.computeSpanLineBounds
 import com.example.ui.components.drawHighlightBackgroundOrUnderline
 import com.example.ui.components.drawHighlightForegroundOverlay
+import com.example.ui.components.icon
 import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.InAppGoogleSearchSheet
 import com.example.ui.sheets.PlayerSpeechSynthesisSheet
@@ -4310,7 +4311,7 @@ private fun FloatingCustomSelectionToolbar(
     val theme = LocalReaderTheme.current
     val density = LocalDensity.current
     val marginPx = with(density) { 12.dp.toPx() }
-    val toolbarHeightPx = with(density) { 112.dp.toPx() }
+    val toolbarHeightPx = with(density) { 152.dp.toPx() }
     val toolbarWidthPx = with(density) { (containerWidthPx - 24.dp.toPx()).coerceAtLeast(220f) }
     val localTop = menuRect.top - rootPositionInWindow.y
     val localBottom = menuRect.bottom - rootPositionInWindow.y
@@ -4390,41 +4391,33 @@ private fun FloatingCustomSelectionToolbar(
                         }
                     }
                 }
-                FilterChip(
-                    selected = selectedMarkStyle == HighlightMarkStyle.FILL,
-                    onClick = {
-                        selectedMarkStyle = HighlightMarkStyle.FILL
-                        onApplyHighlight(HighlightMarkStyle.FILL, selectedColorKey)
-                    },
-                    label = { Text("Pintar", maxLines = 1) },
-                    modifier = Modifier.height(28.dp)
-                )
-                FilterChip(
-                    selected = selectedMarkStyle == HighlightMarkStyle.UNDERLINE,
-                    onClick = {
-                        selectedMarkStyle = HighlightMarkStyle.UNDERLINE
-                        onApplyHighlight(HighlightMarkStyle.UNDERLINE, selectedColorKey)
-                    },
-                    label = { Text("Sublinhar", maxLines = 1) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.FormatUnderlined, contentDescription = null, modifier = Modifier.size(14.dp))
-                    },
-                    modifier = Modifier.height(28.dp)
-                )
-                FilterChip(
-                    selected = selectedMarkStyle == HighlightMarkStyle.STRIKETHROUGH,
-                    onClick = {
-                        selectedMarkStyle = HighlightMarkStyle.STRIKETHROUGH
-                        onApplyHighlight(HighlightMarkStyle.STRIKETHROUGH, selectedColorKey)
-                    },
-                    label = { Text("Rasurar", maxLines = 1) },
-                    modifier = Modifier.height(28.dp)
-                )
                 if (overlappingHighlights.isNotEmpty()) {
                     AssistChip(
                         onClick = onRemoveHighlights,
                         label = { Text("Limpar", maxLines = 1) },
-                        modifier = Modifier.height(28.dp)
+                        modifier = Modifier.testTag("floating_clear_highlight_chip")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                HighlightMarkStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = selectedMarkStyle == style,
+                        onClick = {
+                            selectedMarkStyle = style
+                            onApplyHighlight(style, selectedColorKey)
+                        },
+                        leadingIcon = {
+                            Icon(style.icon(), contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        label = { Text(style.shortLabelPt, maxLines = 1) },
+                        modifier = Modifier.testTag("floating_style_${style.name.lowercase()}")
                     )
                 }
             }
