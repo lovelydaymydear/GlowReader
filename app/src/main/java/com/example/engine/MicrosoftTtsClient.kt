@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.util.Log
 import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -59,6 +60,8 @@ class MicrosoftTtsClient(private val context: Context) {
         .connectTimeout(14, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val mp3CacheDir: File
@@ -69,6 +72,42 @@ class MicrosoftTtsClient(private val context: Context) {
 
     @Volatile
     private var currentMuid: String = generateMuid()
+
+    @Volatile
+    private var hasSyncedServerClock: Boolean = false
+
+    private fun syncServerClockFromHttp(force: Boolean = false) {
+        if (hasSyncedServerClock && !force) return
+        runCatching {
+            val req = Request.Builder()
+                .url(VOICES_LIST_URL)
+                .header("User-Agent", EDGE_USER_AGENT)
+                .header("Origin", EDGE_ORIGIN)
+                .header("Cookie", "muid=$currentMuid;")
+                .head()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (updateClockSkewFromResponse(resp)) {
+                    hasSyncedServerClock = true
+                }
+            }
+        }.onFailure {
+            runCatching {
+                val getReq = Request.Builder()
+                    .url(VOICES_LIST_URL)
+                    .header("User-Agent", EDGE_USER_AGENT)
+                    .header("Origin", EDGE_ORIGIN)
+                    .header("Cookie", "muid=$currentMuid;")
+                    .get()
+                    .build()
+                client.newCall(getReq).execute().use { resp ->
+                    if (updateClockSkewFromResponse(resp)) {
+                        hasSyncedServerClock = true
+                    }
+                }
+            }
+        }
+    }
 
     fun loadCachedOrDefaultVoices(): List<MsNeuralVoice> {
         if (voicesCacheFile.exists()) {
@@ -105,7 +144,9 @@ class MicrosoftTtsClient(private val context: Context) {
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                updateClockSkewFromResponse(resp)
+                if (updateClockSkewFromResponse(resp)) {
+                    hasSyncedServerClock = true
+                }
                 if (!resp.isSuccessful) {
                     if (resp.code == 403) currentMuid = generateMuid()
                     error("HTTP ${resp.code} ao listar vozes Microsoft.")
@@ -157,15 +198,33 @@ class MicrosoftTtsClient(private val context: Context) {
 
         runCatching { pruneCacheIfLarge() }
 
-        var res = withTimeoutOrNull(24_000L) {
-            executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
-        } ?: Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
+        if (!hasSyncedServerClock) {
+            syncServerClockFromHttp(force = false)
+        }
 
-        if (res.isFailure) {
-            currentMuid = generateMuid()
-            res = withTimeoutOrNull(24_000L) {
+        var res: Result<Pair<ByteArray, List<MsWordBoundary>>> =
+            Result.failure(IllegalStateException("Falha ao conectar na voz neural Microsoft."))
+        for (attempt in 0..2) {
+            if (attempt > 0) {
+                currentMuid = generateMuid()
+                syncServerClockFromHttp(force = true)
+                delay(if (attempt == 1) 240L else 550L)
+            }
+            val attemptRes = withTimeoutOrNull(18_000L) {
                 executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
-            } ?: res
+            } ?: Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
+
+            val audioBytes = attemptRes.getOrNull()?.first
+            if (attemptRes.isSuccess && audioBytes != null && audioBytes.size > 128 && isValidMp3Header(audioBytes)) {
+                res = attemptRes
+                break
+            } else {
+                res = if (attemptRes.isSuccess) {
+                    Result.failure(IllegalStateException("Áudio Microsoft retornou vazio ou inválido."))
+                } else {
+                    attemptRes
+                }
+            }
         }
 
         res.onSuccess { (bytes, boundaries) ->
@@ -389,16 +448,17 @@ class MicrosoftTtsClient(private val context: Context) {
             return isId3 || isSync
         }
 
-        private fun updateClockSkewFromResponse(response: Response?) {
-            val dateHeader = response?.header("Date") ?: return
+        private fun updateClockSkewFromResponse(response: Response?): Boolean {
+            val dateHeader = response?.header("Date") ?: return false
             val serverDate = runCatching {
                 SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
                 }.parse(dateHeader)
-            }.getOrNull() ?: return
+            }.getOrNull() ?: return false
             val serverEpochSec = serverDate.time / 1000L
             val localEpochSec = System.currentTimeMillis() / 1000L
             clockSkewSeconds = serverEpochSec - localEpochSec
+            return true
         }
 
         fun computeSecMsGecToken(unixSeconds: Long = (System.currentTimeMillis() / 1000L) + clockSkewSeconds): String {

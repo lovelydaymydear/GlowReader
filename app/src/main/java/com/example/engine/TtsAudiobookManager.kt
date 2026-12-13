@@ -298,10 +298,14 @@ class TtsAudiobookManager(context: Context) {
     private val prefetchedMsSegments = ConcurrentHashMap<String, MsSynthesisResult>()
     private val nativePrefetchJobs = ConcurrentHashMap<String, Deferred<PreparedOnlineSegment?>>()
     private val rustAudioSemaphore = Semaphore(1)
-    private val msAudioSemaphore = Semaphore(1)
+    private val msLiveSemaphore = Semaphore(2)
+    private val msPrefetchSemaphore = Semaphore(1)
     private val onlineBoundarySemaphore = Semaphore(1)
     @Volatile private var consecutiveOnlineFailures: Int = 0
+    @Volatile private var consecutiveRustFailures: Int = 0
+    @Volatile private var preferDirectMsForSession: Boolean = false
     @Volatile private var bypassOnlineForSession: Boolean = false
+    @Volatile private var onlineCooldownUntilMs: Long = 0L
 
     private var notesQueue: List<NoteAudioItem> = emptyList()
 
@@ -346,27 +350,32 @@ class TtsAudiobookManager(context: Context) {
         spokenText: String,
         voice: String,
         rate: Float,
-        pitch: Float
-    ): PreparedOnlineSegment? = msAudioSemaphore.withPermit {
-        val cleanText = sanitizeTextForOnlineTts(spokenText)
-        if (!hasSpeakableContent(cleanText)) return@withPermit null
-        val msRes = withTimeoutOrNull(7_500L) {
-            msClient.synthesizeSpeechToMp3WithBoundaries(
-                text = cleanText,
-                voiceShortName = voice,
-                speechRate = rate,
-                pitch = pitch
-            ).getOrNull()
-        } ?: return@withPermit null
-        val pcm48k = MicrosoftTtsClient.decodeMp3ToMono48kPcm(msRes.mp3File) ?: return@withPermit null
-        if (pcm48k.size < 64) return@withPermit null
-        val (trimmedBytes, leadTrimMs) = trimNativePcmSilenceWithOffset(pcm48k)
-        PreparedOnlineSegment(
-            pcmBytes = trimmedBytes,
-            leadingTrimmedMs = leadTrimMs,
-            wordBoundaries = msRes.wordBoundaries.takeIf { it.isNotEmpty() },
-            boundariesDeferred = null
-        )
+        pitch: Float,
+        isLive: Boolean = true
+    ): PreparedOnlineSegment? {
+        val semaphore = if (isLive) msLiveSemaphore else msPrefetchSemaphore
+        val timeoutMs = if (isLive) 28_000L else 18_000L
+        return semaphore.withPermit {
+            val cleanText = sanitizeTextForOnlineTts(spokenText)
+            if (!hasSpeakableContent(cleanText)) return@withPermit null
+            val msRes = withTimeoutOrNull(timeoutMs) {
+                msClient.synthesizeSpeechToMp3WithBoundaries(
+                    text = cleanText,
+                    voiceShortName = voice,
+                    speechRate = rate,
+                    pitch = pitch
+                ).getOrNull()
+            } ?: return@withPermit null
+            val pcm48k = MicrosoftTtsClient.decodeMp3ToMono48kPcm(msRes.mp3File) ?: return@withPermit null
+            if (pcm48k.size < 64) return@withPermit null
+            val (trimmedBytes, leadTrimMs) = trimNativePcmSilenceWithOffset(pcm48k)
+            PreparedOnlineSegment(
+                pcmBytes = trimmedBytes,
+                leadingTrimmedMs = leadTrimMs,
+                wordBoundaries = msRes.wordBoundaries.takeIf { it.isNotEmpty() },
+                boundariesDeferred = null
+            )
+        }
     }
 
     private suspend fun synthesizeSegmentViaRustOnce(
@@ -437,7 +446,7 @@ class TtsAudiobookManager(context: Context) {
         msClient.lookupCachedWordBoundaries(cleanText, voice, rate, pitch)?.let { return@async it }
         onlineBoundarySemaphore.withPermit {
             msClient.lookupCachedWordBoundaries(cleanText, voice, rate, pitch)?.let { return@async it }
-            withTimeoutOrNull(6_500L) {
+            withTimeoutOrNull(14_000L) {
                 msClient.synthesizeSpeechToMp3WithBoundaries(
                     text = cleanText,
                     voiceShortName = voice,
@@ -448,16 +457,38 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun noteRustFailureForSession(reason: String) {
+        consecutiveRustFailures++
+        if (reason.contains("panic", ignoreCase = true) ||
+            consecutiveRustFailures >= 2 ||
+            !EdgeTtsNative.canUseNativeNonBlocking()
+        ) {
+            preferDirectMsForSession = true
+        }
+    }
+
+    private fun resetOnlineSessionHealth(resetRustFallback: Boolean = true) {
+        consecutiveOnlineFailures = 0
+        bypassOnlineForSession = false
+        onlineCooldownUntilMs = 0L
+        if (resetRustFallback) {
+            consecutiveRustFailures = 0
+            preferDirectMsForSession = false
+        }
+    }
+
     private fun prefetchNativePcmSegment(chapterId: String, segmentIndex: Int) {
-        if (!useMicrosoftOnline || isBilingualActive || bypassOnlineForSession) return
-        val useDirectMs = ttsOnlineBackend == "MICROSOFT"
-        if (!useDirectMs && !EdgeTtsNative.canUseNativeNonBlocking()) return
+        if (!useMicrosoftOnline || isBilingualActive) return
+        if (bypassOnlineForSession || onlineCooldownUntilMs > SystemClock.elapsedRealtime()) return
+        val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
+            preferDirectMsForSession ||
+            !EdgeTtsNative.canUseNativeNonBlocking()
         val segment = currentSegments.getOrNull(segmentIndex) ?: return
         val key = nativePrefetchKey(chapterId, segmentIndex)
         if (nativePrefetchJobs.containsKey(key)) return
 
-        if (nativePrefetchJobs.size > 3) {
-            val keysToDrop = nativePrefetchJobs.keys.filter { it != key }.take(nativePrefetchJobs.size - 2)
+        if (nativePrefetchJobs.size > 4) {
+            val keysToDrop = nativePrefetchJobs.keys.filter { it != key }.take(nativePrefetchJobs.size - 3)
             keysToDrop.forEach { k ->
                 nativePrefetchJobs.remove(k)?.let { runCatching { it.cancel() } }
             }
@@ -474,23 +505,36 @@ class TtsAudiobookManager(context: Context) {
 
         val deferred = scope.async(Dispatchers.IO) {
             if (useDirectMs) {
-                synthesizeSegmentViaMicrosoftDecodedPcm(spokenText, voice, speechRate, pitch)
-                    ?.let { return@async it.copy(spokenMapping = spokenMapping) }
-                if (!EdgeTtsNative.isAvailable(loadIfNeeded = true)) return@async null
+                synthesizeSegmentViaMicrosoftDecodedPcm(
+                    spokenText = spokenText,
+                    voice = voice,
+                    rate = speechRate,
+                    pitch = pitch,
+                    isLive = false
+                )?.let { return@async it.copy(spokenMapping = spokenMapping) }
+                if (ttsOnlineBackend == "MICROSOFT" || preferDirectMsForSession || !EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
+                    return@async null
+                }
             } else if (!EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
-                return@async synthesizeSegmentViaMicrosoftDecodedPcm(spokenText, voice, speechRate, pitch)
-                    ?.copy(spokenMapping = spokenMapping)
+                return@async synthesizeSegmentViaMicrosoftDecodedPcm(
+                    spokenText = spokenText,
+                    voice = voice,
+                    rate = speechRate,
+                    pitch = pitch,
+                    isLive = false
+                )?.copy(spokenMapping = spokenMapping)
             }
 
             val cachedBounds = msClient.lookupCachedWordBoundaries(spokenText, voice, speechRate, pitch)
 
-            val rustRes = synthesizeSegmentViaRustOnce(
+            val rustAttempt = synthesizeSegmentViaRustOnce(
                 requestIdPrefix = "glowtts_pre_$segmentIndex",
                 spokenText = spokenText,
                 voice = voice,
                 rateStr = rateStr,
                 pitchStr = pitchStr
-            ).getOrNull()
+            )
+            val rustRes = rustAttempt.getOrNull()
 
             if (rustRes != null && rustRes.first.size >= 64) {
                 val boundsDeferred: Deferred<List<MsWordBoundary>?>? = if (cachedBounds == null) {
@@ -504,10 +548,15 @@ class TtsAudiobookManager(context: Context) {
                     spokenMapping = spokenMapping
                 )
             } else {
-                if (!useDirectMs) {
-                    synthesizeSegmentViaMicrosoftDecodedPcm(spokenText, voice, speechRate, pitch)
-                        ?.copy(spokenMapping = spokenMapping)
-                } else null
+                val rustErr = rustAttempt.exceptionOrNull()?.localizedMessage.orEmpty()
+                if (rustErr.isNotBlank()) noteRustFailureForSession(rustErr)
+                synthesizeSegmentViaMicrosoftDecodedPcm(
+                    spokenText = spokenText,
+                    voice = voice,
+                    rate = speechRate,
+                    pitch = pitch,
+                    isLive = false
+                )?.copy(spokenMapping = spokenMapping)
             }
         }
         nativePrefetchJobs[key] = deferred
@@ -757,20 +806,37 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun releaseOfflineMediaPlayerIfActive() {
+        val mp = mediaPlayer
+        mediaPlayer = null
+        if (mp != null) {
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        if (_state.value.isOfflineAudioMode) {
+            _state.update { it.copy(isOfflineAudioMode = false) }
+        }
+    }
+
     fun updatePronunciationRules(rules: List<PronunciationRule>) {
+        if (pronunciationRules == rules) return
         pronunciationRules = rules
+        clearNativePrefetchCache()
+        prefetchedMsSegments.clear()
     }
 
     fun setEngineSource(microsoftOnline: Boolean) {
         if (useMicrosoftOnline != microsoftOnline) {
-            val wasPlayingChapter = _state.value.isPlaying && !_state.value.isOfflineAudioMode && !isBilingualActive
+            val wasPlayingChapter = _state.value.isPlaying && !isBilingualActive
             val curChId = _state.value.activeChapterId
             val curSegIdx = _state.value.currentSegmentIndex
             if (_state.value.isPlaying) pausePlayback()
+            releaseOfflineMediaPlayerIfActive()
             engineSupportsRangeStart = false
             useMicrosoftOnline = microsoftOnline
-            consecutiveOnlineFailures = 0
-            bypassOnlineForSession = false
+            resetOnlineSessionHealth(resetRustFallback = true)
             clearNativePrefetchCache()
             prefetchedMsSegments.clear()
             if (currentText.isNotBlank()) {
@@ -783,6 +849,7 @@ class TtsAudiobookManager(context: Context) {
             _state.update {
                 it.copy(
                     isMicrosoftOnlineMode = microsoftOnline,
+                    isOfflineAudioMode = false,
                     totalSegments = currentSegments.size,
                     statusMessage = null
                 )
@@ -797,18 +864,19 @@ class TtsAudiobookManager(context: Context) {
     fun setOnlineBackend(backend: String) {
         val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
         if (ttsOnlineBackend != clean) {
-            val wasPlayingOnline = _state.value.isPlaying && useMicrosoftOnline && !_state.value.isOfflineAudioMode && !isBilingualActive
+            val wasPlayingOnline = _state.value.isPlaying && useMicrosoftOnline && !isBilingualActive
             val curChId = _state.value.activeChapterId
             val curSegIdx = _state.value.currentSegmentIndex
             if (wasPlayingOnline) pausePlayback()
+            releaseOfflineMediaPlayerIfActive()
             ttsOnlineBackend = clean
-            consecutiveOnlineFailures = 0
-            bypassOnlineForSession = false
+            resetOnlineSessionHealth(resetRustFallback = true)
             clearNativePrefetchCache()
             prefetchedMsSegments.clear()
             _state.update {
                 it.copy(
                     ttsOnlineBackend = clean,
+                    isOfflineAudioMode = false,
                     statusMessage = null
                 )
             }
@@ -823,14 +891,14 @@ class TtsAudiobookManager(context: Context) {
         val safeNar = narrationShortName.trim().ifBlank { "pt-BR-FranciscaNeural" }
         val safeDia = dialogueShortName.trim().ifBlank { "pt-BR-AntonioNeural" }
         if (msNarrationVoice != safeNar || msDialogueVoice != safeDia) {
-            val wasPlayingOnline = _state.value.isPlaying && useMicrosoftOnline && !_state.value.isOfflineAudioMode && !isBilingualActive
+            val wasPlayingOnline = _state.value.isPlaying && useMicrosoftOnline && !isBilingualActive
             val curChId = _state.value.activeChapterId
             val curSegIdx = _state.value.currentSegmentIndex
             if (wasPlayingOnline) pausePlayback()
+            releaseOfflineMediaPlayerIfActive()
             msNarrationVoice = safeNar
             msDialogueVoice = safeDia
-            consecutiveOnlineFailures = 0
-            bypassOnlineForSession = false
+            resetOnlineSessionHealth(resetRustFallback = false)
             clearNativePrefetchCache()
             prefetchedMsSegments.clear()
             if (currentText.isNotBlank()) {
@@ -844,6 +912,7 @@ class TtsAudiobookManager(context: Context) {
                 it.copy(
                     msNarrationVoiceShortName = safeNar,
                     msDialogueVoiceShortName = safeDia,
+                    isOfflineAudioMode = false,
                     totalSegments = currentSegments.size,
                     statusMessage = null
                 )
@@ -858,13 +927,14 @@ class TtsAudiobookManager(context: Context) {
     fun setDialogueVoiceConfig(enabled: Boolean, androidDialogueVoice: String?) {
         val cleanAndroidDia = androidDialogueVoice?.trim()?.ifBlank { null }
         if (dialogueVoiceEnabled == enabled && androidDialogueVoiceName == cleanAndroidDia) return
-        val wasPlaying = _state.value.isPlaying && !_state.value.isOfflineAudioMode && !isBilingualActive
+        val wasPlaying = _state.value.isPlaying && !isBilingualActive
         val curChId = _state.value.activeChapterId
         val curSegIdx = _state.value.currentSegmentIndex
         if (wasPlaying) pausePlayback()
+        releaseOfflineMediaPlayerIfActive()
         dialogueVoiceEnabled = enabled
         androidDialogueVoiceName = cleanAndroidDia
-        bypassOnlineForSession = false
+        resetOnlineSessionHealth(resetRustFallback = false)
         engineSupportsRangeStart = false
         clearNativePrefetchCache()
         prefetchedMsSegments.clear()
@@ -879,6 +949,7 @@ class TtsAudiobookManager(context: Context) {
             it.copy(
                 isDialogueVoiceEnabled = enabled,
                 androidDialogueVoiceName = cleanAndroidDia,
+                isOfflineAudioMode = false,
                 totalSegments = currentSegments.size,
                 statusMessage = null
             )
@@ -892,7 +963,7 @@ class TtsAudiobookManager(context: Context) {
     fun refreshMicrosoftVoices(silent: Boolean = false) {
         scope.launch {
             _state.update { it.copy(isMsVoicesLoading = true) }
-            val preferNative = !silent && ttsOnlineBackend != "MICROSOFT"
+            val preferNative = !silent && ttsOnlineBackend != "MICROSOFT" && EdgeTtsNative.canUseNativeNonBlocking()
             val result = msClient.fetchAllVoices(preferNative = preferNative)
             result.onSuccess { voices ->
                 _state.update {
@@ -920,6 +991,13 @@ class TtsAudiobookManager(context: Context) {
             msNarrationVoice.ifBlank { "pt-BR-FranciscaNeural" }
         }
 
+    private fun findMatchingAndroidVoice(engine: TextToSpeech, targetName: String): Voice? {
+        val voices = runCatching { engine.voices.orEmpty().filterNotNull() }.getOrDefault(emptyList())
+        if (voices.isEmpty()) return null
+        return voices.firstOrNull { it.name == targetName }
+            ?: voices.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
+    }
+
     private fun applyAndroidVoiceForRole(engine: TextToSpeech, isDialogue: Boolean) {
         val narrationVoice = androidNarrationVoiceName ?: _state.value.activeVoiceName
         val targetName = if (dialogueVoiceEnabled && isDialogue && !androidDialogueVoiceName.isNullOrBlank()) {
@@ -929,7 +1007,7 @@ class TtsAudiobookManager(context: Context) {
         }
         if (!targetName.isNullOrBlank()) {
             runCatching {
-                val matched = engine.voices?.firstOrNull { it?.name == targetName }
+                val matched = findMatchingAndroidVoice(engine, targetName)
                 if (matched != null && engine.voice?.name != matched.name) {
                     engine.voice = matched
                 }
@@ -940,6 +1018,8 @@ class TtsAudiobookManager(context: Context) {
     fun setReadFiguresAndTables(enabled: Boolean) {
         if (readFiguresAndTables == enabled) return
         readFiguresAndTables = enabled
+        clearNativePrefetchCache()
+        prefetchedMsSegments.clear()
         if (currentText.isNotBlank()) {
             _state.value.activeChapterId ?: return
             currentSegments = segmentText(
@@ -1153,25 +1233,42 @@ class TtsAudiobookManager(context: Context) {
                 val rateStr = formatRateOffset(speechRate)
                 val pitchStr = formatPitchOffset(pitch)
                 val prepared = withContext(Dispatchers.IO) {
-                    val useDirectMs = ttsOnlineBackend == "MICROSOFT"
+                    val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
+                        preferDirectMsForSession ||
+                        !EdgeTtsNative.canUseNativeNonBlocking()
                     var outSeg: PreparedOnlineSegment? = null
                     if (useDirectMs) {
-                        outSeg = synthesizeSegmentViaMicrosoftDecodedPcm(spoken, voiceToUse, speechRate, pitch)
+                        outSeg = synthesizeSegmentViaMicrosoftDecodedPcm(
+                            spokenText = spoken,
+                            voice = voiceToUse,
+                            rate = speechRate,
+                            pitch = pitch,
+                            isLive = true
+                        )
                     }
-                    if (outSeg == null && EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
+                    if (outSeg == null && !useDirectMs && EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
                         val rustRes = synthesizeSegmentViaRustOnce(
                             requestIdPrefix = "glowtts_prev",
                             spokenText = spoken,
                             voice = voiceToUse,
                             rateStr = rateStr,
                             pitchStr = pitchStr
-                        ).getOrNull()
-                        if (rustRes != null && rustRes.first.size >= 64) {
-                            outSeg = PreparedOnlineSegment(rustRes.first, rustRes.second)
+                        )
+                        val rustData = rustRes.getOrNull()
+                        if (rustData != null && rustData.first.size >= 64) {
+                            outSeg = PreparedOnlineSegment(rustData.first, rustData.second)
+                        } else {
+                            rustRes.exceptionOrNull()?.localizedMessage?.let { noteRustFailureForSession(it) }
                         }
                     }
                     if (outSeg == null && !useDirectMs) {
-                        outSeg = synthesizeSegmentViaMicrosoftDecodedPcm(spoken, voiceToUse, speechRate, pitch)
+                        outSeg = synthesizeSegmentViaMicrosoftDecodedPcm(
+                            spokenText = spoken,
+                            voice = voiceToUse,
+                            rate = speechRate,
+                            pitch = pitch,
+                            isLive = true
+                        )
                     }
                     outSeg
                 }
@@ -1545,18 +1642,21 @@ class TtsAudiobookManager(context: Context) {
 
     fun selectVoice(voiceName: String) {
         if (voiceName.isBlank()) return
-        val wasPlayingAndroid = _state.value.isPlaying && !useMicrosoftOnline && !_state.value.isOfflineAudioMode && !isBilingualActive
+        if (androidNarrationVoiceName == voiceName && _state.value.activeVoiceName == voiceName) return
+        val wasPlayingAndroid = _state.value.isPlaying && !useMicrosoftOnline && !isBilingualActive
         val curChId = _state.value.activeChapterId
         val curSegIdx = _state.value.currentSegmentIndex
+        if (wasPlayingAndroid) pausePlayback()
+        releaseOfflineMediaPlayerIfActive()
         androidNarrationVoiceName = voiceName
-        bypassOnlineForSession = false
+        resetOnlineSessionHealth(resetRustFallback = false)
         engineSupportsRangeStart = false
         val engine = tts
-        val voice = engine?.let { runCatching { it.voices?.firstOrNull { v -> v?.name == voiceName } }.getOrNull() }
+        val voice = engine?.let { findMatchingAndroidVoice(it, voiceName) }
         if (voice != null && engine != null) {
             runCatching { engine.voice = voice }
         }
-        _state.update { it.copy(activeVoiceName = voiceName, statusMessage = null) }
+        _state.update { it.copy(activeVoiceName = voiceName, isOfflineAudioMode = false, statusMessage = null) }
         if (wasPlayingAndroid && curChId != null && curSegIdx in currentSegments.indices) {
             playLiveTtsFromSegment(curChId, curSegIdx)
         }
@@ -1564,6 +1664,7 @@ class TtsAudiobookManager(context: Context) {
 
     fun setSpeechRate(rate: Float) {
         val clamped = if (rate.isFinite()) rate.coerceIn(0.5f, 2.5f) else 1.0f
+        if (kotlin.math.abs(_state.value.speechRate - clamped) < 0.001f) return
         runCatching { tts?.setSpeechRate(clamped) }
         clearNativePrefetchCache()
         prefetchedMsSegments.clear()
@@ -1579,6 +1680,7 @@ class TtsAudiobookManager(context: Context) {
 
     fun setPitch(pitch: Float) {
         val clamped = if (pitch.isFinite()) pitch.coerceIn(0.6f, 1.6f) else 1.0f
+        if (kotlin.math.abs(_state.value.pitch - clamped) < 0.001f) return
         runCatching { tts?.setPitch(clamped) }
         clearNativePrefetchCache()
         prefetchedMsSegments.clear()
@@ -1624,8 +1726,7 @@ class TtsAudiobookManager(context: Context) {
             stopNotesAudio()
         }
         onChapterFinishedCallback = onChapterCompleted
-        consecutiveOnlineFailures = 0
-        bypassOnlineForSession = false
+        resetOnlineSessionHealth(resetRustFallback = false)
         val current = _state.value
 
         if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && startCharOffset == 0) {
@@ -2143,8 +2244,7 @@ class TtsAudiobookManager(context: Context) {
         text: String,
         mediaRanges: List<IntRange> = emptyList()
     ) {
-        bypassOnlineForSession = false
-        consecutiveOnlineFailures = 0
+        resetOnlineSessionHealth(resetRustFallback = false)
         if (currentText != text || _state.value.activeChapterId != chapterId || currentExcludedMediaRanges != mediaRanges) {
             currentText = text
             currentExcludedMediaRanges = mediaRanges
@@ -2179,7 +2279,8 @@ class TtsAudiobookManager(context: Context) {
         bypassMicrosoft: Boolean = false,
         initialWordOverride: IntRange? = null
     ) {
-        if (useMicrosoftOnline && !isBilingualActive && !bypassMicrosoft && !bypassOnlineForSession) {
+        val inOnlineCooldown = bypassOnlineForSession || (onlineCooldownUntilMs > SystemClock.elapsedRealtime())
+        if (useMicrosoftOnline && !isBilingualActive && !bypassMicrosoft && !inOnlineCooldown) {
             playNativeRustSegment(chapterId, segmentIndex, initialWordOverride = initialWordOverride)
             return
         }
@@ -2382,7 +2483,9 @@ class TtsAudiobookManager(context: Context) {
             syncNotificationState()
         }
 
-        val useDirectMs = ttsOnlineBackend == "MICROSOFT"
+        val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
+            preferDirectMsForSession ||
+            !EdgeTtsNative.canUseNativeNonBlocking()
         val requestId = "glowtts_${gen}_${segmentIndex}_${UUID.randomUUID()}"
         activeNativeRequestId = requestId
         val voice = resolveMsVoiceForSegment(segment)
@@ -2403,9 +2506,27 @@ class TtsAudiobookManager(context: Context) {
 
             if (preparedSeg == null && useDirectMs) {
                 preparedSeg = withContext(Dispatchers.IO) {
-                    synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
+                    synthesizeSegmentViaMicrosoftDecodedPcm(
+                        spokenText = sanitizedOnlineText,
+                        voice = voice,
+                        rate = speechRate,
+                        pitch = pitch,
+                        isLive = true
+                    )
                 }
                 if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+                if (preparedSeg == null && !preferDirectMsForSession && ttsOnlineBackend != "MICROSOFT") {
+                    val rustFallbackOk = withContext(Dispatchers.IO) { EdgeTtsNative.isAvailable(loadIfNeeded = true) }
+                    if (!rustFallbackOk) {
+                        stopNativeAudioTrackAndSession()
+                        fallbackFromNativeRust(chapterId, segmentIndex, "Falha ao conectar na voz neural Microsoft.")
+                        return@launch
+                    }
+                } else if (preparedSeg == null) {
+                    stopNativeAudioTrackAndSession()
+                    fallbackFromNativeRust(chapterId, segmentIndex, "Falha ao conectar na voz neural Microsoft.")
+                    return@launch
+                }
             }
 
             val nativeReady = if (preparedSeg == null) {
@@ -2415,8 +2536,15 @@ class TtsAudiobookManager(context: Context) {
             }
 
             if (preparedSeg == null && !nativeReady) {
+                noteRustFailureForSession(NATIVE_LIBRARY_UNAVAILABLE_MSG)
                 preparedSeg = withContext(Dispatchers.IO) {
-                    synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
+                    synthesizeSegmentViaMicrosoftDecodedPcm(
+                        spokenText = sanitizedOnlineText,
+                        voice = voice,
+                        rate = speechRate,
+                        pitch = pitch,
+                        isLive = true
+                    )
                 }
                 if (preparedSeg == null) {
                     stopNativeAudioTrackAndSession()
@@ -2450,8 +2578,15 @@ class TtsAudiobookManager(context: Context) {
                 }
                 if (!beginErr.isNullOrBlank()) {
                     EdgeTtsNative.markSynthesisCompletedCleanly()
+                    noteRustFailureForSession(beginErr)
                     val msFallback = withContext(Dispatchers.IO) {
-                        synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
+                        synthesizeSegmentViaMicrosoftDecodedPcm(
+                            spokenText = sanitizedOnlineText,
+                            voice = voice,
+                            rate = speechRate,
+                            pitch = pitch,
+                            isLive = true
+                        )
                     }
                     if (msFallback != null) {
                         preparedSeg = msFallback
@@ -2490,8 +2625,15 @@ class TtsAudiobookManager(context: Context) {
                             runCatching { EdgeTtsNative.nativeGetLastError(requestId) }.getOrNull()
                         } else null
                         EdgeTtsNative.markSynthesisCompletedCleanly()
+                        noteRustFailureForSession(nativeErrBeforeStop ?: "Falha no stream nativo Rust.")
                         val msRetry = withContext(Dispatchers.IO) {
-                            synthesizeSegmentViaMicrosoftDecodedPcm(sanitizedOnlineText, voice, speechRate, pitch)
+                            synthesizeSegmentViaMicrosoftDecodedPcm(
+                                spokenText = sanitizedOnlineText,
+                                voice = voice,
+                                rate = speechRate,
+                                pitch = pitch,
+                                isLive = true
+                            )
                         }
                         if (msRetry != null) {
                             preparedSeg = msRetry
@@ -2506,6 +2648,7 @@ class TtsAudiobookManager(context: Context) {
                         }
                     } else if (reachedEof && initialStreamBytes.size() >= 64) {
                         EdgeTtsNative.markSynthesisCompletedCleanly()
+                        consecutiveRustFailures = 0
                         val (trimmed, leadMs) = trimNativePcmSilenceWithOffset(initialStreamBytes.toByteArray())
                         streamingBoundsDeferred = if (cachedBounds == null) {
                             launchParallelMsBoundariesDeferred(sanitizedOnlineText, voice, speechRate, pitch)
@@ -2526,6 +2669,7 @@ class TtsAudiobookManager(context: Context) {
             }
 
             prefetchNativePcmSegment(chapterId, segmentIndex + 1)
+            prefetchNativePcmSegment(chapterId, segmentIndex + 2)
 
             val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
                 ?: withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
@@ -2605,7 +2749,7 @@ class TtsAudiobookManager(context: Context) {
                         offset += written
                     }
                     val segEndFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
-                    val earlyLeadFrames = if (hasNextSegment) 1440L else 240L
+                    val earlyLeadFrames = if (hasNextSegment) 1680L else 240L
                     val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(effectiveTrackBaseFrames)
                     val waitDeadline = SystemClock.elapsedRealtime() + totalMs + 1400L
                     while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
@@ -2651,6 +2795,7 @@ class TtsAudiobookManager(context: Context) {
 
                 withContext(Dispatchers.IO) {
                     var hadError = false
+                    var lastNativeErr: String? = null
                     var leadingSilenceStripped = false
 
                     fun writeSliceBlocking(rawChunk: ByteArray) {
@@ -2687,6 +2832,7 @@ class TtsAudiobookManager(context: Context) {
                             val nativeErr = EdgeTtsNative.nativeGetLastError(requestId)
                             if (!nativeErr.isNullOrBlank() && gen == playbackGeneration && _state.value.isPlaying) {
                                 hadError = true
+                                lastNativeErr = nativeErr
                                 Log.e(TAG, "EdgeTtsNative error: $nativeErr")
                             }
                             break
@@ -2696,11 +2842,13 @@ class TtsAudiobookManager(context: Context) {
                         }
                     }
                     if (hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                        noteRustFailureForSession(lastNativeErr ?: "Erro no stream Rust")
                         val msRecover = synthesizeSegmentViaMicrosoftDecodedPcm(
-                            sanitizedOnlineText,
-                            voice,
-                            speechRate,
-                            pitch
+                            spokenText = sanitizedOnlineText,
+                            voice = voice,
+                            rate = speechRate,
+                            pitch = pitch,
+                            isLive = true
                         )
                         if (msRecover != null && isActive && gen == playbackGeneration && _state.value.isPlaying) {
                             hadError = false
@@ -2726,6 +2874,7 @@ class TtsAudiobookManager(context: Context) {
                     }
                     if (!hadError && isActive && gen == playbackGeneration && _state.value.isPlaying) {
                         EdgeTtsNative.markSynthesisCompletedCleanly()
+                        consecutiveRustFailures = 0
                         val completedBytes = fullStreamedPcm.toByteArray()
                         val effectiveBytesLen = maxOf(completedBytes.size.toLong(), writtenPcmBytes.get()).coerceAtLeast(1L)
                         val completedMs = ((effectiveBytesLen / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(250L)
@@ -2736,7 +2885,7 @@ class TtsAudiobookManager(context: Context) {
                         }
 
                         val segEndFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
-                        val earlyLeadFrames = if (hasNextSegment) 1440L else 240L
+                        val earlyLeadFrames = if (hasNextSegment) 1680L else 240L
                         val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(effectiveTrackBaseFrames)
                         val maxWaitMs = completedMs + 1000L
                         val waitDeadline = SystemClock.elapsedRealtime() + maxWaitMs
@@ -2771,6 +2920,8 @@ class TtsAudiobookManager(context: Context) {
             }
 
             consecutiveOnlineFailures = 0
+            onlineCooldownUntilMs = 0L
+            bypassOnlineForSession = false
             val nextIdx = segmentIndex + 1
             if (nextIdx < currentSegments.size) {
                 val nextBaseFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L)
@@ -2967,13 +3118,13 @@ class TtsAudiobookManager(context: Context) {
     private fun fallbackFromNativeRust(chapterId: String, segmentIndex: Int, reason: String) {
         consecutiveOnlineFailures++
         if (tts != null) {
-            if (consecutiveOnlineFailures >= 2 || reason.contains("panic", ignoreCase = true)) {
-                bypassOnlineForSession = true
-                val msg = "Conexão instável no áudio online ($reason). Usando voz do aparelho."
+            if (consecutiveOnlineFailures >= 3) {
+                onlineCooldownUntilMs = SystemClock.elapsedRealtime() + 20_000L
+                val msg = "Sem resposta das vozes online ($reason). Usando voz do aparelho temporariamente."
                 _state.update { it.copy(statusMessage = msg) }
                 onStatusError?.invoke(msg)
             } else {
-                Log.w(TAG, "Rust/Edge online hiccup on seg $segmentIndex ($consecutiveOnlineFailures/2): $reason")
+                Log.w(TAG, "Online TTS hiccup on seg $segmentIndex ($consecutiveOnlineFailures/3): $reason")
             }
             playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
         } else {
@@ -3767,56 +3918,12 @@ class TtsAudiobookManager(context: Context) {
         excludedRanges: List<IntRange> = emptyList(),
         detectDialogue: Boolean = true
     ): List<SegmentRange> {
-        if (text.isBlank()) return emptyList()
-        val rawSegments = mutableListOf<SegmentRange>()
-        val sentenceRegex = Regex("[^.!?\\n]+(?:[.!?]+|\\n|$)")
-
-        fun tryEmitSlice(sliceStart: Int, sliceEnd: Int) {
-            if (sliceEnd <= sliceStart) return
-            val raw = text.substring(sliceStart, sliceEnd)
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return
-            val leadingOffset = raw.indexOf(trimmed.first())
-            val start = sliceStart + leadingOffset
-            val end = start + trimmed.length
-            val isExcluded = excludedRanges.any { ex ->
-                start < ex.last + 1 && end > ex.first
-            }
-            if (!isExcluded) {
-                rawSegments.add(SegmentRange(rawSegments.size, start, end, trimmed))
-            }
-        }
-
-        for (match in sentenceRegex.findAll(text)) {
-            val raw = match.value
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) continue
-            val leadingOffset = raw.indexOf(trimmed.first())
-            val sStart = match.range.first + leadingOffset
-            val sEnd = sStart + trimmed.length
-
-            if (trimmed.length <= 480) {
-                tryEmitSlice(sStart, sEnd)
-            } else {
-                val splitPoints = Regex("[:;]\\s+|—\\s+").findAll(trimmed)
-                    .map { it.range.last + 1 }
-                    .toList()
-                if (splitPoints.isEmpty()) {
-                    tryEmitSlice(sStart, sEnd)
-                } else {
-                    var cursor = 0
-                    for (pt in splitPoints) {
-                        val candidateLen = pt - cursor
-                        val remainingLen = trimmed.length - pt
-                        if (candidateLen >= 90 && remainingLen >= 60) {
-                            tryEmitSlice(sStart + cursor, sStart + pt)
-                            cursor = pt
-                        }
-                    }
-                    tryEmitSlice(sStart + cursor, sEnd)
-                }
-            }
-        }
+        val rawSegments = buildCoalescedParagraphSegments(
+            text = text,
+            excludedRanges = excludedRanges,
+            softChunkChars = 320,
+            hardChunkChars = 440
+        )
         val hasDistinctDialogueVoice = if (useMicrosoftOnline) {
             msDialogueVoice.isNotBlank() && msDialogueVoice != msNarrationVoice
         } else {
@@ -4121,8 +4228,8 @@ class TtsAudiobookManager(context: Context) {
         }
         if (firstActiveWin == -1) return pcmBytes to 0L
 
-        val leadPadSamples = (NATIVE_PCM_SAMPLE_RATE * 16) / 1000
-        val tailPadSamples = (NATIVE_PCM_SAMPLE_RATE * 55) / 1000
+        val leadPadSamples = (NATIVE_PCM_SAMPLE_RATE * 8) / 1000
+        val tailPadSamples = (NATIVE_PCM_SAMPLE_RATE * 20) / 1000
         val startSample = (firstActiveWin * windowSamples - leadPadSamples).coerceIn(0, totalSamples - 1)
         val endSample = ((lastActiveWin + 1) * windowSamples + tailPadSamples).coerceIn(startSample + 1, totalSamples)
 
@@ -4162,7 +4269,7 @@ class TtsAudiobookManager(context: Context) {
             val allMs = (totalSamples * 1000L) / NATIVE_PCM_SAMPLE_RATE
             return ByteArray(0) to allMs
         }
-        val leadPadSamples = (NATIVE_PCM_SAMPLE_RATE * 16) / 1000
+        val leadPadSamples = (NATIVE_PCM_SAMPLE_RATE * 8) / 1000
         val startSample = (firstActiveWin * windowSamples - leadPadSamples).coerceIn(0, totalSamples - 1)
         val trimmed = if (startSample == 0) chunk else chunk.copyOfRange(startSample * 2, totalSamples * 2)
         val leadTrimMs = (startSample * 1000L) / NATIVE_PCM_SAMPLE_RATE
@@ -4219,6 +4326,233 @@ class TtsAudiobookManager(context: Context) {
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
         private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
 
+        private val NON_BREAKING_ABBREVIATIONS = setOf(
+            "dr", "dra", "sr", "sra", "srta", "prof", "profa", "mr", "mrs", "ms", "st",
+            "rev", "pe", "eng", "adv", "me", "phd", "cap", "caps", "pag", "pág", "pags", "págs",
+            "p", "pp", "vol", "vols", "ed", "eds", "fig", "figs", "tab", "tabs", "obs",
+            "art", "arts", "inc", "par", "sec", "n", "no", "nº", "nr", "ref", "ex", "exs",
+            "ap", "apud", "cf", "op", "cit", "trad", "org", "orgs", "coord", "etc", "al",
+            "aprox", "approx", "max", "máx", "min", "mín", "tel", "cep", "av", "alm", "gen",
+            "cel", "maj", "ten", "sgt", "gov", "pres", "dep", "sen", "jan", "fev", "mar",
+            "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez", "seg", "ter",
+            "qua", "qui", "sex", "sáb", "sab", "dom", "ltda", "cia", "corp", "jr", "vs",
+            "eg", "ie", "v", "u"
+        )
+
+        private fun isSentencePeriodBoundary(text: String, periodIdx: Int, paraStart: Int, paraEnd: Int): Boolean {
+            if (periodIdx < paraStart || periodIdx >= paraEnd) return false
+            if (text[periodIdx] != '.') return true
+            if (periodIdx + 1 < paraEnd && text[periodIdx + 1] == '.') {
+                return false
+            }
+            if (periodIdx > paraStart && text[periodIdx - 1].isDigit() &&
+                periodIdx + 1 < paraEnd && text[periodIdx + 1].isDigit()
+            ) {
+                return false
+            }
+            if (periodIdx + 1 < paraEnd) {
+                val nextCh = text[periodIdx + 1]
+                if (!nextCh.isWhitespace() &&
+                    nextCh != '"' && nextCh != '”' && nextCh != '\'' && nextCh != '’' &&
+                    nextCh != ')' && nextCh != ']' && nextCh != '»'
+                ) {
+                    return false
+                }
+            }
+
+            var look = periodIdx + 1
+            while (look < paraEnd && (text[look] == '"' || text[look] == '”' || text[look] == '\'' || text[look] == '’' ||
+                    text[look] == ')' || text[look] == ']' || text[look] == '»')
+            ) {
+                look++
+            }
+            while (look < paraEnd && text[look].isWhitespace()) look++
+            if (look >= paraEnd) return true
+
+            val nextTokenChar = text[look]
+            if (nextTokenChar.isLowerCase() || nextTokenChar == ',' || nextTokenChar == ';' || nextTokenChar == ':' ||
+                nextTokenChar == '—' || nextTokenChar == '–'
+            ) {
+                return false
+            }
+
+            var tokStart = periodIdx
+            while (tokStart > paraStart && (text[tokStart - 1].isLetterOrDigit() || text[tokStart - 1] == '.')) {
+                tokStart--
+            }
+            val tokenBeforeDot = text.substring(tokStart, periodIdx)
+            if (tokenBeforeDot.isEmpty()) return false
+
+            if (tokenBeforeDot.contains('.')) {
+                return false
+            }
+            val lettersOnly = tokenBeforeDot.lowercase(Locale.ROOT)
+            if (tokenBeforeDot.length == 1 && tokenBeforeDot[0].isLetter()) {
+                return false
+            }
+            if (lettersOnly in NON_BREAKING_ABBREVIATIONS) {
+                return false
+            }
+            if (tokenBeforeDot.all { it.isDigit() } && tokenBeforeDot.length <= 3) {
+                val prefixBetween = text.substring(paraStart, tokStart)
+                if (prefixBetween.isBlank()) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        fun buildCoalescedParagraphSegments(
+            text: String,
+            excludedRanges: List<IntRange> = emptyList(),
+            softChunkChars: Int = 320,
+            hardChunkChars: Int = 440
+        ): List<SegmentRange> {
+            if (text.isBlank()) return emptyList()
+            val out = mutableListOf<SegmentRange>()
+
+            fun isRangeExcluded(start: Int, end: Int): Boolean =
+                excludedRanges.any { ex -> start < ex.last + 1 && end > ex.first }
+
+            fun emitTrimmedSpan(rawStart: Int, rawEnd: Int) {
+                if (rawEnd <= rawStart) return
+                var s = rawStart
+                var e = rawEnd
+                while (s < e && text[s].isWhitespace()) s++
+                while (e > s && text[e - 1].isWhitespace()) e--
+                if (e <= s) return
+                if (isRangeExcluded(s, e)) return
+                val slice = text.substring(s, e)
+                if (slice.length <= 480) {
+                    out.add(SegmentRange(out.size, s, e, slice))
+                } else {
+                    val splitPoints = Regex("[:;]\\s+|—\\s+").findAll(slice)
+                        .map { it.range.last + 1 }
+                        .toList()
+                    if (splitPoints.isEmpty()) {
+                        out.add(SegmentRange(out.size, s, e, slice))
+                    } else {
+                        var cursor = 0
+                        for (pt in splitPoints) {
+                            val candidateLen = pt - cursor
+                            val remainingLen = slice.length - pt
+                            if (candidateLen >= 90 && remainingLen >= 60) {
+                                val sub = text.substring(s + cursor, s + pt).trim()
+                                if (sub.isNotEmpty()) {
+                                    val lead = text.substring(s + cursor, s + pt).indexOf(sub.first())
+                                    val subS = s + cursor + lead
+                                    val subE = subS + sub.length
+                                    if (!isRangeExcluded(subS, subE)) {
+                                        out.add(SegmentRange(out.size, subS, subE, sub))
+                                    }
+                                }
+                                cursor = pt
+                            }
+                        }
+                        val tailRaw = text.substring(s + cursor, e)
+                        val tail = tailRaw.trim()
+                        if (tail.isNotEmpty()) {
+                            val lead = tailRaw.indexOf(tail.first())
+                            val subS = s + cursor + lead
+                            val subE = subS + tail.length
+                            if (!isRangeExcluded(subS, subE)) {
+                                out.add(SegmentRange(out.size, subS, subE, tail))
+                            }
+                        }
+                    }
+                }
+            }
+
+            var paraStart = 0
+            val len = text.length
+            while (paraStart < len) {
+                val nlIdx = text.indexOf('\n', paraStart)
+                val paraEnd = if (nlIdx >= 0) nlIdx else len
+
+                val sentences = mutableListOf<IntRange>()
+                var curStart = paraStart
+                var i = paraStart
+                while (i < paraEnd) {
+                    val ch = text[i]
+                    val isTerminalChar = ch == '.' || ch == '!' || ch == '?' || ch == '…'
+                    if (isTerminalChar && isSentencePeriodBoundary(text, i, paraStart, paraEnd)) {
+                        var endPos = i + 1
+                        while (endPos < paraEnd && (text[endPos] == '.' || text[endPos] == '!' || text[endPos] == '?' || text[endPos] == '…')) {
+                            endPos++
+                        }
+                        while (endPos < paraEnd && (text[endPos] == '"' || text[endPos] == '”' || text[endPos] == '\'' || text[endPos] == '’' ||
+                                text[endPos] == ')' || text[endPos] == ']' || text[endPos] == '»')
+                        ) {
+                            endPos++
+                        }
+                        sentences.add(curStart until endPos)
+                        curStart = endPos
+                        i = endPos
+                        continue
+                    }
+                    i++
+                }
+                if (curStart < paraEnd) {
+                    sentences.add(curStart until paraEnd)
+                }
+
+                fun subtractExcluded(rangeStart: Int, rangeEnd: Int): List<Pair<Int, Int>> {
+                    if (excludedRanges.isEmpty()) return listOf(rangeStart to rangeEnd)
+                    var slices = mutableListOf(rangeStart to rangeEnd)
+                    for (ex in excludedRanges) {
+                        val exStart = ex.first
+                        val exEnd = ex.last + 1
+                        if (exEnd <= rangeStart || exStart >= rangeEnd) continue
+                        val next = mutableListOf<Pair<Int, Int>>()
+                        for ((curS, curE) in slices) {
+                            if (exEnd <= curS || exStart >= curE) {
+                                next.add(curS to curE)
+                            } else {
+                                if (exStart > curS) next.add(curS to exStart)
+                                if (exEnd < curE) next.add(exEnd to curE)
+                            }
+                        }
+                        slices = next
+                        if (slices.isEmpty()) break
+                    }
+                    return slices
+                }
+
+                var batchStart = -1
+                var batchEnd = -1
+                for (sentRange in sentences) {
+                    for ((rawS, rawE) in subtractExcluded(sentRange.first, sentRange.last + 1)) {
+                        var s = rawS
+                        var e = rawE
+                        while (s < e && text[s].isWhitespace()) s++
+                        while (e > s && text[e - 1].isWhitespace()) e--
+                        if (e <= s) continue
+
+                        if (batchStart < 0) {
+                            batchStart = s
+                            batchEnd = e
+                        } else {
+                            val mergedLen = e - batchStart
+                            val bridgesExcluded = isRangeExcluded(batchStart, e)
+                            if (!bridgesExcluded && (mergedLen <= softChunkChars || (batchEnd - batchStart < 120 && mergedLen <= hardChunkChars))) {
+                                batchEnd = e
+                            } else {
+                                emitTrimmedSpan(batchStart, batchEnd)
+                                batchStart = s
+                                batchEnd = e
+                            }
+                        }
+                    }
+                }
+                if (batchStart >= 0) {
+                    emitTrimmedSpan(batchStart, batchEnd)
+                }
+
+                paraStart = if (nlIdx >= 0) nlIdx + 1 else len
+            }
+            return out
+        }
+
         fun sanitizeTextForOnlineTts(raw: String): String {
             if (raw.isBlank()) return ""
             val sb = StringBuilder(raw.length)
@@ -4233,6 +4567,8 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
             return sb.toString()
+                .replace(Regex("""\.\s+\.\s+\."""), "…")
+                .replace(Regex("""(?<!\.)\.{2}(?!\.)"""), ".")
                 .replace(Regex("[ \t]+"), " ")
                 .trim()
         }

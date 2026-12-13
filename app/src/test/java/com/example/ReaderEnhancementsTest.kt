@@ -1434,4 +1434,52 @@ class ReaderEnhancementsTest {
         assertFalse(boxes[0].calibrated)
         assertTrue(OcrPdfEngine.needsPdfBoxCalibration(boxes, pages[0].cleanText))
     }
+
+    @Test
+    fun ttsSegmentation_doesNotBreakOnAbbreviationsInitialsDecimalsOrParagraphNumbers() {
+        val text = "1. Introdução ao estudo clínico. Dr. João e Judith S. Beck revisaram a 3ª Ed. do manual (v. nota, p. ex. Cap. 2, Pág. 14). A taxa subiu para 3.5 pontos, etc. O paciente respondeu bem!\n\nParágrafo separado por quebra de linha."
+
+        val segments = TtsAudiobookManager.buildCoalescedParagraphSegments(text)
+        assertEquals(2, segments.size)
+        assertTrue(segments[0].text.startsWith("1. Introdução ao estudo clínico."))
+        assertTrue(segments[0].text.contains("Dr. João e Judith S. Beck revisaram a 3ª Ed."))
+        assertTrue(segments[0].text.contains("3.5 pontos, etc. O paciente respondeu bem!"))
+        assertEquals("Parágrafo separado por quebra de linha.", segments[1].text)
+        assertEquals(segments[0].text, text.substring(segments[0].startChar, segments[0].endChar))
+        assertEquals(segments[1].text, text.substring(segments[1].startChar, segments[1].endChar))
+    }
+
+    @Test
+    fun ttsSegmentation_coalescesShortSentencesAndRespectsExcludedRanges() {
+        val text = "Primeira frase curta. Segunda frase curta. [Figura 1] Terceira frase após imagem. Quarta frase."
+        val figStart = text.indexOf("[Figura 1]")
+        val figEnd = figStart + "[Figura 1]".length
+        val excluded = listOf(figStart until figEnd)
+
+        val segments = TtsAudiobookManager.buildCoalescedParagraphSegments(text, excludedRanges = excluded)
+        assertEquals(2, segments.size)
+        assertEquals("Primeira frase curta. Segunda frase curta.", segments[0].text)
+        assertEquals("Terceira frase após imagem. Quarta frase.", segments[1].text)
+        assertFalse(segments.any { it.text.contains("Figura 1") })
+    }
+
+    @Test
+    fun ttsOnlineSanitizerAndDialogueSplit_preserveNaturalFlow() {
+        val sanitized = TtsAudiobookManager.sanitizeTextForOnlineTts("Espere . . .   algo aconteceu.. <tag> Fim.")
+        assertEquals("Espere … algo aconteceu. tag Fim.", sanitized)
+
+        val dialogText = "Ele entrou devagar. \"Olá, Maria!\" Ela sorriu."
+        val base = TtsAudiobookManager.buildCoalescedParagraphSegments(dialogText)
+        assertEquals(1, base.size)
+
+        val split = TtsAudiobookManager.splitSegmentsWithDialogue(base, dialogText)
+        assertEquals(3, split.size)
+        assertFalse(split[0].isDialogue)
+        assertEquals("Ele entrou devagar.", split[0].text)
+        assertTrue(split[1].isDialogue)
+        assertEquals("\"Olá, Maria!\"", split[1].text)
+        assertFalse(split[2].isDialogue)
+        assertEquals("Ela sorriu.", split[2].text)
+    }
 }
+

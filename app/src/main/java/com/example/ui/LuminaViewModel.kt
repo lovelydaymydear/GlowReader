@@ -436,16 +436,44 @@ class LuminaViewModel(
         }
     }
 
-    private fun applyPrefsToTtsManager(prefs: ReaderPreferences, initAndroidIfNeeded: Boolean = false) {
-        ttsManager.setSpeechRate(prefs.ttsSpeechRate)
-        ttsManager.setPitch(prefs.ttsPitch)
-        ttsManager.updatePronunciationRules(prefs.pronunciationRules)
-        ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
-        ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
-        ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
-        ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
-        ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
-        ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
+    private fun applyPrefsToTtsManager(
+        prefs: ReaderPreferences,
+        previous: ReaderPreferences? = null,
+        initAndroidIfNeeded: Boolean = false
+    ) {
+        if (previous == null || previous.ttsSpeechRate != prefs.ttsSpeechRate) {
+            ttsManager.setSpeechRate(prefs.ttsSpeechRate)
+        }
+        if (previous == null || previous.ttsPitch != prefs.ttsPitch) {
+            ttsManager.setPitch(prefs.ttsPitch)
+        }
+        if (previous == null || previous.pronunciationRules != prefs.pronunciationRules) {
+            ttsManager.updatePronunciationRules(prefs.pronunciationRules)
+        }
+        if (previous == null || previous.ttsNotificationEnabled != prefs.ttsNotificationEnabled) {
+            ttsManager.setNotificationConfig(prefs.ttsNotificationEnabled)
+        }
+        if (previous == null || previous.ttsReadFiguresAndTables != prefs.ttsReadFiguresAndTables) {
+            ttsManager.setReadFiguresAndTables(prefs.ttsReadFiguresAndTables)
+        }
+        if (previous == null ||
+            previous.ttsDialogueVoiceEnabled != prefs.ttsDialogueVoiceEnabled ||
+            previous.androidDialogueVoiceName != prefs.androidDialogueVoiceName
+        ) {
+            ttsManager.setDialogueVoiceConfig(prefs.ttsDialogueVoiceEnabled, prefs.androidDialogueVoiceName)
+        }
+        if (previous == null ||
+            previous.msNarrationVoiceShortName != prefs.msNarrationVoiceShortName ||
+            previous.msDialogueVoiceShortName != prefs.msDialogueVoiceShortName
+        ) {
+            ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
+        }
+        if (previous == null || previous.ttsOnlineBackend != prefs.ttsOnlineBackend) {
+            ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
+        }
+        if (previous == null || previous.ttsUseMicrosoftOnline != prefs.ttsUseMicrosoftOnline) {
+            ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
+        }
         if (initAndroidIfNeeded) {
             if (!prefs.ttsEnginePackage.isNullOrBlank()) {
                 ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
@@ -478,12 +506,19 @@ class LuminaViewModel(
             Log.w(TAG, "TTS callbacks setup warning", err)
         }
         viewModelScope.launch {
-            var isFirstEmission = true
+            var lastAppliedPrefs: ReaderPreferences? = null
             preferences.collect { prefs ->
                 runCatching {
-                    geminiService.userAiSettings = prefs.aiSettings
-                    applyPrefsToTtsManager(prefs, initAndroidIfNeeded = isFirstEmission)
-                    isFirstEmission = false
+                    val prev = lastAppliedPrefs
+                    if (prev == null || prev.aiSettings != prefs.aiSettings) {
+                        geminiService.userAiSettings = prefs.aiSettings
+                    }
+                    applyPrefsToTtsManager(
+                        prefs = prefs,
+                        previous = prev,
+                        initAndroidIfNeeded = (prev == null)
+                    )
+                    lastAppliedPrefs = prefs
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
                     Log.w(TAG, "Failed to apply preferences to TTS/AI", err)
@@ -2945,16 +2980,16 @@ class LuminaViewModel(
     fun switchTtsEngine(packageName: String) {
         viewModelScope.launch {
             prefsStore.setTtsEngine(packageName)
-            saveActiveBookVoiceProfileSnapshot { it.copy(ttsEnginePackage = packageName) }
             ttsManager.initEngine(packageName)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsEnginePackage = packageName) }
         }
     }
 
     fun selectTtsVoice(voiceName: String) {
         viewModelScope.launch {
             prefsStore.setTtsVoice(voiceName)
-            saveActiveBookVoiceProfileSnapshot { it.copy(ttsVoiceName = voiceName) }
             ttsManager.selectVoice(voiceName)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsVoiceName = voiceName) }
         }
     }
 
@@ -3148,17 +3183,17 @@ class LuminaViewModel(
     fun setTtsUseMicrosoftOnline(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setTtsUseMicrosoftOnline(enabled)
-            saveActiveBookVoiceProfileSnapshot { it.copy(ttsUseMicrosoftOnline = enabled) }
             ttsManager.setEngineSource(enabled)
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsUseMicrosoftOnline = enabled) }
         }
     }
 
     fun setTtsOnlineBackend(backend: String) {
         val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
         viewModelScope.launch {
+            prefsStore.setTtsOnlineMode(enabled = true, backend = clean)
             ttsManager.setOnlineBackend(clean)
             ttsManager.setEngineSource(true)
-            prefsStore.setTtsOnlineMode(enabled = true, backend = clean)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(ttsOnlineBackend = clean, ttsUseMicrosoftOnline = true)
             }
@@ -3167,32 +3202,36 @@ class LuminaViewModel(
 
     fun setMsNarrationVoice(shortName: String) {
         viewModelScope.launch {
-            ttsManager.setMicrosoftVoices(shortName, preferences.value.msDialogueVoiceShortName)
             prefsStore.setMsNarrationVoice(shortName)
+            val latest = prefsStore.preferences.first()
+            ttsManager.setMicrosoftVoices(shortName, latest.msDialogueVoiceShortName)
             saveActiveBookVoiceProfileSnapshot { it.copy(msNarrationVoiceShortName = shortName) }
         }
     }
 
     fun setMsDialogueVoice(shortName: String) {
         viewModelScope.launch {
-            ttsManager.setMicrosoftVoices(preferences.value.msNarrationVoiceShortName, shortName)
             prefsStore.setMsDialogueVoice(shortName)
+            val latest = prefsStore.preferences.first()
+            ttsManager.setMicrosoftVoices(latest.msNarrationVoiceShortName, shortName)
             saveActiveBookVoiceProfileSnapshot { it.copy(msDialogueVoiceShortName = shortName) }
         }
     }
 
     fun setTtsDialogueVoiceEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            ttsManager.setDialogueVoiceConfig(enabled, preferences.value.androidDialogueVoiceName)
             prefsStore.setTtsDialogueVoiceEnabled(enabled)
+            val latest = prefsStore.preferences.first()
+            ttsManager.setDialogueVoiceConfig(enabled, latest.androidDialogueVoiceName)
             saveActiveBookVoiceProfileSnapshot { it.copy(ttsDialogueVoiceEnabled = enabled) }
         }
     }
 
     fun setAndroidDialogueVoice(voiceName: String?) {
         viewModelScope.launch {
-            ttsManager.setDialogueVoiceConfig(preferences.value.ttsDialogueVoiceEnabled, voiceName)
             prefsStore.setAndroidDialogueVoice(voiceName)
+            val latest = prefsStore.preferences.first()
+            ttsManager.setDialogueVoiceConfig(latest.ttsDialogueVoiceEnabled, voiceName)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(androidDialogueVoiceName = voiceName?.takeIf { v -> v.isNotBlank() })
             }

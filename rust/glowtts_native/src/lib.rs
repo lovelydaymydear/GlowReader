@@ -355,6 +355,26 @@ fn spawn_synthesis_worker(
                 session.finish();
                 return;
             }
+            let voice = if voice.trim().is_empty() {
+                "pt-BR-FranciscaNeural".to_string()
+            } else {
+                voice.trim().to_string()
+            };
+            let rate = if rate.trim().is_empty() {
+                "+0%".to_string()
+            } else {
+                rate.trim().to_string()
+            };
+            let volume = if volume.trim().is_empty() {
+                "+0%".to_string()
+            } else {
+                volume.trim().to_string()
+            };
+            let pitch = if pitch.trim().is_empty() {
+                "+0Hz".to_string()
+            } else {
+                pitch.trim().to_string()
+            };
 
             let audio_buffer = Arc::new(AudioBuffer::new());
             let decoder_session = Arc::clone(&session);
@@ -376,6 +396,8 @@ fn spawn_synthesis_worker(
                         buffer: decoder_buffer,
                         stopped: Arc::clone(&decoder_stop),
                     };
+
+                    let mut pushed_pcm_bytes: usize = 0;
 
                     match codec {
                         AudioCodec::WebmOpus => {
@@ -401,16 +423,22 @@ fn spawn_synthesis_worker(
                                             for &sample in &i16_buf[..samples_decoded] {
                                                 pcm_bytes.extend_from_slice(&sample.to_le_bytes());
                                             }
-                                            decoder_session.push_pcm(&pcm_bytes);
+                                            if !pcm_bytes.is_empty() {
+                                                pushed_pcm_bytes += pcm_bytes.len();
+                                                decoder_session.push_pcm(&pcm_bytes);
+                                            }
                                             Ok(())
                                         });
                                         if let Err(err) = res {
+                                            if pushed_pcm_bytes > 0 {
+                                                break;
+                                            }
                                             decoder_session.fail(err);
                                             return;
                                         }
                                     }
                                     Err(e) => {
-                                        if !decoder_stop.load(Ordering::SeqCst) {
+                                        if !decoder_stop.load(Ordering::SeqCst) && pushed_pcm_bytes == 0 {
                                             decoder_session.fail(format!("WebM: {e:?}"));
                                         }
                                         break;
@@ -453,14 +481,21 @@ fn spawn_synthesis_worker(
                                                 pcm_bytes.extend_from_slice(&s.to_le_bytes());
                                             }
                                         }
-                                        decoder_session.push_pcm(&pcm_bytes);
+                                        if !pcm_bytes.is_empty() {
+                                            pushed_pcm_bytes += pcm_bytes.len();
+                                            decoder_session.push_pcm(&pcm_bytes);
+                                        }
                                     }
                                     Err(Mp3Error::Eof) => {
                                         decoder_session.finish();
                                         break;
                                     }
                                     Err(error) => {
-                                        decoder_session.fail(format!("MP3 decode: {error}"));
+                                        if pushed_pcm_bytes > 0 {
+                                            decoder_session.finish();
+                                        } else {
+                                            decoder_session.fail(format!("MP3 decode: {error}"));
+                                        }
                                         break;
                                     }
                                 }
@@ -517,7 +552,7 @@ fn spawn_synthesis_worker(
                     };
 
                     let stream_fut = tokio::time::timeout(
-                        Duration::from_secs(10),
+                        Duration::from_secs(14),
                         client.stream(
                             text_arg,
                             SpeakOptions {
@@ -543,7 +578,7 @@ fn spawn_synthesis_worker(
                         }
                         let next_item = tokio::select! {
                             _ = cancel_notify.notified() => return Ok(got_audio),
-                            res = tokio::time::timeout(Duration::from_secs(10), stream.next()) => res
+                            res = tokio::time::timeout(Duration::from_secs(14), stream.next()) => res
                                 .map_err(|_| ("Edge TTS chunk timeout".to_string(), got_audio))?,
                         };
                         let Some(event) = next_item else {

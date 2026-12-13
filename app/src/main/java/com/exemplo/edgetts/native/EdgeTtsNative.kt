@@ -114,12 +114,35 @@ object EdgeTtsNative {
 
     fun isQuarantined(): Boolean = isQuarantined
 
+    @Volatile
+    private var cachedBinaryPresence: Boolean? = null
+
+    fun hasNativeLibraryBinary(): Boolean {
+        if (isLoaded) return true
+        cachedBinaryPresence?.let { return it }
+        val ctx = appContext ?: return false
+        val found = runCatching {
+            val nativeDir = ctx.applicationInfo?.nativeLibraryDir
+            val directFileExists = !nativeDir.isNullOrBlank() &&
+                File(nativeDir, "libglowtts_native.so").exists()
+            if (directFileExists) {
+                true
+            } else {
+                val baseDexCl = ctx.classLoader as? dalvik.system.BaseDexClassLoader
+                val libPath = baseDexCl?.findLibrary("glowtts_native")
+                !libPath.isNullOrBlank()
+            }
+        }.getOrDefault(false)
+        cachedBinaryPresence = found
+        return found
+    }
+
     /**
      * Checks native readiness for UI indicators WITHOUT invoking System.loadLibrary().
      */
     fun canUseNativeNonBlocking(): Boolean {
         if (isQuarantined) return false
-        return isLoaded || appContext != null
+        return isLoaded || hasNativeLibraryBinary()
     }
 
     fun isAvailable(loadIfNeeded: Boolean = false): Boolean {
@@ -145,11 +168,15 @@ object EdgeTtsNative {
                 lockFile?.writeText("${System.currentTimeMillis()}:${buildStamp()}")
                 System.loadLibrary("glowtts_native")
                 isLoaded = true
+                cachedBinaryPresence = true
                 loadError = null
                 return true
             } catch (t: Throwable) {
                 loadError = t
                 isLoaded = false
+                if (t is UnsatisfiedLinkError) {
+                    cachedBinaryPresence = false
+                }
                 Log.w(TAG, "Failed to load glowtts_native: ${t.message}")
                 return false
             } finally {
