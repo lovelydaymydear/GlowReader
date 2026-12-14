@@ -128,6 +128,9 @@ data class BookVoiceProfile(
     val msDialogueVoiceShortName: String = "pt-BR-AntonioNeural",
     val ttsDialogueVoiceEnabled: Boolean = false,
     val androidDialogueVoiceName: String? = null,
+    val ttsNeuralOfflineEnabled: Boolean = false,
+    val ttsNeuralVoiceId: String = "kokoro:pf_dora",
+    val ttsNeuralDialogueVoiceId: String? = null,
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -272,6 +275,10 @@ data class ReaderPreferences(
     val msDialogueVoiceShortName: String = "pt-BR-AntonioNeural",
     val ttsDialogueVoiceEnabled: Boolean = false,
     val androidDialogueVoiceName: String? = null,
+    val ttsNeuralOfflineEnabled: Boolean = false,
+    val ttsNeuralVoiceId: String = "kokoro:pf_dora",
+    val ttsNeuralDialogueVoiceId: String? = null,
+    val clonedVoicesJson: String = "",
     val uiFontOption: UiFontOption = UiFontOption.SYSTEM_DEFAULT,
     val uiFontScale: Float = 1.0f,
     val uiIconScale: Float = 1.0f,
@@ -345,6 +352,10 @@ class ReaderPreferencesStore(private val context: Context) {
         val MS_DIALOGUE_VOICE = stringPreferencesKey("ms_dialogue_voice_short_name")
         val TTS_DIALOGUE_VOICE_ENABLED = booleanPreferencesKey("tts_dialogue_voice_enabled")
         val ANDROID_DIALOGUE_VOICE = stringPreferencesKey("android_dialogue_voice_name")
+        val TTS_NEURAL_OFFLINE_ENABLED = booleanPreferencesKey("tts_neural_offline_enabled")
+        val TTS_NEURAL_VOICE_ID = stringPreferencesKey("tts_neural_voice_id")
+        val TTS_NEURAL_DIALOGUE_VOICE_ID = stringPreferencesKey("tts_neural_dialogue_voice_id")
+        val CLONED_VOICES_JSON = stringPreferencesKey("cloned_voices_json")
         val UI_FONT_OPTION = stringPreferencesKey("ui_font_option")
         val UI_FONT_SCALE = floatPreferencesKey("ui_font_scale")
         val UI_ICON_SCALE = floatPreferencesKey("ui_icon_scale")
@@ -493,6 +504,10 @@ class ReaderPreferencesStore(private val context: Context) {
                 ?: "pt-BR-AntonioNeural",
             ttsDialogueVoiceEnabled = prefs[Keys.TTS_DIALOGUE_VOICE_ENABLED] ?: false,
             androidDialogueVoiceName = prefs[Keys.ANDROID_DIALOGUE_VOICE]?.takeIf { it.isNotBlank() },
+            ttsNeuralOfflineEnabled = prefs[Keys.TTS_NEURAL_OFFLINE_ENABLED] ?: false,
+            ttsNeuralVoiceId = prefs[Keys.TTS_NEURAL_VOICE_ID]?.takeIf { it.isNotBlank() } ?: "kokoro:pf_dora",
+            ttsNeuralDialogueVoiceId = prefs[Keys.TTS_NEURAL_DIALOGUE_VOICE_ID]?.takeIf { it.isNotBlank() },
+            clonedVoicesJson = prefs[Keys.CLONED_VOICES_JSON].orEmpty(),
             uiFontOption = uiFontOption,
             uiFontScale = prefs[Keys.UI_FONT_SCALE].safeFiniteCoerced(1.0f, 0.80f, 1.40f),
             uiIconScale = prefs[Keys.UI_ICON_SCALE].safeFiniteCoerced(1.0f, 0.75f, 1.45f),
@@ -764,6 +779,30 @@ class ReaderPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setTtsNeuralOfflineEnabled(enabled: Boolean) {
+        context.readerDataStore.edit {
+            it[Keys.TTS_NEURAL_OFFLINE_ENABLED] = enabled
+            if (enabled) it[Keys.TTS_USE_MICROSOFT_ONLINE] = false
+        }
+    }
+
+    suspend fun setTtsNeuralVoiceId(voiceId: String) {
+        context.readerDataStore.edit {
+            it[Keys.TTS_NEURAL_VOICE_ID] = voiceId.trim().ifBlank { "kokoro:pf_dora" }
+        }
+    }
+
+    suspend fun setTtsNeuralDialogueVoiceId(voiceId: String?) {
+        context.readerDataStore.edit {
+            if (voiceId.isNullOrBlank()) it.remove(Keys.TTS_NEURAL_DIALOGUE_VOICE_ID)
+            else it[Keys.TTS_NEURAL_DIALOGUE_VOICE_ID] = voiceId.trim()
+        }
+    }
+
+    suspend fun setClonedVoicesJson(json: String) {
+        context.readerDataStore.edit { it[Keys.CLONED_VOICES_JSON] = json }
+    }
+
     suspend fun setUiFontOption(option: UiFontOption) {
         context.readerDataStore.edit { it[Keys.UI_FONT_OPTION] = option.name }
     }
@@ -1033,6 +1072,10 @@ class ReaderPreferencesStore(private val context: Context) {
             prefs[Keys.TTS_DIALOGUE_VOICE_ENABLED] = profile.ttsDialogueVoiceEnabled
             if (profile.androidDialogueVoiceName.isNullOrBlank()) prefs.remove(Keys.ANDROID_DIALOGUE_VOICE)
             else prefs[Keys.ANDROID_DIALOGUE_VOICE] = profile.androidDialogueVoiceName
+            prefs[Keys.TTS_NEURAL_OFFLINE_ENABLED] = profile.ttsNeuralOfflineEnabled
+            prefs[Keys.TTS_NEURAL_VOICE_ID] = profile.ttsNeuralVoiceId.ifBlank { "kokoro:pf_dora" }
+            if (profile.ttsNeuralDialogueVoiceId.isNullOrBlank()) prefs.remove(Keys.TTS_NEURAL_DIALOGUE_VOICE_ID)
+            else prefs[Keys.TTS_NEURAL_DIALOGUE_VOICE_ID] = profile.ttsNeuralDialogueVoiceId
         }
     }
 
@@ -1122,6 +1165,9 @@ class ReaderPreferencesStore(private val context: Context) {
                                 msDialogueVoiceShortName = item.optString("msDia").ifBlank { "pt-BR-AntonioNeural" },
                                 ttsDialogueVoiceEnabled = item.optBoolean("diaEnabled", false),
                                 androidDialogueVoiceName = item.optString("androidDiaVoice").takeIf { it.isNotBlank() },
+                                ttsNeuralOfflineEnabled = item.optBoolean("neuralOffline", false),
+                                ttsNeuralVoiceId = item.optString("neuralVoice").ifBlank { "kokoro:pf_dora" },
+                                ttsNeuralDialogueVoiceId = item.optString("neuralDiaVoice").takeIf { it.isNotBlank() },
                                 updatedAtMillis = item.optLong("ts", 0L)
                             )
                         )
@@ -1144,6 +1190,9 @@ class ReaderPreferencesStore(private val context: Context) {
                         put("msDia", profile.msDialogueVoiceShortName)
                         put("diaEnabled", profile.ttsDialogueVoiceEnabled)
                         put("androidDiaVoice", profile.androidDialogueVoiceName.orEmpty())
+                        put("neuralOffline", profile.ttsNeuralOfflineEnabled)
+                        put("neuralVoice", profile.ttsNeuralVoiceId)
+                        put("neuralDiaVoice", profile.ttsNeuralDialogueVoiceId.orEmpty())
                         put("ts", profile.updatedAtMillis)
                     }
                 )

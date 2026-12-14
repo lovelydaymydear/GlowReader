@@ -1,0 +1,1196 @@
+package com.example.ui.sheets
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import com.example.data.local.ReaderPreferences
+import com.example.engine.ClonedVoiceProfile
+import com.example.engine.NeuralEngineUiState
+import com.example.engine.NeuralTtsFamily
+import com.example.engine.NeuralVoicePreset
+import com.example.engine.OfflineNeuralVoiceCatalog
+import com.example.engine.VoiceCloningAnalyzer
+import com.example.ui.theme.LocalReaderTheme
+import com.example.ui.theme.scaledIconSize
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+data class NeuralVoiceActions(
+    val neuralState: NeuralEngineUiState = NeuralEngineUiState(),
+    val onSelectNeuralNarrationVoice: (String) -> Unit = {},
+    val onSelectNeuralDialogueVoice: (String?) -> Unit = {},
+    val onDownloadKokoroBase: () -> Unit = {},
+    val onDeleteKokoroBase: () -> Unit = {},
+    val onDownloadNeuralVoice: (String) -> Unit = {},
+    val onDeleteNeuralVoice: (String) -> Unit = {},
+    val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
+    val onCloneVoiceFromUri: (name: String, languageCode: String, uri: Uri) -> Unit = { _, _, _ -> },
+    val onCloneVoiceFromMic: (name: String, languageCode: String, samples24k: FloatArray) -> Unit = { _, _, _ -> },
+    val onDeleteClonedVoice: (String) -> Unit = {}
+)
+
+@Composable
+fun NeuralOfflineVoicesSection(
+    preferences: ReaderPreferences,
+    actions: NeuralVoiceActions,
+    dialogueSwitchBlock: @Composable () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val neuralState = actions.neuralState
+    var showNarrationPicker by remember { mutableStateOf(false) }
+    var showDialoguePicker by remember { mutableStateOf(false) }
+    var showCloneStudio by remember { mutableStateOf(false) }
+    var showCreatorCredits by remember { mutableStateOf(false) }
+
+    val selectedNarrationPreset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralVoiceId)
+    val selectedNarrationClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralVoiceId }
+    val selectedDialoguePreset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralDialogueVoiceId)
+    val selectedDialogueClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralDialogueVoiceId }
+
+    val isKokoroBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
+
+    // Kokoro base + Offline inventory status card
+    Surface(
+        color = theme.primaryContainer.copy(alpha = 0.42f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = theme.primary,
+                    modifier = Modifier.size(scaledIconSize(20.dp))
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Vozes Neurais 100% Offline (ONNX)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = theme.onSurface
+                    )
+                    val readyCount = neuralState.downloadedVoiceIds.size + neuralState.clonedVoices.size
+                    val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
+                    Text(
+                        text = "Kokoro-82M • Parler / ParadeeVozes • Pocket TTS • $readyCount prontas ($storageLabel)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurface.copy(alpha = 0.8f)
+                    )
+                }
+            }
+
+            if (neuralState.activeDownloadId != null) {
+                val pct = (neuralState.activeDownloadProgress * 100).toInt().coerceIn(0, 100)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { neuralState.activeDownloadProgress.coerceIn(0.02f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Baixando modelo offline... $pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.primary
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (neuralState.isKokoroBaseReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Base Kokoro-82M instalada",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = actions.onDeleteKokoroBase,
+                        enabled = neuralState.activeDownloadId == null
+                    ) {
+                        Text("Remover Base")
+                    }
+                } else {
+                    Button(
+                        onClick = actions.onDownloadKokoroBase,
+                        enabled = neuralState.activeDownloadId == null,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_kokoro_base_btn")
+                    ) {
+                        if (isKokoroBaseDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixando...")
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixar Base Kokoro (~86 MB)")
+                        }
+                    }
+                }
+            }
+
+            if (!neuralState.lastError.isNullOrBlank()) {
+                Text(
+                    text = neuralState.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+
+    // Narration voice card
+    Surface(
+        color = theme.glassSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, theme.glassBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Voz Neural de Narração", style = MaterialTheme.typography.labelLarge)
+            val narSummary = when {
+                selectedNarrationClone != null ->
+                    "${selectedNarrationClone.name} (Clonada • ${selectedNarrationClone.medianF0Hz.toInt()} Hz • ${selectedNarrationClone.languageCode})"
+                selectedNarrationPreset != null ->
+                    "${selectedNarrationPreset.displayName} • ${selectedNarrationPreset.family.shortLabel} • ${selectedNarrationPreset.languageLabelPt}"
+                else -> preferences.ttsNeuralVoiceId
+            }
+            val narReady = actions.neuralState.let { st ->
+                if (selectedNarrationClone != null) selectedNarrationClone.baseVoiceId in st.downloadedVoiceIds
+                else preferences.ttsNeuralVoiceId in st.downloadedVoiceIds
+            }
+            Text(
+                text = narSummary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = theme.onSurface
+            )
+            Text(
+                text = if (narReady) "Pronta para leitura 100% offline com sync por palavra"
+                else "Pacote ainda não baixado — toque em Escolher Voz para baixar",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (narReady) theme.primary else MaterialTheme.colorScheme.error
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { showNarrationPicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("neural_narration_picker_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(scaledIconSize(16.dp))
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Escolher Voz...", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val disp = selectedNarrationClone?.name ?: selectedNarrationPreset?.displayName ?: "Voz Neural"
+                        actions.onPreviewNeuralVoice(preferences.ttsNeuralVoiceId, disp)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(scaledIconSize(16.dp))
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Testar")
+                }
+            }
+        }
+    }
+
+    // Studio & Creator Credits action row
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = { showCloneStudio = true },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("open_voice_clone_studio_btn")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                modifier = Modifier.size(scaledIconSize(17.dp))
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Clonar Voz", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        OutlinedButton(
+            onClick = { showCreatorCredits = true },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("open_neural_credits_btn")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = null,
+                modifier = Modifier.size(scaledIconSize(17.dp))
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Créditos", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    dialogueSwitchBlock()
+
+    if (preferences.ttsDialogueVoiceEnabled) {
+        Surface(
+            color = theme.glassSurface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forum,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(18.dp))
+                    )
+                    Text("Voz Neural de Diálogo", style = MaterialTheme.typography.labelLarge)
+                }
+                val diaSummary = when {
+                    selectedDialogueClone != null ->
+                        "${selectedDialogueClone.name} (Clonada • ${selectedDialogueClone.languageCode})"
+                    selectedDialoguePreset != null ->
+                        "${selectedDialoguePreset.displayName} • ${selectedDialoguePreset.family.shortLabel} • ${selectedDialoguePreset.languageLabelPt}"
+                    else -> "Selecione uma 2ª voz neural para diálogos"
+                }
+                Text(
+                    text = diaSummary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = theme.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showDialoguePicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("neural_dialogue_picker_btn")
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Escolher Voz...", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val id = preferences.ttsNeuralDialogueVoiceId ?: preferences.ttsNeuralVoiceId
+                            val disp = selectedDialogueClone?.name ?: selectedDialoguePreset?.displayName ?: "Voz Diálogo"
+                            actions.onPreviewNeuralVoice(id, disp)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Testar")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNarrationPicker) {
+        NeuralVoicePickerDialog(
+            title = "Voz Neural de Narração",
+            currentVoiceId = preferences.ttsNeuralVoiceId,
+            actions = actions,
+            onSelectVoice = { id ->
+                actions.onSelectNeuralNarrationVoice(id)
+                showNarrationPicker = false
+            },
+            onDismiss = { showNarrationPicker = false }
+        )
+    }
+
+    if (showDialoguePicker) {
+        NeuralVoicePickerDialog(
+            title = "Voz Neural de Diálogo",
+            currentVoiceId = preferences.ttsNeuralDialogueVoiceId ?: preferences.ttsNeuralVoiceId,
+            actions = actions,
+            onSelectVoice = { id ->
+                actions.onSelectNeuralDialogueVoice(id)
+                showDialoguePicker = false
+            },
+            onDismiss = { showDialoguePicker = false }
+        )
+    }
+
+    if (showCloneStudio) {
+        VoiceCloningStudioDialog(
+            clonedVoices = neuralState.clonedVoices,
+            isKokoroReady = neuralState.isKokoroBaseReady,
+            onDownloadKokoroBase = actions.onDownloadKokoroBase,
+            onCloneFromUri = actions.onCloneVoiceFromUri,
+            onCloneFromMic = actions.onCloneVoiceFromMic,
+            onPreviewVoice = actions.onPreviewNeuralVoice,
+            onSelectVoice = { id ->
+                actions.onSelectNeuralNarrationVoice(id)
+                showCloneStudio = false
+            },
+            onDeleteClone = actions.onDeleteClonedVoice,
+            onDismiss = { showCloneStudio = false }
+        )
+    }
+
+    if (showCreatorCredits) {
+        NeuralCreatorCreditsDialog(onDismiss = { showCreatorCredits = false })
+    }
+}
+
+@Composable
+private fun NeuralVoicePickerDialog(
+    title: String,
+    currentVoiceId: String,
+    actions: NeuralVoiceActions,
+    onSelectVoice: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val neuralState = actions.neuralState
+    var search by remember { mutableStateOf("") }
+    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, KOKORO, PARLER, POCKET, CLONED
+    var selectedLangFilter by remember { mutableStateOf("ALL") }
+
+    val langFilters = remember { OfflineNeuralVoiceCatalog.availableLanguageFilters() }
+    val filteredClones = remember(neuralState.clonedVoices, search, selectedFamilyFilter, selectedLangFilter) {
+        if (selectedFamilyFilter != "ALL" && selectedFamilyFilter != "CLONED") emptyList()
+        else neuralState.clonedVoices.filter { c ->
+            val langOk = selectedLangFilter == "ALL" || c.languageCode.startsWith(selectedLangFilter, ignoreCase = true)
+            val qOk = search.isBlank() || c.name.contains(search, ignoreCase = true)
+            langOk && qOk
+        }
+    }
+    val filteredPresets = remember(search, selectedFamilyFilter, selectedLangFilter) {
+        if (selectedFamilyFilter == "CLONED") emptyList()
+        else OfflineNeuralVoiceCatalog.ALL_VOICES.filter { v ->
+            val famOk = selectedFamilyFilter == "ALL" || v.family.id == selectedFamilyFilter
+            val langOk = selectedLangFilter == "ALL" || v.languageCode.startsWith(selectedLangFilter, ignoreCase = true)
+            val qOk = search.isBlank() ||
+                v.displayName.contains(search, ignoreCase = true) ||
+                v.languageLabelPt.contains(search, ignoreCase = true) ||
+                v.styleNotePt.contains(search, ignoreCase = true)
+            famOk && langOk && qOk
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = theme.surface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, theme.glassBorder),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .heightIn(max = 680.dp)
+                .padding(8.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface
+                        )
+                        Text(
+                            text = "${OfflineNeuralVoiceCatalog.ALL_VOICES.size} vozes • ${langFilters.size - 1} idiomas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar catálogo")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Buscar por nome, idioma ou estilo...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Family filter chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "ALL" to "Todas",
+                        "KOKORO" to "Kokoro (82M)",
+                        "PARLER" to "Parler / Paradee",
+                        "POCKET" to "Pocket (Kyutai)",
+                        "CLONED" to "Clonadas (${neuralState.clonedVoices.size})"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = selectedFamilyFilter == key,
+                            onClick = { selectedFamilyFilter = key },
+                            label = { Text(label, maxLines = 1) }
+                        )
+                    }
+                }
+
+                // Language filter chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    langFilters.forEach { (prefix, label) ->
+                        FilterChip(
+                            selected = selectedLangFilter == prefix,
+                            onClick = { selectedLangFilter = prefix },
+                            label = { Text(label, maxLines = 1) }
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredClones, key = { it.id }) { clone ->
+                        val isSelected = clone.id == currentVoiceId
+                        val isBaseReady = clone.baseVoiceId in neuralState.downloadedVoiceIds
+                        Surface(
+                            color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) theme.primary else theme.glassBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectVoice(clone.id) }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${clone.name} (Clonada)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = theme.onSurface
+                                    )
+                                    Text(
+                                        text = "${clone.medianF0Hz.toInt()} Hz • ${clone.languageCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.primary
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { actions.onPreviewNeuralVoice(clone.id, clone.name) },
+                                        enabled = isBaseReady,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 42.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Testar")
+                                    }
+                                    Button(
+                                        onClick = { onSelectVoice(clone.id) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                    ) {
+                                        Text(if (isSelected) "Selecionada" else "Usar Voz")
+                                    }
+                                    IconButton(
+                                        onClick = { actions.onDeleteClonedVoice(clone.id) },
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover voz clonada")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    items(filteredPresets, key = { it.id }) { voice ->
+                        NeuralPresetVoiceRow(
+                            voice = voice,
+                            isSelected = voice.id == currentVoiceId,
+                            isDownloaded = voice.id in neuralState.downloadedVoiceIds,
+                            isDownloadingThis = neuralState.activeDownloadId == voice.id,
+                            downloadProgress = neuralState.activeDownloadProgress,
+                            anyDownloading = neuralState.activeDownloadId != null,
+                            onDownload = { actions.onDownloadNeuralVoice(voice.id) },
+                            onDelete = { actions.onDeleteNeuralVoice(voice.id) },
+                            onPreview = { actions.onPreviewNeuralVoice(voice.id, voice.displayName) },
+                            onSelect = { onSelectVoice(voice.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeuralPresetVoiceRow(
+    voice: NeuralVoicePreset,
+    isSelected: Boolean,
+    isDownloaded: Boolean,
+    isDownloadingThis: Boolean,
+    downloadProgress: Float,
+    anyDownloading: Boolean,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+    onPreview: () -> Unit,
+    onSelect: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    Surface(
+        color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (isSelected) theme.primary else theme.glassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onSelect() }
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = voice.displayName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = theme.onSurface
+                    )
+                    Text(
+                        text = "${voice.family.shortLabel} • ${voice.languageLabelPt} • ${voice.gender}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.primary
+                    )
+                }
+                Surface(
+                    color = if (isDownloaded) theme.primary.copy(alpha = 0.16f) else theme.surface,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (isDownloaded) "Offline" else "~${voice.estimatedMb} MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDownloaded) theme.primary else theme.onSurface.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = voice.styleNotePt,
+                style = MaterialTheme.typography.bodySmall,
+                color = theme.onSurface.copy(alpha = 0.78f)
+            )
+
+            if (isDownloadingThis) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress.coerceIn(0.02f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isDownloaded) {
+                    OutlinedButton(
+                        onClick = onPreview,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.heightIn(min = 42.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Testar")
+                    }
+                    Button(
+                        onClick = onSelect,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                    ) {
+                        Text(if (isSelected) "Selecionada" else "Usar Voz")
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover pacote")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onDownload,
+                        enabled = !anyDownloading,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isDownloadingThis) "Baixando..."
+                            else if (voice.isKokoroBacked) "Baixar (~${voice.estimatedMb} MB + Base)"
+                            else "Baixar (~${voice.estimatedMb} MB)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = onSelect) {
+                        Text("Selecionar")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VoiceCloningStudioDialog(
+    clonedVoices: List<ClonedVoiceProfile>,
+    isKokoroReady: Boolean,
+    onDownloadKokoroBase: () -> Unit,
+    onCloneFromUri: (name: String, languageCode: String, uri: Uri) -> Unit,
+    onCloneFromMic: (name: String, languageCode: String, samples24k: FloatArray) -> Unit,
+    onPreviewVoice: (voiceId: String, displayName: String) -> Unit,
+    onSelectVoice: (String) -> Unit,
+    onDeleteClone: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var voiceName by remember { mutableStateOf("Minha Voz") }
+    var selectedLang by remember { mutableStateOf("pt-BR") }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordSecondsLeft by remember { mutableIntStateOf(0) }
+    var localStatus by remember { mutableStateOf<String?>(null) }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onCloneFromUri(voiceName.ifBlank { "Voz Clonada" }, selectedLang, uri)
+            localStatus = "Analisando áudio selecionado e extraindo assinatura vocal..."
+        }
+    }
+
+    fun startMicRecording() {
+        if (isRecording) return
+        isRecording = true
+        recordSecondsLeft = 6
+        localStatus = "Fale naturalmente por 6 segundos..."
+        scope.launch {
+            val captured = VoiceCloningAnalyzer.recordMicSample24k(durationSeconds = 6) { rem ->
+                recordSecondsLeft = rem
+            }
+            isRecording = false
+            if (captured != null && captured.first.isNotEmpty()) {
+                localStatus = "Gerando perfil vocal zero-shot offline..."
+                onCloneFromMic(voiceName.ifBlank { "Voz Gravada" }, selectedLang, captured.first)
+            } else {
+                localStatus = "Não foi possível gravar áudio do microfone."
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startMicRecording()
+        } else {
+            localStatus = "Permissão de microfone negada. Você ainda pode importar um arquivo de áudio."
+        }
+    }
+
+    val langChoices = listOf(
+        "pt-BR" to "Português",
+        "en-US" to "Inglês",
+        "es-ES" to "Espanhol",
+        "fr-FR" to "Francês",
+        "it-IT" to "Italiano",
+        "ja-JP" to "Japonês",
+        "zh-CN" to "Chinês",
+        "hi-IN" to "Hindi"
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = theme.surface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, theme.glassBorder),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .heightIn(max = 660.dp)
+                .padding(8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Estúdio de Clonagem Offline",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface
+                        )
+                        Text(
+                            text = "Extrai F0, timbre espectral e embedding estilo Pocket/Kokoro localmente",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar estúdio")
+                    }
+                }
+
+                if (!isKokoroReady) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "O modelo base Kokoro-82M precisa estar baixado para sintetizar vozes clonadas offline.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Button(onClick = onDownloadKokoroBase, shape = RoundedCornerShape(10.dp)) {
+                                Text("Baixar Base Kokoro (~86 MB)")
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = voiceName,
+                    onValueChange = { voiceName = it },
+                    label = { Text("Nome da Voz Clonada") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Idioma alvo da fala clonada", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    langChoices.forEach { (code, label) ->
+                        FilterChip(
+                            selected = selectedLang == code,
+                            onClick = { selectedLang = code },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        enabled = !isRecording,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Importar Áudio", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) startMicRecording()
+                            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        enabled = !isRecording,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (isRecording) "Gravando (${recordSecondsLeft}s)" else "Gravar 6s",
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (!localStatus.isNullOrBlank()) {
+                    Text(
+                        text = localStatus.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.primary
+                    )
+                }
+
+                HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+                Text(
+                    text = "Vozes Clonadas Salvas (${clonedVoices.size})",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                if (clonedVoices.isEmpty()) {
+                    Text(
+                        text = "Nenhuma voz clonada ainda. Importe 3–15s de fala limpa (WAV/MP3/M4A) ou grave pelo microfone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurface.copy(alpha = 0.72f)
+                    )
+                } else {
+                    clonedVoices.forEach { clone ->
+                        Surface(
+                            color = theme.glassSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, theme.glassBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = clone.name,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "${clone.medianF0Hz.toInt()} Hz • ${clone.languageCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.primary
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { onPreviewVoice(clone.id, clone.name) },
+                                        enabled = isKokoroReady,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Testar")
+                                    }
+                                    Button(
+                                        onClick = { onSelectVoice(clone.id) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Usar na Leitura")
+                                    }
+                                    IconButton(onClick = { onDeleteClone(clone.id) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover voz clonada")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NeuralCreatorCreditsDialog(
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = theme.surface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, theme.glassBorder),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 640.dp)
+                .padding(8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Créditos aos Criadores & Licenças",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface
+                        )
+                        Text(
+                            text = "Projetos open-source que tornam possíveis as vozes offline",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar créditos")
+                    }
+                }
+
+                OfflineNeuralVoiceCatalog.CREATOR_CREDITS.forEach { credit ->
+                    Surface(
+                        color = theme.glassSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, theme.glassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = credit.projectName,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = theme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = theme.primaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = credit.license,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Autores: ${credit.authors}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = theme.primary
+                            )
+                            Text(
+                                text = credit.rolePt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurface.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                text = credit.sourceRepo,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = theme.primaryContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Toda a síntese neural e análise acústica de clonagem é executada localmente no aparelho via ONNX Runtime, preservando sua privacidade mesmo sem conexão.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurface,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Fechar")
+                }
+            }
+        }
+    }
+}

@@ -116,6 +116,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import com.example.ui.sheets.NeuralVoiceActions
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -489,6 +490,8 @@ fun ReaderScreen(
     onSwitchTtsEngine: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
     onTtsOnlineBackendChange: (String) -> Unit = {},
+    onTtsNeuralOfflineChange: (Boolean) -> Unit = {},
+    neuralVoiceActions: NeuralVoiceActions = NeuralVoiceActions(),
     onSelectTtsVoice: (String) -> Unit = {},
     onSelectAndroidDialogueVoice: (String) -> Unit = {},
     onSelectMsNarrationVoice: (String) -> Unit = {},
@@ -3018,6 +3021,8 @@ fun ReaderScreen(
             audioState = audioState,
             onTtsUseMicrosoftOnlineChange = onTtsUseMicrosoftOnlineChange,
             onTtsOnlineBackendChange = onTtsOnlineBackendChange,
+            onTtsNeuralOfflineChange = onTtsNeuralOfflineChange,
+            neuralVoiceActions = neuralVoiceActions,
             onSwitchTtsEngine = onSwitchTtsEngine,
             onSelectTtsVoice = onSelectTtsVoice,
             onSelectAndroidDialogueVoice = onSelectAndroidDialogueVoice,
@@ -3447,8 +3452,8 @@ private fun TtsHighlightedMediaText(
             }
         }
     }
-    var textLayout by remember(text, localSegRange, localWordRange) { mutableStateOf<TextLayoutResult?>(null) }
-    var layoutCoords by remember(text, localSegRange, localWordRange) { mutableStateOf<LayoutCoordinates?>(null) }
+    var textLayout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    var layoutCoords by remember(text) { mutableStateOf<LayoutCoordinates?>(null) }
     LaunchedEffect(textLayout, layoutCoords, localSegRange, localWordRange, onTextLayoutUpdate) {
         if (onTextLayoutUpdate != null && textLayout != null && layoutCoords?.isAttached == true) {
             onTextLayoutUpdate(textLayout, layoutCoords, globalStartOffset)
@@ -4021,10 +4026,10 @@ private fun ChapterSelectableTextBlock(
             var dragRange by remember(pRange.first, pSelStart, pSelEnd) {
                 mutableStateOf<IntRange?>(pSelRange)
             }
-            var textLayout by remember(pRange.first, pText, pHighlights, pSelRange, pSegRange, pWordRange) {
+            var textLayout by remember(pRange.first, pText) {
                 mutableStateOf<TextLayoutResult?>(null)
             }
-            var layoutCoords by remember(pRange.first, pText, pHighlights, pSelRange, pSegRange, pWordRange) {
+            var layoutCoords by remember(pRange.first, pText) {
                 mutableStateOf<LayoutCoordinates?>(null)
             }
             LaunchedEffect(isParagraphAudioActive, textLayout, layoutCoords, pRange.first, onTtsTextLayoutUpdate) {
@@ -4229,7 +4234,16 @@ private fun HighlightedChapterText(
                         HighlightMarkStyle.BRACKET_SIDE,
                         HighlightMarkStyle.STRIKETHROUGH -> false
                     }
-                    if (usesLightFill && fillBg.luminance() > 0.6f && preferences.highlightOpacity > 0.65f) {
+                    if (style == HighlightMarkStyle.STRIKETHROUGH) {
+                        addStyle(
+                            SpanStyle(
+                                color = theme.onSurface.copy(alpha = 0.72f),
+                                textDecoration = TextDecoration.LineThrough
+                            ),
+                            s,
+                            e
+                        )
+                    } else if (usesLightFill && fillBg.luminance() > 0.6f && preferences.highlightOpacity > 0.65f) {
                         addStyle(SpanStyle(color = Color(0xFF12151E)), s, e)
                     } else if (theme.isDark && usesLightFill) {
                         addStyle(SpanStyle(color = Color.White), s, e)
@@ -4279,7 +4293,7 @@ private fun HighlightedChapterText(
             }
         }
     }
-    var textLayout by remember(pText, pHighlights, pSelRange, pSegRange, pWordRange) {
+    var textLayout by remember(pText) {
         mutableStateOf<TextLayoutResult?>(null)
     }
     Text(

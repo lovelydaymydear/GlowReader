@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -278,6 +279,13 @@ fun computeSpanLineBounds(
                                 !isHiddenOrSpaceGlyph(layoutText[fullLineEnd]) &&
                                 layoutText[fullLineEnd - 1].isLetter() &&
                                 layoutText[fullLineEnd].isLetter()
+                            val isLtr = layout.getParagraphDirection(line) == ResolvedTextDirection.Ltr
+                            val justifiedLeft = if (isLtr) {
+                                minOf(layout.getLineLeft(line), fullMinLeft).coerceAtLeast(0f)
+                            } else {
+                                layout.getLineLeft(line)
+                            }
+                            val justifiedRight = maxOf(layout.getLineRight(line), layout.size.width.toFloat())
                             val adjusted = adjustJustifiedSpanBounds(
                                 lineText = layoutText.subSequence(fullLineStart, fullLineEnd).toString(),
                                 sliceStartInLine = clampedStart - fullLineStart,
@@ -286,8 +294,8 @@ fun computeSpanLineBounds(
                                 rawSliceRight = maxRight,
                                 rawFullLineLeft = fullMinLeft,
                                 rawFullLineRight = fullMaxRight,
-                                actualLineLeft = layout.getLineLeft(line),
-                                actualLineRight = layout.getLineRight(line),
+                                actualLineLeft = justifiedLeft,
+                                actualLineRight = justifiedRight,
                                 lineHeightPx = (lineBottom - lineTop).coerceAtLeast(1f),
                                 brokeMidWordWithHyphen = brokeMidWordWithHyphen,
                                 isJustifiedLine = true
@@ -562,20 +570,24 @@ fun DrawScope.drawHighlightForegroundOverlay(
     swatchColor: Color
 ) {
     if (style != HighlightMarkStyle.STRIKETHROUGH) return
-    val strokeW = 2.2.dp.toPx()
+    val strokeW = 2.6.dp.toPx()
+    val haloW = 5.0.dp.toPx()
+    val padX = 1.5.dp.toPx()
     for (b in boundsList) {
-        val y = (b.top + b.bottom) * 0.54f
+        val y = b.top + (b.bottom - b.top) * 0.53f
+        val startX = (b.left - padX).coerceAtLeast(0f)
+        val endX = (b.right + padX).coerceAtLeast(startX + 2f)
         drawLine(
-            color = swatchColor.copy(alpha = 0.25f),
-            start = Offset(b.left, y),
-            end = Offset(b.right, y),
-            strokeWidth = 4.5.dp.toPx(),
+            color = swatchColor.copy(alpha = 0.28f),
+            start = Offset(startX, y),
+            end = Offset(endX, y),
+            strokeWidth = haloW,
             cap = StrokeCap.Round
         )
         drawLine(
-            color = swatchColor.copy(alpha = 0.95f),
-            start = Offset(b.left, y),
-            end = Offset(b.right, y),
+            color = swatchColor.copy(alpha = 0.98f),
+            start = Offset(startX, y),
+            end = Offset(endX, y),
             strokeWidth = strokeW,
             cap = StrokeCap.Round
         )

@@ -128,6 +128,7 @@ import com.example.ui.screens.NotesAndBookmarksScreen
 import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.sheets.ExportBookSheet
+import com.example.ui.sheets.NeuralVoiceActions
 import com.example.ui.signOutUser
 import com.example.ui.theme.AppNavIconSet
 import com.example.ui.theme.AppTabPosition
@@ -413,6 +414,22 @@ private fun LuminaMainShell(
     val allHighlights by viewModel.allHighlights.collectAsStateWithLifecycle()
     val allBookmarks by viewModel.allBookmarks.collectAsStateWithLifecycle()
     val audioState by viewModel.audioState.collectAsStateWithLifecycle()
+    val neuralEngineState by viewModel.neuralEngineState.collectAsStateWithLifecycle()
+    val neuralActions = remember(neuralEngineState) {
+        NeuralVoiceActions(
+            neuralState = neuralEngineState,
+            onSelectNeuralNarrationVoice = { viewModel.setNeuralNarrationVoice(it) },
+            onSelectNeuralDialogueVoice = { viewModel.setNeuralDialogueVoice(it) },
+            onDownloadKokoroBase = { viewModel.downloadKokoroBaseModel() },
+            onDeleteKokoroBase = { viewModel.deleteKokoroBaseModel() },
+            onDownloadNeuralVoice = { viewModel.downloadNeuralVoice(it) },
+            onDeleteNeuralVoice = { viewModel.deleteNeuralVoice(it) },
+            onPreviewNeuralVoice = { id, name -> viewModel.previewNeuralVoice(id, name) },
+            onCloneVoiceFromUri = { name, lang, uri -> viewModel.cloneVoiceFromUri(name, lang, uri) },
+            onCloneVoiceFromMic = { name, lang, samples -> viewModel.cloneVoiceFromMicSamples(name, lang, samples) },
+            onDeleteClonedVoice = { viewModel.deleteClonedVoice(it) }
+        )
+    }
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val notesAudioState by viewModel.notesAudioState.collectAsStateWithLifecycle()
     val batchDownloadState by viewModel.batchDownloadState.collectAsStateWithLifecycle()
@@ -902,6 +919,7 @@ private fun LuminaMainShell(
                                             allBookHighlights = activeBookHighlights,
                                             preferences = preferences,
                                             audioState = audioState,
+                                            neuralVoiceActions = neuralActions,
                                             sleepTimerState = sleepTimerState,
                                             notesAudioState = notesAudioState,
                                             batchDownloadState = batchDownloadState,
@@ -989,6 +1007,7 @@ private fun LuminaMainShell(
                                             userEmail = userEmail,
                                             preferences = preferences,
                                             audioState = audioState,
+                                            neuralVoiceActions = neuralActions,
                                             activeBookCoverHex = resolvedCoverHex,
                                             sleepTimerState = sleepTimerState,
                                             aiTestState = aiTestState,
@@ -1769,6 +1788,7 @@ private fun ReaderTabHost(
     allBookHighlights: List<HighlightEntity>,
     preferences: ReaderPreferences,
     audioState: com.example.engine.AudioPlaybackUiState,
+    neuralVoiceActions: NeuralVoiceActions,
     sleepTimerState: com.example.engine.SleepTimerUiState,
     notesAudioState: com.example.engine.NotesAudioUiState,
     batchDownloadState: com.example.ui.BatchDownloadState,
@@ -1861,6 +1881,8 @@ private fun ReaderTabHost(
         onSwitchTtsEngine = { pkg -> viewModel.switchTtsEngine(pkg) },
         onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },
         onTtsOnlineBackendChange = { backend -> viewModel.setTtsOnlineBackend(backend) },
+        onTtsNeuralOfflineChange = { enabled -> viewModel.setTtsNeuralOfflineEnabled(enabled) },
+        neuralVoiceActions = neuralVoiceActions,
         onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
         onSelectAndroidDialogueVoice = { voiceName -> viewModel.setAndroidDialogueVoice(voiceName) },
         onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
@@ -1981,6 +2003,7 @@ private fun SettingsTabHost(
     userEmail: String?,
     preferences: ReaderPreferences,
     audioState: com.example.engine.AudioPlaybackUiState,
+    neuralVoiceActions: NeuralVoiceActions,
     activeBookCoverHex: String?,
     sleepTimerState: com.example.engine.SleepTimerUiState,
     aiTestState: com.example.ui.AiTaskState<String>,
@@ -2049,6 +2072,8 @@ private fun SettingsTabHost(
         onSelectTtsVoice = { voice -> viewModel.selectTtsVoice(voice) },
         onTtsUseMicrosoftOnlineChange = { useMs -> viewModel.setTtsUseMicrosoftOnline(useMs) },
         onTtsOnlineBackendChange = { backend -> viewModel.setTtsOnlineBackend(backend) },
+        onTtsNeuralOfflineChange = { enabled -> viewModel.setTtsNeuralOfflineEnabled(enabled) },
+        neuralVoiceActions = neuralVoiceActions,
         onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
         onSelectMsDialogueVoice = { shortName -> viewModel.setMsDialogueVoice(shortName) },
         onTtsDialogueVoiceEnabledChange = { enabled -> viewModel.setTtsDialogueVoiceEnabled(enabled) },

@@ -117,6 +117,8 @@ import com.example.ui.components.HighlightColorAndMixerCard
 import com.example.ui.components.LayoutThemePickerSection
 import com.example.ui.sheets.AndroidVoicePickerBottomSheet
 import com.example.ui.sheets.MsVoicePickerBottomSheet
+import com.example.ui.sheets.NeuralOfflineVoicesSection
+import com.example.ui.sheets.NeuralVoiceActions
 import com.example.ui.sheets.PronunciationRulesEditorDialog
 import com.example.ui.sheets.SleepTimerSheet
 import com.example.ui.theme.AccentColorOption
@@ -201,6 +203,8 @@ fun SettingsScreen(
     onSelectTtsVoice: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
     onTtsOnlineBackendChange: (String) -> Unit = {},
+    onTtsNeuralOfflineChange: (Boolean) -> Unit = {},
+    neuralVoiceActions: NeuralVoiceActions = NeuralVoiceActions(),
     onSelectMsNarrationVoice: (String) -> Unit = {},
     onSelectMsDialogueVoice: (String) -> Unit = {},
     onTtsDialogueVoiceEnabledChange: (Boolean) -> Unit = {},
@@ -990,37 +994,69 @@ fun SettingsScreen(
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                         Text("Fonte de voz TTS", style = MaterialTheme.typography.labelLarge)
-                        val isSystemTts = !preferences.ttsUseMicrosoftOnline
-                        val isMicrosoftSync = preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
-                        val isRustNative = preferences.ttsUseMicrosoftOnline && !isMicrosoftSync
+                        val isNeuralMode = preferences.ttsNeuralOfflineEnabled
+                        val isSystemTts = !isNeuralMode && !preferences.ttsUseMicrosoftOnline
+                        val isMicrosoftSync = !isNeuralMode && preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
+                        val isRustNative = !isNeuralMode && preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend != "MICROSOFT"
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             SegmentedButton(
                                 selected = isSystemTts,
-                                onClick = { onTtsUseMicrosoftOnlineChange(false) },
-                                shape = SegmentedButtonDefaults.itemShape(0, 3),
+                                onClick = {
+                                    onTtsNeuralOfflineChange(false)
+                                    onTtsUseMicrosoftOnlineChange(false)
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(0, 4),
                                 modifier = Modifier.testTag("tts_source_android")
                             ) {
                                 Text("Sistema", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             SegmentedButton(
+                                selected = isNeuralMode,
+                                onClick = { onTtsNeuralOfflineChange(true) },
+                                shape = SegmentedButtonDefaults.itemShape(1, 4),
+                                modifier = Modifier.testTag("tts_source_neural")
+                            ) {
+                                Text("Neural", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            SegmentedButton(
                                 selected = isRustNative,
-                                onClick = { onTtsOnlineBackendChange("RUST") },
-                                shape = SegmentedButtonDefaults.itemShape(1, 3),
+                                onClick = {
+                                    onTtsNeuralOfflineChange(false)
+                                    onTtsOnlineBackendChange("RUST")
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(2, 4),
                                 modifier = Modifier.testTag("tts_source_rust")
                             ) {
                                 Text("Rust", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             SegmentedButton(
                                 selected = isMicrosoftSync,
-                                onClick = { onTtsOnlineBackendChange("MICROSOFT") },
-                                shape = SegmentedButtonDefaults.itemShape(2, 3),
+                                onClick = {
+                                    onTtsNeuralOfflineChange(false)
+                                    onTtsOnlineBackendChange("MICROSOFT")
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(3, 4),
                                 modifier = Modifier.testTag("tts_source_microsoft")
                             ) {
-                                Text("Microsoft", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("MS Sync", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
-                        if (preferences.ttsUseMicrosoftOnline) {
+                        if (isNeuralMode) {
+                            NeuralOfflineVoicesSection(
+                                preferences = preferences,
+                                actions = neuralVoiceActions,
+                                dialogueSwitchBlock = {
+                                    SettingsSwitchRow(
+                                        title = "Voz separada para Diálogos",
+                                        subtitle = "Alterna automaticamente para outra voz neural ou clonada nas falas entre aspas ou travessão",
+                                        checked = preferences.ttsDialogueVoiceEnabled,
+                                        onCheckedChange = onTtsDialogueVoiceEnabledChange,
+                                        tag = "settings_switch_neural_dialogue_voice"
+                                    )
+                                }
+                            )
+                        } else if (preferences.ttsUseMicrosoftOnline) {
                             val nativeAvailable = runCatching {
                                 EdgeTtsNative.canUseNativeNonBlocking()
                             }.getOrDefault(false)

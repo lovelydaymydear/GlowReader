@@ -1743,6 +1743,126 @@ class ReaderEnhancementsTest {
             com.example.engine.extractWattpadPartIdFromUrl("https://archiveofourown.org/works/12345")
         )
     }
+
+    @Test
+    fun offlineNeuralCatalog_coversAllLanguagesCreditsAndCloneJsonRoundTrip() {
+        val kokoroLangs = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+            .filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
+            .map { it.languageCode.substringBefore('-').lowercase() }
+            .toSet()
+        assertTrue(kokoroLangs.containsAll(listOf("pt", "en", "es", "fr", "it", "ja", "zh", "hi")))
+
+        val parlerLangs = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+            .filter { it.family == com.example.engine.NeuralTtsFamily.PARLER }
+            .map { it.languageCode.substringBefore('-').lowercase() }
+            .toSet()
+        assertTrue("Expected 25+ languages in Parler/Piper catalog, got ${parlerLangs.size}", parlerLangs.size >= 25)
+
+        val pocketVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+            .filter { it.family == com.example.engine.NeuralTtsFamily.POCKET }
+        assertTrue(pocketVoices.isNotEmpty() && pocketVoices.all { it.supportsZeroShotClone })
+
+        val creditText = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS
+            .joinToString(" ") { "${it.projectName} ${it.authors}" }
+        assertTrue(creditText.contains("Kokoro", ignoreCase = true))
+        assertTrue(creditText.contains("Kyutai", ignoreCase = true))
+        assertTrue(creditText.contains("Parler", ignoreCase = true))
+        assertTrue(creditText.contains("Piper", ignoreCase = true))
+        assertTrue(creditText.contains("ONNX", ignoreCase = true))
+
+        val clone = com.example.engine.ClonedVoiceProfile(
+            id = "clone_test_1",
+            name = "Minha Voz",
+            languageCode = "pt-BR",
+            baseVoiceId = "kokoro:pf_dora",
+            sampleAudioPath = "/tmp/sample.wav",
+            durationMs = 4500L,
+            medianF0Hz = 185f,
+            pitchRatio = 0.92f,
+            brightnessTilt = 0.62f,
+            cadenceRate = 1.04f,
+            styleEmbedding256 = List(256) { idx -> (idx - 128) * 0.005f }
+        )
+        val json = com.example.engine.OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(listOf(clone))
+        val decoded = com.example.engine.OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(json)
+        assertEquals(1, decoded.size)
+        assertEquals("clone_test_1", decoded[0].id)
+        assertEquals("Minha Voz", decoded[0].name)
+        assertEquals(256, decoded[0].styleEmbedding256.size)
+        assertEquals(185f, decoded[0].medianF0Hz, 0.01f)
+    }
+
+    @Test
+    fun offlineNeuralPhonemizer_convertsMultilingualTextToIpaAndTokenIds() {
+        val ptIpa = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Coração chuvoso na ilha!", "pt-BR")
+        assertTrue(ptIpa.contains("ʃ"))
+        assertTrue(ptIpa.contains("ʎ"))
+
+        val esIpa = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Mañana llueve mucho.", "es-ES")
+        assertTrue(esIpa.contains("ɲ"))
+        assertTrue(esIpa.contains("tʃ"))
+
+        val clauses = com.example.engine.OfflineNeuralPhonemizer.splitNeuralClauses(
+            "Primeira frase longa para teste de divisão neural. " + "Palavra ".repeat(55),
+            maxChars = 120
+        )
+        assertTrue(clauses.size >= 3)
+        assertTrue(clauses.all { it.length <= 120 })
+
+        val vocab = mapOf(
+            " " to 1L, "k" to 2L, "o" to 3L, "ɾ" to 4L, "ɐ" to 5L,
+            "s" to 6L, "a" to 7L, "w" to 8L, "ʃ" to 9L, "u" to 10L
+        )
+        val kokoroIds = com.example.engine.OfflineNeuralPhonemizer.encodeForKokoro("Coração", "pt-BR", vocab)
+        assertTrue(kokoroIds.size > 2)
+        assertEquals(0L, kokoroIds.first())
+        assertEquals(0L, kokoroIds.last())
+
+        val piperMap = mapOf("^" to intArrayOf(1), "$" to intArrayOf(2), "_" to intArrayOf(0), " " to intArrayOf(3), "o" to intArrayOf(11), "l" to intArrayOf(12), "a" to intArrayOf(13))
+        val piperIds = com.example.engine.OfflineNeuralPhonemizer.encodeForPiper("Olá", "pt-BR", piperMap)
+        assertTrue(piperIds.size >= 5)
+        assertEquals(1L, piperIds.first())
+        assertEquals(2L, piperIds.last())
+    }
+
+    @Test
+    fun voiceCloningAnalyzer_estimatesPitchBlendsEmbeddingsAndShapesPcm() {
+        val sr = 24_000
+        fun sineWave(freqHz: Float, sec: Float = 0.6f): FloatArray {
+            val n = (sr * sec).toInt()
+            return FloatArray(n) { i ->
+                (0.45 * kotlin.math.sin(2.0 * Math.PI * freqHz * i / sr)).toFloat()
+            }
+        }
+
+        val lowFeatures = com.example.engine.VoiceCloningAnalyzer.extractSpeakerAcousticFeatures(sineWave(112f), sr)
+        val highFeatures = com.example.engine.VoiceCloningAnalyzer.extractSpeakerAcousticFeatures(sineWave(232f), sr)
+        assertTrue("Expected ~112 Hz, got ${lowFeatures.medianF0Hz}", lowFeatures.medianF0Hz in 105f..120f)
+        assertTrue("Expected ~232 Hz, got ${highFeatures.medianF0Hz}", highFeatures.medianF0Hz in 222f..242f)
+
+        val candidateBins = mapOf(
+            "pm_alex" to FloatArray(256) { -0.3f },
+            "pf_dora" to FloatArray(256) { 0.4f }
+        )
+        val blendedLow = com.example.engine.VoiceCloningAnalyzer.blendKokoroVoiceEmbeddings(lowFeatures, candidateBins)
+        val blendedHigh = com.example.engine.VoiceCloningAnalyzer.blendKokoroVoiceEmbeddings(highFeatures, candidateBins)
+        assertEquals(256, blendedLow.size)
+        assertEquals(256, blendedHigh.size)
+        assertTrue(blendedLow.all { it.isFinite() })
+        assertTrue(blendedHigh.average() > blendedLow.average())
+
+        val raw = sineWave(180f, 0.35f)
+        val shaped = com.example.engine.VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+            pcm = raw,
+            sampleRate = sr,
+            pitchRatio = 1.15f,
+            brightnessTilt = 0.72f
+        )
+        assertEquals(raw.size, shaped.size)
+        assertTrue(shaped.all { it.isFinite() && it in -1.0f..1.0f })
+        assertTrue(shaped.any { kotlin.math.abs(it) > 0.05f })
+    }
 }
+
 
 

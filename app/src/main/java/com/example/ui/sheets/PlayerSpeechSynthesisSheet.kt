@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ReaderPreferences
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.OfflineNeuralVoiceCatalog
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.scaledIconSize
 import com.exemplo.edgetts.native.EdgeTtsNative
@@ -73,6 +74,8 @@ fun PlayerSpeechSynthesisSheet(
     audioState: AudioPlaybackUiState,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit,
     onTtsOnlineBackendChange: (String) -> Unit = {},
+    onTtsNeuralOfflineChange: (Boolean) -> Unit = {},
+    neuralVoiceActions: NeuralVoiceActions = NeuralVoiceActions(),
     onSwitchTtsEngine: (String) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
     onSelectAndroidDialogueVoice: (String) -> Unit,
@@ -96,23 +99,37 @@ fun PlayerSpeechSynthesisSheet(
     var showAndroidDialoguePicker by remember { mutableStateOf(false) }
 
     val activeEngineSummary = remember(
+        preferences.ttsNeuralOfflineEnabled,
+        preferences.ttsNeuralVoiceId,
         preferences.ttsUseMicrosoftOnline,
         preferences.ttsOnlineBackend,
         preferences.msNarrationVoiceShortName,
         preferences.ttsVoiceName,
         audioState.activeEngineLabel,
         audioState.activeVoiceName,
-        audioState.availableMsVoices
+        audioState.availableMsVoices,
+        neuralVoiceActions.neuralState.clonedVoices
     ) {
-        if (preferences.ttsUseMicrosoftOnline) {
-            val msVoice = audioState.availableMsVoices.firstOrNull {
-                it.shortName == preferences.msNarrationVoiceShortName
+        when {
+            preferences.ttsNeuralOfflineEnabled -> {
+                val clone = neuralVoiceActions.neuralState.clonedVoices.firstOrNull {
+                    it.id == preferences.ttsNeuralVoiceId
+                }
+                val preset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralVoiceId)
+                val voiceLabel = clone?.name ?: preset?.displayName ?: preferences.ttsNeuralVoiceId
+                "Neural Offline • $voiceLabel"
             }
-            val backendLabel = if (preferences.ttsOnlineBackend == "MICROSOFT") "Microsoft Sync" else "Rust Native"
-            "$backendLabel • ${msVoice?.displayName ?: preferences.msNarrationVoiceShortName}"
-        } else {
-            val voice = preferences.ttsVoiceName ?: audioState.activeVoiceName ?: "Padrão"
-            "${audioState.activeEngineLabel} • $voice"
+            preferences.ttsUseMicrosoftOnline -> {
+                val msVoice = audioState.availableMsVoices.firstOrNull {
+                    it.shortName == preferences.msNarrationVoiceShortName
+                }
+                val backendLabel = if (preferences.ttsOnlineBackend == "MICROSOFT") "Microsoft Sync" else "Rust Native"
+                "$backendLabel • ${msVoice?.displayName ?: preferences.msNarrationVoiceShortName}"
+            }
+            else -> {
+                val voice = preferences.ttsVoiceName ?: audioState.activeVoiceName ?: "Padrão"
+                "${audioState.activeEngineLabel} • $voice"
+            }
         }
     }
 
@@ -201,38 +218,61 @@ fun PlayerSpeechSynthesisSheet(
                     color = theme.onSurface
                 )
 
-                val isSystemMode = !preferences.ttsUseMicrosoftOnline
-                val isMicrosoftSyncMode = preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
-                val isRustMode = preferences.ttsUseMicrosoftOnline && !isMicrosoftSyncMode
+                val isNeuralMode = preferences.ttsNeuralOfflineEnabled
+                val isSystemMode = !isNeuralMode && !preferences.ttsUseMicrosoftOnline
+                val isMicrosoftSyncMode = !isNeuralMode && preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
+                val isRustMode = !isNeuralMode && preferences.ttsUseMicrosoftOnline && !isMicrosoftSyncMode
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = isSystemMode,
                         onClick = { onTtsUseMicrosoftOnlineChange(false) },
-                        shape = SegmentedButtonDefaults.itemShape(0, 3),
+                        shape = SegmentedButtonDefaults.itemShape(0, 4),
                         modifier = Modifier.testTag("player_tts_source_android")
                     ) {
-                        Text("Sistema", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Sistema", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    SegmentedButton(
+                        selected = isNeuralMode,
+                        onClick = { onTtsNeuralOfflineChange(true) },
+                        shape = SegmentedButtonDefaults.itemShape(1, 4),
+                        modifier = Modifier.testTag("player_tts_source_neural")
+                    ) {
+                        Text("Neural", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     SegmentedButton(
                         selected = isRustMode,
                         onClick = { onTtsOnlineBackendChange("RUST") },
-                        shape = SegmentedButtonDefaults.itemShape(1, 3),
+                        shape = SegmentedButtonDefaults.itemShape(2, 4),
                         modifier = Modifier.testTag("player_tts_source_rust")
                     ) {
-                        Text("Rust", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Rust", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     SegmentedButton(
                         selected = isMicrosoftSyncMode,
                         onClick = { onTtsOnlineBackendChange("MICROSOFT") },
-                        shape = SegmentedButtonDefaults.itemShape(2, 3),
+                        shape = SegmentedButtonDefaults.itemShape(3, 4),
                         modifier = Modifier.testTag("player_tts_source_microsoft")
                     ) {
-                        Text("Microsoft", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("MS Sync", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
-                if (preferences.ttsUseMicrosoftOnline) {
+                if (isNeuralMode) {
+                    NeuralOfflineVoicesSection(
+                        preferences = preferences,
+                        actions = neuralVoiceActions,
+                        dialogueSwitchBlock = {
+                            PlayerSynthesisSwitchRow(
+                                title = "Voz separada para Diálogos",
+                                subtitle = "Usa uma 2ª voz neural nas falas entre aspas ou travessão",
+                                checked = preferences.ttsDialogueVoiceEnabled,
+                                onCheckedChange = onTtsDialogueVoiceEnabledChange,
+                                tag = "player_switch_neural_dialogue_voice"
+                            )
+                        }
+                    )
+                } else if (preferences.ttsUseMicrosoftOnline) {
                     val nativeAvailable = remember {
                         runCatching { EdgeTtsNative.canUseNativeNonBlocking() }.getOrDefault(false)
                     }
