@@ -93,11 +93,10 @@ object OfflineNeuralPhonemizer {
             if (directId != null && directId > 0L) {
                 ids.add(directId)
             } else {
-                // Tenta decompor NFD e casar caracteres base presentes no vocabulário
                 val decomposed = Normalizer.normalize(charStr, Normalizer.Form.NFD)
+                    .replace(Regex("\\p{Mn}+"), "")
                 var matchedAny = false
                 for (ch in decomposed) {
-                    if (ch.category == Char.NON_SPACING_MARK) continue
                     val fId = vocab[ch.toString()]
                     if (fId != null && fId > 0L) {
                         ids.add(fId)
