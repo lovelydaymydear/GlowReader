@@ -802,7 +802,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         val req = Request.Builder().url(url).build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                error("Download HTTP ${resp.code} para${dest.name}")
+                error("Download HTTP ${resp.code} para ${dest.name}")
             }
             val body = resp.body ?: error("Resposta vazia para ${dest.name}")
             val totalLen = body.contentLength()
@@ -877,4 +877,16 @@ class OfflineNeuralTtsEngine(context: Context) {
                 lastSpeech = i
             }
         }
-        if (firstSpeech < 0 || last
+        if (firstSpeech < 0 || lastSpeech <= firstSpeech) return pcmBytes to 0L
+        val pad = (sampleRate * 25) / 1000
+        val startSample = (firstSpeech - pad).coerceAtLeast(0)
+        val endSample = (lastSpeech + pad * 2).coerceAtMost(totalSamples)
+        val leadMs = (startSample.toLong() * 1000L) / sampleRate
+        val trimmed = pcmBytes.copyOfRange(startSample * 2, endSample * 2)
+        return trimmed to leadMs
+    }
+
+    companion object {
+        private const val TAG = "OfflineNeuralTtsEngine"
+    }
+}
