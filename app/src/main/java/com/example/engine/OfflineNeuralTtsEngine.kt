@@ -16,13 +16,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -71,6 +71,56 @@ class OfflineNeuralTtsEngine(context: Context) {
         refreshLocalInventory()
     }
 
+    fun resolveCompatibleVoiceId(rawId: String): String {
+        val clean = rawId.trim()
+        return when {
+            clean.isBlank() -> "kokoro:pf_dora"
+            clean == "kokoro-pf-dora" -> "kokoro:pf_dora"
+            clean == "kokoro-pm-alex" -> "kokoro:pm_alex"
+            clean == "kokoro-pm-santa" -> "kokoro:pm_alex"
+            clean.startsWith("kokoro-en-af-") -> "kokoro:af_heart"
+            clean.startsWith("kokoro-en-bf-") -> "kokoro:bf_isabella"
+            clean.startsWith("kokoro-en-am-") -> "kokoro:am_puck"
+            clean.startsWith("kokoro-en-bm-") -> "kokoro:bm_fable"
+            else -> clean
+        }
+    }
+
+    private fun resolvePhonemizerCode(preset: NeuralVoicePreset, fallbackLanguageCode: String): String {
+        val explicit = runCatching {
+            val field = preset.javaClass.declaredFields.firstOrNull {
+                it.name == "phonemizerLang" || it.name == "vozEspeak" || it.name == "phonemizerVoice"
+            }
+            if (field != null) {
+                field.isAccessible = true
+                field.get(preset)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        if (!explicit.isNullOrBlank()) return explicit
+        if (preset.kokoroSpeakerKey == "pf_dora" || preset.kokoroSpeakerKey == "pm_alex") {
+            return "pt-br"
+        }
+        return fallbackLanguageCode
+    }
+
+    private fun expectedBytesForPreset(preset: NeuralVoicePreset): Long? = runCatching {
+        val field = preset.javaClass.declaredFields.firstOrNull {
+            it.name == "expectedBytes" || it.name == "bytes"
+        } ?: return@runCatching null
+        field.isAccessible = true
+        (field.get(preset) as? Number)?.toLong()?.takeIf { it > 0L }
+    }.getOrNull()
+
+    private fun expectedSha256ForPreset(preset: NeuralVoicePreset): String? = runCatching {
+        val field = preset.javaClass.declaredFields.firstOrNull { it.name == "sha256" }
+            ?: return@runCatching null
+        field.isAccessible = true
+        field.get(preset)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
     fun setClonedVoicesFromPrefs(voices: List<ClonedVoiceProfile>) {
         _state.update { it.copy(clonedVoices = voices) }
     }
@@ -100,11 +150,14 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     fun isVoiceReadyForSynthesis(voiceOrCloneId: String?): Boolean {
         if (voiceOrCloneId.isNullOrBlank()) return false
-        val cloned = _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId }
+        val resolvedId = resolveCompatibleVoiceId(voiceOrCloneId)
+        val cloned = _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId || it.id == resolvedId }
         if (cloned != null) {
             return isVoiceReadyForSynthesis(cloned.baseVoiceId)
         }
-        val preset = OfflineNeuralVoiceCatalog.findVoice(voiceOrCloneId) ?: return false
+        val preset = OfflineNeuralVoiceCatalog.findVoice(resolvedId)
+            ?: OfflineNeuralVoiceCatalog.findVoice(voiceOrCloneId)
+            ?: return false
         val kokoroReady = File(kokoroDir, "model_quantized.onnx").let { it.exists() && it.length() > 1_000_000L } &&
             File(kokoroDir, "tokenizer.json").let { it.exists() && it.length() > 100L }
         return isVoiceDownloaded(preset, kokoroReady)
@@ -150,15 +203,25 @@ class OfflineNeuralTtsEngine(context: Context) {
                     )
                 }
                 val tokFile = File(kokoroDir, "tokenizer.json")
-                if (!tokFile.exists() || tokFile.length() < 100L) {
+                if (!verifyDownloadedFile(tokFile, minBytes = 100L)) {
+                    runCatching { tokFile.delete() }
                     downloadFileTo(OfflineNeuralVoiceCatalog.KOKORO_TOKENIZER_URL, tokFile) { frac ->
                         _state.update { it.copy(activeDownloadProgress = frac * 0.05f) }
                     }
+                    if (!verifyDownloadedFile(tokFile, minBytes = 100L)) {
+                        runCatching { tokFile.delete() }
+                        error("tokenizer.json inválido ou incompleto.")
+                    }
                 }
                 val modelFile = File(kokoroDir, "model_quantized.onnx")
-                if (!modelFile.exists() || modelFile.length() < 1_000_000L) {
+                if (!verifyDownloadedFile(modelFile, minBytes = 1_000_000L)) {
+                    runCatching { modelFile.delete() }
                     downloadFileTo(OfflineNeuralVoiceCatalog.KOKORO_MODEL_URL, modelFile) { frac ->
                         _state.update { it.copy(activeDownloadProgress = 0.05f + frac * 0.94f) }
+                    }
+                    if (!verifyDownloadedFile(modelFile, minBytes = 1_000_000L)) {
+                        runCatching { modelFile.delete() }
+                        error("model_quantized.onnx inválido ou incompleto.")
                     }
                 }
                 _state.update {
@@ -183,27 +246,35 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     suspend fun downloadVoicePack(voiceId: String): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
-            val preset = OfflineNeuralVoiceCatalog.findVoice(voiceId)
+            val resolvedId = resolveCompatibleVoiceId(voiceId)
+            val preset = OfflineNeuralVoiceCatalog.findVoice(resolvedId)
+                ?: OfflineNeuralVoiceCatalog.findVoice(voiceId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Voz neural não encontrada."))
             try {
                 _state.update {
                     it.copy(
-                        activeDownloadId = voiceId,
+                        activeDownloadId = preset.id,
                         activeDownloadProgress = 0.02f,
                         lastError = null
                     )
                 }
+                val expectedBytes = expectedBytesForPreset(preset)
+                val expectedSha256 = expectedSha256ForPreset(preset)
+
                 if (preset.isKokoroBacked) {
                     val tokFile = File(kokoroDir, "tokenizer.json")
                     val modelFile = File(kokoroDir, "model_quantized.onnx")
-                    val needBase = !modelFile.exists() || modelFile.length() < 1_000_000L || !tokFile.exists()
+                    val needBase = !verifyDownloadedFile(modelFile, minBytes = 1_000_000L) ||
+                        !verifyDownloadedFile(tokFile, minBytes = 100L)
                     if (needBase) {
-                        if (!tokFile.exists() || tokFile.length() < 100L) {
+                        if (!verifyDownloadedFile(tokFile, minBytes = 100L)) {
+                            runCatching { tokFile.delete() }
                             downloadFileTo(OfflineNeuralVoiceCatalog.KOKORO_TOKENIZER_URL, tokFile) { frac ->
                                 _state.update { it.copy(activeDownloadProgress = frac * 0.04f) }
                             }
                         }
-                        if (!modelFile.exists() || modelFile.length() < 1_000_000L) {
+                        if (!verifyDownloadedFile(modelFile, minBytes = 1_000_000L)) {
+                            runCatching { modelFile.delete() }
                             downloadFileTo(OfflineNeuralVoiceCatalog.KOKORO_MODEL_URL, modelFile) { frac ->
                                 _state.update { it.copy(activeDownloadProgress = 0.04f + frac * 0.82f) }
                             }
@@ -215,6 +286,16 @@ class OfflineNeuralTtsEngine(context: Context) {
                         val baseOffset = if (needBase) 0.86f else 0.05f
                         _state.update { it.copy(activeDownloadProgress = baseOffset + frac * (1f - baseOffset)) }
                     }
+                    if (!verifyDownloadedFile(
+                            file = binFile,
+                            minBytes = 1024L,
+                            expectedBytes = expectedBytes,
+                            expectedSha256 = expectedSha256
+                        )
+                    ) {
+                        runCatching { binFile.delete() }
+                        error("Arquivo de voz '${preset.displayName}' falhou na validação de integridade.")
+                    }
                 } else if (preset.isPiperBacked) {
                     val subPath = preset.piperSubPath ?: error("Caminho Piper ausente.")
                     val safeName = safePiperFileBase(preset.id)
@@ -223,8 +304,22 @@ class OfflineNeuralTtsEngine(context: Context) {
                     downloadFileTo(OfflineNeuralVoiceCatalog.piperConfigUrl(subPath), cfgFile) { frac ->
                         _state.update { it.copy(activeDownloadProgress = frac * 0.06f) }
                     }
+                    if (!verifyDownloadedFile(cfgFile, minBytes = 100L)) {
+                        runCatching { cfgFile.delete() }
+                        error("Configuração Piper inválida para '${preset.displayName}'.")
+                    }
                     downloadFileTo(OfflineNeuralVoiceCatalog.piperOnnxUrl(subPath), onnxFile) { frac ->
                         _state.update { it.copy(activeDownloadProgress = 0.06f + frac * 0.93f) }
+                    }
+                    if (!verifyDownloadedFile(
+                            file = onnxFile,
+                            minBytes = 1_000_000L,
+                            expectedBytes = expectedBytes,
+                            expectedSha256 = expectedSha256
+                        )
+                    ) {
+                        runCatching { onnxFile.delete() }
+                        error("Modelo Piper '${preset.displayName}' falhou na validação de integridade.")
                     }
                 }
                 _state.update {
@@ -237,7 +332,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (e: Exception) {
-                Log.e(TAG, "Voice download failed ($voiceId)", e)
+                Log.e(TAG, "Voice download failed (${preset.id})", e)
                 val msg = e.localizedMessage ?: "Erro ao baixar pacote de voz offline."
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
@@ -248,7 +343,10 @@ class OfflineNeuralTtsEngine(context: Context) {
     }
 
     suspend fun deleteVoicePack(voiceId: String) = withContext(Dispatchers.IO) {
-        val preset = OfflineNeuralVoiceCatalog.findVoice(voiceId) ?: return@withContext
+        val resolvedId = resolveCompatibleVoiceId(voiceId)
+        val preset = OfflineNeuralVoiceCatalog.findVoice(resolvedId)
+            ?: OfflineNeuralVoiceCatalog.findVoice(voiceId)
+            ?: return@withContext
         if (preset.isKokoroBacked) {
             val key = preset.kokoroSpeakerKey ?: return@withContext
             val sharedByOthers = OfflineNeuralVoiceCatalog.ALL_VOICES.any { other ->
@@ -256,8 +354,6 @@ class OfflineNeuralTtsEngine(context: Context) {
                     other.kokoroSpeakerKey == key &&
                     File(kokoroVoicesDir, "$key.bin").exists()
             }
-            // Only remove speaker bin if no other preset using the exact key is explicitly kept;
-            // deleting removes the speaker bin so user frees space cleanly.
             if (!sharedByOthers || preset.family == NeuralTtsFamily.KOKORO) {
                 runCatching { File(kokoroVoicesDir, "$key.bin").delete() }
             }
@@ -333,7 +429,6 @@ class OfflineNeuralTtsEngine(context: Context) {
         val sampleFile = File(clonesDir, "${cloneId.replace(':', '_')}.wav")
         writeFloatMonoWav(samples24k, VoiceCloningAnalyzer.TARGET_SAMPLE_RATE, sampleFile)
 
-        // Choose the closest Kokoro-compatible base preset for the target language & gender F0
         val langPrefix = languageCode.substringBefore('-').lowercase()
         val isLikelyFemale = features.medianF0Hz >= 162f
         val basePreset = OfflineNeuralVoiceCatalog.ALL_VOICES
@@ -347,7 +442,6 @@ class OfflineNeuralTtsEngine(context: Context) {
             ?: OfflineNeuralVoiceCatalog.ALL_VOICES.firstOrNull { it.isKokoroBacked }
             ?: OfflineNeuralVoiceCatalog.ALL_VOICES.first()
 
-        // Blend downloaded Kokoro speaker `.bin` frame-0 vectors if available
         val candidateBins = buildMap {
             kokoroVoicesDir.listFiles()?.filter { it.extension == "bin" && it.length() >= 1024L }?.forEach { bin ->
                 val vec = readKokoroFrameZeroVector(bin)
@@ -393,12 +487,18 @@ class OfflineNeuralTtsEngine(context: Context) {
                     return@withContext Result.success(ByteArray(0) to 0L)
                 }
 
-                val clonedProfile = _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId }
+                val resolvedId = resolveCompatibleVoiceId(voiceOrCloneId)
+                val clonedProfile = _state.value.clonedVoices.firstOrNull {
+                    it.id == voiceOrCloneId || it.id == resolvedId
+                }
                 val effectivePreset = if (clonedProfile != null) {
-                    OfflineNeuralVoiceCatalog.findVoice(clonedProfile.baseVoiceId)
+                    val resolvedBaseId = resolveCompatibleVoiceId(clonedProfile.baseVoiceId)
+                    OfflineNeuralVoiceCatalog.findVoice(resolvedBaseId)
+                        ?: OfflineNeuralVoiceCatalog.findVoice(clonedProfile.baseVoiceId)
                         ?: resolveAnyDownloadedPreset(clonedProfile.languageCode)
                 } else {
-                    OfflineNeuralVoiceCatalog.findVoice(voiceOrCloneId)
+                    OfflineNeuralVoiceCatalog.findVoice(resolvedId)
+                        ?: OfflineNeuralVoiceCatalog.findVoice(voiceOrCloneId)
                 } ?: return@withContext Result.failure(
                     IllegalStateException("Voz neural não encontrada: $voiceOrCloneId")
                 )
@@ -416,12 +516,14 @@ class OfflineNeuralTtsEngine(context: Context) {
                 val nativeRate = if (effectivePreset.isKokoroBacked) 24_000 else getPiperSampleRate(effectivePreset)
                 val allFloats = ArrayList<Float>(clauses.size * nativeRate * 2)
 
+                val baseLang = clonedProfile?.languageCode ?: effectivePreset.languageCode
+                val phonemizerCode = resolvePhonemizerCode(effectivePreset, baseLang)
+
                 for (clause in clauses) {
-                    val lang = clonedProfile?.languageCode ?: effectivePreset.languageCode
                     val clauseFloats = if (effectivePreset.isKokoroBacked) {
                         runKokoroClause(
                             clause = clause,
-                            languageCode = lang,
+                            languageCode = phonemizerCode,
                             preset = effectivePreset,
                             rate = effectiveRate,
                             customEmbedding256 = clonedProfile?.styleEmbedding256?.takeIf { it.size == 256 }
@@ -429,14 +531,13 @@ class OfflineNeuralTtsEngine(context: Context) {
                     } else {
                         runPiperClause(
                             clause = clause,
-                            languageCode = lang,
+                            languageCode = phonemizerCode,
                             preset = effectivePreset,
                             rate = effectiveRate
                         )
                     }
                     if (clauseFloats.isNotEmpty()) {
                         for (s in clauseFloats) allFloats.add(s)
-                        // Subtle 90ms inter-clause breath pause
                         val pauseSamples = (nativeRate * 0.09f).roundToInt()
                         repeat(pauseSamples) { allFloats.add(0f) }
                     }
@@ -664,12 +765,44 @@ class OfflineNeuralTtsEngine(context: Context) {
         return out
     }
 
+    private fun verifyDownloadedFile(
+        file: File,
+        minBytes: Long = 1L,
+        expectedBytes: Long? = null,
+        expectedSha256: String? = null
+    ): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val len = file.length()
+        if (len < minBytes) return false
+        if (expectedBytes != null && expectedBytes > 0L && abs(len - expectedBytes) > 1024L) {
+            return false
+        }
+        if (!expectedSha256.isNullOrBlank()) {
+            val actual = computeSha256Hex(file)
+            if (!actual.equals(expectedSha256.trim(), ignoreCase = true)) return false
+        }
+        return true
+    }
+
+    private fun computeSha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(32_768)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun downloadFileTo(url: String, dest: File, onProgress: (Float) -> Unit) {
         val partFile = File(dest.parentFile, "${dest.name}.part")
         val req = Request.Builder().url(url).build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                error("Download HTTP ${resp.code} para ${dest.name}")
+                error("Download HTTP ${resp.code} para${dest.name}")
             }
             val body = resp.body ?: error("Resposta vazia para ${dest.name}")
             val totalLen = body.contentLength()
@@ -744,16 +877,4 @@ class OfflineNeuralTtsEngine(context: Context) {
                 lastSpeech = i
             }
         }
-        if (firstSpeech < 0 || lastSpeech <= firstSpeech) return pcmBytes to 0L
-        val pad = (sampleRate * 25) / 1000
-        val startSample = (firstSpeech - pad).coerceAtLeast(0)
-        val endSample = (lastSpeech + pad * 2).coerceAtMost(totalSamples)
-        val leadMs = (startSample.toLong() * 1000L) / sampleRate
-        val trimmed = pcmBytes.copyOfRange(startSample * 2, endSample * 2)
-        return trimmed to leadMs
-    }
-
-    companion object {
-        private const val TAG = "OfflineNeuralTtsEngine"
-    }
-}
+        if (firstSpeech < 0 || last
