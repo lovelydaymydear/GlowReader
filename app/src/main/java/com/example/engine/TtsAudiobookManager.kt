@@ -4197,6 +4197,788 @@ class TtsAudiobookManager(context: Context) {
             }
         }
     }
+        private fun fallbackFromNativeRust(
+        chapterId: String,
+        segmentIndex: Int,
+        reason: String
+    ) {
+        val currentSeg = currentSegments.getOrNull(segmentIndex) ?: return
+        consecutiveOnlineFailures++
+        if (consecutiveOnlineFailures >= 2) {
+            bypassOnlineForSession = true
+            onlineCooldownUntilMs = SystemClock.elapsedRealtime() + 45_000L
+        }
+        val engine = tts
+        if (engine != null && _state.value.isReady && hasUsableOfflineAndroidVoice(engine)) {
+            _state.update {
+                it.copy(
+                    statusMessage = "Voz online indisponível ($reason). Usando voz do aparelho."
+                )
+            }
+            applyAndroidVoiceForRole(engine, currentSeg.isDialogue)
+            playAndroidAcousticSegment(chapterId, segmentIndex)
+            return
+        }
+        val msg = if (!isNetworkAvailable()) {
+            "Sem conexão com a internet para voz online."
+        } else {
+            "Falha ao reproduzir voz online: $reason"
+        }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                activeSegmentRange = null,
+                activeWordRange = null,
+                statusMessage = msg
+            )
+        }
+        onStatusError?.invoke(msg)
+        syncNotificationState()
+        if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
+            abandonAudioFocus()
+        }
+    }
+
+    private fun playBilingualSegment(
+        chapterId: String,
+        segmentIndex: Int,
+        phase: String
+    ) {
+        val engine = tts ?: run {
+            if (!hasRequestedEngineInit) initEngine(explicitAndroidEnginePackage)
+            _state.update { it.copy(isPlaying = false, statusMessage = "Motor TTS indisponível.") }
+            return
+        }
+        val origSeg = currentSegments.getOrNull(segmentIndex)
+        if (origSeg == null) {
+            finishBilingualPlayback()
+            return
+        }
+        val transSeg = currentTranslatedSegments.getOrNull(segmentIndex)
+        val activeSeg = if (phase == "TRANSLATED" && transSeg != null) transSeg else origSeg
+
+        requestAudioFocus()
+        mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
+        stopPreviewAudio()
+        stopNativeAudioTrackAndSession()
+        playbackGeneration++
+        msPlaybackJob?.cancel()
+        tickerJob?.cancel()
+        fallbackWordJob?.cancel()
+        cancelRangeSyncJobs()
+        queuedLiveUtterances.clear()
+        utteranceStartTimes.clear()
+        utteranceSegments.clear()
+        utteranceMappings.clear()
+
+        applyAndroidVoiceForRole(engine, activeSeg.isDialogue)
+        val progress = if (currentSegments.size <= 1) 0f
+        else segmentIndex.toFloat() / currentSegments.size.coerceAtLeast(1)
+        val remChars = currentSegments.drop(segmentIndex).sumOf { it.text.length }
+        val remSec = estimateSecondsForChars(remChars, _state.value.speechRate)
+        val mapping = applyPronunciationRules(activeSeg.text, pronunciationRules)
+        activeSpokenSegmentIndex = segmentIndex
+        activeSpokenMapping = mapping
+
+        val utteranceId = "bilingual_${playbackGeneration}_${chapterId}_${segmentIndex}_$phase"
+        utteranceSegments[utteranceId] = activeSeg
+        utteranceMappings[utteranceId] = mapping
+
+        _state.update {
+            it.copy(
+                isPlaying = true,
+                isOfflineAudioMode = false,
+                activeBilingualPhase = phase,
+                activeTranslatedSnippet = if (phase == "TRANSLATED") transSeg?.text else null,
+                activeChapterId = chapterId,
+                currentSegmentIndex = segmentIndex,
+                totalSegments = currentSegments.size,
+                currentProgressFraction = progress.coerceIn(0f, 1f),
+                remainingDurationSec = remSec,
+                activeSegmentRange = if (phase == "ORIGINAL") origSeg.startChar until origSeg.endChar else null,
+                activeWordRange = if (phase == "ORIGINAL") findFirstWordInSegment(origSeg) else null,
+                activeSegmentIsDialogue = activeSeg.isDialogue,
+                statusMessage = null
+            )
+        }
+        syncNotificationState()
+
+        val spokeOk = safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
+        if (!spokeOk) {
+            _state.update {
+                it.copy(isPlaying = false, statusMessage = "Falha ao reproduzir leitura bilíngue.")
+            }
+        }
+    }
+
+    private fun finishBilingualPlayback() {
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                activeBilingualPhase = null,
+                activeTranslatedSnippet = null,
+                currentProgressFraction = 1f,
+                remainingDurationSec = 0,
+                activeSegmentRange = null,
+                activeWordRange = null
+            )
+        }
+        syncNotificationState()
+        onChapterFinishedCallback?.invoke()
+        if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
+            abandonAudioFocus()
+        }
+    }
+
+    private fun playOfflineAudio(
+        chapterId: String,
+        wavPath: String,
+        timings: List<WordTiming>,
+        startCharOffset: Int
+    ) {
+        requestAudioFocus()
+        tts?.stop()
+        stopPreviewAudio()
+        stopNativeAudioTrackAndSession()
+        playbackGeneration++
+        msPlaybackJob?.cancel()
+        tickerJob?.cancel()
+        fallbackWordJob?.cancel()
+        cancelRangeSyncJobs()
+        currentWordTimings = timings
+
+        val mp = runCatching {
+            MediaPlayer().apply {
+                setAudioAttributes(speechAudioAttributes)
+                setDataSource(wavPath)
+                setOnPreparedListener { player ->
+                    val rate = _state.value.speechRate
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && rate != 1.0f) {
+                        runCatching { player.playbackParams = player.playbackParams.setSpeed(rate) }
+                    }
+                    val startTiming = if (startCharOffset > 0) {
+                        timings.firstOrNull { it.endChar >= startCharOffset }
+                    } else null
+                    if (startTiming != null && startTiming.startMs > 0L) {
+                        runCatching { player.seekTo(startTiming.startMs.toInt().coerceAtMost(player.duration)) }
+                    }
+                    player.start()
+                    _state.update {
+                        it.copy(
+                            isPlaying = true,
+                            isOfflineAudioMode = true,
+                            activeBilingualPhase = null,
+                            activeTranslatedSnippet = null,
+                            activeChapterId = chapterId,
+                            statusMessage = null
+                        )
+                    }
+                    syncNotificationState()
+                    startOfflineMediaTicker(chapterId, player)
+                }
+                setOnCompletionListener {
+                    tickerJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            currentProgressFraction = 1f,
+                            remainingDurationSec = 0,
+                            activeSegmentRange = null,
+                            activeWordRange = null
+                        )
+                    }
+                    syncNotificationState()
+                    onChapterFinishedCallback?.invoke()
+                    if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
+                        abandonAudioFocus()
+                    }
+                }
+                setOnErrorListener { _, what, extra ->
+                    Log.e(TAG, "Offline MediaPlayer error what=$what extra=$extra")
+                    tickerJob?.cancel()
+                    releaseOfflineMediaPlayerIfActive()
+                    val fallbackIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
+                        .coerceAtLeast(0)
+                    playLiveTtsFromSegment(chapterId, fallbackIdx)
+                    true
+                }
+                prepareAsync()
+            }
+        }.getOrNull()
+
+        if (mp == null) {
+            val fallbackIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
+                .coerceAtLeast(0)
+            playLiveTtsFromSegment(chapterId, fallbackIdx)
+        } else {
+            mediaPlayer = mp
+        }
+    }
+
+    private fun resumeOfflineMediaPlayer() {
+        val mp = mediaPlayer ?: return
+        requestAudioFocus()
+        runCatching {
+            val rate = _state.value.speechRate
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && rate != 1.0f) {
+                mp.playbackParams = mp.playbackParams.setSpeed(rate)
+            }
+            mp.start()
+            _state.update { it.copy(isPlaying = true, isOfflineAudioMode = true) }
+            syncNotificationState()
+            _state.value.activeChapterId?.let { chId -> startOfflineMediaTicker(chId, mp) }
+        }
+    }
+
+    private fun startOfflineMediaTicker(chapterId: String, player: MediaPlayer) {
+        tickerJob?.cancel()
+        tickerJob = scope.launch {
+            while (isActive && _state.value.isPlaying && _state.value.isOfflineAudioMode) {
+                val posMs = runCatching { player.currentPosition }.getOrDefault(0).coerceAtLeast(0)
+                val durMs = runCatching { player.duration }.getOrDefault(0).coerceAtLeast(1)
+                val frac = (posMs.toFloat() / durMs).coerceIn(0f, 1f)
+                val remSec = (((durMs - posMs).coerceAtLeast(0)) / 1000f / _state.value.speechRate).roundToInt()
+
+                val activeTiming = currentWordTimings.lastOrNull { posMs.toLong() >= it.startMs }
+                    ?: currentWordTimings.firstOrNull()
+                val segIdx = if (activeTiming != null) {
+                    currentSegments.indexOfFirst { activeTiming.startChar in it.startChar..it.endChar }.coerceAtLeast(0)
+                } else {
+                    (frac * (currentSegments.size - 1).coerceAtLeast(0)).roundToInt()
+                }
+                val segRange = activeTiming?.let { it.segmentStartChar until it.segmentEndChar }
+                    ?: currentSegments.getOrNull(segIdx)?.let { it.startChar until it.endChar }
+                val wordRange = activeTiming?.let { it.startChar until it.endChar }
+
+                _state.update {
+                    it.copy(
+                        activeChapterId = chapterId,
+                        currentSegmentIndex = segIdx,
+                        currentProgressFraction = frac,
+                        remainingDurationSec = remSec,
+                        activeSegmentRange = segRange,
+                        activeWordRange = wordRange,
+                        activeSegmentIsDialogue = currentSegments.getOrNull(segIdx)?.isDialogue ?: false
+                    )
+                }
+                delay(40L)
+            }
+        }
+    }
+
+    private fun attachUtteranceListener(engine: TextToSpeech) {
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                val id = utteranceId ?: return
+                if (id.startsWith("note_overlay_")) return
+                if (id.startsWith("preview_")) return
+                if (id.startsWith("media_")) return
+                val seg = utteranceSegments[id] ?: return
+                val mapping = utteranceMappings[id]
+                activeSpokenSegmentIndex = seg.index
+                activeSpokenMapping = mapping
+                val now = SystemClock.elapsedRealtime()
+                utteranceStartTimes[id] = now
+
+                val isBilingual = id.startsWith("bilingual_")
+                val phase = if (isBilingual) id.substringAfterLast('_') else null
+                val gen = id.substringAfter('_', "").substringBefore('_', "").toLongOrNull() ?: playbackGeneration
+
+                scope.launch {
+                    if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+                    val totalSegs = currentSegments.size.coerceAtLeast(1)
+                    val progress = if (totalSegs <= 1) 0f else seg.index.toFloat() / totalSegs
+                    val remChars = currentSegments.drop(seg.index).sumOf { it.text.length }
+                    val remSec = estimateSecondsForChars(remChars, _state.value.speechRate)
+                    val firstWord = findFirstWordInSegment(seg)
+                    _state.update {
+                        it.copy(
+                            isPlaying = true,
+                            currentSegmentIndex = seg.index,
+                            totalSegments = totalSegs,
+                            currentProgressFraction = progress.coerceIn(0f, 1f),
+                            remainingDurationSec = remSec,
+                            activeSegmentRange = if (!isBilingual || phase == "ORIGINAL") seg.startChar until seg.endChar else null,
+                            activeWordRange = if (!isBilingual || phase == "ORIGINAL") firstWord else null,
+                            activeSegmentIsDialogue = seg.isDialogue
+                        )
+                    }
+                    if (!isBilingual && utteranceRangeReceived[id] != true) {
+                        val estDurMs = estimateSegmentDurationMsFromWeight(
+                            seg.text,
+                            _state.value.speechRate,
+                            observedEffectiveWeightPerSec
+                        )
+                        startFallbackWordHighlighter(
+                            utteranceId = id,
+                            segment = seg,
+                            spokenMapping = mapping,
+                            startedAtElapsedMs = now,
+                            estimatedDurationMs = estDurMs
+                        )
+                    }
+                }
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                val id = utteranceId ?: return
+                if (id.startsWith("note_overlay_") || id.startsWith("preview_") || id.startsWith("media_")) return
+                val seg = utteranceSegments[id] ?: return
+                val isBilingual = id.startsWith("bilingual_")
+                val phase = if (isBilingual) id.substringAfterLast('_') else null
+                if (isBilingual && phase != "ORIGINAL") return
+
+                val gen = id.substringAfter('_', "").substringBefore('_', "").toLongOrNull() ?: playbackGeneration
+                if (gen != playbackGeneration || !_state.value.isPlaying) return
+
+                val leadShift = utteranceSpeakLeadShifts[id] ?: 0
+                val adjStart = (start + leadShift).coerceAtLeast(0)
+                val adjEnd = (end + leadShift).coerceAtLeast(adjStart)
+
+                val mapping = utteranceMappings[id]
+                val spokenText = mapping?.spokenText ?: seg.text
+                if (spokenText.isEmpty()) return
+
+                val safeStart = adjStart.coerceIn(0, spokenText.length)
+                val safeEnd = adjEnd.coerceIn(safeStart, spokenText.length)
+                if (safeStart >= safeEnd) return
+
+                val origRange = if (mapping != null && mapping.mapToOriginalStart.isNotEmpty()) {
+                    val sIdx = safeStart.coerceIn(0, mapping.mapToOriginalStart.lastIndex)
+                    val eIdx = (safeEnd - 1).coerceIn(0, mapping.mapToOriginalEnd.lastIndex)
+                    val oStart = mapping.mapToOriginalStart[sIdx]
+                    val oEnd = mapping.mapToOriginalEnd[eIdx].coerceAtLeast(oStart + 1)
+                    oStart until oEnd
+                } else {
+                    val oStart = (seg.startChar + safeStart).coerceIn(0, currentText.length)
+                    val oEnd = (seg.startChar + safeEnd).coerceIn(oStart, currentText.length)
+                    oStart until oEnd
+                }
+
+                val snapped = snapRangeToFullWord(origRange) ?: return
+                utteranceRangeReceived[id] = true
+                fallbackWordJob?.cancel()
+                _state.update { it.copy(activeWordRange = snapped) }
+            }
+
+            override fun onDone(utteranceId: String?) {
+                val id = utteranceId ?: return
+                val startedAt = utteranceStartTimes.remove(id)
+                val seg = utteranceSegments.remove(id)
+                utteranceMappings.remove(id)
+                utteranceSpeakLeadShifts.remove(id)
+                utteranceRangeReceived.remove(id)
+                queuedLiveUtterances.remove(id)
+
+                if (id.startsWith("note_overlay_")) {
+                    val idx = id.removePrefix("note_overlay_").toIntOrNull() ?: return
+                    scope.launch {
+                        val nextIdx = idx + 1
+                        if (nextIdx < notesQueue.size) {
+                            val eng = tts
+                            if (eng != null) speakNoteAtIndex(eng, nextIdx)
+                            else stopNotesAudio()
+                        } else {
+                            stopNotesAudio()
+                        }
+                    }
+                    return
+                }
+                if (id.startsWith("preview_") || id.startsWith("media_")) {
+                    return
+                }
+
+                val gen = id.substringAfter('_', "").substringBefore('_', "").toLongOrNull() ?: playbackGeneration
+                if (startedAt != null && seg != null && seg.text.length >= 14) {
+                    val elapsedSec = ((SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(120L)) / 1000f
+                    val weight = estimateSegmentEffectiveWeight(seg.text)
+                    val norm = (weight / elapsedSec) / _state.value.speechRate.coerceAtLeast(0.5f)
+                    if (norm in 3.0f..11.5f) {
+                        observedEffectiveWeightPerSec = observedEffectiveWeightPerSec * 0.6f + norm * 0.4f
+                    }
+                }
+
+                scope.launch {
+                    if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+                    fallbackWordJob?.cancel()
+                    cancelRangeSyncJobs()
+
+                    if (id.startsWith("bilingual_")) {
+                        val parts = id.split('_')
+                        val chId = parts.getOrNull(2) ?: _state.value.activeChapterId ?: return@launch
+                        val segIdx = parts.getOrNull(3)?.toIntOrNull() ?: 0
+                        val phase = parts.getOrNull(4) ?: "ORIGINAL"
+                        if (phase == "ORIGINAL" && segIdx < currentTranslatedSegments.size) {
+                            playBilingualSegment(chId, segIdx, phase = "TRANSLATED")
+                        } else if (segIdx + 1 < currentSegments.size) {
+                            playBilingualSegment(chId, segIdx + 1, phase = "ORIGINAL")
+                        } else {
+                            finishBilingualPlayback()
+                        }
+                        return@launch
+                    }
+
+                    val chId = _state.value.activeChapterId ?: return@launch
+                    val nextIdx = (seg?.index ?: _state.value.currentSegmentIndex) + 1
+                    if (nextIdx < currentSegments.size) {
+                        val nextSeg = currentSegments[nextIdx]
+                        if (dialogueVoiceEnabled && !androidDialogueVoiceName.isNullOrBlank() &&
+                            seg != null && seg.isDialogue != nextSeg.isDialogue
+                        ) {
+                            playLiveTtsFromSegment(chId, nextIdx)
+                        } else if (!queuedLiveUtterances.contains("live_${gen}_${chId}_$nextIdx")) {
+                            playLiveTtsFromSegment(chId, nextIdx)
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                currentProgressFraction = 1f,
+                                remainingDurationSec = 0,
+                                activeSegmentRange = null,
+                                activeWordRange = null
+                            )
+                        }
+                        syncNotificationState()
+                        onChapterFinishedCallback?.invoke()
+                        if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
+                            abandonAudioFocus()
+                        }
+                    }
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                val id = utteranceId ?: return
+                utteranceStartTimes.remove(id)
+                utteranceSegments.remove(id)
+                utteranceMappings.remove(id)
+                utteranceSpeakLeadShifts.remove(id)
+                utteranceRangeReceived.remove(id)
+                queuedLiveUtterances.remove(id)
+                if (id.startsWith("note_overlay_")) {
+                    stopNotesAudio()
+                    return
+                }
+                if (id.startsWith("preview_") || id.startsWith("media_")) return
+                scope.launch {
+                    fallbackWordJob?.cancel()
+                    cancelRangeSyncJobs()
+                    _state.update {
+                        it.copy(isPlaying = false, statusMessage = "Erro durante a síntese de voz.")
+                    }
+                    syncNotificationState()
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                onError(utteranceId)
+            }
+        })
+    }
+
+    private fun startFallbackWordHighlighter(
+        utteranceId: String,
+        segment: SegmentRange,
+        spokenMapping: SpokenTextMapping?,
+        startedAtElapsedMs: Long,
+        estimatedDurationMs: Long
+    ) {
+        fallbackWordJob?.cancel()
+        val timings = buildSegmentWordTimings(
+            segment = segment,
+            segmentStartMs = 0L,
+            segmentDurationMs = estimatedDurationMs.coerceAtLeast(350L)
+        )
+        if (timings.isEmpty()) return
+        fallbackWordJob = scope.launch {
+            while (isActive && _state.value.isPlaying && utteranceRangeReceived[utteranceId] != true) {
+                val elapsed = (SystemClock.elapsedRealtime() - startedAtElapsedMs).coerceAtLeast(0L)
+                val match = timings.lastOrNull { elapsed >= it.startMs } ?: timings.first()
+                _state.update { it.copy(activeWordRange = match.startChar until match.endChar) }
+                delay(45L)
+            }
+        }
+    }
+
+    private fun snapRangeToFullWord(range: IntRange): IntRange? {
+        if (currentText.isEmpty() || range.isEmpty()) return null
+        var s = range.first.coerceIn(0, currentText.lastIndex)
+        var e = range.last.coerceIn(s, currentText.lastIndex)
+        while (s > 0 && currentText[s - 1].isLetterOrDigit()) s--
+        while (e < currentText.lastIndex && currentText[e + 1].isLetterOrDigit()) e++
+        while (s <= e && !currentText[s].isLetterOrDigit()) s++
+        while (e >= s && !currentText[e].isLetterOrDigit()) e--
+        return if (s <= e) s..(e + 1) else null
+    }
+
+    private fun findFirstWordInSegment(segment: SegmentRange?): IntRange? {
+        if (segment == null || currentText.isEmpty()) return null
+        val start = segment.startChar.coerceIn(0, currentText.length)
+        val end = segment.endChar.coerceIn(start, currentText.length)
+        if (start >= end) return null
+        val sub = currentText.substring(start, end)
+        val firstIdx = sub.indexOfFirst { it.isLetterOrDigit() }
+        if (firstIdx < 0) return null
+        var wEnd = firstIdx
+        while (wEnd < sub.length && sub[wEnd].isLetterOrDigit()) wEnd++
+        return (start + firstIdx)..(start + wEnd)
+    }
+
+    private fun findWordAtOrAfterOffset(segment: SegmentRange, absOffset: Int): IntRange? {
+        if (currentText.isEmpty()) return null
+        val segStart = segment.startChar.coerceIn(0, currentText.length)
+        val segEnd = segment.endChar.coerceIn(segStart, currentText.length)
+        if (segStart >= segEnd) return null
+        val clamped = absOffset.coerceIn(segStart, segEnd - 1)
+        var pos = clamped
+        while (pos < segEnd && !currentText[pos].isLetterOrDigit()) pos++
+        if (pos >= segEnd) return findFirstWordInSegment(segment)
+        var start = pos
+        while (start > segStart && currentText[start - 1].isLetterOrDigit()) start--
+        var end = pos
+        while (end < segEnd && currentText[end].isLetterOrDigit()) end++
+        return start until end
+    }
+
+    private fun segmentText(
+        text: String,
+        excludedRanges: List<IntRange> = emptyList(),
+        detectDialogue: Boolean = false
+    ): List<SegmentRange> {
+        if (text.isBlank()) return emptyList()
+        val results = mutableListOf<SegmentRange>()
+        var cursor = 0
+        val len = text.length
+        while (cursor < len) {
+            while (cursor < len && text[cursor].isWhitespace()) cursor++
+            if (cursor >= len) break
+            val excluded = excludedRanges.firstOrNull { cursor in it }
+            if (excluded != null) {
+                cursor = (excluded.last + 1).coerceAtLeast(cursor + 1)
+                continue
+            }
+            var end = cursor
+            while (end < len && text[end] != '\n' && text[end] != '\r') {
+                if (excludedRanges.any { end in it }) break
+                end++
+            }
+            if (end > cursor) {
+                val rawSlice = text.substring(cursor, end)
+                val trimmedStart = rawSlice.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                val trimmedEnd = (rawSlice.indexOfLast { !it.isWhitespace() } + 1).coerceAtLeast(trimmedStart)
+                if (trimmedEnd > trimmedStart) {
+                    val segStart = cursor + trimmedStart
+                    val segEnd = cursor + trimmedEnd
+                    val segText = text.substring(segStart, segEnd)
+                    if (hasSpeakableContent(segText)) {
+                        val isDia = detectDialogue && isDialogueSegment(segText)
+                        results.add(
+                            SegmentRange(
+                                index = results.size,
+                                startChar = segStart,
+                                endChar = segEnd,
+                                text = segText,
+                                isDialogue = isDia
+                            )
+                        )
+                    }
+                }
+            }
+            cursor = (end + 1).coerceAtLeast(cursor + 1)
+        }
+        return results
+    }
+
+    private fun isDialogueSegment(text: String): Boolean {
+        val t = text.trimStart()
+        if (t.isEmpty()) return false
+        return t.startsWith("—") || t.startsWith("–") || t.startsWith("-") ||
+            t.startsWith("\"") || t.startsWith("“") || t.startsWith("«")
+    }
+
+    private fun hasSpeakableContent(text: String): Boolean = text.any { it.isLetterOrDigit() }
+
+    private fun sanitizeTextForOnlineTts(text: String): String {
+        return text.replace(Regex("[\\u0000-\\u001F]"), " ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun estimateSegmentEffectiveWeight(text: String): Float {
+        var w = 0f
+        for (ch in text) {
+            w += when {
+                ch.isLetterOrDigit() -> 1.0f
+                ch == ',' || ch == ';' || ch == ':' -> 1.8f
+                ch == '.' || ch == '!' || ch == '?' -> 2.6f
+                else -> 0.25f
+            }
+        }
+        return w.coerceAtLeast(1f)
+    }
+
+    private fun buildSegmentWordTimings(
+        segment: SegmentRange,
+        segmentStartMs: Long,
+        segmentDurationMs: Long
+    ): List<WordTiming> {
+        val text = segment.text
+        if (text.isEmpty()) return emptyList()
+        val words = mutableListOf<IntRange>()
+        var i = 0
+        while (i < text.length) {
+            if (text[i].isLetterOrDigit()) {
+                val s = i
+                while (i < text.length && text[i].isLetterOrDigit()) i++
+                words.add((segment.startChar + s) until (segment.startChar + i))
+            } else {
+                i++
+            }
+        }
+        if (words.isEmpty()) return emptyList()
+        val totalChars = words.sumOf { (it.last - it.first).coerceAtLeast(1) }.coerceAtLeast(1)
+        var accMs = segmentStartMs
+        return words.map { wRange ->
+            val wLen = (wRange.last - wRange.first).coerceAtLeast(1)
+            val dur = ((segmentDurationMs.toFloat() * wLen) / totalChars).roundToInt().toLong().coerceAtLeast(45L)
+            val item = WordTiming(
+                startChar = wRange.first,
+                endChar = wRange.last,
+                segmentStartChar = segment.startChar,
+                segmentEndChar = segment.endChar,
+                startMs = accMs,
+                endMs = accMs + dur
+            )
+            accMs += dur
+            item
+        }
+    }
+
+    private fun buildAcousticPcmWordTimings(
+        segment: SegmentRange,
+        pcmBytes: ByteArray,
+        sampleRate: Int
+    ): List<WordTiming> {
+        val totalMs = ((pcmBytes.size / 2L) * 1000L / sampleRate.coerceAtLeast(1)).coerceAtLeast(200L)
+        return buildSegmentWordTimings(segment, 0L, totalMs)
+    }
+
+    private fun mapMsBoundariesToSegmentTimings(
+        segment: SegmentRange,
+        boundaries: List<MsWordBoundary>,
+        leadingTrimmedMs: Long,
+        fallbackTotalMs: Long,
+        spokenMapping: SpokenTextMapping?,
+        pcmBytes: ByteArray? = null,
+        actualAudioDurationMs: Long = fallbackTotalMs,
+        anchorToTrimmedOnset: Boolean = false
+    ): List<WordTiming> {
+        if (boundaries.isEmpty()) return emptyList()
+        val baseOffsetMs = if (anchorToTrimmedOnset) leadingTrimmedMs else 0L
+        val rawMapped = boundaries.mapNotNull { b ->
+            val startMs = ((b.audioOffsetMs - baseOffsetMs).coerceAtLeast(0L))
+            val durMs = b.durationMs.coerceAtLeast(45L)
+            val endMs = startMs + durMs
+            val wRange = if (spokenMapping != null && spokenMapping.mapToOriginalStart.isNotEmpty()) {
+                val sIdx = b.textOffset.coerceIn(0, spokenMapping.mapToOriginalStart.lastIndex)
+                val eIdx = (b.textOffset + b.wordLength.coerceAtLeast(1) - 1)
+                    .coerceIn(0, spokenMapping.mapToOriginalEnd.lastIndex)
+                val oStart = spokenMapping.mapToOriginalStart[sIdx]
+                val oEnd = spokenMapping.mapToOriginalEnd[eIdx].coerceAtLeast(oStart + 1)
+                snapRangeToFullWord(oStart until oEnd)
+            } else {
+                val s = (segment.startChar + b.textOffset).coerceIn(0, currentText.length)
+                val e = (s + b.wordLength.coerceAtLeast(1)).coerceIn(s, currentText.length)
+                snapRangeToFullWord(s until e)
+            } ?: return@mapNotNull null
+
+            WordTiming(
+                startChar = wRange.first,
+                endChar = wRange.last,
+                segmentStartChar = segment.startChar,
+                segmentEndChar = segment.endChar,
+                startMs = startMs,
+                endMs = endMs
+            )
+        }
+        if (rawMapped.isEmpty()) return emptyList()
+        val maxEnd = rawMapped.maxOf { it.endMs }.coerceAtLeast(1L)
+        val scale = if (actualAudioDurationMs > 200L && maxEnd > actualAudioDurationMs * 1.15f) {
+            actualAudioDurationMs.toFloat() / maxEnd
+        } else 1.0f
+        return rawMapped.map {
+            it.copy(
+                startMs = (it.startMs * scale).roundToInt().toLong(),
+                endMs = (it.endMs * scale).roundToInt().toLong().coerceAtLeast((it.startMs * scale).roundToInt().toLong() + 35L)
+            )
+        }
+    }
+
+    private fun preserveMonotonicActiveWord(
+        oldTimings: List<WordTiming>,
+        newTimings: List<WordTiming>,
+        playedMs: Long
+    ): List<WordTiming> {
+        val activeOld = oldTimings.lastOrNull { playedMs >= it.startMs } ?: return newTimings
+        return newTimings.map { item ->
+            if (item.startChar < activeOld.startChar && item.startMs <= playedMs) {
+                item.copy(startMs = activeOld.startMs, endMs = maxOf(item.endMs, activeOld.endMs))
+            } else item
+        }
+    }
+
+    private fun buildEstimatedWordTimings(text: String, totalDurationMs: Long): List<WordTiming> {
+        val segs = segmentText(text, detectDialogue = true)
+        if (segs.isEmpty()) return emptyList()
+        val totalChars = segs.sumOf { it.text.length }.coerceAtLeast(1)
+        var accMs = 0L
+        return segs.flatMap { seg ->
+            val segDur = ((totalDurationMs.toFloat() * seg.text.length) / totalChars).roundToInt().toLong().coerceAtLeast(180L)
+            val list = buildSegmentWordTimings(seg, accMs, segDur)
+            accMs += segDur
+            list
+        }
+    }
+
+    private fun estimateWavDurationMs(file: File): Long {
+        if (!file.exists() || file.length() <= 44L) return 1000L
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return 1000L
+        val parsed = AudioExportEngine.parseWavPcm(bytes)
+        if (parsed != null && parsed.sampleRate > 0 && parsed.channels > 0) {
+            val frames = parsed.samples.size / parsed.channels
+            return ((frames * 1000L) / parsed.sampleRate).coerceAtLeast(250L)
+        }
+        return (((file.length() - 44L).coerceAtLeast(0L) * 1000L) / (NATIVE_PCM_SAMPLE_RATE * 2L)).coerceAtLeast(250L)
+    }
+
+    private fun mergeWavFiles(parts: List<File>, output: File) {
+        if (parts.isEmpty()) return
+        val pcmOut = ByteArrayOutputStream()
+        var targetSampleRate = NATIVE_PCM_SAMPLE_RATE
+        for (part in parts) {
+            if (!part.exists() || part.length() <= 44L) continue
+            val bytes = runCatching { part.readBytes() }.getOrNull() ?: continue
+            val parsed = AudioExportEngine.parseWavPcm(bytes)
+            if (parsed != null && parsed.sampleRate > 0 && parsed.channels > 0) {
+                targetSampleRate = NATIVE_PCM_SAMPLE_RATE
+                val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
+                val resampled = AudioExportEngine.resampleLinear(mono, parsed.sampleRate, NATIVE_PCM_SAMPLE_RATE)
+                val bb = ByteBuffer.allocate(resampled.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (s in resampled) bb.putShort(s)
+                pcmOut.write(bb.array())
+            } else {
+                pcmOut.write(bytes, 44, (bytes.size - 44).coerceAtLeast(0))
+            }
+        }
+        writePcm16MonoWavFile(pcmOut.toByteArray(), targetSampleRate, output)
+    }
+
+    private fun encodeWordTimings(timings: List<WordTiming>): String {
+        val arr = JSONArray()
+        timings.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                   
 
     // Mantido igual ao código original: fallbackFromNativeRust, playBilingualSegment, playOfflineAudio,
     // resumeOfflineMediaPlayer, startOfflineMediaTicker, attachUtteranceListener, extractWordsInsideRange,
