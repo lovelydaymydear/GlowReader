@@ -12,6 +12,35 @@ object OfflineNeuralPhonemizer {
 
     private const val MAX_KOKORO_PHONEME_TOKENS = 440
 
+    private val ptAbbreviations = mapOf(
+        "dr." to "doutor",
+        "dra." to "doutora",
+        "sr." to "senhor",
+        "sra." to "senhora",
+        "srta." to "senhorita",
+        "prof." to "professor",
+        "profa." to "professora",
+        "cap." to "capítulo",
+        "pág." to "página",
+        "págs." to "páginas",
+        "vol." to "volume",
+        "ex." to "exemplo",
+        "obs." to "observação",
+        "n." to "número",
+        "nº" to "número",
+        "etc." to "etecetera"
+    )
+
+    private val ptNumberWords = mapOf(
+        "0" to "zero", "1" to "um", "2" to "dois", "3" to "três", "4" to "quatro",
+        "5" to "cinco", "6" to "seis", "7" to "sete", "8" to "oito", "9" to "nove",
+        "10" to "dez", "11" to "onze", "12" to "doze", "13" to "treze", "14" to "quatorze",
+        "15" to "quinze", "16" to "dezesseis", "17" to "dezessete", "18" to "dezoito", "19" to "dezenove",
+        "20" to "vinte", "30" to "trinta", "40" to "quarenta", "50" to "cinquenta",
+        "60" to "sessenta", "70" to "setenta", "80" to "oitenta", "90" to "noventa",
+        "100" to "cem", "1000" to "mil"
+    )
+
     fun loadKokoroVocab(tokenizerJsonFile: File): Map<String, Long> {
         if (!tokenizerJsonFile.exists()) return emptyMap()
         return runCatching {
@@ -55,23 +84,33 @@ object OfflineNeuralPhonemizer {
         val ipa = textToIpa(text, languageCode)
         val ids = ArrayList<Long>(ipa.length + 2)
         ids.add(0L)
+
         var i = 0
         while (i < ipa.length && ids.size < MAX_KOKORO_PHONEME_TOKENS) {
             val cp = ipa.codePointAt(i)
             val charStr = String(Character.toChars(cp))
-            val id = vocab[charStr]
-            if (id != null && id > 0L) {
-                ids.add(id)
+            val directId = vocab[charStr]
+            if (directId != null && directId > 0L) {
+                ids.add(directId)
             } else {
-                val asciiFallback = Normalizer.normalize(charStr, Normalizer.Form.NFD)
-                    .replace(Regex("\\p{M}+"), "")
-                for (ch in asciiFallback) {
+                // Tenta decompor NFD e casar caracteres base presentes no vocabulário
+                val decomposed = Normalizer.normalize(charStr, Normalizer.Form.NFD)
+                var matchedAny = false
+                for (ch in decomposed) {
+                    if (ch.category == Char.NON_SPACING_MARK) continue
                     val fId = vocab[ch.toString()]
-                    if (fId != null && fId > 0L) ids.add(fId)
+                    if (fId != null && fId > 0L) {
+                        ids.add(fId)
+                        matchedAny = true
+                    }
+                }
+                if (!matchedAny && charStr == " ") {
+                    vocab[" "]?.takeIf { it > 0L }?.let { ids.add(it) }
                 }
             }
             i += Character.charCount(cp)
         }
+
         if (ids.size <= 1) {
             for (ch in text.lowercase().take(200)) {
                 vocab[ch.toString()]?.takeIf { it > 0L }?.let { ids.add(it) }
@@ -149,8 +188,8 @@ object OfflineNeuralPhonemizer {
         return clauses.filter { it.isNotBlank() }
     }
 
-    fun textToIpa(rawText: String, languageCode: String): String {
-        val clean = rawText
+    private fun normalizeInputText(rawText: String, prefix: String): String {
+        var out = rawText
             .replace('—', ',')
             .replace('–', ',')
             .replace('“', '"')
@@ -158,13 +197,33 @@ object OfflineNeuralPhonemizer {
             .replace('’', '\'')
             .replace(Regex("\\s+"), " ")
             .trim()
+
+        if (prefix == "pt") {
+            out = out.replace(Regex("(?i)\\b(dr\\.|dra\\.|sr\\.|sra\\.|srta\\.|prof\\.|profa\\.|cap\\.|pág\\.|págs\\.|vol\\.|ex\\.|obs\\.|n\\.|nº|etc\\.)")) { match ->
+                ptAbbreviations[match.value.lowercase()] ?: match.value
+            }
+            out = out.replace(Regex("\\b\\d+\\b")) { match ->
+                ptNumberWords[match.value] ?: match.value.map { ch ->
+                    ptNumberWords[ch.toString()] ?: ch.toString()
+                }.joinToString(" ")
+            }
+            out = out.replace("%", " por cento")
+        }
+        return out
+    }
+
+    fun textToIpa(rawText: String, languageCode: String): String {
+        val prefix = languageCode.substringBefore('-').lowercase()
+        val clean = normalizeInputText(rawText, prefix)
         if (clean.isEmpty()) return ""
 
-        val prefix = languageCode.substringBefore('-').lowercase()
         val tokens = clean.split(' ')
         return tokens.joinToString(" ") { word ->
             when (prefix) {
-                "pt" -> portugueseWordToIpa(word, isPortugal = languageCode.equals("pt-PT", ignoreCase = true))
+                "pt" -> portugueseWordToIpa(
+                    rawWord = word,
+                    isPortugal = languageCode.equals("pt-PT", ignoreCase = true)
+                )
                 "es" -> spanishWordToIpa(word)
                 "fr" -> frenchWordToIpa(word)
                 "it" -> italianWordToIpa(word)
@@ -182,27 +241,40 @@ object OfflineNeuralPhonemizer {
         val core = w.drop(leadPunct.length).dropLast(trailPunct.length)
         if (core.isEmpty()) return rawWord
 
+        val stressedVowelIndex = findPortugueseStressedVowelIndex(core)
         val sb = StringBuilder(leadPunct)
         var i = 0
         while (i < core.length) {
             val ch = core[i]
             val next = core.getOrNull(i + 1)
             val prev = core.getOrNull(i - 1)
+            val stressPrefix = if (i == stressedVowelIndex) "ˈ" else ""
+
             when {
                 core.startsWith("ch", i) -> { sb.append('ʃ'); i += 2 }
                 core.startsWith("lh", i) -> { sb.append('ʎ'); i += 2 }
                 core.startsWith("nh", i) -> { sb.append('ɲ'); i += 2 }
                 core.startsWith("rr", i) -> { sb.append('ʁ'); i += 2 }
                 core.startsWith("ss", i) -> { sb.append('s'); i += 2 }
-                core.startsWith("qu", i) && (next == 'e' || next == 'i' || core.getOrNull(i + 2) in listOf('e', 'i', 'é', 'ê', 'í')) -> {
-                    sb.append('k'); i += 2
+                core.startsWith("qu", i) -> {
+                    val afterQu = core.getOrNull(i + 2)
+                    if (afterQu in listOf('e', 'i', 'é', 'ê', 'í')) {
+                        sb.append('k'); i += 2
+                    } else {
+                        sb.append("kw"); i += 2
+                    }
                 }
-                core.startsWith("gu", i) && core.getOrNull(i + 2) in listOf('e', 'i', 'é', 'ê', 'í') -> {
-                    sb.append('ɡ'); i += 2
+                core.startsWith("gu", i) -> {
+                    val afterGu = core.getOrNull(i + 2)
+                    if (afterGu in listOf('e', 'i', 'é', 'ê', 'í')) {
+                        sb.append('ɡ'); i += 2
+                    } else {
+                        sb.append("ɡw"); i += 2
+                    }
                 }
-                core.startsWith("ão", i) -> { sb.append("ɐ̃w̃"); i += 2 }
-                core.startsWith("ãe", i) -> { sb.append("ɐ̃j̃"); i += 2 }
-                core.startsWith("õe", i) -> { sb.append("õj̃"); i += 2 }
+                core.startsWith("ão", i) -> { sb.append("${stressPrefix}aw"); i += 2 }
+                core.startsWith("ãe", i) -> { sb.append("${stressPrefix}aj"); i += 2 }
+                core.startsWith("õe", i) -> { sb.append("${stressPrefix}oj"); i += 2 }
                 ch == 'ç' -> { sb.append('s'); i++ }
                 ch == 'c' && next in listOf('e', 'i', 'é', 'ê', 'í') -> { sb.append('s'); i++ }
                 ch == 'c' -> { sb.append('k'); i++ }
@@ -218,35 +290,59 @@ object OfflineNeuralPhonemizer {
                 ch == 's' && i == core.lastIndex && isPortugal -> { sb.append('ʃ'); i++ }
                 ch == 'z' && i == core.lastIndex && isPortugal -> { sb.append('ʃ'); i++ }
                 ch == 'z' && i == core.lastIndex -> { sb.append('s'); i++ }
-                ch == 'x' -> { sb.append('ʃ'); i++ }
-                ch == 't' && !isPortugal && next in listOf('i', 'í', 'e') && i >= core.lastIndex - 1 -> {
+                ch == 'x' -> {
+                    when {
+                        i == 0 && next.isPtVowel() -> sb.append('ʃ')
+                        core.startsWith("ex", i) && i == 0 && core.getOrNull(2).isPtVowel() -> sb.append('z')
+                        else -> sb.append('ʃ')
+                    }
+                    i++
+                }
+                ch == 't' && !isPortugal && next in listOf('i', 'í') && i >= core.lastIndex - 1 -> {
                     sb.append("tʃ"); i++
                 }
-                ch == 'd' && !isPortugal && next in listOf('i', 'í', 'e') && i >= core.lastIndex - 1 -> {
+                ch == 'd' && !isPortugal && next in listOf('i', 'í') && i >= core.lastIndex - 1 -> {
                     sb.append("dʒ"); i++
                 }
                 ch == 'l' && !isPortugal && (next == null || !next.isPtVowel()) -> { sb.append('w'); i++ }
-                ch == 'á' || ch == 'à' -> { sb.append("ˈa"); i++ }
-                ch == 'â' -> { sb.append("ˈɐ"); i++ }
-                ch == 'ã' -> { sb.append("ɐ̃"); i++ }
-                ch == 'é' -> { sb.append("ˈɛ"); i++ }
-                ch == 'ê' -> { sb.append("ˈe"); i++ }
-                ch == 'í' -> { sb.append("ˈi"); i++ }
-                ch == 'ó' -> { sb.append("ˈɔ"); i++ }
-                ch == 'ô' -> { sb.append("ˈo"); i++ }
-                ch == 'õ' -> { sb.append("õ"); i++ }
-                ch == 'ú' -> { sb.append("ˈu"); i++ }
-                ch == 'e' && i == core.lastIndex && !isPortugal -> { sb.append('i'); i++ }
-                ch == 'e' && i == core.lastIndex && isPortugal -> { sb.append('ɨ'); i++ }
-                ch == 'o' && i == core.lastIndex -> { sb.append('u'); i++ }
+                ch == 'á' || ch == 'à' -> { sb.append("${stressPrefix}a"); i++ }
+                ch == 'â' || ch == 'ã' -> { sb.append("${stressPrefix}a"); i++ }
+                ch == 'é' || ch == 'ê' -> { sb.append("${stressPrefix}e"); i++ }
+                ch == 'í' -> { sb.append("${stressPrefix}i"); i++ }
+                ch == 'ó' || ch == 'ô' || ch == 'õ' -> { sb.append("${stressPrefix}o"); i++ }
+                ch == 'ú' -> { sb.append("${stressPrefix}u"); i++ }
+                ch in "aeiou" && i == stressedVowelIndex -> { sb.append("${stressPrefix}$ch"); i++ }
                 ch in listOf('m', 'n') && (next == null || !next.isPtVowel()) && prev.isPtVowel() -> {
-                    sb.append('\u0303'); i++
+                    i++
                 }
                 else -> { sb.append(ch); i++ }
             }
         }
         sb.append(trailPunct)
         return sb.toString()
+    }
+
+    private fun findPortugueseStressedVowelIndex(word: String): Int {
+        val accentedIndices = word.indices.filter { word[it] in "áàâãéêíóôõú" }
+        if (accentedIndices.isNotEmpty()) return accentedIndices.last()
+
+        val vowelIndices = word.indices.filter { word[it] in "aeiou" }
+        if (vowelIndices.isEmpty()) return -1
+        if (vowelIndices.size == 1) return vowelIndices.first()
+
+        val endsWithOxytoneEnding = word.endsWith("r") ||
+            word.endsWith("l") ||
+            word.endsWith("z") ||
+            word.endsWith("im") ||
+            word.endsWith("ins") ||
+            word.endsWith("um") ||
+            word.endsWith("uns")
+
+        return if (endsWithOxytoneEnding) {
+            vowelIndices.last()
+        } else {
+            vowelIndices[vowelIndices.size - 2]
+        }
     }
 
     private fun Char?.isPtVowel(): Boolean =
