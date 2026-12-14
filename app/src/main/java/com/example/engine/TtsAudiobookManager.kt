@@ -4978,8 +4978,6 @@ class TtsAudiobookManager(context: Context) {
         timings.forEach { t ->
             arr.put(
                 JSONObject().apply {
-                   
-
     // Mantido igual ao código original: fallbackFromNativeRust, playBilingualSegment, playOfflineAudio,
     // resumeOfflineMediaPlayer, startOfflineMediaTicker, attachUtteranceListener, extractWordsInsideRange,
     // snapRangeToFullWord, finishBilingualPlayback, startFallbackWordHighlighter, extractWordsInSegment,
