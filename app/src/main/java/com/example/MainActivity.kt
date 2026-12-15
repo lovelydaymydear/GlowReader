@@ -469,10 +469,20 @@ private fun LuminaMainShell(
             viewModel.setTtsNotificationEnabled(true)
         }
     }
-    LaunchedEffect(audioState.isPlaying, notesAudioState.isPlaying, preferences.ttsNotificationEnabled) {
+    LaunchedEffect(
+        audioState.isPlaying,
+        notesAudioState.isPlaying,
+        preferences.ttsNotificationEnabled,
+        neuralEngineState.activeDownloadId,
+        batchDownloadState.isDownloading,
+        isImporting
+    ) {
         val isAnyPlaying = audioState.isPlaying || notesAudioState.isPlaying
-        if (isAnyPlaying &&
-            preferences.ttsNotificationEnabled &&
+        val isAnyDownload = neuralEngineState.activeDownloadId != null ||
+            batchDownloadState.isDownloading ||
+            isImporting
+        val needsNotif = (isAnyPlaying && preferences.ttsNotificationEnabled) || isAnyDownload
+        if (needsNotif &&
             !hasRequestedNotifPermission &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {

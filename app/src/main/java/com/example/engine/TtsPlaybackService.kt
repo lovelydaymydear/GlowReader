@@ -28,6 +28,9 @@ object TtsNotificationBridge {
     @Volatile var bookTitle: String = "GlowReader"
     @Volatile var chapterTitle: String = "Leitura em voz alta"
     @Volatile var subtitle: String = ""
+    @Volatile var elapsedMs: Long = 0L
+    @Volatile var totalMs: Long = 0L
+    @Volatile var playbackSpeed: Float = 1.0f
     @Volatile var isServiceRunning: Boolean = false
 
     @Volatile var onPlayPause: (() -> Unit)? = null
@@ -36,6 +39,11 @@ object TtsNotificationBridge {
     @Volatile var onStop: (() -> Unit)? = null
 
     private var hasShownSessionNotification = false
+    private var lastSyncDispatchMs: Long = 0L
+    private var lastSyncPlaying: Boolean? = null
+    private var lastSyncChapter: String? = null
+    private var lastSyncBook: String? = null
+    private var lastSyncExtra: String? = null
 
     fun syncPlayback(
         context: Context,
@@ -43,14 +51,37 @@ object TtsNotificationBridge {
         playing: Boolean,
         book: String,
         chapter: String,
-        extra: String = ""
+        extra: String = "",
+        elapsedMs: Long = 0L,
+        totalMs: Long = 0L,
+        speed: Float = 1.0f
     ) {
         val appCtx = context.applicationContext
+        val stateChanged = lastSyncPlaying != playing ||
+            (book.isNotBlank() && lastSyncBook != book) ||
+            (chapter.isNotBlank() && lastSyncChapter != chapter) ||
+            lastSyncExtra != extra
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!stateChanged && isServiceRunning && playing && (now - lastSyncDispatchMs) < 950L) {
+            this.elapsedMs = elapsedMs.coerceAtLeast(0L)
+            this.totalMs = totalMs.coerceAtLeast(0L)
+            this.playbackSpeed = speed.coerceIn(0.25f, 4.0f)
+            return
+        }
+        lastSyncDispatchMs = now
+        lastSyncPlaying = playing
+        if (book.isNotBlank()) lastSyncBook = book
+        if (chapter.isNotBlank()) lastSyncChapter = chapter
+        lastSyncExtra = extra
+
         isNotificationEnabled = enabled
         isPlaying = playing
         if (book.isNotBlank()) bookTitle = book
         if (chapter.isNotBlank()) chapterTitle = chapter
         subtitle = extra
+        this.elapsedMs = elapsedMs.coerceAtLeast(0L)
+        this.totalMs = totalMs.coerceAtLeast(0L)
+        this.playbackSpeed = speed.coerceIn(0.25f, 4.0f)
 
         if (playing) {
             if (!enabled && !isServiceRunning) return
@@ -238,12 +269,14 @@ class TtsPlaybackService : Service() {
 
         runCatching {
             mediaSession?.let { session ->
-                val metadata = MediaMetadata.Builder()
+                val metaBuilder = MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, TtsNotificationBridge.chapterTitle)
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, TtsNotificationBridge.bookTitle)
                     .putString(MediaMetadata.METADATA_KEY_ALBUM, "GlowReader")
-                    .build()
-                session.setMetadata(metadata)
+                if (TtsNotificationBridge.totalMs > 0L) {
+                    metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, TtsNotificationBridge.totalMs)
+                }
+                session.setMetadata(metaBuilder.build())
 
                 val actions = PlaybackState.ACTION_PLAY_PAUSE or
                     PlaybackState.ACTION_PLAY or
@@ -252,9 +285,15 @@ class TtsPlaybackService : Service() {
                     PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                     PlaybackState.ACTION_STOP
                 val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+                val posMs = if (TtsNotificationBridge.totalMs > 0L) {
+                    TtsNotificationBridge.elapsedMs.coerceIn(0L, TtsNotificationBridge.totalMs)
+                } else {
+                    PlaybackState.PLAYBACK_POSITION_UNKNOWN
+                }
+                val speed = if (isPlaying) TtsNotificationBridge.playbackSpeed else 0f
                 val pbState = PlaybackState.Builder()
                     .setActions(actions)
-                    .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .setState(stateCode, posMs, speed)
                     .build()
                 session.setPlaybackState(pbState)
                 session.isActive = true

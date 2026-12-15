@@ -132,7 +132,9 @@ data class BatchDownloadState(
     val isDownloading: Boolean = false,
     val completedCount: Int = 0,
     val totalCount: Int = 0,
-    val currentChapterTitle: String = ""
+    val currentChapterTitle: String = "",
+    val downloadingBookId: String? = null,
+    val downloadingBookTitle: String = ""
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -174,6 +176,7 @@ class LuminaViewModel(
 
     private val batchAudioCoordinator by lazy {
         BatchAudioExportCoordinator(
+            appContext = ttsManager.appContext,
             scope = viewModelScope,
             dao = dao,
             ttsManager = ttsManager,
@@ -927,8 +930,9 @@ class LuminaViewModel(
             }
 
             runCatching {
+                val isAudioCurrentlyPlaying = ttsManager.state.value.isPlaying || ttsManager.notesAudioState.value.isPlaying
                 val savedBookVoice = prefsStore.preferences.first().bookVoiceProfiles[bookId]
-                if (savedBookVoice != null) {
+                if (savedBookVoice != null && !isAudioCurrentlyPlaying) {
                     prefsStore.applyVoiceProfileGlobally(savedBookVoice)
                     applyVoiceProfileToTtsManager(savedBookVoice)
                 }
@@ -1230,17 +1234,46 @@ class LuminaViewModel(
 
     fun importWebUrl(url: String, autoUpdate: Boolean? = null) {
         if (url.isBlank()) return
-        viewModelScope.launch {
+        val taskId = "web_import:${url.hashCode()}"
+        val appCtx = ttsManager.appContext
+        var importJob: Job? = null
+        importJob = com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             _isImporting.value = true
             _webImportProgress.value = null
+            com.example.engine.DownloadNotificationBridge.updateTask(
+                context = appCtx,
+                taskId = taskId,
+                title = "Baixando livro da web",
+                detail = url.take(64),
+                progress = 0.05f,
+                indeterminate = true,
+                forceNotify = true,
+                onCancel = { importJob?.cancel() }
+            )
             val result = try {
                 conversionEngine.importFromWebUrl(
                     rawUrl = url,
                     autoUpdateOverride = autoUpdate,
                     onProgress = { current, total ->
                         _webImportProgress.value = current to total
+                        val safeTotal = total.coerceAtLeast(1)
+                        val frac = (current.toFloat() / safeTotal).coerceIn(0f, 1f)
+                        com.example.engine.DownloadNotificationBridge.updateTask(
+                            context = appCtx,
+                            taskId = taskId,
+                            title = "Baixando livro da web",
+                            detail = "Capítulo $current de $safeTotal",
+                            progress = frac,
+                            indeterminate = total <= 0,
+                            onCancel = { importJob?.cancel() }
+                        )
                     }
                 )
+            } catch (e: CancellationException) {
+                com.example.engine.DownloadNotificationBridge.completeTask(appCtx, taskId)
+                _isImporting.value = false
+                _webImportProgress.value = null
+                throw e
             } finally {
                 _isImporting.value = false
                 _webImportProgress.value = null
@@ -1253,19 +1286,38 @@ class LuminaViewModel(
                 if (isCloudSyncEnabled) {
                     syncCloudAction("link web") { cloudSync.syncNewBook(bundle.book) }
                 }
-                _activeBookId.value = bundle.book.id
-                _geminiChatMessages.value = emptyList()
-                _smartIndexState.value = AiTaskState.Idle
+                val isUserListeningElsewhere = ttsManager.state.value.isPlaying ||
+                    ttsManager.notesAudioState.value.isPlaying ||
+                    (_activeBookId.value != null && _activeBookId.value != bundle.book.id)
+
                 val msg = if (bundle.chapters.size > 1 && bundle.book.collectionTag == "Fanfics") {
-                    "Fanfic '${bundle.book.title}' importada com ${bundle.chapters.size} capítulos!"
+                    "Fanfic '${bundle.book.title}' baixada com ${bundle.chapters.size} capítulos!"
                 } else {
-                    "Link extraído com índice e salvo offline!"
+                    "Livro '${bundle.book.title}' salvo offline na biblioteca!"
+                }
+                com.example.engine.DownloadNotificationBridge.completeTask(
+                    context = appCtx,
+                    taskId = taskId,
+                    completionTitle = bundle.book.title,
+                    completionDetail = msg
+                )
+                if (!isUserListeningElsewhere) {
+                    _activeBookId.value = bundle.book.id
+                    _geminiChatMessages.value = emptyList()
+                    _smartIndexState.value = AiTaskState.Idle
+                    _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
                 }
                 _events.emit(AppEvent.ShowMessage(msg))
-                _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
                 scheduleAutoBookOrganization(bundle.book.id)
             }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível importar o link."))
+                val msg = err.localizedMessage ?: "Não foi possível importar o link."
+                com.example.engine.DownloadNotificationBridge.failTask(
+                    context = appCtx,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar livro",
+                    errorDetail = msg
+                )
+                _events.emit(AppEvent.ShowMessage(msg))
             }
         }
     }
@@ -2968,7 +3020,13 @@ class LuminaViewModel(
     }
 
     fun downloadChaptersAudio(chapterIndices: List<Int>) {
-        batchAudioCoordinator.downloadChaptersAudio(activeChapters.value, chapterIndices)
+        val book = activeBook.value
+        batchAudioCoordinator.downloadChaptersAudio(
+            bookId = book?.id.orEmpty(),
+            bookTitle = book?.title.orEmpty(),
+            chapters = activeChapters.value,
+            chapterIndices = chapterIndices
+        )
     }
 
     fun exportAudioChaptersToUri(
@@ -3305,7 +3363,7 @@ class LuminaViewModel(
     }
 
     fun downloadKokoroBaseModel() {
-        viewModelScope.launch {
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadKokoroBaseModel()
             res.onSuccess {
                 _events.emit(AppEvent.ShowMessage("Kokoro-82M Multi-Lang offline instalado com sucesso!"))
@@ -3323,7 +3381,7 @@ class LuminaViewModel(
     }
 
     fun downloadPocketBaseModel() {
-        viewModelScope.launch {
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadPocketBaseModel()
             res.onSuccess {
                 _events.emit(AppEvent.ShowMessage("Kyutai Pocket TTS zero-shot instalado com sucesso!"))
@@ -3341,7 +3399,7 @@ class LuminaViewModel(
     }
 
     fun downloadNeuralVoice(voiceId: String) {
-        viewModelScope.launch {
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadVoicePack(voiceId)
             res.onSuccess {
                 val preset = OfflineNeuralVoiceCatalog.findVoice(voiceId)

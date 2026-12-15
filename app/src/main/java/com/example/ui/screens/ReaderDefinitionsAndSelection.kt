@@ -1471,14 +1471,27 @@ fun BatchAudioDownloadSheet(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val headerText = if (batchDownloadState.isDownloading && batchDownloadState.totalCount > 1) {
-                            "Baixando capítulo ${batchDownloadState.completedCount + 1} de ${batchDownloadState.totalCount}: ${batchDownloadState.currentChapterTitle}"
+                        val activeBookLabel = batchDownloadState.downloadingBookTitle
+                            .takeIf { it.isNotBlank() && it != bookTitle }
+                            ?.let { " ($it)" }
+                            .orEmpty()
+                        val headerText = if (batchDownloadState.isDownloading && batchDownloadState.totalCount >= 1) {
+                            val currentNum = (batchDownloadState.completedCount + 1).coerceAtMost(batchDownloadState.totalCount)
+                            "Baixando$activeBookLabel capítulo $currentNum de ${batchDownloadState.totalCount}: ${batchDownloadState.currentChapterTitle}"
                         } else {
                             "Sintetizando áudio ${safeProgressPercent(audioState.downloadProgress)}%..."
                         }
+                        val displayedProgress = if (batchDownloadState.isDownloading && batchDownloadState.totalCount > 1) {
+                            safeProgressFraction(
+                                (batchDownloadState.completedCount + safeProgressFraction(audioState.downloadProgress)) /
+                                    batchDownloadState.totalCount.toFloat()
+                            )
+                        } else {
+                            safeProgressFraction(audioState.downloadProgress)
+                        }
                         Text(headerText, style = MaterialTheme.typography.labelLarge)
                         LinearProgressIndicator(
-                            progress = { safeProgressFraction(audioState.downloadProgress) },
+                            progress = { displayedProgress },
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedButton(

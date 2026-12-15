@@ -10,7 +10,16 @@ import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsPocketModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +27,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -27,10 +38,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -56,7 +71,14 @@ class OfflineNeuralTtsEngine(context: Context) {
     private val clonesDir: File get() = File(rootDir, "clones").apply { mkdirs() }
 
     private val httpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(true)
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -67,6 +89,9 @@ class OfflineNeuralTtsEngine(context: Context) {
     private val ttsMutex = Mutex()
     private val synthesisMutex = Mutex()
     private val downloadMutex = Mutex()
+    private val livePlaybackPriorityCount = AtomicInteger(0)
+    @Volatile
+    private var activeDownloadJob: Job? = null
     private val ttsCache = LinkedHashMap<String, OfflineTts>(4, 0.75f, true)
 
     private val _state = MutableStateFlow(NeuralEngineUiState())
@@ -214,8 +239,15 @@ class OfflineNeuralTtsEngine(context: Context) {
         return total
     }
 
+    fun cancelActiveDownload() {
+        activeDownloadJob?.cancel()
+    }
+
     suspend fun downloadKokoroBaseModel(): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
+            val taskId = "neural:${OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID}"
+            val taskTitle = "Baixando Kokoro-82M Offline"
+            activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
@@ -224,25 +256,64 @@ class OfflineNeuralTtsEngine(context: Context) {
                         lastError = null
                     )
                 }
-                ensureKokoroBaseInstalledLocked(progressStart = 0.02f, progressEnd = 0.99f)
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = taskId,
+                    title = taskTitle,
+                    detail = "Conectando em alta velocidade...",
+                    progress = 0.02f,
+                    forceNotify = true,
+                    onCancel = { cancelActiveDownload() }
+                )
+                ensureKokoroBaseInstalledLocked(
+                    progressStart = 0.02f,
+                    progressEnd = 0.99f,
+                    notifTaskId = taskId,
+                    notifTitle = taskTitle
+                )
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
                 }
+                DownloadNotificationBridge.completeTask(
+                    context = appContext,
+                    taskId = taskId,
+                    completionTitle = "Kokoro-82M pronto offline",
+                    completionDetail = "Vozes neurais multi-idiomas instaladas."
+                )
                 refreshLocalInventory()
                 Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(appContext, taskId)
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Kokoro multi-lang archive download failed", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar Kokoro-82M Multi-Lang."
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
                 }
+                DownloadNotificationBridge.failTask(
+                    context = appContext,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar Kokoro-82M",
+                    errorDetail = msg
+                )
                 Result.failure(e)
+            } finally {
+                if (activeDownloadJob == currentCoroutineContext()[Job]) {
+                    activeDownloadJob = null
+                }
             }
         }
     }
 
     suspend fun downloadPocketBaseModel(): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
+            val taskId = "neural:${OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID}"
+            val taskTitle = "Baixando Kyutai Pocket TTS"
+            activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
@@ -251,19 +322,55 @@ class OfflineNeuralTtsEngine(context: Context) {
                         lastError = null
                     )
                 }
-                ensurePocketBaseInstalledLocked(progressStart = 0.02f, progressEnd = 0.99f)
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = taskId,
+                    title = taskTitle,
+                    detail = "Conectando em alta velocidade...",
+                    progress = 0.02f,
+                    forceNotify = true,
+                    onCancel = { cancelActiveDownload() }
+                )
+                ensurePocketBaseInstalledLocked(
+                    progressStart = 0.02f,
+                    progressEnd = 0.99f,
+                    notifTaskId = taskId,
+                    notifTitle = taskTitle
+                )
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
                 }
+                DownloadNotificationBridge.completeTask(
+                    context = appContext,
+                    taskId = taskId,
+                    completionTitle = "Kyutai Pocket TTS pronto",
+                    completionDetail = "Clonagem e vozes expressivas instaladas."
+                )
                 refreshLocalInventory()
                 Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(appContext, taskId)
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Pocket TTS archive download failed", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar Pocket TTS (Kyutai)."
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
                 }
+                DownloadNotificationBridge.failTask(
+                    context = appContext,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar Pocket TTS",
+                    errorDetail = msg
+                )
                 Result.failure(e)
+            } finally {
+                if (activeDownloadJob == currentCoroutineContext()[Job]) {
+                    activeDownloadJob = null
+                }
             }
         }
     }
@@ -272,6 +379,9 @@ class OfflineNeuralTtsEngine(context: Context) {
         withContext(Dispatchers.IO) {
             val preset = resolvePresetOrLegacyAlias(voiceId)
                 ?: return@withContext Result.failure(IllegalArgumentException("Voz neural não encontrada."))
+            val taskId = "neural:$voiceId"
+            val taskTitle = "Baixando voz: ${preset.displayName}"
+            activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
@@ -280,9 +390,23 @@ class OfflineNeuralTtsEngine(context: Context) {
                         lastError = null
                     )
                 }
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = taskId,
+                    title = taskTitle,
+                    detail = "Preparando download acelerado...",
+                    progress = 0.02f,
+                    forceNotify = true,
+                    onCancel = { cancelActiveDownload() }
+                )
                 when {
                     preset.isKokoroBacked -> {
-                        ensureKokoroBaseInstalledLocked(progressStart = 0.02f, progressEnd = 0.98f)
+                        ensureKokoroBaseInstalledLocked(
+                            progressStart = 0.02f,
+                            progressEnd = 0.98f,
+                            notifTaskId = taskId,
+                            notifTitle = taskTitle
+                        )
                     }
                     preset.isPiperBacked -> {
                         val archiveName = preset.piperArchiveName ?: error("Pacote Piper ausente.")
@@ -292,9 +416,10 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 url = OfflineNeuralVoiceCatalog.piperArchiveUrl(archiveName),
                                 destDir = targetDir,
                                 progressStart = 0.02f,
-                                progressEnd = 0.99f
+                                progressEnd = 0.99f,
+                                notifTaskId = taskId,
+                                notifTitle = taskTitle
                             )
-                            // Free stale cached instance if any
                             ttsMutex.withLock {
                                 ttsCache.remove("piper:${preset.id}")?.let { runCatching { it.free() } }
                             }
@@ -303,18 +428,35 @@ class OfflineNeuralTtsEngine(context: Context) {
                     preset.isPocketBacked -> {
                         val needPocketBase = !hasValidPocketBase(pocketDir)
                         if (needPocketBase) {
-                            ensurePocketBaseInstalledLocked(progressStart = 0.02f, progressEnd = 0.88f)
+                            ensurePocketBaseInstalledLocked(
+                                progressStart = 0.02f,
+                                progressEnd = 0.88f,
+                                notifTaskId = taskId,
+                                notifTitle = taskTitle
+                            )
                         }
                         val promptPath = preset.pocketPromptPath ?: error("Prompt Pocket ausente.")
                         val destWav = File(pocketPromptsDir, "${safeFileBase(preset.id)}.wav")
                         if (!destWav.exists() || destWav.length() < 4096L) {
                             val baseFrac = if (needPocketBase) 0.88f else 0.05f
                             try {
-                                downloadFileTo(OfflineNeuralVoiceCatalog.kyutaiPromptUrl(promptPath), destWav) { frac ->
-                                    _state.update { it.copy(activeDownloadProgress = baseFrac + frac * (0.99f - baseFrac)) }
+                                downloadFileTo(
+                                    url = OfflineNeuralVoiceCatalog.kyutaiPromptUrl(promptPath),
+                                    dest = destWav
+                                ) { frac, detail ->
+                                    val totalProg = baseFrac + frac * (0.99f - baseFrac)
+                                    _state.update { it.copy(activeDownloadProgress = totalProg) }
+                                    DownloadNotificationBridge.updateTask(
+                                        context = appContext,
+                                        taskId = taskId,
+                                        title = taskTitle,
+                                        detail = detail,
+                                        progress = totalProg
+                                    )
                                 }
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (netErr: Exception) {
-                                // Fallback to bundled test_wavs/bria.wav if HuggingFace prompt fails
                                 val fallbackBria = File(pocketDir, "test_wavs/bria.wav")
                                 if (fallbackBria.exists() && fallbackBria.length() > 4096L) {
                                     fallbackBria.copyTo(destWav, overwrite = true)
@@ -328,20 +470,47 @@ class OfflineNeuralTtsEngine(context: Context) {
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
                 }
+                DownloadNotificationBridge.completeTask(
+                    context = appContext,
+                    taskId = taskId,
+                    completionTitle = "${preset.displayName} pronta offline",
+                    completionDetail = "${preset.family.labelPt} disponível sem internet."
+                )
                 refreshLocalInventory()
                 Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(appContext, taskId)
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Voice download failed ($voiceId)", e)
                 val msg = e.localizedMessage ?: "Erro ao baixar pacote de voz offline."
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
                 }
+                DownloadNotificationBridge.failTask(
+                    context = appContext,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar ${preset.displayName}",
+                    errorDetail = msg
+                )
                 Result.failure(e)
+            } finally {
+                if (activeDownloadJob == currentCoroutineContext()[Job]) {
+                    activeDownloadJob = null
+                }
             }
         }
     }
 
-    private suspend fun ensureKokoroBaseInstalledLocked(progressStart: Float, progressEnd: Float) {
+    private suspend fun ensureKokoroBaseInstalledLocked(
+        progressStart: Float,
+        progressEnd: Float,
+        notifTaskId: String? = null,
+        notifTitle: String = "Kokoro-82M"
+    ) {
         if (hasValidKokoroBase(kokoroDir)) return
         ttsMutex.withLock {
             val keysToEvict = ttsCache.keys.filter { it.startsWith("kokoro:") }
@@ -351,11 +520,18 @@ class OfflineNeuralTtsEngine(context: Context) {
             url = OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL,
             destDir = kokoroDir,
             progressStart = progressStart,
-            progressEnd = progressEnd
+            progressEnd = progressEnd,
+            notifTaskId = notifTaskId,
+            notifTitle = notifTitle
         )
     }
 
-    private suspend fun ensurePocketBaseInstalledLocked(progressStart: Float, progressEnd: Float) {
+    private suspend fun ensurePocketBaseInstalledLocked(
+        progressStart: Float,
+        progressEnd: Float,
+        notifTaskId: String? = null,
+        notifTitle: String = "Kyutai Pocket TTS"
+    ) {
         if (hasValidPocketBase(pocketDir)) return
         ttsMutex.withLock {
             ttsCache.remove("pocket:base")?.let { runCatching { it.free() } }
@@ -364,7 +540,9 @@ class OfflineNeuralTtsEngine(context: Context) {
             url = OfflineNeuralVoiceCatalog.POCKET_ARCHIVE_URL,
             destDir = pocketDir,
             progressStart = progressStart,
-            progressEnd = progressEnd
+            progressEnd = progressEnd,
+            notifTaskId = notifTaskId,
+            notifTitle = notifTitle
         )
     }
 
@@ -513,14 +691,25 @@ class OfflineNeuralTtsEngine(context: Context) {
         text: String,
         voiceOrCloneId: String,
         speechRate: Float = 1.0f,
-        pitch: Float = 1.0f
-    ): Result<Pair<ByteArray, Long>> = synthesisMutex.withLock {
-        withContext(Dispatchers.IO) {
-            try {
-                val rawText = text.trim()
-                if (rawText.isEmpty()) {
-                    return@withContext Result.success(ByteArray(0) to 0L)
-                }
+        pitch: Float = 1.0f,
+        isBackgroundDownload: Boolean = false
+    ): Result<Pair<ByteArray, Long>> {
+        if (!isBackgroundDownload) {
+            livePlaybackPriorityCount.incrementAndGet()
+        } else {
+            // Yield cleanly to live reader playback whenever both run concurrently
+            while (livePlaybackPriorityCount.get() > 0) {
+                delay(35L)
+            }
+        }
+        return try {
+            synthesisMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    try {
+                        val rawText = text.trim()
+                        if (rawText.isEmpty()) {
+                            return@withContext Result.success(ByteArray(0) to 0L)
+                        }
 
                 val clonedProfile = _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId }
                 val langCode = clonedProfile?.languageCode
@@ -635,9 +824,15 @@ class OfflineNeuralTtsEngine(context: Context) {
                 }
 
                 Result.success(finalizeNativeFloatToTrimmed48kPcm(monoFloat, nativeRate))
-            } catch (e: Exception) {
-                Log.e(TAG, "Offline neural synthesis failed ($voiceOrCloneId)", e)
-                Result.failure(e)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Offline neural synthesis failed ($voiceOrCloneId)", e)
+                        Result.failure(e)
+                    }
+                }
+            }
+        } finally {
+            if (!isBackgroundDownload) {
+                livePlaybackPriorityCount.decrementAndGet()
             }
         }
     }
@@ -787,7 +982,7 @@ class OfflineNeuralTtsEngine(context: Context) {
 
         evictCacheIfFull()
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
@@ -833,7 +1028,7 @@ class OfflineNeuralTtsEngine(context: Context) {
 
         evictCacheIfFull()
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
@@ -876,7 +1071,7 @@ class OfflineNeuralTtsEngine(context: Context) {
 
         evictCacheIfFull()
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 pocket = OfflineTtsPocketModelConfig(
@@ -923,30 +1118,55 @@ class OfflineNeuralTtsEngine(context: Context) {
         }.getOrNull()
     }
 
-    private fun downloadAndExtractTarBz2(
+    private suspend fun downloadAndExtractTarBz2(
         url: String,
         destDir: File,
         progressStart: Float,
-        progressEnd: Float
+        progressEnd: Float,
+        notifTaskId: String? = null,
+        notifTitle: String = "Download neural"
     ) {
         val archiveFile = File(destDir.parentFile, "${destDir.name}.tar.bz2")
         val downloadSpan = (progressEnd - progressStart) * 0.80f
-        downloadFileTo(url, archiveFile) { frac ->
-            _state.update { it.copy(activeDownloadProgress = progressStart + frac * downloadSpan) }
+        downloadFileTo(url, archiveFile) { frac, detail ->
+            val p = progressStart + frac * downloadSpan
+            _state.update { it.copy(activeDownloadProgress = p) }
+            if (notifTaskId != null) {
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = notifTaskId,
+                    title = notifTitle,
+                    detail = detail,
+                    progress = p
+                )
+            }
         }
 
-        _state.update { it.copy(activeDownloadProgress = progressStart + downloadSpan + 0.02f) }
+        currentCoroutineContext().ensureActive()
+        val extractProg = progressStart + downloadSpan + 0.02f
+        _state.update { it.copy(activeDownloadProgress = extractProg) }
+        if (notifTaskId != null) {
+            DownloadNotificationBridge.updateTask(
+                context = appContext,
+                taskId = notifTaskId,
+                title = notifTitle,
+                detail = "Extraindo arquivos do modelo offline...",
+                progress = extractProg,
+                forceNotify = true
+            )
+        }
         val stagingDir = File(destDir.parentFile, "${destDir.name}.staging")
         if (stagingDir.exists()) stagingDir.deleteRecursively()
         stagingDir.mkdirs()
 
         try {
-            BufferedInputStream(FileInputStream(archiveFile), 65_536).use { rawIn ->
+            BufferedInputStream(FileInputStream(archiveFile), 262_144).use { rawIn ->
                 BZip2CompressorInputStream(rawIn, true).use { bzIn ->
                     TarArchiveInputStream(bzIn).use { tarIn ->
                         val stagingCanonical = stagingDir.canonicalPath
-                        val buffer = ByteArray(32_768)
+                        val buffer = ByteArray(131_072)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val entry = tarIn.nextEntry ?: break
                             val rawName = entry.name.replace('\\', '/').trimStart('/')
                             if (rawName.isBlank()) continue
@@ -990,42 +1210,196 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
-    private fun downloadFileTo(url: String, dest: File, onProgress: (Float) -> Unit) {
+    private suspend fun downloadFileTo(
+        url: String,
+        dest: File,
+        onProgress: (Float, String) -> Unit
+    ) {
         dest.parentFile?.mkdirs()
         val partFile = File(dest.parentFile, "${dest.name}.part")
+        runCatching { if (partFile.exists()) partFile.delete() }
+
+        val probe = probeDownloadRangeSupport(url)
+        val totalLen = probe.contentLength
+        val canParallel = probe.acceptsRanges && totalLen >= 2_000_000L
+
+        try {
+            if (canParallel) {
+                downloadParallelRanges(probe.resolvedUrl, partFile, totalLen, onProgress)
+            } else {
+                downloadSingleStreamFast(probe.resolvedUrl, partFile, totalLen, onProgress)
+            }
+            if (dest.exists()) dest.delete()
+            if (!partFile.renameTo(dest)) {
+                partFile.copyTo(dest, overwrite = true)
+                partFile.delete()
+            }
+            val mb = totalLen.takeIf { it > 0L }?.let { String.format(Locale.US, "%.1f MB", it / (1024f * 1024f)) } ?: "Concluído"
+            onProgress(1f, mb)
+        } catch (t: Throwable) {
+            runCatching { partFile.delete() }
+            throw t
+        }
+    }
+
+    private data class RangeProbeResult(
+        val resolvedUrl: String,
+        val contentLength: Long,
+        val acceptsRanges: Boolean
+    )
+
+    private fun probeDownloadRangeSupport(url: String): RangeProbeResult {
+        val headReq = Request.Builder().url(url).head().build()
+        runCatching {
+            httpClient.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val acceptRanges = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
+                    val finalUrl = resp.request.url.toString()
+                    if (len > 0L) {
+                        return RangeProbeResult(finalUrl, len, acceptRanges)
+                    }
+                }
+            }
+        }
+        val rangeProbe = Request.Builder().url(url).header("Range", "bytes=0-0").build()
+        return runCatching {
+            httpClient.newCall(rangeProbe).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
+                if (resp.code == 206) {
+                    val total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                    RangeProbeResult(finalUrl, total, total > 0L)
+                } else {
+                    val len = resp.body?.contentLength()?.takeIf { it > 0L } ?: -1L
+                    RangeProbeResult(finalUrl, len, false)
+                }
+            }
+        }.getOrElse {
+            RangeProbeResult(url, -1L, false)
+        }
+    }
+
+    private suspend fun downloadParallelRanges(
+        url: String,
+        partFile: File,
+        totalLen: Long,
+        onProgress: (Float, String) -> Unit
+    ) = coroutineScope {
+        RandomAccessFile(partFile, "rw").use { raf ->
+            raf.setLength(totalLen)
+        }
+        val connections = when {
+            totalLen >= 40_000_000L -> 6
+            totalLen >= 8_000_000L -> 4
+            else -> 3
+        }
+        val chunkSize = (totalLen + connections - 1L) / connections
+        val downloadedBytes = AtomicLong(0L)
+        val lastTickMs = AtomicLong(0L)
+        val startedAtMs = SystemClock.elapsedRealtime()
+
+        val jobs = (0 until connections).mapNotNull { idx ->
+            val start = idx * chunkSize
+            val end = minOf(totalLen - 1L, start + chunkSize - 1L)
+            if (start > end) null
+            else async(Dispatchers.IO) {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Range", "bytes=$start-$end")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code != 206 && resp.code != 200) {
+                        error("Download HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: error("Resposta vazia")
+                    val useFullFallback = resp.code == 200
+                    if (useFullFallback && idx > 0) return@use
+                    RandomAccessFile(partFile, "rw").use { raf ->
+                        raf.seek(if (useFullFallback) 0L else start)
+                        val buf = ByteArray(131_072)
+                        var remaining = if (useFullFallback) totalLen else (end - start + 1L)
+                        body.byteStream().use { input ->
+                            while (remaining > 0L) {
+                                currentCoroutineContext().ensureActive()
+                                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                val read = input.read(buf, 0, toRead)
+                                if (read <= 0) break
+                                raf.write(buf, 0, read)
+                                remaining -= read
+                                val cur = downloadedBytes.addAndGet(read.toLong())
+                                val now = SystemClock.elapsedRealtime()
+                                val prev = lastTickMs.get()
+                                if (now - prev >= 160L && lastTickMs.compareAndSet(prev, now)) {
+                                    val frac = (cur.toFloat() / totalLen).coerceIn(0f, 1f)
+                                    val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
+                                    val mbps = (cur / (1024f * 1024f)) / elapsedSec
+                                    val detail = String.format(
+                                        Locale.US,
+                                        "%.1f / %.1f MB • %.1f MB/s",
+                                        cur / (1024f * 1024f),
+                                        totalLen / (1024f * 1024f),
+                                        mbps
+                                    )
+                                    onProgress(frac, detail)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        jobs.awaitAll()
+    }
+
+    private suspend fun downloadSingleStreamFast(
+        url: String,
+        partFile: File,
+        knownTotalLen: Long,
+        onProgress: (Float, String) -> Unit
+    ) {
+        val startedAtMs = SystemClock.elapsedRealtime()
         val req = Request.Builder().url(url).build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                error("Download HTTP ${resp.code} para ${dest.name}")
+                error("Download HTTP ${resp.code} para ${partFile.name}")
             }
-            val body = resp.body ?: error("Resposta vazia para ${dest.name}")
-            val totalLen = body.contentLength()
+            val body = resp.body ?: error("Resposta vazia para ${partFile.name}")
+            val totalLen = body.contentLength().takeIf { it > 0L } ?: knownTotalLen
             body.byteStream().use { input ->
                 FileOutputStream(partFile).use { output ->
-                    val buf = ByteArray(32_768)
+                    val buf = ByteArray(131_072)
                     var copied = 0L
                     var lastTickMs = 0L
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buf)
                         if (read <= 0) break
                         output.write(buf, 0, read)
                         copied += read
-                        val now = System.currentTimeMillis()
-                        if (totalLen > 0L && now - lastTickMs >= 120L) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastTickMs >= 160L) {
                             lastTickMs = now
-                            onProgress((copied.toFloat() / totalLen).coerceIn(0f, 1f))
+                            val frac = if (totalLen > 0L) (copied.toFloat() / totalLen).coerceIn(0f, 1f) else 0.35f
+                            val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
+                            val mbps = (copied / (1024f * 1024f)) / elapsedSec
+                            val detail = if (totalLen > 0L) {
+                                String.format(
+                                    Locale.US,
+                                    "%.1f / %.1f MB • %.1f MB/s",
+                                    copied / (1024f * 1024f),
+                                    totalLen / (1024f * 1024f),
+                                    mbps
+                                )
+                            } else {
+                                String.format(Locale.US, "%.1f MB • %.1f MB/s", copied / (1024f * 1024f), mbps)
+                            }
+                            onProgress(frac, detail)
                         }
                     }
                     output.flush()
                 }
             }
         }
-        if (dest.exists()) dest.delete()
-        if (!partFile.renameTo(dest)) {
-            partFile.copyTo(dest, overwrite = true)
-            partFile.delete()
-        }
-        onProgress(1f)
     }
 
     private fun writeFloatMonoWav(samples: FloatArray, sampleRate: Int, dest: File) {

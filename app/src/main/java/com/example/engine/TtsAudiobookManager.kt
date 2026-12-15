@@ -29,7 +29,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +58,7 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -104,6 +107,8 @@ data class AudioPlaybackUiState(
     val currentSegmentIndex: Int = 0,
     val totalSegments: Int = 0,
     val currentProgressFraction: Float = 0f,
+    val elapsedDurationSec: Int = 0,
+    val totalDurationSec: Int = 0,
     val remainingDurationSec: Int = 0,
     val activeBilingualPhase: String? = null,
     val activeTranslatedSnippet: String? = null,
@@ -173,6 +178,7 @@ private data class PreparedOnlineSegment(
 class TtsAudiobookManager(context: Context) {
 
     private val context: Context = context.applicationContext
+    internal val appContext: Context get() = context
     private val scope = CoroutineScope(
         SupervisorJob() +
             Dispatchers.Main.immediate +
@@ -184,6 +190,10 @@ class TtsAudiobookManager(context: Context) {
     val neuralEngine = OfflineNeuralTtsEngine(this.context)
     val neuralState: StateFlow<NeuralEngineUiState> get() = neuralEngine.state
     private var tts: TextToSpeech? = null
+    private var downloadTts: TextToSpeech? = null
+    private var downloadTtsPkg: String? = null
+    private val downloadTtsMutex = Mutex()
+    private val segmentMeasuredDurationsMs = ConcurrentHashMap<Int, Long>()
     private var mediaPlayer: MediaPlayer? = null
     private var audioTrack: AudioTrack? = null
     @Volatile private var trackedAudioTrackRef: AudioTrack? = null
@@ -1274,15 +1284,25 @@ class TtsAudiobookManager(context: Context) {
             _sleepTimerState.value.mode == SleepTimerMode.CHAPTERS -> {
                 "Timer ${_sleepTimerState.value.remainingChapters} cap."
             }
+            st.totalDurationSec > 0 -> {
+                "${formatMusicClockDuration(st.elapsedDurationSec)} / ${formatMusicClockDuration(st.totalDurationSec)}"
+            }
             else -> ""
         }
+        val elapsedMs = if (noteSt.isPlaying) 0L else st.elapsedDurationSec.coerceAtLeast(0) * 1000L
+        val totalMs = if (noteSt.isPlaying) 0L else st.totalDurationSec.coerceAtLeast(
+            st.elapsedDurationSec + st.remainingDurationSec
+        ).coerceAtLeast(0) * 1000L
         TtsNotificationBridge.syncPlayback(
             context = context,
             enabled = notificationEnabled,
             playing = playing,
             book = currentBookTitle,
             chapter = chapterLabel,
-            extra = extra
+            extra = extra,
+            elapsedMs = elapsedMs,
+            totalMs = totalMs,
+            speed = st.speechRate
         )
     }
 
@@ -1640,6 +1660,8 @@ class TtsAudiobookManager(context: Context) {
                 currentSegmentIndex = 0,
                 totalSegments = 1,
                 currentProgressFraction = 0f,
+                elapsedDurationSec = 0,
+                totalDurationSec = estimateSecondsForChars(clean.length, it.speechRate),
                 remainingDurationSec = estimateSecondsForChars(clean.length, it.speechRate),
                 activeSegmentRange = highlightRange,
                 activeWordRange = highlightRange,
@@ -2154,16 +2176,22 @@ class TtsAudiobookManager(context: Context) {
             } else {
                 (clamped * (currentSegments.size - 1).coerceAtLeast(0)).roundToInt()
             }
-            val remSec = (((durationMs - targetMs).coerceAtLeast(0)) / 1000f / _state.value.speechRate).roundToInt()
+            val rate = _state.value.speechRate.coerceAtLeast(0.5f)
+            val totalSec = ((durationMs / 1000f) / rate).roundToInt().coerceAtLeast(1)
+            val elapsedSec = ((targetMs / 1000f) / rate).roundToInt().coerceIn(0, totalSec)
+            val remSec = (totalSec - elapsedSec).coerceAtLeast(0)
             _state.update {
                 it.copy(
                     currentSegmentIndex = segIdx,
                     currentProgressFraction = clamped,
+                    elapsedDurationSec = elapsedSec,
+                    totalDurationSec = totalSec,
                     remainingDurationSec = remSec,
                     activeSegmentRange = match?.let { m -> m.segmentStartChar until m.segmentEndChar },
                     activeWordRange = match?.let { m -> m.startChar until m.endChar }
                 )
             }
+            syncNotificationState()
         } else if (currentSegments.isNotEmpty()) {
             val targetIdx = (clamped * (currentSegments.size - 1).coerceAtLeast(0)).roundToInt()
                 .coerceIn(0, currentSegments.lastIndex)
@@ -2185,16 +2213,22 @@ class TtsAudiobookManager(context: Context) {
             if (timing != null) {
                 runCatching { mediaPlayer?.seekTo(timing.startMs.toInt()) }
                 val dur = runCatching { mediaPlayer?.duration }.getOrNull()?.coerceAtLeast(1) ?: 1
-                val remSec = (((dur - timing.startMs).coerceAtLeast(0)) / 1000f / _state.value.speechRate).roundToInt()
+                val rate = _state.value.speechRate.coerceAtLeast(0.5f)
+                val totalSec = ((dur / 1000f) / rate).roundToInt().coerceAtLeast(1)
+                val elapsedSec = ((timing.startMs / 1000f) / rate).roundToInt().coerceIn(0, totalSec)
+                val remSec = (totalSec - elapsedSec).coerceAtLeast(0)
                 _state.update {
                     it.copy(
                         currentSegmentIndex = targetIdx,
                         currentProgressFraction = (timing.startMs.toFloat() / dur).coerceIn(0f, 1f),
+                        elapsedDurationSec = elapsedSec,
+                        totalDurationSec = totalSec,
                         remainingDurationSec = remSec,
                         activeSegmentRange = targetSeg.startChar until targetSeg.endChar,
                         activeWordRange = timing.startChar until timing.endChar
                     )
                 }
+                syncNotificationState()
             }
         } else if (st.isPlaying || currentSegments.isNotEmpty()) {
             val targetIdx = (st.currentSegmentIndex + delta).coerceIn(0, (currentSegments.size - 1).coerceAtLeast(0))
@@ -2271,6 +2305,7 @@ class TtsAudiobookManager(context: Context) {
         isBilingualActive = false
         notesQueue = emptyList()
         _notesAudioState.value = NotesAudioUiState()
+        segmentMeasuredDurationsMs.clear()
         _state.update {
             it.copy(
                 isPlaying = false,
@@ -2279,6 +2314,9 @@ class TtsAudiobookManager(context: Context) {
                 currentSegmentIndex = 0,
                 totalSegments = 0,
                 currentProgressFraction = 0f,
+                elapsedDurationSec = 0,
+                totalDurationSec = 0,
+                remainingDurationSec = 0,
                 statusMessage = "",
                 activeBilingualPhase = null,
                 activeTranslatedSnippet = null,
@@ -2291,14 +2329,123 @@ class TtsAudiobookManager(context: Context) {
         TtsNotificationBridge.dismiss(context)
     }
 
+    private data class DownloadedSegmentPart(
+        val index: Int,
+        val segment: SegmentRange,
+        val partFile: File,
+        val spokenMapping: SpokenTextMapping,
+        val exactBoundaries: List<MsWordBoundary>?,
+        val leadingTrimmedMs: Long
+    )
+
+    private suspend fun ensureIsolatedDownloadTts(targetPkg: String?): TextToSpeech? {
+        val existing = downloadTts
+        if (existing != null && downloadTtsPkg == targetPkg) return existing
+        existing?.let { runCatching { it.shutdown() } }
+        downloadTts = null
+        downloadTtsPkg = null
+
+        return withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine { cont ->
+                var created: TextToSpeech? = null
+                val listener = TextToSpeech.OnInitListener { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        if (cont.isActive) cont.resume(created)
+                    } else {
+                        runCatching { created?.shutdown() }
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+                created = runCatching {
+                    if (targetPkg.isNullOrBlank()) {
+                        TextToSpeech(context, listener)
+                    } else {
+                        TextToSpeech(context, listener, targetPkg)
+                    }
+                }.getOrNull()
+                if (created == null && cont.isActive) {
+                    cont.resume(null)
+                }
+            }
+        }?.also {
+            downloadTts = it
+            downloadTtsPkg = targetPkg
+        }
+    }
+
+    private suspend fun synthesizeSegmentWithDedicatedBackgroundTts(
+        targetPkg: String?,
+        segment: SegmentRange,
+        outFile: File,
+        speechRate: Float,
+        pitch: Float,
+        fallbackEngine: TextToSpeech?
+    ): Boolean = downloadTtsMutex.withLock {
+        val isolated = ensureIsolatedDownloadTts(targetPkg)
+        val engineToUse = isolated ?: fallbackEngine ?: return@withLock false
+        val useIsolated = isolated != null
+        withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                engineToUse.setSpeechRate(speechRate)
+                engineToUse.setPitch(pitch)
+            }
+            applyAndroidVoiceForRole(engineToUse, segment.isDialogue)
+        }
+        val ok = withTimeoutOrNull(14_000L) {
+            suspendCancellableCoroutine { cont ->
+                val utteranceId = "bg_synth_${segment.index}_${System.nanoTime()}"
+                engineToUse.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && cont.isActive) {
+                            if (!useIsolated) attachUtteranceListener(engineToUse)
+                            cont.resume(true)
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && cont.isActive) {
+                            if (!useIsolated) attachUtteranceListener(engineToUse)
+                            cont.resume(false)
+                        }
+                    }
+
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId && cont.isActive) {
+                            if (!useIsolated) attachUtteranceListener(engineToUse)
+                            cont.resume(false)
+                        }
+                    }
+                })
+                cont.invokeOnCancellation {
+                    if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
+                }
+                val params = Bundle()
+                val spokenText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
+                val result = engineToUse.synthesizeToFile(spokenText, params, outFile, utteranceId)
+                if (result != TextToSpeech.SUCCESS && cont.isActive) {
+                    if (!useIsolated) attachUtteranceListener(engineToUse)
+                    cont.resume(false)
+                }
+            }
+        } ?: run {
+            if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
+            false
+        }
+        ok
+    }
+
     suspend fun downloadChapterAudiobook(
         chapterId: String,
         chapterText: String,
-        mediaRanges: List<IntRange> = emptyList()
+        mediaRanges: List<IntRange> = emptyList(),
+        onProgress: (Float) -> Unit = {}
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         val usingNeuralOffline = useNeuralOffline
         val usingRustNative = !usingNeuralOffline && useMicrosoftOnline
         val engine = tts
+        val activeEnginePkg = _state.value.activeEnginePackage
         if (!usingNeuralOffline && !usingRustNative && engine == null) {
             return@withContext Result.failure(IllegalStateException("Motor TTS não inicializado."))
         }
@@ -2324,16 +2471,21 @@ class TtsAudiobookManager(context: Context) {
                 it.copy(
                     isDownloadingAudio = true,
                     downloadProgress = 0.05f,
-                    statusMessage = when {
-                        usingNeuralOffline -> "Gerando audiolivro com destaque via Voz Neural Offline..."
-                        usingRustNative -> "Gerando audiolivro com destaque via Rust Native..."
-                        else -> "Sintetizando audiolivro offline com destaque..."
+                    statusMessage = if (it.isPlaying) {
+                        it.statusMessage
+                    } else {
+                        when {
+                            usingNeuralOffline -> "Gerando audiolivro com destaque via Voz Neural Offline..."
+                            usingRustNative -> "Gerando audiolivro com destaque via Voz Online..."
+                            else -> "Sintetizando audiolivro offline com destaque..."
+                        }
                     }
                 )
             }
         }
+        onProgress(0.05f)
 
-        val tempFiles = mutableListOf<File>()
+        val tempFiles = java.util.Collections.synchronizedList(mutableListOf<File>())
         try {
             val segments = segmentText(
                 chapterText,
@@ -2344,156 +2496,193 @@ class TtsAudiobookManager(context: Context) {
                 error("Nenhum segmento de texto encontrado para gerar o áudio.")
             }
 
-            val capturedTimings = mutableListOf<WordTiming>()
-            var cumulativeMs = 0L
+            val totalSegs = segments.size.coerceAtLeast(1)
+            val completedSegs = AtomicInteger(0)
 
-            segments.forEachIndexed { idx, segment ->
-                val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
-                tempFiles.add(partFile)
-                val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+            suspend fun reportSegDone() {
+                val frac = (completedSegs.incrementAndGet().toFloat() / totalSegs).coerceIn(0f, 1f)
+                onProgress(frac)
+                withContext(Dispatchers.Main.immediate) {
+                    _state.update { it.copy(downloadProgress = frac) }
+                }
+            }
 
-                var exactBoundaries: List<MsWordBoundary>? = null
-                var leadingTrimmedMsForSegment = 0L
-                if (usingNeuralOffline) {
-                    val voiceId = resolveNeuralVoiceForSegment(segment)
-                    if (!hasSpeakableContent(spokenMapping.spokenText)) {
-                        writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
-                    } else {
-                        val neuralRes = neuralEngine.synthesizeToMono48kPcm(
-                            text = spokenMapping.spokenText,
-                            voiceOrCloneId = voiceId,
-                            speechRate = activeRate,
-                            pitch = activePitch
-                        )
-                        val neuralPair = neuralRes.getOrNull()
-                        if (neuralPair != null && neuralPair.first.size >= 64) {
-                            writePcm16MonoWavFile(neuralPair.first, NATIVE_PCM_SAMPLE_RATE, partFile)
-                            leadingTrimmedMsForSegment = neuralPair.second
+            val synthesizedParts: List<DownloadedSegmentPart> = if (usingRustNative) {
+                val parallelSemaphore = Semaphore(4)
+                coroutineScope {
+                    segments.mapIndexed { idx, segment ->
+                        async(Dispatchers.IO) {
+                            parallelSemaphore.withPermit {
+                                val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
+                                tempFiles.add(partFile)
+                                val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+                                var exactBoundaries: List<MsWordBoundary>? = null
+                                var leadingTrimmedMsForSegment = 0L
+
+                                if (!hasSpeakableContent(spokenMapping.spokenText)) {
+                                    writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
+                                } else {
+                                    val voiceName = resolveMsVoiceForSegment(segment)
+                                    // Prefer parallel Microsoft Edge WebSocket synthesis first so live Rust playback
+                                    // is never stalled and chapter downloads run 4x faster.
+                                    val msDirect = msClient.synthesizeSpeechToMp3WithBoundaries(
+                                        text = spokenMapping.spokenText,
+                                        voiceShortName = voiceName,
+                                        speechRate = activeRate,
+                                        pitch = activePitch
+                                    ).getOrNull()
+                                    val pcm48 = msDirect?.mp3File?.let { MicrosoftTtsClient.decodeMp3ToMono48kPcm(it) }
+                                    if (msDirect != null && pcm48 != null && pcm48.isNotEmpty()) {
+                                        writePcm16MonoWavFile(pcm48, NATIVE_PCM_SAMPLE_RATE, partFile)
+                                        exactBoundaries = msDirect.wordBoundaries.takeIf { it.isNotEmpty() }
+                                    } else if (canRust) {
+                                        val rustRes = synthesizeSegmentViaRustNativeToWav(
+                                            segment = segment,
+                                            spokenText = spokenMapping.spokenText,
+                                            voice = voiceName,
+                                            speechRate = activeRate,
+                                            pitch = activePitch,
+                                            outWavFile = partFile
+                                        )
+                                        val leadMs = rustRes.getOrNull()
+                                        if (leadMs != null && partFile.exists()) {
+                                            leadingTrimmedMsForSegment = leadMs
+                                        } else {
+                                            val okBg = synthesizeSegmentWithDedicatedBackgroundTts(
+                                                targetPkg = activeEnginePkg,
+                                                segment = segment,
+                                                outFile = partFile,
+                                                speechRate = activeRate,
+                                                pitch = activePitch,
+                                                fallbackEngine = if (_state.value.isPlaying) null else engine
+                                            )
+                                            if (!okBg || !partFile.exists()) {
+                                                val rustErr = rustRes.exceptionOrNull()?.localizedMessage ?: "Falha na voz online."
+                                                error("Falha ao sintetizar segmento ${idx + 1}: $rustErr")
+                                            }
+                                        }
+                                    } else {
+                                        val okBg = synthesizeSegmentWithDedicatedBackgroundTts(
+                                            targetPkg = activeEnginePkg,
+                                            segment = segment,
+                                            outFile = partFile,
+                                            speechRate = activeRate,
+                                            pitch = activePitch,
+                                            fallbackEngine = if (_state.value.isPlaying) null else engine
+                                        )
+                                        if (!okBg || !partFile.exists()) {
+                                            error("Falha ao sintetizar segmento ${idx + 1}.")
+                                        }
+                                    }
+                                    if (exactBoundaries == null) {
+                                        exactBoundaries = msClient.lookupCachedWordBoundaries(
+                                            spokenMapping.spokenText, voiceName, activeRate, activePitch
+                                        )
+                                    }
+                                }
+                                reportSegDone()
+                                DownloadedSegmentPart(
+                                    index = idx,
+                                    segment = segment,
+                                    partFile = partFile,
+                                    spokenMapping = spokenMapping,
+                                    exactBoundaries = exactBoundaries,
+                                    leadingTrimmedMs = leadingTrimmedMsForSegment
+                                )
+                            }
+                        }
+                    }.awaitAll().sortedBy { it.index }
+                }
+            } else {
+                segments.mapIndexed { idx, segment ->
+                    val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
+                    tempFiles.add(partFile)
+                    val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+                    var leadingTrimmedMsForSegment = 0L
+
+                    if (usingNeuralOffline) {
+                        val voiceId = resolveNeuralVoiceForSegment(segment)
+                        if (!hasSpeakableContent(spokenMapping.spokenText)) {
+                            writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
                         } else {
-                            error(neuralRes.exceptionOrNull()?.localizedMessage ?: "Falha na síntese neural offline.")
-                        }
-                    }
-                } else if (usingRustNative) {
-                    val voiceName = resolveMsVoiceForSegment(segment)
-                    if (ttsOnlineBackend == "MICROSOFT") {
-                        val msDirect = msClient.synthesizeSpeechToMp3WithBoundaries(
-                            text = spokenMapping.spokenText,
-                            voiceShortName = voiceName,
-                            speechRate = activeRate,
-                            pitch = activePitch
-                        ).getOrNull()
-                        val pcm48 = msDirect?.mp3File?.let { MicrosoftTtsClient.decodeMp3ToMono48kPcm(it) }
-                        if (msDirect != null && pcm48 != null && pcm48.isNotEmpty()) {
-                            writePcm16MonoWavFile(pcm48, NATIVE_PCM_SAMPLE_RATE, partFile)
-                            exactBoundaries = msDirect.wordBoundaries.takeIf { it.isNotEmpty() }
-                        }
-                    }
-                    if (!partFile.exists()) {
-                        if (EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
-                            val rustRes = synthesizeSegmentViaRustNativeToWav(
-                                segment = segment,
-                                spokenText = spokenMapping.spokenText,
-                                voice = voiceName,
+                            val neuralRes = neuralEngine.synthesizeToMono48kPcm(
+                                text = spokenMapping.spokenText,
+                                voiceOrCloneId = voiceId,
                                 speechRate = activeRate,
                                 pitch = activePitch,
-                                outWavFile = partFile
+                                isBackgroundDownload = true
                             )
-                            val leadMs = rustRes.getOrNull()
-                            if (leadMs != null && partFile.exists()) {
-                                leadingTrimmedMsForSegment = leadMs
+                            val neuralPair = neuralRes.getOrNull()
+                            if (neuralPair != null && neuralPair.first.size >= 64) {
+                                writePcm16MonoWavFile(neuralPair.first, NATIVE_PCM_SAMPLE_RATE, partFile)
+                                leadingTrimmedMsForSegment = neuralPair.second
                             } else {
-                                val rustErr = rustRes.exceptionOrNull()?.localizedMessage ?: "Falha no Rust Native."
-                                val msFallback = msClient.synthesizeSpeechToMp3WithBoundaries(
-                                    text = spokenMapping.spokenText,
-                                    voiceShortName = voiceName,
-                                    speechRate = activeRate,
-                                    pitch = activePitch
-                                ).getOrNull()
-                                val pcmFallback = msFallback?.mp3File?.let { MicrosoftTtsClient.decodeMp3ToMono48kPcm(it) }
-                                if (msFallback != null && pcmFallback != null && pcmFallback.isNotEmpty()) {
-                                    writePcm16MonoWavFile(pcmFallback, NATIVE_PCM_SAMPLE_RATE, partFile)
-                                    exactBoundaries = msFallback.wordBoundaries.takeIf { it.isNotEmpty() }
-                                } else if (engine != null) {
-                                    withContext(Dispatchers.Main.immediate) {
-                                        applyAndroidVoiceForRole(engine, segment.isDialogue)
-                                    }
-                                    val okFallback = synthesizeSegmentToFile(engine, segment, partFile)
-                                    if (!okFallback || !partFile.exists()) {
-                                        error("Falha no Rust Native ($rustErr) e no fallback TTS no segmento ${idx + 1}.")
-                                    }
-                                } else {
-                                    error("Falha no Rust Native no segmento ${idx + 1}: $rustErr")
-                                }
+                                error(neuralRes.exceptionOrNull()?.localizedMessage ?: "Falha na síntese neural offline.")
                             }
+                        }
+                    } else {
+                        if (!hasSpeakableContent(spokenMapping.spokenText)) {
+                            writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
                         } else {
-                            val msOnly = msClient.synthesizeSpeechToMp3WithBoundaries(
-                                text = spokenMapping.spokenText,
-                                voiceShortName = voiceName,
+                            val synthesized = synthesizeSegmentWithDedicatedBackgroundTts(
+                                targetPkg = activeEnginePkg,
+                                segment = segment,
+                                outFile = partFile,
                                 speechRate = activeRate,
-                                pitch = activePitch
-                            ).getOrNull()
-                            val pcm48 = msOnly?.mp3File?.let { MicrosoftTtsClient.decodeMp3ToMono48kPcm(it) }
-                            if (msOnly != null && pcm48 != null && pcm48.isNotEmpty()) {
-                                writePcm16MonoWavFile(pcm48, NATIVE_PCM_SAMPLE_RATE, partFile)
-                                exactBoundaries = msOnly.wordBoundaries.takeIf { it.isNotEmpty() }
-                            } else {
-                                val safeEngine = engine ?: error("Motor TTS indisponível.")
-                                withContext(Dispatchers.Main.immediate) {
-                                    applyAndroidVoiceForRole(safeEngine, segment.isDialogue)
-                                }
-                                if (!synthesizeSegmentToFile(safeEngine, segment, partFile) || !partFile.exists()) {
-                                    error("Falha ao sintetizar segmento ${idx + 1}.")
-                                }
+                                pitch = activePitch,
+                                fallbackEngine = if (_state.value.isPlaying) null else engine
+                            )
+                            if (!synthesized || !partFile.exists()) {
+                                error("O motor '${_state.value.activeEngineLabel}' não suportou exportação para arquivo no segmento ${idx + 1}. Tente Neural Offline, Google ou Voz Online.")
                             }
                         }
                     }
-                    if (exactBoundaries == null) {
-                        exactBoundaries = msClient.lookupCachedWordBoundaries(
-                            spokenMapping.spokenText, voiceName, activeRate, activePitch
-                        )
-                    }
-                } else {
-                    val safeEngine = engine ?: error("Motor TTS Android indisponível.")
-                    withContext(Dispatchers.Main.immediate) {
-                        applyAndroidVoiceForRole(safeEngine, segment.isDialogue)
-                    }
-                    val synthesized = synthesizeSegmentToFile(safeEngine, segment, partFile)
-                    if (!synthesized || !partFile.exists()) {
-                        error("O motor '${_state.value.activeEngineLabel}' não suportou exportação para arquivo no segmento ${idx + 1}. Tente Neural Offline, Google ou Rust.")
-                    }
-                }
-
-                val segDurationMs = estimateWavDurationMs(partFile).coerceAtLeast(320L)
-                val segWordTimings = if (!exactBoundaries.isNullOrEmpty()) {
-                    mapMsBoundariesToSegmentTimings(
+                    reportSegDone()
+                    DownloadedSegmentPart(
+                        index = idx,
                         segment = segment,
-                        boundaries = exactBoundaries,
-                        leadingTrimmedMs = leadingTrimmedMsForSegment,
+                        partFile = partFile,
+                        spokenMapping = spokenMapping,
+                        exactBoundaries = null,
+                        leadingTrimmedMs = leadingTrimmedMsForSegment
+                    )
+                }
+            }
+
+            val capturedTimings = mutableListOf<WordTiming>()
+            var cumulativeMs = 0L
+            for (part in synthesizedParts) {
+                val segDurationMs = estimateWavDurationMs(part.partFile).coerceAtLeast(320L)
+                val segWordTimings = if (!part.exactBoundaries.isNullOrEmpty()) {
+                    mapMsBoundariesToSegmentTimings(
+                        segment = part.segment,
+                        boundaries = part.exactBoundaries,
+                        leadingTrimmedMs = part.leadingTrimmedMs,
                         fallbackTotalMs = segDurationMs,
-                        spokenMapping = spokenMapping
+                        spokenMapping = part.spokenMapping
                     ).map {
                         it.copy(startMs = cumulativeMs + it.startMs, endMs = cumulativeMs + it.endMs)
                     }
                 } else {
-                    val wavBytes = runCatching { partFile.readBytes() }.getOrNull()
+                    val wavBytes = runCatching { part.partFile.readBytes() }.getOrNull()
                     val parsedWav = wavBytes?.let { AudioExportEngine.parseWavPcm(it) }
                     val acoustic = if (parsedWav != null && parsedWav.sampleRate > 0) {
                         val mono = AudioExportEngine.downmixToMono(parsedWav.samples, parsedWav.channels)
                         val pcm = ByteArray(mono.size * 2)
                         val bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
                         for (i in mono.indices) bb.putShort(i * 2, mono[i])
-                        buildAcousticPcmWordTimings(segment, pcm, parsedWav.sampleRate)
+                        buildAcousticPcmWordTimings(part.segment, pcm, parsedWav.sampleRate)
                     } else null
 
                     if (!acoustic.isNullOrEmpty()) {
                         acoustic.map { it.copy(startMs = cumulativeMs + it.startMs, endMs = cumulativeMs + it.endMs) }
                     } else {
-                        val speechWindow = AudioExportEngine.detectActiveSpeechWindowMs(partFile)
+                        val speechWindow = AudioExportEngine.detectActiveSpeechWindowMs(part.partFile)
                             ?: (0L to segDurationMs)
                         val activeStartMs = cumulativeMs + speechWindow.first
                         val activeDurationMs = (speechWindow.second - speechWindow.first).coerceAtLeast(180L)
                         buildSegmentWordTimings(
-                            segment = segment,
+                            segment = part.segment,
                             segmentStartMs = activeStartMs,
                             segmentDurationMs = activeDurationMs
                         )
@@ -2501,19 +2690,12 @@ class TtsAudiobookManager(context: Context) {
                 }
                 capturedTimings.addAll(segWordTimings)
                 cumulativeMs += segDurationMs
-
-                withContext(Dispatchers.Main.immediate) {
-                    _state.update {
-                        it.copy(
-                            downloadProgress = ((idx + 1).toFloat() / segments.size.coerceAtLeast(1))
-                        )
-                    }
-                }
             }
 
+            val orderedPartFiles = synthesizedParts.map { it.partFile }
             val finalWav = File(audioDir, "${chapterId}.wav")
-            mergeWavFiles(tempFiles, finalWav)
-            tempFiles.forEach { it.delete() }
+            mergeWavFiles(orderedPartFiles, finalWav)
+            orderedPartFiles.forEach { it.delete() }
             runCatching {
                 File("${finalWav.absolutePath}.voice.txt").writeText(buildCurrentVoiceStamp())
             }
@@ -2524,10 +2706,15 @@ class TtsAudiobookManager(context: Context) {
                     it.copy(
                         isDownloadingAudio = false,
                         downloadProgress = 1f,
-                        statusMessage = "Audiolivro com destaque salvo para reprodução offline."
+                        statusMessage = if (it.isPlaying) {
+                            it.statusMessage
+                        } else {
+                            "Audiolivro com destaque salvo para reprodução offline."
+                        }
                     )
                 }
             }
+            onProgress(1f)
             Result.success(finalWav.absolutePath to timingsJson)
         } catch (e: Exception) {
             tempFiles.forEach { runCatching { it.delete() } }
@@ -2537,7 +2724,11 @@ class TtsAudiobookManager(context: Context) {
                     it.copy(
                         isDownloadingAudio = false,
                         downloadProgress = 0f,
-                        statusMessage = e.localizedMessage ?: "Erro ao baixar áudio."
+                        statusMessage = if (it.isPlaying) {
+                            it.statusMessage
+                        } else {
+                            e.localizedMessage ?: "Erro ao baixar áudio."
+                        }
                     )
                 }
             }
@@ -2667,6 +2858,7 @@ class TtsAudiobookManager(context: Context) {
         if (currentText != text || _state.value.activeChapterId != chapterId || currentExcludedMediaRanges != mediaRanges) {
             currentText = text
             currentExcludedMediaRanges = mediaRanges
+            segmentMeasuredDurationsMs.clear()
             clearNativePrefetchCache()
             prefetchedMsSegments.clear()
             currentSegments = segmentText(
@@ -2682,6 +2874,8 @@ class TtsAudiobookManager(context: Context) {
                     totalSegments = currentSegments.size,
                     currentSegmentIndex = 0,
                     currentProgressFraction = 0f,
+                    elapsedDurationSec = 0,
+                    totalDurationSec = estSec,
                     remainingDurationSec = estSec
                 )
             }
@@ -2690,6 +2884,41 @@ class TtsAudiobookManager(context: Context) {
 
     private fun estimateSecondsForChars(chars: Int, rate: Float): Int {
         return ((chars / (14f * rate.coerceAtLeast(0.5f)))).roundToInt().coerceAtLeast(1)
+    }
+
+    private fun computePlaybackClockSec(
+        segmentIndex: Int,
+        segPlayedMs: Long,
+        segTotalMs: Long,
+        rate: Float,
+        multiplier: Int = 1
+    ): Triple<Int, Int, Int> {
+        if (currentSegments.isEmpty()) return Triple(0, 0, 0)
+        var elapsedBeforeMs = 0L
+        for (i in 0 until segmentIndex.coerceAtMost(currentSegments.size)) {
+            elapsedBeforeMs += segmentMeasuredDurationsMs[i]
+                ?: (estimateSecondsForChars(currentSegments[i].text.length * multiplier, rate) * 1000L)
+        }
+        val curSeg = currentSegments.getOrNull(segmentIndex)
+        val defaultSegMs = if (curSeg != null) {
+            estimateSecondsForChars(curSeg.text.length * multiplier, rate) * 1000L
+        } else {
+            320L
+        }
+        val effectiveSegTotalMs = maxOf(segTotalMs, segPlayedMs, defaultSegMs, 320L)
+        val clampedSegPlayedMs = segPlayedMs.coerceIn(0L, effectiveSegTotalMs)
+        var remainingAfterMs = 0L
+        for (i in (segmentIndex + 1) until currentSegments.size) {
+            remainingAfterMs += segmentMeasuredDurationsMs[i]
+                ?: (estimateSecondsForChars(currentSegments[i].text.length * multiplier, rate) * 1000L)
+        }
+        val totalMs = (elapsedBeforeMs + effectiveSegTotalMs + remainingAfterMs).coerceAtLeast(1000L)
+        val elapsedMs = (elapsedBeforeMs + clampedSegPlayedMs).coerceIn(0L, totalMs)
+        val remMs = (totalMs - elapsedMs).coerceAtLeast(0L)
+        val totalSec = (totalMs / 1000.0).roundToInt().coerceAtLeast(1)
+        val elapsedSec = (elapsedMs / 1000.0).roundToInt().coerceIn(0, totalSec)
+        val remSec = (remMs / 1000.0).roundToInt().coerceAtLeast(0)
+        return Triple(elapsedSec, totalSec, remSec)
     }
 
     private fun playLiveTtsFromSegment(
@@ -2866,10 +3095,13 @@ class TtsAudiobookManager(context: Context) {
                 playAndroidAcousticSegment(chapterId, nextIdx, reuseTrack = reuseTrack, trackBaseFrames = trackBaseFrames)
             } else {
                 stopNativeAudioTrackAndSession()
+                val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         currentProgressFraction = 1f,
+                        elapsedDurationSec = finTot,
+                        totalDurationSec = finTot,
                         remainingDurationSec = 0,
                         activeSegmentRange = null,
                         activeWordRange = null
@@ -2883,6 +3115,7 @@ class TtsAudiobookManager(context: Context) {
         }
 
         if (reuseTrack == null) {
+            val (elSec, totSec, calcRemSec) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
             _state.update {
                 it.copy(
                     isPlaying = true,
@@ -2893,7 +3126,9 @@ class TtsAudiobookManager(context: Context) {
                     currentSegmentIndex = segmentIndex,
                     totalSegments = currentSegments.size,
                     currentProgressFraction = progress.coerceIn(0f, 1f),
-                    remainingDurationSec = remSec,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = calcRemSec,
                     activeSegmentRange = segment.startChar until segment.endChar,
                     activeWordRange = null,
                     activeSegmentIsDialogue = segment.isDialogue,
@@ -2997,6 +3232,7 @@ class TtsAudiobookManager(context: Context) {
                 }
 
                 val nextIdx = segmentIndex + 1
+                segmentMeasuredDurationsMs[segmentIndex] = totalMs
                 if (nextIdx < currentSegments.size) {
                     val nextBaseFrames = effectiveBaseFrames + (writtenPcmBytes.get() / 2L)
                     if (nextBaseFrames < 300_000_000L && track.state == AudioTrack.STATE_INITIALIZED) {
@@ -3008,10 +3244,13 @@ class TtsAudiobookManager(context: Context) {
                 } else {
                     stopNativeAudioTrackAndSession()
                     clearNativePrefetchCache()
+                    val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
                     _state.update {
                         it.copy(
                             isPlaying = false,
                             currentProgressFraction = 1f,
+                            elapsedDurationSec = finTot,
+                            totalDurationSec = finTot,
                             remainingDurationSec = 0,
                             activeSegmentRange = null,
                             activeWordRange = null
@@ -3115,10 +3354,13 @@ class TtsAudiobookManager(context: Context) {
                 playNeuralOfflineSegment(chapterId, nextIdx, reuseTrack = reuseTrack, trackBaseFrames = trackBaseFrames)
             } else {
                 stopNativeAudioTrackAndSession()
+                val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         currentProgressFraction = 1f,
+                        elapsedDurationSec = finTot,
+                        totalDurationSec = finTot,
                         remainingDurationSec = 0,
                         activeSegmentRange = null,
                         activeWordRange = null
@@ -3132,6 +3374,7 @@ class TtsAudiobookManager(context: Context) {
         }
 
         if (reuseTrack == null) {
+            val (elSec, totSec, calcRemSec) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
             _state.update {
                 it.copy(
                     isPlaying = true,
@@ -3142,7 +3385,9 @@ class TtsAudiobookManager(context: Context) {
                     currentSegmentIndex = segmentIndex,
                     totalSegments = currentSegments.size,
                     currentProgressFraction = progress.coerceIn(0f, 1f),
-                    remainingDurationSec = remSec,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = calcRemSec,
                     activeSegmentRange = segment.startChar until segment.endChar,
                     activeWordRange = null,
                     activeSegmentIsDialogue = segment.isDialogue,
@@ -3193,8 +3438,17 @@ class TtsAudiobookManager(context: Context) {
                     playNeuralOfflineSegment(chapterId, nextIdx, reuseTrack = reuseTrack, trackBaseFrames = trackBaseFrames)
                 } else {
                     stopNativeAudioTrackAndSession()
+                    val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
                     _state.update {
-                        it.copy(isPlaying = false, currentProgressFraction = 1f, remainingDurationSec = 0, activeSegmentRange = null, activeWordRange = null)
+                        it.copy(
+                            isPlaying = false,
+                            currentProgressFraction = 1f,
+                            elapsedDurationSec = finTot,
+                            totalDurationSec = finTot,
+                            remainingDurationSec = 0,
+                            activeSegmentRange = null,
+                            activeWordRange = null
+                        )
                     }
                     syncNotificationState()
                     onChapterFinishedCallback?.invoke()
@@ -3278,6 +3532,7 @@ class TtsAudiobookManager(context: Context) {
             }
 
             val nextIdx = segmentIndex + 1
+            segmentMeasuredDurationsMs[segmentIndex] = totalMs
             if (nextIdx < currentSegments.size) {
                 val nextBaseFrames = effectiveBaseFrames + (writtenPcmBytes.get() / 2L)
                 if (nextBaseFrames < 300_000_000L && track.state == AudioTrack.STATE_INITIALIZED) {
@@ -3289,10 +3544,13 @@ class TtsAudiobookManager(context: Context) {
             } else {
                 stopNativeAudioTrackAndSession()
                 clearNativePrefetchCache()
+                val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         currentProgressFraction = 1f,
+                        elapsedDurationSec = finTot,
+                        totalDurationSec = finTot,
                         remainingDurationSec = 0,
                         activeSegmentRange = null,
                         activeWordRange = null
@@ -3413,10 +3671,13 @@ class TtsAudiobookManager(context: Context) {
             } else {
                 stopNativeAudioTrackAndSession()
                 clearNativePrefetchCache()
+                val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         currentProgressFraction = 1f,
+                        elapsedDurationSec = finTot,
+                        totalDurationSec = finTot,
                         remainingDurationSec = 0,
                         activeSegmentRange = null,
                         activeWordRange = null
@@ -3434,6 +3695,7 @@ class TtsAudiobookManager(context: Context) {
         val initialWord = initialWordOverride
 
         if (reuseTrack == null) {
+            val (elSec, totSec, calcRemSec) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
             _state.update {
                 it.copy(
                     isPlaying = true,
@@ -3444,7 +3706,9 @@ class TtsAudiobookManager(context: Context) {
                     currentSegmentIndex = segmentIndex,
                     totalSegments = currentSegments.size,
                     currentProgressFraction = progress.coerceIn(0f, 1f),
-                    remainingDurationSec = remSec,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = calcRemSec,
                     activeSegmentRange = segment.startChar until segment.endChar,
                     activeWordRange = null,
                     activeSegmentIsDialogue = segment.isDialogue,
@@ -3904,6 +4168,8 @@ class TtsAudiobookManager(context: Context) {
             onlineCooldownUntilMs = 0L
             bypassOnlineForSession = false
             val nextIdx = segmentIndex + 1
+            val finalSegDurMs = maxOf(actualDurationMsRef.get(), ((writtenPcmBytes.get() / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE)).coerceAtLeast(180L)
+            segmentMeasuredDurationsMs[segmentIndex] = finalSegDurMs
             if (nextIdx < currentSegments.size) {
                 val nextBaseFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L)
                 if (nextBaseFrames < 300_000_000L && track.state == AudioTrack.STATE_INITIALIZED) {
@@ -3920,10 +4186,13 @@ class TtsAudiobookManager(context: Context) {
             } else {
                 stopNativeAudioTrackAndSession()
                 clearNativePrefetchCache()
+                val (_, finTot, _) = computePlaybackClockSec(segmentIndex, finalSegDurMs, finalSegDurMs, _state.value.speechRate)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         currentProgressFraction = 1f,
+                        elapsedDurationSec = finTot,
+                        totalDurationSec = finTot,
                         remainingDurationSec = 0,
                         activeSegmentRange = null,
                         activeWordRange = null
@@ -4113,9 +4382,13 @@ class TtsAudiobookManager(context: Context) {
 
                     val segFrac = (playedMs.toFloat() / estTotalSegMs).coerceIn(0f, 1f)
                     val overallFrac = ((segment.index + segFrac) / totalSegs).coerceIn(0f, 1f)
-                    val remSegSec = ((estTotalSegMs - playedMs).coerceAtLeast(0L) / 1000f)
-                    val remAfterSec = estimateSecondsForChars(remainingCharsAfter, _state.value.speechRate)
-                    val totalRem = (remSegSec + if (segment.index < currentSegments.lastIndex) remAfterSec else 0).roundToInt()
+                    segmentMeasuredDurationsMs[segment.index] = estTotalSegMs
+                    val (elapsedClockSec, totalClockSec, totalRem) = computePlaybackClockSec(
+                        segmentIndex = segment.index,
+                        segPlayedMs = playedMs,
+                        segTotalMs = estTotalSegMs,
+                        rate = _state.value.speechRate
+                    )
 
                     _state.update { current ->
                         current.copy(
@@ -4123,9 +4396,12 @@ class TtsAudiobookManager(context: Context) {
                             activeSegmentRange = segRange,
                             activeWordRange = monotonicWord,
                             currentProgressFraction = overallFrac,
+                            elapsedDurationSec = elapsedClockSec,
+                            totalDurationSec = totalClockSec,
                             remainingDurationSec = totalRem
                         )
                     }
+                    syncNotificationState()
                     delay(18L)
                 }
             } finally {
@@ -4195,6 +4471,14 @@ class TtsAudiobookManager(context: Context) {
         val remainingChars = currentSegments.drop(segmentIndex).sumOf { it.text.length } * 2
         val remSec = estimateSecondsForChars(remainingChars, _state.value.speechRate)
 
+        val (elSec, totSec, calcRemSec) = computePlaybackClockSec(
+            segmentIndex = segmentIndex,
+            segPlayedMs = 0L,
+            segTotalMs = 0L,
+            rate = _state.value.speechRate,
+            multiplier = 2
+        )
+
         if (phase == "ORIGINAL" || transSeg == null) {
             _state.update {
                 it.copy(
@@ -4206,7 +4490,9 @@ class TtsAudiobookManager(context: Context) {
                     currentSegmentIndex = segmentIndex,
                     totalSegments = currentSegments.size,
                     currentProgressFraction = progress.coerceIn(0f, 1f),
-                    remainingDurationSec = remSec,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = calcRemSec,
                     activeSegmentRange = origSeg.startChar until origSeg.endChar,
                     activeWordRange = findFirstWordInSegment(origSeg)
                 )
@@ -4231,7 +4517,9 @@ class TtsAudiobookManager(context: Context) {
                     currentSegmentIndex = segmentIndex,
                     totalSegments = currentSegments.size,
                     currentProgressFraction = progress.coerceIn(0f, 1f),
-                    remainingDurationSec = remSec,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = calcRemSec,
                     activeSegmentRange = origSeg.startChar until origSeg.endChar,
                     activeWordRange = null
                 )
@@ -4298,10 +4586,13 @@ class TtsAudiobookManager(context: Context) {
 
         mp.setOnCompletionListener {
             tickerJob?.cancel()
+            val finTotal = ((mp.duration.coerceAtLeast(1) / 1000f) / _state.value.speechRate.coerceAtLeast(0.5f)).roundToInt().coerceAtLeast(1)
             _state.update {
                 it.copy(
                     isPlaying = false,
                     currentProgressFraction = 1f,
+                    elapsedDurationSec = finTotal,
+                    totalDurationSec = finTotal,
                     remainingDurationSec = 0,
                     activeWordRange = null,
                     activeSegmentRange = null
@@ -4320,7 +4611,10 @@ class TtsAudiobookManager(context: Context) {
             return
         }
         val totalMs = mp.duration.coerceAtLeast(1)
-        val initialRem = (((totalMs - seekTargetMs).coerceAtLeast(0L)) / 1000f / _state.value.speechRate).roundToInt()
+        val rate = _state.value.speechRate.coerceAtLeast(0.5f)
+        val initialTotalSec = ((totalMs / 1000f) / rate).roundToInt().coerceAtLeast(1)
+        val initialElapsedSec = ((seekTargetMs / 1000f) / rate).roundToInt().coerceIn(0, initialTotalSec)
+        val initialRem = (initialTotalSec - initialElapsedSec).coerceAtLeast(0)
         val initialSegIdx = matchedTiming?.let { m ->
             currentSegments.indexOfFirst { m.startChar in it.startChar..it.endChar }.coerceAtLeast(0)
         } ?: 0
@@ -4334,6 +4628,8 @@ class TtsAudiobookManager(context: Context) {
                 currentSegmentIndex = initialSegIdx,
                 totalSegments = currentSegments.size,
                 currentProgressFraction = (seekTargetMs.toFloat() / totalMs).coerceIn(0f, 1f),
+                elapsedDurationSec = initialElapsedSec,
+                totalDurationSec = initialTotalSec,
                 remainingDurationSec = initialRem,
                 activeSegmentRange = matchedTiming?.let { m -> m.segmentStartChar until m.segmentEndChar },
                 activeWordRange = matchedTiming?.let { m -> m.startChar until m.endChar }
@@ -4368,7 +4664,10 @@ class TtsAudiobookManager(context: Context) {
             while (isActive && runCatching { mp.isPlaying }.getOrDefault(false)) {
                 val posMs = runCatching { mp.currentPosition.toLong() }.getOrNull() ?: break
                 val durMs = runCatching { mp.duration.coerceAtLeast(1).toLong() }.getOrNull() ?: break
-                val remSec = (((durMs - posMs).coerceAtLeast(0L)) / 1000f / _state.value.speechRate).roundToInt()
+                val rate = _state.value.speechRate.coerceAtLeast(0.5f)
+                val totalSec = ((durMs / 1000f) / rate).roundToInt().coerceAtLeast(1)
+                val elapsedSec = ((posMs / 1000f) / rate).roundToInt().coerceIn(0, totalSec)
+                val remSec = (totalSec - elapsedSec).coerceAtLeast(0)
                 val match = currentWordTimings.lastOrNull { posMs >= it.startMs }
                     ?: currentWordTimings.firstOrNull()
                 if (match != null) {
@@ -4379,12 +4678,24 @@ class TtsAudiobookManager(context: Context) {
                         it.copy(
                             currentSegmentIndex = segIdx,
                             currentProgressFraction = (posMs.toFloat() / durMs).coerceIn(0f, 1f),
+                            elapsedDurationSec = elapsedSec,
+                            totalDurationSec = totalSec,
                             remainingDurationSec = remSec,
                             activeSegmentRange = match.segmentStartChar until match.segmentEndChar,
                             activeWordRange = match.startChar until match.endChar
                         )
                     }
+                } else {
+                    _state.update {
+                        it.copy(
+                            currentProgressFraction = (posMs.toFloat() / durMs).coerceIn(0f, 1f),
+                            elapsedDurationSec = elapsedSec,
+                            totalDurationSec = totalSec,
+                            remainingDurationSec = remSec
+                        )
+                    }
                 }
+                syncNotificationState()
                 delay(25L)
             }
         }
@@ -4414,8 +4725,7 @@ class TtsAudiobookManager(context: Context) {
                         activeSpokenSegmentIndex = seg.index
                         activeSpokenMapping = utteranceMappings[utteranceId]
 
-                        val remainingChars = currentSegments.drop(seg.index).sumOf { it.text.length }
-                        val remSec = estimateSecondsForChars(remainingChars, _state.value.speechRate)
+                        val (elSec, totSec, calcRemSec) = computePlaybackClockSec(seg.index, 0L, 0L, _state.value.speechRate)
                         val totalSegs = currentSegments.size.coerceAtLeast(1)
 
                         val segRange = seg.startChar until seg.endChar
@@ -4426,11 +4736,14 @@ class TtsAudiobookManager(context: Context) {
                                 currentSegmentIndex = seg.index,
                                 totalSegments = currentSegments.size,
                                 currentProgressFraction = (seg.index.toFloat() / totalSegs).coerceIn(0f, 1f),
-                                remainingDurationSec = remSec,
+                                elapsedDurationSec = elSec,
+                                totalDurationSec = totSec,
+                                remainingDurationSec = calcRemSec,
                                 activeSegmentRange = segRange,
                                 activeWordRange = if (alreadyHasRange) it.activeWordRange else keepingExisting
                             )
                         }
+                        syncNotificationState()
 
                         if (isLive) {
                             val chId = _state.value.activeChapterId
@@ -4629,6 +4942,7 @@ class TtsAudiobookManager(context: Context) {
                     )
 
                     if (!suspiciousSilent && startedAt != null && finishedSeg != null && finishedSeg.text.length >= 12 && elapsedMs >= 200L) {
+                        segmentMeasuredDurationsMs[finishedSeg.index] = elapsedMs
                         val elapsedSec = (elapsedMs / 1000f - 0.14f).coerceAtLeast(0.25f)
                         val rate = _state.value.speechRate.coerceAtLeast(0.5f)
                         val totalWeight = estimateSegmentEffectiveWeight(finishedSeg.text)
@@ -4644,10 +4958,13 @@ class TtsAudiobookManager(context: Context) {
                         val uttGen = parts.getOrNull(1)?.toLongOrNull() ?: playbackGeneration
                         scope.launch {
                             if (uttGen != playbackGeneration) return@launch
+                            val totalMediaSec = estimateSecondsForChars(currentText.length, _state.value.speechRate)
                             _state.update {
                                 it.copy(
                                     isPlaying = false,
                                     currentProgressFraction = 1f,
+                                    elapsedDurationSec = totalMediaSec,
+                                    totalDurationSec = totalMediaSec,
                                     remainingDurationSec = 0,
                                     activeSegmentRange = null,
                                     activeWordRange = null
@@ -4727,10 +5044,13 @@ class TtsAudiobookManager(context: Context) {
                                     }
                                 } else {
                                     cancelRangeSyncJobs()
+                                    val (_, finTot, _) = computePlaybackClockSec(segIdx, elapsedMs, elapsedMs, _state.value.speechRate)
                                     _state.update {
                                         it.copy(
                                             isPlaying = false,
                                             currentProgressFraction = 1f,
+                                            elapsedDurationSec = finTot,
+                                            totalDurationSec = finTot,
                                             remainingDurationSec = 0,
                                             activeSegmentRange = null,
                                             activeWordRange = null
@@ -4894,12 +5214,21 @@ class TtsAudiobookManager(context: Context) {
     private fun finishBilingualPlayback() {
         cancelRangeSyncJobs()
         fallbackWordJob?.cancel()
+        val (_, finTot, _) = computePlaybackClockSec(
+            segmentIndex = (currentSegments.size - 1).coerceAtLeast(0),
+            segPlayedMs = 0L,
+            segTotalMs = 0L,
+            rate = _state.value.speechRate,
+            multiplier = 2
+        )
         _state.update {
             it.copy(
                 isPlaying = false,
                 activeBilingualPhase = null,
                 activeTranslatedSnippet = null,
                 currentProgressFraction = 1f,
+                elapsedDurationSec = finTot,
+                totalDurationSec = finTot,
                 remainingDurationSec = 0,
                 activeSegmentRange = null,
                 activeWordRange = null
@@ -4970,12 +5299,24 @@ class TtsAudiobookManager(context: Context) {
                     if (utteranceRangeReceived[utteranceId] == true) break
 
                     val withinSegFrac = (idx.toFloat() / words.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val segPlayedNowMs = (SystemClock.elapsedRealtime() - speechAnchorMs).coerceAtLeast(0L)
+                    val estSegTotalMs = targetStartOffsetsMs.lastOrNull()?.plus(260L) ?: 320L
+                    val (elSec, totSec, calcRemSec) = computePlaybackClockSec(
+                        segmentIndex = segment.index,
+                        segPlayedMs = segPlayedNowMs,
+                        segTotalMs = estSegTotalMs,
+                        rate = rate
+                    )
                     _state.update {
                         it.copy(
                             activeWordRange = wordRange,
-                            currentProgressFraction = ((segment.index + withinSegFrac) / totalSegs).coerceIn(0f, 1f)
+                            currentProgressFraction = ((segment.index + withinSegFrac) / totalSegs).coerceIn(0f, 1f),
+                            elapsedDurationSec = elSec,
+                            totalDurationSec = totSec,
+                            remainingDurationSec = calcRemSec
                         )
                     }
+                    syncNotificationState()
                 }
             }
         }
@@ -5422,6 +5763,8 @@ class TtsAudiobookManager(context: Context) {
         stopAllPlayback()
         tts?.shutdown()
         tts = null
+        downloadTts?.shutdown()
+        downloadTts = null
     }
 
     companion object {
@@ -5429,6 +5772,18 @@ class TtsAudiobookManager(context: Context) {
         private const val NATIVE_PCM_SAMPLE_RATE = 48000
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
         private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
+
+        fun formatMusicClockDuration(totalSeconds: Int): String {
+            val safe = totalSeconds.coerceAtLeast(0)
+            val hrs = safe / 3600
+            val mins = (safe % 3600) / 60
+            val secs = safe % 60
+            return if (hrs > 0) {
+                String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+            } else {
+                String.format(Locale.US, "%02d:%02d", mins, secs)
+            }
+        }
 
         private val NON_BREAKING_ABBREVIATIONS = setOf(
             "dr", "dra", "sr", "sra", "srta", "prof", "profa", "mr", "mrs", "ms", "st",

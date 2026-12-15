@@ -589,7 +589,7 @@ fun ReaderScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (book != null && (isLoadingChapters || isImporting)) {
+                if (book != null && (isLoadingChapters || (isImporting && !book.sourceUrl.isNullOrBlank() && chapters.isEmpty()))) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)

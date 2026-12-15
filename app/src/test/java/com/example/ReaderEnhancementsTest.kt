@@ -1984,6 +1984,20 @@ class ReaderEnhancementsTest {
         assertTrue(parsedFloatWav != null && parsedFloatWav.samples.size == floatCount)
         assertTrue(parsedFloatWav!!.samples[0] in 16_000..16_500)
     }
+
+    @Test
+    fun formatMusicClockDuration_formatsMinutesSecondsAndHoursAccurately() {
+        assertEquals("00:00", TtsAudiobookManager.formatMusicClockDuration(-5))
+        assertEquals("00:00", TtsAudiobookManager.formatMusicClockDuration(0))
+        assertEquals("01:05", TtsAudiobookManager.formatMusicClockDuration(65))
+        assertEquals("59:59", TtsAudiobookManager.formatMusicClockDuration(3599))
+        assertEquals("1:00:00", TtsAudiobookManager.formatMusicClockDuration(3600))
+        assertEquals("1:04:18", TtsAudiobookManager.formatMusicClockDuration(3858))
+
+        val defaultState = AudioPlaybackUiState()
+        assertEquals(0, defaultState.elapsedDurationSec)
+        assertEquals(0, defaultState.totalDurationSec)
+    }
 }
 
 

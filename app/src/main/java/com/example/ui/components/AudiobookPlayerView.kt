@@ -101,6 +101,7 @@ import com.example.engine.AudioPlaybackUiState
 import com.example.engine.NotesAudioUiState
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
+import com.example.engine.TtsAudiobookManager
 import com.example.ui.BatchDownloadState
 import com.example.ui.screens.BookCoverArt
 import com.example.ui.theme.LocalReaderTheme
@@ -209,14 +210,40 @@ fun AudiobookPlayerScreen(
         splitChapterIntoTranscriptParagraphs(chapter.contentText)
     }
 
-    val estimatedRemainingSec = remember(audioState.remainingDurationSec, chapter.contentText, progressFraction, preferences.ttsSpeechRate, isThisChapterActive) {
-        if (isThisChapterActive && audioState.remainingDurationSec > 0) {
-            audioState.remainingDurationSec
+    val estimatedTotalSec = remember(
+        audioState.totalDurationSec,
+        audioState.elapsedDurationSec,
+        audioState.remainingDurationSec,
+        chapter.contentText,
+        preferences.ttsSpeechRate,
+        isThisChapterActive
+    ) {
+        if (isThisChapterActive && audioState.totalDurationSec > 0) {
+            audioState.totalDurationSec
+        } else if (isThisChapterActive && audioState.remainingDurationSec > 0) {
+            (audioState.elapsedDurationSec + audioState.remainingDurationSec).coerceAtLeast(1)
         } else {
             val words = chapter.contentText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
             val rate = preferences.ttsSpeechRate.safeFiniteCoerced(1.0f, 0.6f, 2.5f)
-            ((words * (1f - progressFraction)) / (2.55f * rate)).safeRoundToInt(10).coerceAtLeast(10)
+            (words / (2.55f * rate)).safeRoundToInt(10).coerceAtLeast(10)
         }
+    }
+    val estimatedElapsedSec = remember(
+        audioState.elapsedDurationSec,
+        estimatedTotalSec,
+        progressFraction,
+        isThisChapterActive
+    ) {
+        if (isThisChapterActive) {
+            audioState.elapsedDurationSec.coerceIn(0, estimatedTotalSec)
+        } else {
+            (estimatedTotalSec * progressFraction).safeRoundToInt(0).coerceIn(0, estimatedTotalSec)
+        }
+    }
+    val estimatedRemainingSec = if (isThisChapterActive && audioState.remainingDurationSec > 0) {
+        audioState.remainingDurationSec
+    } else {
+        (estimatedTotalSec - estimatedElapsedSec).coerceAtLeast(0)
     }
 
     val scrollContainerState = rememberScrollState()
@@ -437,6 +464,8 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
+                    elapsedSec = estimatedElapsedSec,
+                    totalSec = estimatedTotalSec,
                     remainingSec = estimatedRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
@@ -464,6 +493,8 @@ fun AudiobookPlayerScreen(
                     showText = showText,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
+                    elapsedSec = estimatedElapsedSec,
+                    totalSec = estimatedTotalSec,
                     remainingSec = estimatedRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
@@ -488,6 +519,8 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
+                    elapsedSec = estimatedElapsedSec,
+                    totalSec = estimatedTotalSec,
                     remainingSec = estimatedRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
@@ -509,6 +542,8 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
+                    elapsedSec = estimatedElapsedSec,
+                    totalSec = estimatedTotalSec,
                     remainingSec = estimatedRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
@@ -530,6 +565,8 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
+                    elapsedSec = estimatedElapsedSec,
+                    totalSec = estimatedTotalSec,
                     remainingSec = estimatedRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
@@ -568,6 +605,8 @@ private fun VinylStudioPlayerSection(
     totalChapters: Int,
     isPlaying: Boolean,
     progressFraction: Float,
+    elapsedSec: Int,
+    totalSec: Int,
     remainingSec: Int,
     speechRate: Float,
     hasPrevChapter: Boolean,
@@ -721,13 +760,16 @@ private fun VinylStudioPlayerSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${safeProgressPercent(progressFraction)}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onSurfaceVariant
+                        text = TtsAudiobookManager.formatMusicClockDuration(elapsedSec),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = theme.onSurface
                     )
                     Text(
-                        text = "Restam ${formatPlayerDuration(remainingSec)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${TtsAudiobookManager.formatMusicClockDuration(totalSec)} (-${TtsAudiobookManager.formatMusicClockDuration(remainingSec)})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = theme.onSurfaceVariant
                     )
                 }
@@ -764,6 +806,8 @@ private fun LyricStagePlayerSection(
     showText: Boolean,
     isPlaying: Boolean,
     progressFraction: Float,
+    elapsedSec: Int,
+    totalSec: Int,
     remainingSec: Int,
     speechRate: Float,
     hasPrevChapter: Boolean,
@@ -913,13 +957,16 @@ private fun LyricStagePlayerSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${safeProgressPercent(progressFraction)}% ouvido",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onSurfaceVariant
+                        text = TtsAudiobookManager.formatMusicClockDuration(elapsedSec),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = theme.onSurface
                     )
                     Text(
-                        text = "Restam ${formatPlayerDuration(remainingSec)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${TtsAudiobookManager.formatMusicClockDuration(totalSec)} (-${TtsAudiobookManager.formatMusicClockDuration(remainingSec)})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = theme.onSurfaceVariant
                     )
                 }
@@ -946,6 +993,8 @@ private fun WaveSpectrumPlayerSection(
     totalChapters: Int,
     isPlaying: Boolean,
     progressFraction: Float,
+    elapsedSec: Int,
+    totalSec: Int,
     remainingSec: Int,
     speechRate: Float,
     hasPrevChapter: Boolean,
@@ -1077,8 +1126,8 @@ private fun WaveSpectrumPlayerSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${safeProgressPercent(progressFraction)}% • ${formatPlayerDuration(remainingSec)}",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "${TtsAudiobookManager.formatMusicClockDuration(elapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(totalSec)} • ${safeProgressPercent(progressFraction)}%",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = theme.onSurfaceVariant
                 )
                 SpeedBadgePill(speechRate = speechRate, onChangeSpeechRate = onChangeSpeechRate)
@@ -1106,6 +1155,8 @@ private fun MinimalZenPlayerSection(
     totalChapters: Int,
     isPlaying: Boolean,
     progressFraction: Float,
+    elapsedSec: Int,
+    totalSec: Int,
     remainingSec: Int,
     speechRate: Float,
     hasPrevChapter: Boolean,
@@ -1186,13 +1237,16 @@ private fun MinimalZenPlayerSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${safeProgressPercent(progressFraction)}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onSurfaceVariant
+                        text = TtsAudiobookManager.formatMusicClockDuration(elapsedSec),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = theme.onSurface
                     )
                     Text(
-                        text = "${formatPlayerDuration(remainingSec)} restantes",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${TtsAudiobookManager.formatMusicClockDuration(totalSec)} (-${TtsAudiobookManager.formatMusicClockDuration(remainingSec)})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = theme.onSurfaceVariant
                     )
                 }
@@ -1225,6 +1279,8 @@ private fun CarDrivePlayerSection(
     totalChapters: Int,
     isPlaying: Boolean,
     progressFraction: Float,
+    elapsedSec: Int,
+    totalSec: Int,
     remainingSec: Int,
     speechRate: Float,
     hasPrevChapter: Boolean,
@@ -1309,8 +1365,8 @@ private fun CarDrivePlayerSection(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${book.title} • Cap. $chapterPosition/$totalChapters • ${formatPlayerDuration(remainingSec)}",
-                    style = MaterialTheme.typography.titleSmall,
+                    text = "${book.title} • Cap. $chapterPosition/$totalChapters • ${TtsAudiobookManager.formatMusicClockDuration(elapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(totalSec)}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                     color = theme.primary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -1318,16 +1374,37 @@ private fun CarDrivePlayerSection(
                 )
             }
 
-            ModernAudioScrubber(
-                progress = progressFraction,
-                onSeekFraction = onSeekFraction,
-                variant = ScrubberVariant.SEGMENTED,
-                isPlaying = isPlaying,
-                primaryColor = theme.primary,
-                glowColor = theme.glowPrimary,
-                trackColor = theme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ModernAudioScrubber(
+                    progress = progressFraction,
+                    onSeekFraction = onSeekFraction,
+                    variant = ScrubberVariant.SEGMENTED,
+                    isPlaying = isPlaying,
+                    primaryColor = theme.primary,
+                    glowColor = theme.glowPrimary,
+                    trackColor = theme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = TtsAudiobookManager.formatMusicClockDuration(elapsedSec),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = theme.onSurface
+                    )
+                    Text(
+                        text = "${TtsAudiobookManager.formatMusicClockDuration(totalSec)} (-${TtsAudiobookManager.formatMusicClockDuration(remainingSec)})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = theme.onSurfaceVariant
+                    )
+                }
+            }
 
             // Oversized accessible touch buttons for effortless control
             Row(
@@ -1738,8 +1815,19 @@ fun PersistentAudioMiniPlayer(
     val subtitle = if (isNotesMode) {
         "Nota ${notesAudioState.currentIndex + 1}/${notesAudioState.totalCount.coerceAtLeast(1)} • ${notesAudioState.currentText}"
     } else {
-        val pct = safeProgressPercent(audioState.currentProgressFraction)
-        "${activeBook?.title ?: "Audiolivro"} • $pct% • ${String.format("%.2g", audioState.speechRate.safeFiniteCoerced(1.0f, 0.5f, 2.5f))}x"
+        val miniTotalSec = if (audioState.totalDurationSec > 0) {
+            audioState.totalDurationSec
+        } else {
+            (audioState.elapsedDurationSec + audioState.remainingDurationSec).coerceAtLeast(0)
+        }
+        val miniElapsedSec = audioState.elapsedDurationSec.coerceIn(0, miniTotalSec.coerceAtLeast(audioState.elapsedDurationSec))
+        val rateText = String.format("%.2g", audioState.speechRate.safeFiniteCoerced(1.0f, 0.5f, 2.5f))
+        if (miniTotalSec > 0) {
+            "${TtsAudiobookManager.formatMusicClockDuration(miniElapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(miniTotalSec)} • ${activeBook?.title ?: "Audiolivro"} • ${rateText}x"
+        } else {
+            val pct = safeProgressPercent(audioState.currentProgressFraction)
+            "${activeBook?.title ?: "Audiolivro"} • $pct% • ${rateText}x"
+        }
     }
     val playing = if (isNotesMode) notesAudioState.isPlaying else audioState.isPlaying
     val progress = if (isNotesMode) {
@@ -1806,7 +1894,7 @@ fun PersistentAudioMiniPlayer(
                     )
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = theme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

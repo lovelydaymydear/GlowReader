@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import android.net.Uri
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
@@ -7,6 +8,7 @@ import com.example.data.local.ReaderDao
 import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
+import com.example.engine.DownloadNotificationBridge
 import com.example.engine.TtsAudiobookManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,12 +21,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 /**
  * Coordinates batch offline audio synthesis, single-file audio export, per-chapter folder export,
- * and shared BatchDownloadState token ownership so cancelled tasks never overwrite or clear a newer task.
+ * and shared BatchDownloadState token ownership on an app-wide background scope with notification progress.
  */
 internal class BatchAudioExportCoordinator(
+    private val appContext: Context,
     private val scope: CoroutineScope,
     private val dao: ReaderDao,
     private val ttsManager: TtsAudiobookManager,
@@ -39,9 +43,13 @@ internal class BatchAudioExportCoordinator(
     private var activeToken: Long = 0L
     @Volatile
     private var activeJob: Job? = null
+    @Volatile
+    private var activeNotifTaskId: String? = null
 
     fun beginExternalTask(initialState: BatchDownloadState): Long {
         activeJob?.cancel()
+        activeNotifTaskId?.let { DownloadNotificationBridge.completeTask(appContext, it) }
+        activeNotifTaskId = null
         val token = jobTokenCounter.incrementAndGet()
         activeToken = token
         _state.value = initialState
@@ -72,20 +80,31 @@ internal class BatchAudioExportCoordinator(
         activeToken = 0L
         activeJob?.cancel()
         activeJob = null
+        activeNotifTaskId?.let { DownloadNotificationBridge.completeTask(appContext, it) }
+        activeNotifTaskId = null
         _state.value = BatchDownloadState()
     }
 
-    fun downloadChaptersAudio(chapters: List<ChapterEntity>, chapterIndices: List<Int>) {
+    fun downloadChaptersAudio(
+        bookId: String,
+        bookTitle: String,
+        chapters: List<ChapterEntity>,
+        chapterIndices: List<Int>
+    ) {
         val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
             chapters.firstOrNull { it.chapterIndex == idx }
         }
         if (targets.isEmpty()) return
 
         activeJob?.cancel()
+        activeNotifTaskId?.let { DownloadNotificationBridge.completeTask(appContext, it) }
         val token = jobTokenCounter.incrementAndGet()
         activeToken = token
+        val taskId = "audio_batch:${bookId.ifBlank { "book" }}"
+        activeNotifTaskId = taskId
+        val notifTitle = if (bookTitle.isNotBlank()) "Áudio: $bookTitle" else "Baixando audiolivro"
 
-        val job = scope.launch {
+        val job = DownloadNotificationBridge.downloadScope.launch {
             var successCount = 0
             try {
                 targets.forEachIndexed { idx, ch ->
@@ -94,11 +113,41 @@ internal class BatchAudioExportCoordinator(
                         isDownloading = true,
                         completedCount = idx,
                         totalCount = targets.size,
-                        currentChapterTitle = ch.title
+                        currentChapterTitle = ch.title,
+                        downloadingBookId = bookId.takeIf { it.isNotBlank() },
+                        downloadingBookTitle = bookTitle
+                    )
+                    DownloadNotificationBridge.updateTask(
+                        context = appContext,
+                        taskId = taskId,
+                        title = notifTitle,
+                        detail = "${ch.title} (${idx + 1}/${targets.size})",
+                        progress = idx.toFloat() / targets.size.coerceAtLeast(1),
+                        forceNotify = idx == 0,
+                        onCancel = { cancelAll() }
                     )
                     val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
                         .map { it.anchorCharStart..it.anchorCharEnd }
-                    val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
+                    val res = ttsManager.downloadChapterAudiobook(
+                        chapterId = ch.id,
+                        chapterText = ch.contentText,
+                        mediaRanges = mediaRanges,
+                        onProgress = { segFrac ->
+                            if (activeToken == token) {
+                                val overall = ((idx + segFrac.coerceIn(0f, 1f)) / targets.size.coerceAtLeast(1))
+                                    .coerceIn(0f, 1f)
+                                val pct = (overall * 100f).roundToInt()
+                                DownloadNotificationBridge.updateTask(
+                                    context = appContext,
+                                    taskId = taskId,
+                                    title = notifTitle,
+                                    detail = "${ch.title} (${idx + 1}/${targets.size}) • $pct%",
+                                    progress = overall,
+                                    onCancel = { cancelAll() }
+                                )
+                            }
+                        }
+                    )
                     res.onSuccess { (audioPath, timingsJson) ->
                         withContext(Dispatchers.IO) {
                             dao.upsertChapter(
@@ -118,17 +167,50 @@ internal class BatchAudioExportCoordinator(
                         } else {
                             "$successCount de ${targets.size} capítulos baixados para ouvir offline!"
                         }
+                        DownloadNotificationBridge.completeTask(
+                            context = appContext,
+                            taskId = taskId,
+                            completionTitle = notifTitle,
+                            completionDetail = msg
+                        )
+                        activeNotifTaskId = null
                         emitMessage(msg)
                     } else {
+                        DownloadNotificationBridge.failTask(
+                            context = appContext,
+                            taskId = taskId,
+                            errorTitle = notifTitle,
+                            errorDetail = "Não foi possível baixar o áudio."
+                        )
+                        activeNotifTaskId = null
                         emitMessage("Não foi possível baixar o áudio.")
                     }
                 }
             } catch (e: CancellationException) {
+                if (activeNotifTaskId == taskId) {
+                    DownloadNotificationBridge.completeTask(appContext, taskId)
+                    activeNotifTaskId = null
+                }
                 throw e
+            } catch (t: Throwable) {
+                if (activeToken == token) {
+                    DownloadNotificationBridge.failTask(
+                        context = appContext,
+                        taskId = taskId,
+                        errorTitle = notifTitle,
+                        errorDetail = t.localizedMessage ?: "Erro no download de áudio."
+                    )
+                    activeNotifTaskId = null
+                    emitMessage(t.localizedMessage ?: "Erro no download de áudio.")
+                }
             } finally {
                 if (activeToken == token) {
                     activeJob = null
                     _state.value = BatchDownloadState()
+                    if (activeNotifTaskId == taskId) {
+                        DownloadNotificationBridge.completeTask(appContext, taskId)
+                        activeNotifTaskId = null
+                    }
                 }
             }
         }
@@ -150,10 +232,14 @@ internal class BatchAudioExportCoordinator(
         if (targets.isEmpty()) return
 
         activeJob?.cancel()
+        activeNotifTaskId?.let { DownloadNotificationBridge.completeTask(appContext, it) }
         val token = jobTokenCounter.incrementAndGet()
         activeToken = token
+        val taskId = "audio_export:${book.id}"
+        activeNotifTaskId = taskId
+        val notifTitle = "Exportando ${format.extension.uppercase()}: ${book.title}"
 
-        val job = scope.launch {
+        val job = DownloadNotificationBridge.downloadScope.launch {
             try {
                 val wavFiles = mutableListOf<File>()
                 targets.forEachIndexed { idx, ch ->
@@ -166,7 +252,18 @@ internal class BatchAudioExportCoordinator(
                             isDownloading = true,
                             completedCount = idx,
                             totalCount = targets.size,
-                            currentChapterTitle = "Sintetizando: ${ch.title}"
+                            currentChapterTitle = "Sintetizando: ${ch.title}",
+                            downloadingBookId = book.id,
+                            downloadingBookTitle = book.title
+                        )
+                        DownloadNotificationBridge.updateTask(
+                            context = appContext,
+                            taskId = taskId,
+                            title = notifTitle,
+                            detail = "${ch.title} (${idx + 1}/${targets.size})",
+                            progress = (idx.toFloat() / (targets.size + 1).coerceAtLeast(1)),
+                            forceNotify = idx == 0,
+                            onCancel = { cancelAll() }
                         )
                         val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
                             .map { it.anchorCharStart..it.anchorCharEnd }
@@ -182,6 +279,13 @@ internal class BatchAudioExportCoordinator(
 
                 if (wavFiles.isEmpty()) {
                     if (activeToken == token) {
+                        DownloadNotificationBridge.failTask(
+                            context = appContext,
+                            taskId = taskId,
+                            errorTitle = notifTitle,
+                            errorDetail = "Não foi possível gerar o áudio para exportação."
+                        )
+                        activeNotifTaskId = null
                         emitMessage("Não foi possível gerar o áudio para exportação.")
                     }
                     return@launch
@@ -192,7 +296,17 @@ internal class BatchAudioExportCoordinator(
                         isDownloading = true,
                         completedCount = targets.size,
                         totalCount = targets.size,
-                        currentChapterTitle = "Convertendo para ${format.extension.uppercase()}..."
+                        currentChapterTitle = "Convertendo para ${format.extension.uppercase()}...",
+                        downloadingBookId = book.id,
+                        downloadingBookTitle = book.title
+                    )
+                    DownloadNotificationBridge.updateTask(
+                        context = appContext,
+                        taskId = taskId,
+                        title = notifTitle,
+                        detail = "Convertendo para ${format.extension.uppercase()}...",
+                        progress = 0.9f,
+                        onCancel = { cancelAll() }
                     )
                 }
 
@@ -210,17 +324,41 @@ internal class BatchAudioExportCoordinator(
                 )
                 if (activeToken == token) {
                     exportRes.onSuccess {
-                        emitMessage("Áudio exportado em ${format.extension.uppercase()} com sucesso!")
+                        val msg = "Áudio exportado em ${format.extension.uppercase()} com sucesso!"
+                        DownloadNotificationBridge.completeTask(
+                            context = appContext,
+                            taskId = taskId,
+                            completionTitle = notifTitle,
+                            completionDetail = msg
+                        )
+                        activeNotifTaskId = null
+                        emitMessage(msg)
                     }.onFailure { err ->
-                        emitMessage(err.localizedMessage ?: "Falha ao exportar áudio.")
+                        val msg = err.localizedMessage ?: "Falha ao exportar áudio."
+                        DownloadNotificationBridge.failTask(
+                            context = appContext,
+                            taskId = taskId,
+                            errorTitle = notifTitle,
+                            errorDetail = msg
+                        )
+                        activeNotifTaskId = null
+                        emitMessage(msg)
                     }
                 }
             } catch (e: CancellationException) {
+                if (activeNotifTaskId == taskId) {
+                    DownloadNotificationBridge.completeTask(appContext, taskId)
+                    activeNotifTaskId = null
+                }
                 throw e
             } finally {
                 if (activeToken == token) {
                     activeJob = null
                     _state.value = BatchDownloadState()
+                    if (activeNotifTaskId == taskId) {
+                        DownloadNotificationBridge.completeTask(appContext, taskId)
+                        activeNotifTaskId = null
+                    }
                 }
             }
         }
@@ -242,10 +380,14 @@ internal class BatchAudioExportCoordinator(
         if (targets.isEmpty()) return
 
         activeJob?.cancel()
+        activeNotifTaskId?.let { DownloadNotificationBridge.completeTask(appContext, it) }
         val token = jobTokenCounter.incrementAndGet()
         activeToken = token
+        val taskId = "audio_folder:${book.id}"
+        activeNotifTaskId = taskId
+        val notifTitle = "Salvando ${format.extension.uppercase()}: ${book.title}"
 
-        val job = scope.launch {
+        val job = DownloadNotificationBridge.downloadScope.launch {
             try {
                 val chapterWavPairs = mutableListOf<Triple<Int, String, File>>()
                 targets.forEachIndexed { idx, ch ->
@@ -258,7 +400,18 @@ internal class BatchAudioExportCoordinator(
                             isDownloading = true,
                             completedCount = idx,
                             totalCount = targets.size,
-                            currentChapterTitle = "Sintetizando: ${ch.title}"
+                            currentChapterTitle = "Sintetizando: ${ch.title}",
+                            downloadingBookId = book.id,
+                            downloadingBookTitle = book.title
+                        )
+                        DownloadNotificationBridge.updateTask(
+                            context = appContext,
+                            taskId = taskId,
+                            title = notifTitle,
+                            detail = "${ch.title} (${idx + 1}/${targets.size})",
+                            progress = (idx.toFloat() / (targets.size * 2).coerceAtLeast(1)),
+                            forceNotify = idx == 0,
+                            onCancel = { cancelAll() }
                         )
                         val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
                             .map { it.anchorCharStart..it.anchorCharEnd }
@@ -274,6 +427,13 @@ internal class BatchAudioExportCoordinator(
 
                 if (chapterWavPairs.isEmpty()) {
                     if (activeToken == token) {
+                        DownloadNotificationBridge.failTask(
+                            context = appContext,
+                            taskId = taskId,
+                            errorTitle = notifTitle,
+                            errorDetail = "Nenhum áudio pôde ser sintetizado."
+                        )
+                        activeNotifTaskId = null
                         emitMessage("Nenhum áudio pôde ser sintetizado.")
                     }
                     return@launch
@@ -291,24 +451,58 @@ internal class BatchAudioExportCoordinator(
                                 isDownloading = true,
                                 completedCount = done,
                                 totalCount = total,
-                                currentChapterTitle = if (chTitle.isNotBlank()) "Salvando: $chTitle" else "Finalizando..."
+                                currentChapterTitle = if (chTitle.isNotBlank()) "Salvando: $chTitle" else "Finalizando...",
+                                downloadingBookId = book.id,
+                                downloadingBookTitle = book.title
+                            )
+                            DownloadNotificationBridge.updateTask(
+                                context = appContext,
+                                taskId = taskId,
+                                title = notifTitle,
+                                detail = if (chTitle.isNotBlank()) "Salvando: $chTitle ($done/$total)" else "Finalizando...",
+                                progress = 0.5f + 0.5f * (done.toFloat() / total.coerceAtLeast(1)),
+                                onCancel = { cancelAll() }
                             )
                         }
                     }
                 )
                 if (activeToken == token) {
                     res.onSuccess { count ->
-                        emitMessage("$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!")
+                        val msg = "$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!"
+                        DownloadNotificationBridge.completeTask(
+                            context = appContext,
+                            taskId = taskId,
+                            completionTitle = notifTitle,
+                            completionDetail = msg
+                        )
+                        activeNotifTaskId = null
+                        emitMessage(msg)
                     }.onFailure { err ->
-                        emitMessage(err.localizedMessage ?: "Falha ao exportar capítulos para a pasta.")
+                        val msg = err.localizedMessage ?: "Falha ao exportar capítulos para a pasta."
+                        DownloadNotificationBridge.failTask(
+                            context = appContext,
+                            taskId = taskId,
+                            errorTitle = notifTitle,
+                            errorDetail = msg
+                        )
+                        activeNotifTaskId = null
+                        emitMessage(msg)
                     }
                 }
             } catch (e: CancellationException) {
+                if (activeNotifTaskId == taskId) {
+                    DownloadNotificationBridge.completeTask(appContext, taskId)
+                    activeNotifTaskId = null
+                }
                 throw e
             } finally {
                 if (activeToken == token) {
                     activeJob = null
                     _state.value = BatchDownloadState()
+                    if (activeNotifTaskId == taskId) {
+                        DownloadNotificationBridge.completeTask(appContext, taskId)
+                        activeNotifTaskId = null
+                    }
                 }
             }
         }

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ChapterEntity
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.SleepTimerUiState
+import com.example.engine.TtsAudiobookManager
 import com.example.ui.BatchDownloadState
 import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalReaderTheme
@@ -356,12 +357,37 @@ fun ModernAudiobookDock(
     )
 
     val bookPct = safeProgressPercent(bookProgressFraction)
+    val chapterTotalSec = remember(
+        isThisChapterAudio,
+        audioState.totalDurationSec,
+        audioState.elapsedDurationSec,
+        audioState.remainingDurationSec,
+        remainingChapterSec,
+        displayProgress
+    ) {
+        if (isThisChapterAudio && audioState.totalDurationSec > 0) {
+            audioState.totalDurationSec
+        } else if (isThisChapterAudio && audioState.remainingDurationSec > 0) {
+            (audioState.elapsedDurationSec + audioState.remainingDurationSec).coerceAtLeast(1)
+        } else {
+            (remainingChapterSec / (1f - displayProgress).coerceAtLeast(0.05f))
+                .roundToInt()
+                .coerceAtLeast(remainingChapterSec)
+                .coerceAtLeast(1)
+        }
+    }
+    val chapterElapsedSec = if (isThisChapterAudio) {
+        audioState.elapsedDurationSec.coerceIn(0, chapterTotalSec)
+    } else {
+        (chapterTotalSec * displayProgress).roundToInt().coerceIn(0, chapterTotalSec)
+    }
+    val musicClockLabel = "${TtsAudiobookManager.formatMusicClockDuration(chapterElapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(chapterTotalSec)}"
     val positionLabel = if (isThisChapterAudio && audioState.totalSegments > 0) {
         "Cap. ${chapterIndex + 1}/$totalChapters • Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments}"
     } else {
         "Cap. ${chapterIndex + 1}/$totalChapters • $bookPct%"
     }
-    val etaLabel = "Cap.: ${formatDockDurationHm(remainingChapterSec)} • Livro: ${formatDockDurationHm(remainingBookSec)}"
+    val etaLabel = "$musicClockLabel • Livro: ${formatDockDurationHm(remainingBookSec)}"
 
     @Composable
     fun ModeAndRateChips(
@@ -541,7 +567,7 @@ fun ModernAudiobookDock(
                                 )
                                 Text(
                                     text = etaLabel,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = theme.onSurfaceVariant,
                                     maxLines = 1
                                 )
@@ -607,7 +633,7 @@ fun ModernAudiobookDock(
                             }
                             Text(
                                 text = etaLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = theme.primary,
                                 maxLines = 1
                             )
@@ -663,7 +689,7 @@ fun ModernAudiobookDock(
                             )
                             Text(
                                 text = etaLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = theme.onSurfaceVariant,
                                 maxLines = 1
                             )
@@ -740,7 +766,7 @@ fun ModernAudiobookDock(
                             }
                             Text(
                                 text = etaLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = islandMuted,
                                 maxLines = 1
                             )
@@ -809,7 +835,10 @@ fun ModernAudiobookDock(
                             ) {
                                 Text(
                                     text = etaLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = theme.onPrimaryContainer,
                                     maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -907,7 +936,7 @@ fun ModernAudiobookDock(
                                     )
                                     Text(
                                         text = etaLabel,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         color = theme.onSurfaceVariant,
                                         maxLines = 1
                                     )
@@ -966,8 +995,11 @@ fun ModernAudiobookDock(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Cap. ${chapterIndex + 1}/$totalChapters • ${formatDockDurationHm(remainingChapterSec)} / ${formatDockDurationHm(remainingBookSec)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    text = "Cap. ${chapterIndex + 1}/$totalChapters • $musicClockLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = theme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1085,7 +1117,7 @@ fun ModernAudiobookDock(
                             }
                             Text(
                                 text = etaLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = theme.onSurfaceVariant,
                                 maxLines = 1
                             )
@@ -1149,8 +1181,8 @@ fun ModernAudiobookDock(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = formatDockDurationHm(remainingChapterSec),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = musicClockLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = theme.onSurfaceVariant,
                                     maxLines = 1
                                 )
