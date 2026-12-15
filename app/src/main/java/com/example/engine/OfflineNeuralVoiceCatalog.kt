@@ -9,21 +9,21 @@ enum class NeuralTtsFamily(
 ) {
     KOKORO(
         id = "KOKORO",
-        labelPt = "Kokoro TTS (82M)",
+        labelPt = "Kokoro-82M Multi-Lang (Sherpa-ONNX)",
         shortLabel = "Kokoro",
-        descriptionPt = "Rede neural compacta (~86 MB base) com 9 idiomas e vozes expressivas offline"
+        descriptionPt = "Modelo neural Kokoro-82M INT8 + eSpeak-NG C++ nativo com 9 idiomas"
     ),
     PARLER(
         id = "PARLER",
-        labelPt = "Parler / ParadeeVozes",
-        shortLabel = "Parler",
-        descriptionPt = "Vozes narrativas globais com prosódia expressiva (25+ idiomas offline)"
+        labelPt = "Parler / Piper VITS Open Voices",
+        shortLabel = "Piper VITS",
+        descriptionPt = "Vozes neurais VITS dedicadas por idioma (28+ línguas via Sherpa-ONNX)"
     ),
     POCKET(
         id = "POCKET",
-        labelPt = "Pocket TTS (Kyutai)",
+        labelPt = "Pocket TTS (Kyutai Zero-Shot)",
         shortLabel = "Pocket",
-        descriptionPt = "Clonagem instantânea zero-shot e síntese neural ultrarrápida em CPU"
+        descriptionPt = "Clonagem neural zero-shot da Kyutai Labs em CPU com áudio de referência 24 kHz"
     )
 }
 
@@ -36,14 +36,19 @@ data class NeuralVoicePreset(
     val gender: String,
     val styleNotePt: String,
     val kokoroSpeakerKey: String? = null,
+    val kokoroSid: Int = -1,
+    val kokoroLang: String = "",
     val piperSubPath: String? = null,
-    val estimatedMb: Int = 2,
+    val piperArchiveName: String? = null,
+    val pocketPromptPath: String? = null,
+    val estimatedMb: Int = 1,
     val supportsZeroShotClone: Boolean = false,
     val prosodyWarmth: Float = 0f,
     val prosodyPitchMul: Float = 1.0f
 ) {
-    val isKokoroBacked: Boolean get() = !kokoroSpeakerKey.isNullOrBlank()
-    val isPiperBacked: Boolean get() = !piperSubPath.isNullOrBlank()
+    val isKokoroBacked: Boolean get() = family == NeuralTtsFamily.KOKORO && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
+    val isPiperBacked: Boolean get() = !piperArchiveName.isNullOrBlank()
+    val isPocketBacked: Boolean get() = family == NeuralTtsFamily.POCKET && !pocketPromptPath.isNullOrBlank()
 }
 
 data class ClonedVoiceProfile(
@@ -57,6 +62,7 @@ data class ClonedVoiceProfile(
     val pitchRatio: Float,
     val brightnessTilt: Float,
     val cadenceRate: Float,
+    val referenceText: String = "",
     val styleEmbedding256: List<Float> = emptyList(),
     val createdAtMillis: Long = System.currentTimeMillis()
 )
@@ -73,36 +79,47 @@ data class NeuralModelCreatorCredit(
 object OfflineNeuralVoiceCatalog {
 
     const val KOKORO_BASE_MODEL_ID = "__kokoro_base_82m__"
-    const val KOKORO_MODEL_URL =
-        "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx"
-    const val KOKORO_TOKENIZER_URL =
-        "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json"
+    const val POCKET_BASE_MODEL_ID = "__pocket_kyutai_base__"
 
-    fun kokoroVoiceBinUrl(speakerKey: String): String =
-        "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/$speakerKey.bin"
+    const val SHERPA_RELEASES_BASE =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
+    const val KOKORO_ARCHIVE_URL =
+        "${SHERPA_RELEASES_BASE}kokoro-int8-multi-lang-v1_0.tar.bz2"
+    const val POCKET_ARCHIVE_URL =
+        "${SHERPA_RELEASES_BASE}sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2"
+    const val KYUTAI_VOICES_BASE =
+        "https://huggingface.co/kyutai/tts-voices/resolve/main/"
 
-    fun piperOnnxUrl(subPath: String): String =
-        "https://huggingface.co/rhasspy/piper-voices/resolve/main/$subPath"
+    fun piperArchiveUrl(archiveName: String): String =
+        "$SHERPA_RELEASES_BASE$archiveName"
 
-    fun piperConfigUrl(subPath: String): String =
-        "https://huggingface.co/rhasspy/piper-voices/resolve/main/$subPath.json"
+    fun kyutaiPromptUrl(promptPath: String): String =
+        "$KYUTAI_VOICES_BASE$promptPath"
 
     val CREATOR_CREDITS: List<NeuralModelCreatorCredit> = listOf(
         NeuralModelCreatorCredit(
             id = "kokoro",
-            projectName = "Kokoro-82M & Kokoro ONNX",
-            authors = "hexgrad • Yinghao Aaron Li (StyleTTS 2) • onnx-community",
+            projectName = "Kokoro-82M Multi-Lang v1.0",
+            authors = "hexgrad • Yinghao Aaron Li (StyleTTS 2)",
             license = "Apache 2.0",
-            sourceRepo = "huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
-            rolePt = "Modelo neural compacto de 82M parâmetros para síntese de voz natural multilíngue."
+            sourceRepo = "huggingface.co/hexgrad/Kokoro-82M",
+            rolePt = "Modelo neural compacto de 82M parâmetros com 53 vozes oficiais em 9 idiomas."
         ),
         NeuralModelCreatorCredit(
             id = "pocket_tts",
             projectName = "Pocket TTS (Kyutai Labs)",
             authors = "Kyutai Labs — Alexandre Défossez, Neil Zeghidour, Manu Orsini et al.",
             license = "CC-BY-4.0 / Apache 2.0",
-            sourceRepo = "github.com/kyutai-labs/pocket-tts",
-            rolePt = "Inspiração e arquitetura leve de clonagem vocal zero-shot e fluxo contínuo em CPU."
+            sourceRepo = "github.com/kyutai-labs/pocket-tts • huggingface.co/kyutai/tts-voices",
+            rolePt = "Arquitetura flow/LM leve para clonagem zero-shot real em CPU com áudio de referência."
+        ),
+        NeuralModelCreatorCredit(
+            id = "piper_vits",
+            projectName = "Piper VITS Open Voices",
+            authors = "Michael Hansen (Rhasspy / OHF-Voice) & Comunidade Open Voices",
+            license = "MIT",
+            sourceRepo = "github.com/OHF-Voice/piper1-gpl • rhasspy/piper-voices",
+            rolePt = "Modelos VITS dedicados por idioma (PT-BR, PT-PT, EN, ES, FR, DE e mais 20 línguas)."
         ),
         NeuralModelCreatorCredit(
             id = "parler_tts",
@@ -110,15 +127,15 @@ object OfflineNeuralVoiceCatalog {
             authors = "Hugging Face — Yoach Lacombe, Sanchit Gandhi & Colaboradores",
             license = "Apache 2.0",
             sourceRepo = "github.com/huggingface/parler-tts",
-            rolePt = "Perfis expressivos controláveis de narração, tom cálido e ritmo literário."
+            rolePt = "Referência de prosódia literária e estilos expressivos de narração."
         ),
         NeuralModelCreatorCredit(
-            id = "piper_vits",
-            projectName = "Piper VITS Open Voices",
-            authors = "Michael Hansen (Rhasspy) & Comunidade Open Voices",
-            license = "MIT",
-            sourceRepo = "huggingface.co/rhasspy/piper-voices",
-            rolePt = "Pacotes neurais VITS offline cobrindo mais de 25 idiomas globais em alta velocidade."
+            id = "sherpa_onnx",
+            projectName = "Sherpa-ONNX & eSpeak-NG",
+            authors = "Next-gen Kaldi (k2-fsa / Fangjun Kuang) • Jonathan Duddington & Reece H. Dunn",
+            license = "Apache 2.0 / GPL-3.0",
+            sourceRepo = "github.com/k2-fsa/sherpa-onnx • github.com/espeak-ng/espeak-ng",
+            rolePt = "Motor C++ nativo com frontend G2P eSpeak-NG oficial, dicionários Misaki e ONNX Runtime."
         ),
         NeuralModelCreatorCredit(
             id = "onnx_runtime",
@@ -126,115 +143,117 @@ object OfflineNeuralVoiceCatalog {
             authors = "Microsoft Corporation & Colaboradores ONNX",
             license = "MIT",
             sourceRepo = "onnxruntime.ai",
-            rolePt = "Motor de inferência neural local rodando 100% offline no processador do dispositivo."
+            rolePt = "Execução neural INT8 100% offline no processador ARM do dispositivo."
         )
     )
 
     val ALL_VOICES: List<NeuralVoicePreset> = listOf(
-        // ==================== KOKORO-82M (Todos os 9 idiomas oficiais) ====================
-        // Português (p)
-        NeuralVoicePreset("kokoro:pf_dora", "Dora (Kokoro)", NeuralTtsFamily.KOKORO, "pt-BR", "Português", "Feminina", "Natural e clara para livros", kokoroSpeakerKey = "pf_dora", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:pm_alex", "Alex (Kokoro)", NeuralTtsFamily.KOKORO, "pt-BR", "Português", "Masculina", "Timbre firme e equilibrado", kokoroSpeakerKey = "pm_alex", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:pm_santa", "Santa (Kokoro)", NeuralTtsFamily.KOKORO, "pt-PT", "Português (EU/BR)", "Masculina", "Grave e envolvente", kokoroSpeakerKey = "pm_santa", estimatedMb = 1),
+        // ==================== KOKORO-82M MULTI-LANG v1.0 (IDs oficiais 0..52) ====================
+        // Português Brasil (pt-br)
+        NeuralVoicePreset("kokoro:pf_dora", "Dora (Kokoro PT-BR)", NeuralTtsFamily.KOKORO, "pt-BR", "Português (Brasil)", "Feminina", "Timbre feminino claro e natural para livros", kokoroSpeakerKey = "pf_dora", kokoroSid = 42, kokoroLang = "pt-br", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:pm_alex", "Alex (Kokoro PT-BR)", NeuralTtsFamily.KOKORO, "pt-BR", "Português (Brasil)", "Masculina", "Voz masculina firme e equilibrada", kokoroSpeakerKey = "pm_alex", kokoroSid = 43, kokoroLang = "pt-br", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:pm_santa", "Santa (Kokoro PT-BR)", NeuralTtsFamily.KOKORO, "pt-BR", "Português (Brasil)", "Masculina", "Grave e envolvente para narração longa", kokoroSpeakerKey = "pm_santa", kokoroSid = 44, kokoroLang = "pt-br", estimatedMb = 1),
 
-        // Inglês EUA (a)
-        NeuralVoicePreset("kokoro:af_heart", "Heart (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Principal de altíssima naturalidade", kokoroSpeakerKey = "af_heart", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:af_bella", "Bella (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Suave para ficção e romance", kokoroSpeakerKey = "af_bella", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:af_nicole", "Nicole (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Sussurro intimista ASMR", kokoroSpeakerKey = "af_nicole", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:af_sarah", "Sarah (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Clara para não-ficção", kokoroSpeakerKey = "af_sarah", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:af_sky", "Sky (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Jovem e vibrante", kokoroSpeakerKey = "af_sky", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:af_nova", "Nova (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Expressiva e moderna", kokoroSpeakerKey = "af_nova", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:af_aoede", "Aoede (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Musa literária", kokoroSpeakerKey = "af_aoede", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:am_adam", "Adam (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Narrador clássico profundo", kokoroSpeakerKey = "am_adam", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:am_michael", "Michael (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Quente e conversacional", kokoroSpeakerKey = "am_michael", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:am_fenrir", "Fenrir (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Dramática para fantasia", kokoroSpeakerKey = "am_fenrir", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:am_onyx", "Onyx (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Ressonância grave", kokoroSpeakerKey = "am_onyx", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:am_puck", "Puck (Kokoro)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Dinâmica para diálogos", kokoroSpeakerKey = "am_puck", estimatedMb = 1),
+        // Inglês EUA (en-us)
+        NeuralVoicePreset("kokoro:af_heart", "Heart (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Principal de altíssima naturalidade", kokoroSpeakerKey = "af_heart", kokoroSid = 3, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:af_bella", "Bella (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Suave para ficção e romance", kokoroSpeakerKey = "af_bella", kokoroSid = 2, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:af_nicole", "Nicole (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Sussurro intimista ASMR", kokoroSpeakerKey = "af_nicole", kokoroSid = 6, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:af_sarah", "Sarah (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Clara para não-ficção", kokoroSpeakerKey = "af_sarah", kokoroSid = 9, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:af_sky", "Sky (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Jovem e vibrante", kokoroSpeakerKey = "af_sky", kokoroSid = 10, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:af_nova", "Nova (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Expressiva e moderna", kokoroSpeakerKey = "af_nova", kokoroSid = 7, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:af_aoede", "Aoede (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Feminina", "Musa literária", kokoroSpeakerKey = "af_aoede", kokoroSid = 1, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:am_adam", "Adam (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Narrador clássico profundo", kokoroSpeakerKey = "am_adam", kokoroSid = 11, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:am_michael", "Michael (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Quente e conversacional", kokoroSpeakerKey = "am_michael", kokoroSid = 16, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:am_fenrir", "Fenrir (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Dramática para fantasia", kokoroSpeakerKey = "am_fenrir", kokoroSid = 14, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:am_onyx", "Onyx (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Ressonância grave", kokoroSpeakerKey = "am_onyx", kokoroSid = 17, kokoroLang = "en-us", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:am_puck", "Puck (Kokoro EN-US)", NeuralTtsFamily.KOKORO, "en-US", "Inglês (EUA)", "Masculina", "Dinâmica para diálogos", kokoroSpeakerKey = "am_puck", kokoroSid = 18, kokoroLang = "en-us", estimatedMb = 1),
 
-        // Inglês UK (b)
-        NeuralVoicePreset("kokoro:bf_emma", "Emma (Kokoro UK)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Feminina", "Britânica refinada", kokoroSpeakerKey = "bf_emma", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:bf_isabella", "Isabella (Kokoro UK)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Feminina", "Doce e literária", kokoroSpeakerKey = "bf_isabella", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:bf_alice", "Alice (Kokoro UK)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Feminina", "Articulada e calma", kokoroSpeakerKey = "bf_alice", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:bm_george", "George (Kokoro UK)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Masculina", "Cavalheiro britânico", kokoroSpeakerKey = "bm_george", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:bm_lewis", "Lewis (Kokoro UK)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Masculina", "Séria e firme", kokoroSpeakerKey = "bm_lewis", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:bm_daniel", "Daniel (Kokoro UK)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Masculina", "Contemporânea UK", kokoroSpeakerKey = "bm_daniel", estimatedMb = 1),
+        // Inglês UK (en-gb)
+        NeuralVoicePreset("kokoro:bf_emma", "Emma (Kokoro EN-GB)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Feminina", "Britânica refinada", kokoroSpeakerKey = "bf_emma", kokoroSid = 21, kokoroLang = "en-gb", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:bf_isabella", "Isabella (Kokoro EN-GB)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Feminina", "Doce e literária", kokoroSpeakerKey = "bf_isabella", kokoroSid = 22, kokoroLang = "en-gb", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:bf_alice", "Alice (Kokoro EN-GB)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Feminina", "Articulada e calma", kokoroSpeakerKey = "bf_alice", kokoroSid = 20, kokoroLang = "en-gb", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:bm_george", "George (Kokoro EN-GB)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Masculina", "Cavalheiro britânico", kokoroSpeakerKey = "bm_george", kokoroSid = 26, kokoroLang = "en-gb", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:bm_lewis", "Lewis (Kokoro EN-GB)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Masculina", "Séria e firme", kokoroSpeakerKey = "bm_lewis", kokoroSid = 27, kokoroLang = "en-gb", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:bm_daniel", "Daniel (Kokoro EN-GB)", NeuralTtsFamily.KOKORO, "en-GB", "Inglês (Reino Unido)", "Masculina", "Contemporânea UK", kokoroSpeakerKey = "bm_daniel", kokoroSid = 24, kokoroLang = "en-gb", estimatedMb = 1),
 
-        // Espanhol (e)
-        NeuralVoicePreset("kokoro:ef_dora", "Dora (Kokoro ES)", NeuralTtsFamily.KOKORO, "es-ES", "Espanhol", "Feminina", "Fluente e cálida", kokoroSpeakerKey = "ef_dora", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:em_alex", "Alex (Kokoro ES)", NeuralTtsFamily.KOKORO, "es-ES", "Espanhol", "Masculina", "Clara para leitura longa", kokoroSpeakerKey = "em_alex", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:em_santa", "Santa (Kokoro ES)", NeuralTtsFamily.KOKORO, "es-MX", "Espanhol", "Masculina", "Grave e serena", kokoroSpeakerKey = "em_santa", estimatedMb = 1),
+        // Espanhol (es)
+        NeuralVoicePreset("kokoro:ef_dora", "Dora (Kokoro ES)", NeuralTtsFamily.KOKORO, "es-ES", "Espanhol", "Feminina", "Fluente e cálida", kokoroSpeakerKey = "ef_dora", kokoroSid = 28, kokoroLang = "es", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:em_alex", "Alex (Kokoro ES)", NeuralTtsFamily.KOKORO, "es-ES", "Espanhol", "Masculina", "Clara para leitura longa", kokoroSpeakerKey = "em_alex", kokoroSid = 29, kokoroLang = "es", estimatedMb = 1),
 
-        // Francês (f)
-        NeuralVoicePreset("kokoro:ff_siwis", "Siwis (Kokoro FR)", NeuralTtsFamily.KOKORO, "fr-FR", "Francês", "Feminina", "Francesa natural e suave", kokoroSpeakerKey = "ff_siwis", estimatedMb = 1),
+        // Francês (fr)
+        NeuralVoicePreset("kokoro:ff_siwis", "Siwis (Kokoro FR)", NeuralTtsFamily.KOKORO, "fr-FR", "Francês", "Feminina", "Francesa natural e suave", kokoroSpeakerKey = "ff_siwis", kokoroSid = 30, kokoroLang = "fr", estimatedMb = 1),
 
-        // Italiano (i)
-        NeuralVoicePreset("kokoro:if_sara", "Sara (Kokoro IT)", NeuralTtsFamily.KOKORO, "it-IT", "Italiano", "Feminina", "Melódica italiana", kokoroSpeakerKey = "if_sara", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:im_nicola", "Nicola (Kokoro IT)", NeuralTtsFamily.KOKORO, "it-IT", "Italiano", "Masculina", "Expressiva italiana", kokoroSpeakerKey = "im_nicola", estimatedMb = 1),
+        // Italiano (it)
+        NeuralVoicePreset("kokoro:if_sara", "Sara (Kokoro IT)", NeuralTtsFamily.KOKORO, "it-IT", "Italiano", "Feminina", "Melódica italiana", kokoroSpeakerKey = "if_sara", kokoroSid = 35, kokoroLang = "it", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:im_nicola", "Nicola (Kokoro IT)", NeuralTtsFamily.KOKORO, "it-IT", "Italiano", "Masculina", "Expressiva italiana", kokoroSpeakerKey = "im_nicola", kokoroSid = 36, kokoroLang = "it", estimatedMb = 1),
 
-        // Japonês (j)
-        NeuralVoicePreset("kokoro:jf_alpha", "Alpha (Kokoro JP)", NeuralTtsFamily.KOKORO, "ja-JP", "Japonês", "Feminina", "Clara para light novels", kokoroSpeakerKey = "jf_alpha", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:jf_gongitsune", "Gongitsune (Kokoro JP)", NeuralTtsFamily.KOKORO, "ja-JP", "Japonês", "Feminina", "Contação de histórias", kokoroSpeakerKey = "jf_gongitsune", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:jm_kumo", "Kumo (Kokoro JP)", NeuralTtsFamily.KOKORO, "ja-JP", "Japonês", "Masculina", "Serena japonesa", kokoroSpeakerKey = "jm_kumo", estimatedMb = 1),
+        // Japonês (ja)
+        NeuralVoicePreset("kokoro:jf_alpha", "Alpha (Kokoro JA)", NeuralTtsFamily.KOKORO, "ja-JP", "Japonês", "Feminina", "Clara para light novels", kokoroSpeakerKey = "jf_alpha", kokoroSid = 37, kokoroLang = "ja", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:jf_gongitsune", "Gongitsune (Kokoro JA)", NeuralTtsFamily.KOKORO, "ja-JP", "Japonês", "Feminina", "Contação de histórias", kokoroSpeakerKey = "jf_gongitsune", kokoroSid = 38, kokoroLang = "ja", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:jm_kumo", "Kumo (Kokoro JA)", NeuralTtsFamily.KOKORO, "ja-JP", "Japonês", "Masculina", "Serena japonesa", kokoroSpeakerKey = "jm_kumo", kokoroSid = 41, kokoroLang = "ja", estimatedMb = 1),
 
-        // Chinês Mandarim (z)
-        NeuralVoicePreset("kokoro:zf_xiaobei", "Xiaobei (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Feminina", "Mandarim vívida", kokoroSpeakerKey = "zf_xiaobei", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:zf_xiaoxiao", "Xiaoxiao (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Feminina", "Suave e moderna", kokoroSpeakerKey = "zf_xiaoxiao", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:zm_yunjian", "Yunjian (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Masculina", "Narrativa épica", kokoroSpeakerKey = "zm_yunjian", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:zm_yunxi", "Yunxi (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Masculina", "Jovem e nítida", kokoroSpeakerKey = "zm_yunxi", estimatedMb = 1),
+        // Chinês Mandarim (zh)
+        NeuralVoicePreset("kokoro:zf_xiaobei", "Xiaobei (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Feminina", "Mandarim vívida", kokoroSpeakerKey = "zf_xiaobei", kokoroSid = 45, kokoroLang = "zh", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:zf_xiaoxiao", "Xiaoxiao (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Feminina", "Suave e moderna", kokoroSpeakerKey = "zf_xiaoxiao", kokoroSid = 47, kokoroLang = "zh", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:zm_yunjian", "Yunjian (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Masculina", "Narrativa épica", kokoroSpeakerKey = "zm_yunjian", kokoroSid = 49, kokoroLang = "zh", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:zm_yunxi", "Yunxi (Kokoro ZH)", NeuralTtsFamily.KOKORO, "zh-CN", "Chinês (Mandarim)", "Masculina", "Jovem e nítida", kokoroSpeakerKey = "zm_yunxi", kokoroSid = 50, kokoroLang = "zh", estimatedMb = 1),
 
-        // Hindi (h)
-        NeuralVoicePreset("kokoro:hf_alpha", "Alpha (Kokoro HI)", NeuralTtsFamily.KOKORO, "hi-IN", "Hindi", "Feminina", "Hindi clara", kokoroSpeakerKey = "hf_alpha", estimatedMb = 1),
-        NeuralVoicePreset("kokoro:hm_omega", "Omega (Kokoro HI)", NeuralTtsFamily.KOKORO, "hi-IN", "Hindi", "Masculina", "Hindi firme", kokoroSpeakerKey = "hm_omega", estimatedMb = 1),
+        // Hindi (hi)
+        NeuralVoicePreset("kokoro:hf_alpha", "Alpha (Kokoro HI)", NeuralTtsFamily.KOKORO, "hi-IN", "Hindi", "Feminina", "Hindi clara", kokoroSpeakerKey = "hf_alpha", kokoroSid = 31, kokoroLang = "hi", estimatedMb = 1),
+        NeuralVoicePreset("kokoro:hm_omega", "Omega (Kokoro HI)", NeuralTtsFamily.KOKORO, "hi-IN", "Hindi", "Masculina", "Hindi firme", kokoroSpeakerKey = "hm_omega", kokoroSid = 33, kokoroLang = "hi", estimatedMb = 1),
 
-        // ==================== PARLER / PARADEEVOZES + PIPER VITS (Todos os idiomas globais) ====================
-        NeuralVoicePreset("parler:pt_br_faber", "Faber (ParadeeVozes PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Narrativa VITS PT-BR fluida e natural", piperSubPath = "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:pt_br_cadu", "Cadu (ParadeeVozes PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Timbre brasileiro encorpado", piperSubPath = "pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:pt_br_edresson", "Edresson (ParadeeVozes PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Leve e veloz", piperSubPath = "pt/pt_BR/edresson/low/pt_BR-edresson-low.onnx", estimatedMb = 28),
-        NeuralVoicePreset("parler:pt_pt_tugao", "Tugão (ParadeeVozes PT-PT)", NeuralTtsFamily.PARLER, "pt-PT", "Português (Portugal)", "Masculina", "Sotaque europeu autêntico", piperSubPath = "pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:pt_br_storyteller", "Parler Literária PT", NeuralTtsFamily.PARLER, "pt-BR", "Português", "Feminina", "Estilo Parler cálido para romances", kokoroSpeakerKey = "pf_dora", estimatedMb = 1, prosodyWarmth = 0.25f, prosodyPitchMul = 0.98f),
-        NeuralVoicePreset("parler:en_us_lessac", "Lessac (Parler EN-US)", NeuralTtsFamily.PARLER, "en-US", "Inglês (EUA)", "Feminina", "Alta expressividade de audiolivro", piperSubPath = "en/en_US/lessac/medium/en_US-lessac-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:en_us_ryan", "Ryan (Parler EN-US)", NeuralTtsFamily.PARLER, "en-US", "Inglês (EUA)", "Masculina", "Grave e nítida", piperSubPath = "en/en_US/ryan/medium/en_US-ryan-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:en_gb_alba", "Alba (Parler EN-GB)", NeuralTtsFamily.PARLER, "en-GB", "Inglês (Reino Unido)", "Feminina", "Escocesa/britânica expressiva", piperSubPath = "en/en_GB/alba/medium/en_GB-alba-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:es_es_davefx", "DaveFX (Parler ES-ES)", NeuralTtsFamily.PARLER, "es-ES", "Espanhol (Espanha)", "Masculina", "Castelhano natural", piperSubPath = "es/es_ES/davefx/medium/es_ES-davefx-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:es_mx_ald", "Ald (Parler ES-MX)", NeuralTtsFamily.PARLER, "es-MX", "Espanhol (México)", "Masculina", "Latino-americana fluida", piperSubPath = "es/es_MX/ald/medium/es_MX-ald-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:es_ar_daniela", "Daniela (Parler ES-AR)", NeuralTtsFamily.PARLER, "es-AR", "Espanhol (Argentina)", "Feminina", "Portenha expressiva", piperSubPath = "es/es_AR/daniela/high/es_AR-daniela-high.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:fr_fr_siwis", "Siwis (Parler FR)", NeuralTtsFamily.PARLER, "fr-FR", "Francês", "Feminina", "Francesa literária", piperSubPath = "fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:de_de_thorsten", "Thorsten (Parler DE)", NeuralTtsFamily.PARLER, "de-DE", "Alemão", "Masculina", "Alemã padrão nítida", piperSubPath = "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:de_de_kerstin", "Kerstin (Parler DE)", NeuralTtsFamily.PARLER, "de-DE", "Alemão", "Feminina", "Alemã suave", piperSubPath = "de/de_DE/kerstin/low/de_DE-kerstin-low.onnx", estimatedMb = 28),
-        NeuralVoicePreset("parler:it_it_paola", "Paola (Parler IT)", NeuralTtsFamily.PARLER, "it-IT", "Italiano", "Feminina", "Italiana clara", piperSubPath = "it/it_IT/paola/medium/it_IT-paola-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:nl_nl_mls", "Nathalie (Parler NL)", NeuralTtsFamily.PARLER, "nl-NL", "Holandês", "Feminina", "Neerlandesa equilibrada", piperSubPath = "nl/nl_NL/nathalie/medium/nl_NL-nathalie-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:pl_pl_gosia", "Gosia (Parler PL)", NeuralTtsFamily.PARLER, "pl-PL", "Polonês", "Feminina", "Polonesa nítida", piperSubPath = "pl/pl_PL/gosia/medium/pl_PL-gosia-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:ru_ru_irina", "Irina (Parler RU)", NeuralTtsFamily.PARLER, "ru-RU", "Russo", "Feminina", "Russa natural", piperSubPath = "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:uk_ua_lada", "Lada (Parler UK)", NeuralTtsFamily.PARLER, "uk-UA", "Ucraniano", "Feminina", "Ucraniana fluida", piperSubPath = "uk/uk_UA/lada/x_low/uk_UA-lada-x_low.onnx", estimatedMb = 28),
-        NeuralVoicePreset("parler:tr_tr_dfki", "DFKI (Parler TR)", NeuralTtsFamily.PARLER, "tr-TR", "Turco", "Masculina", "Turca clara", piperSubPath = "tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:vi_vn_vais1000", "Vais1000 (Parler VI)", NeuralTtsFamily.PARLER, "vi-VN", "Vietnamita", "Feminina", "Vietnamita tonal", piperSubPath = "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:ar_jo_kareem", "Kareem (Parler AR)", NeuralTtsFamily.PARLER, "ar-JO", "Árabe", "Masculina", "Árabe clássico claro", piperSubPath = "ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:zh_cn_huayan", "Huayan (Parler ZH)", NeuralTtsFamily.PARLER, "zh-CN", "Chinês (Mandarim)", "Feminina", "Mandarim claro", piperSubPath = "zh/zh_CN/huayan/medium/zh_CN-huayan-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:sv_se_nst", "NST (Parler SV)", NeuralTtsFamily.PARLER, "sv-SE", "Sueco", "Masculina", "Sueca natural", piperSubPath = "sv/sv_SE/nst/medium/sv_SE-nst-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:no_no_talesyntese", "Talesyntese (Parler NO)", NeuralTtsFamily.PARLER, "no-NO", "Norueguês", "Masculina", "Norueguesa nítida", piperSubPath = "no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:da_dk_talesyntese", "Talesyntese (Parler DA)", NeuralTtsFamily.PARLER, "da-DK", "Dinamarquês", "Masculina", "Dinamarquesa nítida", piperSubPath = "da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:fi_fi_harri", "Harri (Parler FI)", NeuralTtsFamily.PARLER, "fi-FI", "Finlandês", "Masculina", "Finlandesa clara", piperSubPath = "fi/fi_FI/harri/medium/fi_FI-harri-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:cs_cz_jirka", "Jirka (Parler CS)", NeuralTtsFamily.PARLER, "cs-CZ", "Tcheco", "Masculina", "Tcheca natural", piperSubPath = "cs/cs_CZ/jirka/medium/cs_CZ-jirka-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:ro_ro_mihai", "Mihai (Parler RO)", NeuralTtsFamily.PARLER, "ro-RO", "Romeno", "Masculina", "Romena clara", piperSubPath = "ro/ro_RO/mihai/medium/ro_RO-mihai-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:el_gr_rapunzelina", "Rapunzelina (Parler EL)", NeuralTtsFamily.PARLER, "el-GR", "Grego", "Feminina", "Grega natural", piperSubPath = "el/el_GR/rapunzelina/low/el_GR-rapunzelina-low.onnx", estimatedMb = 28),
-        NeuralVoicePreset("parler:ca_es_upc_ona", "Ona (Parler CA)", NeuralTtsFamily.PARLER, "ca-ES", "Catalão", "Feminina", "Catalã expressiva", piperSubPath = "ca/ca_ES/upc_ona/medium/ca_ES-upc_ona-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:hu_hu_anna", "Anna (Parler HU)", NeuralTtsFamily.PARLER, "hu-HU", "Húngaro", "Feminina", "Húngara nítida", piperSubPath = "hu/hu_HU/anna/medium/hu_HU-anna-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:hi_in_pratham", "Pratham (Parler HI)", NeuralTtsFamily.PARLER, "hi-IN", "Hindi", "Masculina", "Hindi expressiva", piperSubPath = "hi/hi_IN/pratham/medium/hi_IN-pratham-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:fa_ir_amir", "Amir (Parler FA)", NeuralTtsFamily.PARLER, "fa-IR", "Persa", "Masculina", "Persa clara", piperSubPath = "fa/fa_IR/amir/medium/fa_IR-amir-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:sw_cd_lanfrica", "Lanfrica (Parler SW)", NeuralTtsFamily.PARLER, "sw-CD", "Suaíli", "Masculina", "Suaíli africana", piperSubPath = "sw/sw_CD/lanfrica/medium/sw_CD-lanfrica-medium.onnx", estimatedMb = 63),
-        NeuralVoicePreset("parler:cy_gb_gwryw_gogleddol", "Gogleddol (Parler CY)", NeuralTtsFamily.PARLER, "cy-GB", "Galês", "Masculina", "Galesa tradicional", piperSubPath = "cy/cy_GB/gwryw_gogleddol/medium/cy_GB-gwryw_gogleddol-medium.onnx", estimatedMb = 63),
+        // ==================== PARLER / PIPER VITS OPEN VOICES (Pacotes .tar.bz2 oficiais k2-fsa) ====================
+        NeuralVoicePreset("parler:pt_br_faber", "Faber (Piper VITS PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Narrativa VITS brasileira fluida e equilibrada", piperArchiveName = "vits-piper-pt_BR-faber-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:pt_br_cadu", "Cadu (Piper VITS PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Timbre brasileiro encorpado", piperArchiveName = "vits-piper-pt_BR-cadu-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:pt_br_edresson", "Edresson (Piper VITS PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Leve e rápida para leitura longa", piperArchiveName = "vits-piper-pt_BR-edresson-low-int8.tar.bz2", estimatedMb = 30),
+        NeuralVoicePreset("parler:pt_br_storyteller", "Dii Alta Definição (Piper PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Feminina", "Alta definição dedicada PT-BR para romances", piperArchiveName = "vits-piper-pt_BR-dii-high-int8.tar.bz2", estimatedMb = 95),
+        NeuralVoicePreset("parler:pt_br_miro", "Miro Alta Definição (Piper PT-BR)", NeuralTtsFamily.PARLER, "pt-BR", "Português (Brasil)", "Masculina", "Voz masculina expressiva de alta fidelidade", piperArchiveName = "vits-piper-pt_BR-miro-high-int8.tar.bz2", estimatedMb = 95),
+        NeuralVoicePreset("parler:pt_pt_tugao", "Tugão (Piper VITS PT-PT)", NeuralTtsFamily.PARLER, "pt-PT", "Português (Portugal)", "Masculina", "Sotaque europeu autêntico", piperArchiveName = "vits-piper-pt_PT-tugao-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:pt_pt_dii", "Dii Alta Definição (Piper PT-PT)", NeuralTtsFamily.PARLER, "pt-PT", "Português (Portugal)", "Feminina", "Sotaque europeu feminino de alta definição", piperArchiveName = "vits-piper-pt_PT-dii-high-int8.tar.bz2", estimatedMb = 95),
 
-        // ==================== POCKET TTS (KYUTAI ZERO-SHOT & CPU FLOW) ====================
-        NeuralVoicePreset("pocket:alba_pt", "Pocket Alba (PT/Multi)", NeuralTtsFamily.POCKET, "pt-BR", "Português", "Feminina", "Baixa latência CPU + suporte a clonagem", kokoroSpeakerKey = "pf_dora", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.15f, prosodyPitchMul = 1.02f),
-        NeuralVoicePreset("pocket:marius_pt", "Pocket Marius (PT/Multi)", NeuralTtsFamily.POCKET, "pt-BR", "Português", "Masculina", "Estável e rápida + suporte a clonagem", kokoroSpeakerKey = "pm_alex", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.2f, prosodyPitchMul = 0.96f),
-        NeuralVoicePreset("pocket:jean_en", "Pocket Jean (EN-US)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Masculina", "Fluidez Kyutai + zero-shot", kokoroSpeakerKey = "am_michael", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.15f, prosodyPitchMul = 0.99f),
-        NeuralVoicePreset("pocket:azelma_en", "Pocket Azelma (EN-US)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Clara para leitura rápida", kokoroSpeakerKey = "af_heart", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.1f, prosodyPitchMul = 1.01f),
-        NeuralVoicePreset("pocket:javert_fr", "Pocket Javert (FR)", NeuralTtsFamily.POCKET, "fr-FR", "Francês", "Masculina", "Estilo Kyutai francês", kokoroSpeakerKey = "ff_siwis", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.2f, prosodyPitchMul = 0.88f),
-        NeuralVoicePreset("pocket:cosette_es", "Pocket Cosette (ES)", NeuralTtsFamily.POCKET, "es-ES", "Espanhol", "Feminina", "Leve e articulada", kokoroSpeakerKey = "ef_dora", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.12f, prosodyPitchMul = 1.02f),
-        NeuralVoicePreset("pocket:fantine_it", "Pocket Fantine (IT)", NeuralTtsFamily.POCKET, "it-IT", "Italiano", "Feminina", "Italiana expressiva", kokoroSpeakerKey = "if_sara", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.15f, prosodyPitchMul = 1.0f),
-        NeuralVoicePreset("pocket:eponine_ja", "Pocket Eponine (JA)", NeuralTtsFamily.POCKET, "ja-JP", "Japonês", "Feminina", "Leve japonesa", kokoroSpeakerKey = "jf_alpha", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.1f, prosodyPitchMul = 1.02f),
-        NeuralVoicePreset("pocket:marius_zh", "Pocket Marius (ZH)", NeuralTtsFamily.POCKET, "zh-CN", "Chinês (Mandarim)", "Masculina", "Mandarim nítido", kokoroSpeakerKey = "zm_yunxi", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.1f, prosodyPitchMul = 0.98f),
-        NeuralVoicePreset("pocket:aria_hi", "Pocket Aria (HI)", NeuralTtsFamily.POCKET, "hi-IN", "Hindi", "Feminina", "Hindi fluida", kokoroSpeakerKey = "hf_alpha", estimatedMb = 1, supportsZeroShotClone = true, prosodyWarmth = 0.1f, prosodyPitchMul = 1.0f)
+        NeuralVoicePreset("parler:en_us_lessac", "Lessac (Piper EN-US)", NeuralTtsFamily.PARLER, "en-US", "Inglês (EUA)", "Feminina", "Alta expressividade de audiolivro", piperArchiveName = "vits-piper-en_US-lessac-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:en_us_ryan", "Ryan (Piper EN-US)", NeuralTtsFamily.PARLER, "en-US", "Inglês (EUA)", "Masculina", "Grave e nítida", piperArchiveName = "vits-piper-en_US-ryan-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:en_gb_alba", "Alba (Piper EN-GB)", NeuralTtsFamily.PARLER, "en-GB", "Inglês (Reino Unido)", "Feminina", "Escocesa/britânica expressiva", piperArchiveName = "vits-piper-en_GB-alba-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:es_es_davefx", "DaveFX (Piper ES-ES)", NeuralTtsFamily.PARLER, "es-ES", "Espanhol (Espanha)", "Masculina", "Castelhano natural", piperArchiveName = "vits-piper-es_ES-davefx-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:es_mx_ald", "Ald (Piper ES-MX)", NeuralTtsFamily.PARLER, "es-MX", "Espanhol (México)", "Masculina", "Latino-americana fluida", piperArchiveName = "vits-piper-es_MX-ald-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:es_ar_daniela", "Daniela (Piper ES-AR)", NeuralTtsFamily.PARLER, "es-AR", "Espanhol (Argentina)", "Feminina", "Portenha expressiva", piperArchiveName = "vits-piper-es_AR-daniela-high-int8.tar.bz2", estimatedMb = 95),
+        NeuralVoicePreset("parler:fr_fr_siwis", "Siwis (Piper FR)", NeuralTtsFamily.PARLER, "fr-FR", "Francês", "Feminina", "Francesa literária", piperArchiveName = "vits-piper-fr_FR-siwis-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:de_de_thorsten", "Thorsten (Piper DE)", NeuralTtsFamily.PARLER, "de-DE", "Alemão", "Masculina", "Alemã padrão nítida", piperArchiveName = "vits-piper-de_DE-thorsten-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:de_de_kerstin", "Kerstin (Piper DE)", NeuralTtsFamily.PARLER, "de-DE", "Alemão", "Feminina", "Alemã suave", piperArchiveName = "vits-piper-de_DE-kerstin-low-int8.tar.bz2", estimatedMb = 30),
+        NeuralVoicePreset("parler:it_it_paola", "Paola (Piper IT)", NeuralTtsFamily.PARLER, "it-IT", "Italiano", "Feminina", "Italiana clara", piperArchiveName = "vits-piper-it_IT-paola-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:nl_nl_mls", "Miro (Piper NL)", NeuralTtsFamily.PARLER, "nl-NL", "Holandês", "Feminina", "Neerlandesa de alta fidelidade", piperArchiveName = "vits-piper-nl_NL-miro-high-int8.tar.bz2", estimatedMb = 95),
+        NeuralVoicePreset("parler:pl_pl_gosia", "Gosia (Piper PL)", NeuralTtsFamily.PARLER, "pl-PL", "Polonês", "Feminina", "Polonesa nítida", piperArchiveName = "vits-piper-pl_PL-gosia-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:ru_ru_irina", "Irina (Piper RU)", NeuralTtsFamily.PARLER, "ru-RU", "Russo", "Feminina", "Russa natural", piperArchiveName = "vits-piper-ru_RU-irina-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:uk_ua_lada", "Lada (Piper UK)", NeuralTtsFamily.PARLER, "uk-UA", "Ucraniano", "Feminina", "Ucraniana fluida", piperArchiveName = "vits-piper-uk_UA-lada-x_low-int8.tar.bz2", estimatedMb = 30),
+        NeuralVoicePreset("parler:tr_tr_dfki", "DFKI (Piper TR)", NeuralTtsFamily.PARLER, "tr-TR", "Turco", "Masculina", "Turca clara", piperArchiveName = "vits-piper-tr_TR-dfki-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:vi_vn_vais1000", "Vais1000 (Piper VI)", NeuralTtsFamily.PARLER, "vi-VN", "Vietnamita", "Feminina", "Vietnamita tonal", piperArchiveName = "vits-piper-vi_VN-vais1000-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:ar_jo_kareem", "Kareem (Piper AR)", NeuralTtsFamily.PARLER, "ar-JO", "Árabe", "Masculina", "Árabe clássico claro", piperArchiveName = "vits-piper-ar_JO-kareem-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:zh_cn_huayan", "Xiao Ya (Piper ZH)", NeuralTtsFamily.PARLER, "zh-CN", "Chinês (Mandarim)", "Feminina", "Mandarim claro", piperArchiveName = "vits-piper-zh_CN-xiao_ya-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:sv_se_nst", "NST (Piper SV)", NeuralTtsFamily.PARLER, "sv-SE", "Sueco", "Masculina", "Sueca natural", piperArchiveName = "vits-piper-sv_SE-nst-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:no_no_talesyntese", "Talesyntese (Piper NO)", NeuralTtsFamily.PARLER, "no-NO", "Norueguês", "Masculina", "Norueguesa nítida", piperArchiveName = "vits-piper-no_NO-talesyntese-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:da_dk_talesyntese", "Talesyntese (Piper DA)", NeuralTtsFamily.PARLER, "da-DK", "Dinamarquês", "Masculina", "Dinamarquesa nítida", piperArchiveName = "vits-piper-da_DK-talesyntese-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:fi_fi_harri", "Harri (Piper FI)", NeuralTtsFamily.PARLER, "fi-FI", "Finlandês", "Masculina", "Finlandesa clara", piperArchiveName = "vits-piper-fi_FI-harri-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:cs_cz_jirka", "Jirka (Piper CS)", NeuralTtsFamily.PARLER, "cs-CZ", "Tcheco", "Masculina", "Tcheca natural", piperArchiveName = "vits-piper-cs_CZ-jirka-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:ro_ro_mihai", "Mihai (Piper RO)", NeuralTtsFamily.PARLER, "ro-RO", "Romeno", "Masculina", "Romena clara", piperArchiveName = "vits-piper-ro_RO-mihai-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:el_gr_rapunzelina", "Rapunzelina (Piper EL)", NeuralTtsFamily.PARLER, "el-GR", "Grego", "Feminina", "Grega natural", piperArchiveName = "vits-piper-el_GR-rapunzelina-low-int8.tar.bz2", estimatedMb = 30),
+        NeuralVoicePreset("parler:ca_es_upc_ona", "Ona (Piper CA)", NeuralTtsFamily.PARLER, "ca-ES", "Catalão", "Feminina", "Catalã expressiva", piperArchiveName = "vits-piper-ca_ES-upc_ona-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:hu_hu_anna", "Anna (Piper HU)", NeuralTtsFamily.PARLER, "hu-HU", "Húngaro", "Feminina", "Húngara nítida", piperArchiveName = "vits-piper-hu_HU-anna-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:hi_in_pratham", "Pratham (Piper HI)", NeuralTtsFamily.PARLER, "hi-IN", "Hindi", "Masculina", "Hindi expressiva", piperArchiveName = "vits-piper-hi_IN-pratham-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:fa_ir_amir", "Amir (Piper FA)", NeuralTtsFamily.PARLER, "fa-IR", "Persa", "Masculina", "Persa clara", piperArchiveName = "vits-piper-fa_IR-amir-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:sw_cd_lanfrica", "Lanfrica (Piper SW)", NeuralTtsFamily.PARLER, "sw-CD", "Suaíli", "Masculina", "Suaíli africana", piperArchiveName = "vits-piper-sw_CD-lanfrica-medium-int8.tar.bz2", estimatedMb = 64),
+        NeuralVoicePreset("parler:cy_gb_gwryw_gogleddol", "Gogleddol (Piper CY)", NeuralTtsFamily.PARLER, "cy-GB", "Galês", "Masculina", "Galesa tradicional", piperArchiveName = "vits-piper-cy_GB-gwryw_gogleddol-medium-int8.tar.bz2", estimatedMb = 64),
+
+        // ==================== KYUTAI POCKET TTS (Prompts oficiais kyutai/tts-voices, zero-shot real) ====================
+        NeuralVoicePreset("pocket:alba_casual", "Pocket Alba Casual (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt oficial Alba casual • fluxo contínuo em CPU", pocketPromptPath = "alba-mackenna/casual.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:alba_announcer", "Pocket Alba Narradora (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt oficial Alba locução • articulada para audiobooks", pocketPromptPath = "alba-mackenna/announcer.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:vctk_p225", "Pocket Clara VCTK (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Feminina", "Prompt VCTK p225 realçado • britânica nítida", pocketPromptPath = "vctk/p225_023_enhanced.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:vctk_p226", "Pocket Arthur VCTK (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Masculina", "Prompt VCTK p226 realçado • timbre masculino sereno", pocketPromptPath = "vctk/p226_023_enhanced.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:bill_boerst", "Pocket Bill (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Masculina", "Prompt Voice-Zero Bill • narrador maduro", pocketPromptPath = "voice-zero/bill_boerst.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:caro_davy", "Pocket Caro (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt Voice-Zero Caro • calorosa e fluida", pocketPromptPath = "voice-zero/caro_davy.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:peter_yearsley", "Pocket Peter (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Masculina", "Prompt Voice-Zero Peter • dicção clássica", pocketPromptPath = "voice-zero/peter_yearsley.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:expresso_f", "Pocket Expresso Feminina (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt Expresso conversacional feminino", pocketPromptPath = "expresso/ex01-ex02_default_001_channel1_168s.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:expresso_m", "Pocket Expresso Masculina (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Masculina", "Prompt Expresso conversacional masculino", pocketPromptPath = "expresso/ex01-ex02_default_001_channel2_198s.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:default_voice", "Pocket Bria Padrão (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Voz padrão Unmute/Bria da Kyutai Labs", pocketPromptPath = "unmute-prod-website/default_voice.wav", estimatedMb = 1, supportsZeroShotClone = true)
     )
 
     fun findVoice(id: String?): NeuralVoicePreset? {
@@ -307,6 +326,7 @@ object OfflineNeuralVoiceCatalog {
                             pitchRatio = ((map["pitchRatio"] as? Number)?.toFloat() ?: 1f).coerceIn(0.68f, 1.48f),
                             brightnessTilt = ((map["brightness"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f),
                             cadenceRate = ((map["cadence"] as? Number)?.toFloat() ?: 1f).coerceIn(0.75f, 1.25f),
+                            referenceText = (map["refText"] as? String).orEmpty(),
                             styleEmbedding256 = emb,
                             createdAtMillis = (map["ts"] as? Number)?.toLong() ?: System.currentTimeMillis()
                         )
@@ -332,6 +352,9 @@ object OfflineNeuralVoiceCatalog {
             sb.append(",\"pitchRatio\":").append(if (c.pitchRatio.isFinite()) c.pitchRatio else 1f)
             sb.append(",\"brightness\":").append(if (c.brightnessTilt.isFinite()) c.brightnessTilt else 0.5f)
             sb.append(",\"cadence\":").append(if (c.cadenceRate.isFinite()) c.cadenceRate else 1f)
+            if (c.referenceText.isNotBlank()) {
+                sb.append(",\"refText\":").append(jsonQuote(c.referenceText))
+            }
             sb.append(",\"ts\":").append(c.createdAtMillis)
             if (c.styleEmbedding256.isNotEmpty()) {
                 sb.append(",\"emb\":[")

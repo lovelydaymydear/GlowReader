@@ -86,11 +86,13 @@ data class NeuralVoiceActions(
     val onSelectNeuralDialogueVoice: (String?) -> Unit = {},
     val onDownloadKokoroBase: () -> Unit = {},
     val onDeleteKokoroBase: () -> Unit = {},
+    val onDownloadPocketBase: () -> Unit = {},
+    val onDeletePocketBase: () -> Unit = {},
     val onDownloadNeuralVoice: (String) -> Unit = {},
     val onDeleteNeuralVoice: (String) -> Unit = {},
     val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
-    val onCloneVoiceFromUri: (name: String, languageCode: String, uri: Uri) -> Unit = { _, _, _ -> },
-    val onCloneVoiceFromMic: (name: String, languageCode: String, samples24k: FloatArray) -> Unit = { _, _, _ -> },
+    val onCloneVoiceFromUri: (name: String, languageCode: String, uri: Uri, referenceText: String) -> Unit = { _, _, _, _ -> },
+    val onCloneVoiceFromMic: (name: String, languageCode: String, samples24k: FloatArray, referenceText: String) -> Unit = { _, _, _, _ -> },
     val onDeleteClonedVoice: (String) -> Unit = {}
 )
 
@@ -113,6 +115,7 @@ fun NeuralOfflineVoicesSection(
     val selectedDialogueClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralDialogueVoiceId }
 
     val isKokoroBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
+    val isPocketBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
 
     // Kokoro base + Offline inventory status card
     Surface(
@@ -171,7 +174,59 @@ fun NeuralOfflineVoicesSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (neuralState.isKokoroBaseReady) {
+                    if (neuralState.isKokoroBaseReady) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Kokoro-82M Multi-Lang instalado",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = theme.onSurface
+                            )
+                        }
+                        TextButton(
+                            onClick = actions.onDeleteKokoroBase,
+                            enabled = neuralState.activeDownloadId == null
+                        ) {
+                            Text("Remover")
+                        }
+                    } else {
+                        Button(
+                            onClick = actions.onDownloadKokoroBase,
+                            enabled = neuralState.activeDownloadId == null,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("download_kokoro_base_btn")
+                        ) {
+                            if (isKokoroBaseDownloading) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Baixando...")
+                            } else {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Baixar Kokoro Multi-Lang (~115 MB)")
+                            }
+                        }
+                    }
+                }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (neuralState.isPocketBaseReady) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -184,35 +239,35 @@ fun NeuralOfflineVoicesSection(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Base Kokoro-82M instalada",
+                            text = "Kyutai Pocket TTS instalado",
                             style = MaterialTheme.typography.labelMedium,
                             color = theme.onSurface
                         )
                     }
                     TextButton(
-                        onClick = actions.onDeleteKokoroBase,
+                        onClick = actions.onDeletePocketBase,
                         enabled = neuralState.activeDownloadId == null
                     ) {
-                        Text("Remover Base")
+                        Text("Remover")
                     }
                 } else {
-                    Button(
-                        onClick = actions.onDownloadKokoroBase,
+                    OutlinedButton(
+                        onClick = actions.onDownloadPocketBase,
                         enabled = neuralState.activeDownloadId == null,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .testTag("download_kokoro_base_btn")
+                            .testTag("download_pocket_base_btn")
                     ) {
-                        if (isKokoroBaseDownloading) {
+                        if (isPocketBaseDownloading) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Baixando...")
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Base Kokoro (~86 MB)")
+                            Text("Baixar Kyutai Pocket (~115 MB)")
                         }
                     }
                 }
@@ -248,8 +303,12 @@ fun NeuralOfflineVoicesSection(
                 else -> preferences.ttsNeuralVoiceId
             }
             val narReady = actions.neuralState.let { st ->
-                if (selectedNarrationClone != null) selectedNarrationClone.baseVoiceId in st.downloadedVoiceIds
-                else preferences.ttsNeuralVoiceId in st.downloadedVoiceIds
+                if (selectedNarrationClone != null) {
+                    val isEnClone = selectedNarrationClone.languageCode.startsWith("en", ignoreCase = true)
+                    (isEnClone && st.isPocketBaseReady) || selectedNarrationClone.baseVoiceId in st.downloadedVoiceIds
+                } else {
+                    preferences.ttsNeuralVoiceId in st.downloadedVoiceIds
+                }
             }
             Text(
                 text = narSummary,
@@ -436,7 +495,9 @@ fun NeuralOfflineVoicesSection(
         VoiceCloningStudioDialog(
             clonedVoices = neuralState.clonedVoices,
             isKokoroReady = neuralState.isKokoroBaseReady,
+            isPocketReady = neuralState.isPocketBaseReady,
             onDownloadKokoroBase = actions.onDownloadKokoroBase,
+            onDownloadPocketBase = actions.onDownloadPocketBase,
             onCloneFromUri = actions.onCloneVoiceFromUri,
             onCloneFromMic = actions.onCloneVoiceFromMic,
             onPreviewVoice = actions.onPreviewNeuralVoice,
@@ -583,7 +644,8 @@ private fun NeuralVoicePickerDialog(
                 ) {
                     items(filteredClones, key = { it.id }) { clone ->
                         val isSelected = clone.id == currentVoiceId
-                        val isBaseReady = clone.baseVoiceId in neuralState.downloadedVoiceIds
+                        val isBaseReady = (clone.languageCode.startsWith("en", ignoreCase = true) && neuralState.isPocketBaseReady) ||
+                            clone.baseVoiceId in neuralState.downloadedVoiceIds
                         Surface(
                             color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
                             shape = RoundedCornerShape(14.dp),
@@ -779,9 +841,12 @@ private fun NeuralPresetVoiceRow(
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isDownloadingThis) "Baixando..."
-                            else if (voice.isKokoroBacked) "Baixar (~${voice.estimatedMb} MB + Base)"
-                            else "Baixar (~${voice.estimatedMb} MB)",
+                            text = when {
+                                isDownloadingThis -> "Baixando..."
+                                voice.isKokoroBacked -> "Baixar Kokoro Multi-Lang"
+                                voice.isPocketBacked -> "Baixar Prompt + Pocket"
+                                else -> "Baixar (~${voice.estimatedMb} MB)"
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -799,9 +864,11 @@ private fun NeuralPresetVoiceRow(
 fun VoiceCloningStudioDialog(
     clonedVoices: List<ClonedVoiceProfile>,
     isKokoroReady: Boolean,
+    isPocketReady: Boolean,
     onDownloadKokoroBase: () -> Unit,
-    onCloneFromUri: (name: String, languageCode: String, uri: Uri) -> Unit,
-    onCloneFromMic: (name: String, languageCode: String, samples24k: FloatArray) -> Unit,
+    onDownloadPocketBase: () -> Unit,
+    onCloneFromUri: (name: String, languageCode: String, uri: Uri, referenceText: String) -> Unit,
+    onCloneFromMic: (name: String, languageCode: String, samples24k: FloatArray, referenceText: String) -> Unit,
     onPreviewVoice: (voiceId: String, displayName: String) -> Unit,
     onSelectVoice: (String) -> Unit,
     onDeleteClone: (String) -> Unit,
@@ -813,6 +880,7 @@ fun VoiceCloningStudioDialog(
 
     var voiceName by remember { mutableStateOf("Minha Voz") }
     var selectedLang by remember { mutableStateOf("pt-BR") }
+    var referenceText by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
     var recordSecondsLeft by remember { mutableIntStateOf(0) }
     var localStatus by remember { mutableStateOf<String?>(null) }
@@ -821,8 +889,8 @@ fun VoiceCloningStudioDialog(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            onCloneFromUri(voiceName.ifBlank { "Voz Clonada" }, selectedLang, uri)
-            localStatus = "Analisando áudio selecionado e extraindo assinatura vocal..."
+            onCloneFromUri(voiceName.ifBlank { "Voz Clonada" }, selectedLang, uri, referenceText)
+            localStatus = "Normalizando áudio em 24 kHz mono e extraindo assinatura vocal..."
         }
     }
 
@@ -838,7 +906,7 @@ fun VoiceCloningStudioDialog(
             isRecording = false
             if (captured != null && captured.first.isNotEmpty()) {
                 localStatus = "Gerando perfil vocal zero-shot offline..."
-                onCloneFromMic(voiceName.ifBlank { "Voz Gravada" }, selectedLang, captured.first)
+                onCloneFromMic(voiceName.ifBlank { "Voz Gravada" }, selectedLang, captured.first, referenceText)
             } else {
                 localStatus = "Não foi possível gravar áudio do microfone."
             }
@@ -907,7 +975,7 @@ fun VoiceCloningStudioDialog(
                     }
                 }
 
-                if (!isKokoroReady) {
+                if (!isKokoroReady && !selectedLang.startsWith("en", ignoreCase = true)) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(12.dp),
@@ -918,12 +986,32 @@ fun VoiceCloningStudioDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "O modelo base Kokoro-82M precisa estar baixado para sintetizar vozes clonadas offline.",
+                                text = "O modelo Kokoro-82M Multi-Lang precisa estar instalado para sintetizar este idioma offline.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Button(onClick = onDownloadKokoroBase, shape = RoundedCornerShape(10.dp)) {
-                                Text("Baixar Base Kokoro (~86 MB)")
+                                Text("Baixar Kokoro Multi-Lang (~115 MB)")
+                            }
+                        }
+                    }
+                } else if (!isPocketReady && selectedLang.startsWith("en", ignoreCase = true)) {
+                    Surface(
+                        color = theme.primaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Para clonagem zero-shot neural fiel em Inglês, baixe o motor Kyutai Pocket TTS.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurface
+                            )
+                            Button(onClick = onDownloadPocketBase, shape = RoundedCornerShape(10.dp)) {
+                                Text("Baixar Kyutai Pocket (~115 MB)")
                             }
                         }
                     }
@@ -934,6 +1022,16 @@ fun VoiceCloningStudioDialog(
                     onValueChange = { voiceName = it },
                     label = { Text("Nome da Voz Clonada") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = referenceText,
+                    onValueChange = { referenceText = it },
+                    label = { Text("Transcrição do áudio de referência (opcional)") },
+                    placeholder = { Text("Ajuda o modelo zero-shot a preservar entonação e dicção") },
+                    maxLines = 2,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1041,9 +1139,10 @@ fun VoiceCloningStudioDialog(
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val clonePreviewReady = (clone.languageCode.startsWith("en", ignoreCase = true) && isPocketReady) || isKokoroReady
                                     OutlinedButton(
                                         onClick = { onPreviewVoice(clone.id, clone.name) },
-                                        enabled = isKokoroReady,
+                                        enabled = clonePreviewReady,
                                         shape = RoundedCornerShape(10.dp)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))

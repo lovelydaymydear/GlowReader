@@ -121,8 +121,11 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.jsoup)
+  implementation(libs.commons.compress)
   implementation(libs.mlkit.text.recognition)
-  implementation(libs.onnxruntime.android)
+  // Commented out because sherpa-onnx-static-link-onnxruntime-1.12.24.aar bundles ONNX Runtime natively
+  // implementation(libs.onnxruntime.android)
+  implementation(files("libs/sherpa-onnx-static-link-onnxruntime-1.12.24.aar"))
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

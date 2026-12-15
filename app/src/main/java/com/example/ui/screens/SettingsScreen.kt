@@ -1001,10 +1001,7 @@ fun SettingsScreen(
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             SegmentedButton(
                                 selected = isSystemTts,
-                                onClick = {
-                                    onTtsNeuralOfflineChange(false)
-                                    onTtsUseMicrosoftOnlineChange(false)
-                                },
+                                onClick = { onTtsUseMicrosoftOnlineChange(false) },
                                 shape = SegmentedButtonDefaults.itemShape(0, 4),
                                 modifier = Modifier.testTag("tts_source_android")
                             ) {
@@ -1020,10 +1017,7 @@ fun SettingsScreen(
                             }
                             SegmentedButton(
                                 selected = isRustNative,
-                                onClick = {
-                                    onTtsNeuralOfflineChange(false)
-                                    onTtsOnlineBackendChange("RUST")
-                                },
+                                onClick = { onTtsOnlineBackendChange("RUST") },
                                 shape = SegmentedButtonDefaults.itemShape(2, 4),
                                 modifier = Modifier.testTag("tts_source_rust")
                             ) {
@@ -1031,10 +1025,7 @@ fun SettingsScreen(
                             }
                             SegmentedButton(
                                 selected = isMicrosoftSync,
-                                onClick = {
-                                    onTtsNeuralOfflineChange(false)
-                                    onTtsOnlineBackendChange("MICROSOFT")
-                                },
+                                onClick = { onTtsOnlineBackendChange("MICROSOFT") },
                                 shape = SegmentedButtonDefaults.itemShape(3, 4),
                                 modifier = Modifier.testTag("tts_source_microsoft")
                             ) {
@@ -1292,6 +1283,14 @@ fun SettingsScreen(
                                 }
                             }
 
+                            if (!audioState.statusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = audioState.statusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
                             if (audioState.availableVoices.isNotEmpty()) {
                                 val currentNarrationAndroid = audioState.availableVoices.firstOrNull {
                                     it.name == (preferences.ttsVoiceName ?: audioState.activeVoiceName)
@@ -1338,7 +1337,7 @@ fun SettingsScreen(
 
                                 SettingsSwitchRow(
                                     title = "Voz separada para Diálogos",
-                                    subtitle = "Usa uma voz diferente para falas entre aspas ou travessão",
+                                    subtitle = "Usa uma 2ª voz diferente para falas entre aspas ou travessão",
                                     checked = preferences.ttsDialogueVoiceEnabled,
                                     onCheckedChange = onTtsDialogueVoiceEnabledChange,
                                     tag = "settings_switch_android_dialogue_voice"
@@ -1385,6 +1384,37 @@ fun SettingsScreen(
                                                     Text("Testar")
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = theme.background.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, theme.glassBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Motor Ativo", style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                text = "${audioState.activeEngineLabel} • Voz padrão do aplicativo externo",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = theme.onSurfaceVariant
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onPreviewVoice(false) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("android_test_active_engine_btn")
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Testar")
                                         }
                                     }
                                 }

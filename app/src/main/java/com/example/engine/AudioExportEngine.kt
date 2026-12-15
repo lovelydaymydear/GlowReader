@@ -274,6 +274,7 @@ class AudioExportEngine(private val context: Context) {
                 bytes[2].toInt().toChar() != 'F' || bytes[3].toInt().toChar() != 'F'
             ) return null
 
+            var audioFormat = 1
             var channels = 1
             var sampleRate = 22050
             var bitsPerSample = 16
@@ -289,6 +290,7 @@ class AudioExportEngine(private val context: Context) {
                 when (id) {
                     "fmt " -> {
                         if (bodyEnd - bodyStart >= 16) {
+                            audioFormat = bb.getShort(bodyStart).toInt() and 0xFFFF
                             channels = (bb.getShort(bodyStart + 2).toInt() and 0xFFFF).coerceAtLeast(1)
                             sampleRate = bb.getInt(bodyStart + 4).coerceIn(8000, 96000)
                             bitsPerSample = (bb.getShort(bodyStart + 14).toInt() and 0xFFFF).coerceIn(8, 32)
@@ -308,6 +310,21 @@ class AudioExportEngine(private val context: Context) {
                     val count = raw.size / 2
                     val pcmBb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                     ShortArray(count) { i -> pcmBb.getShort(i * 2) }
+                }
+                32 -> {
+                    val count = raw.size / 4
+                    val pcmBb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                    if (audioFormat == 3) {
+                        // IEEE 754 32-bit float [-1.0, 1.0]
+                        ShortArray(count) { i ->
+                            val f = pcmBb.getFloat(i * 4)
+                            val safe = if (f.isFinite()) f.coerceIn(-1f, 1f) else 0f
+                            (safe * 32767f).toInt().toShort()
+                        }
+                    } else {
+                        // 32-bit signed integer PCM
+                        ShortArray(count) { i -> (pcmBb.getInt(i * 4) shr 16).toShort() }
+                    }
                 }
                 else -> return null
             }

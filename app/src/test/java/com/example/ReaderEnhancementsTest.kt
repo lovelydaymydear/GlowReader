@@ -1746,21 +1746,25 @@ class ReaderEnhancementsTest {
 
     @Test
     fun offlineNeuralCatalog_coversAllLanguagesCreditsAndCloneJsonRoundTrip() {
-        val kokoroLangs = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+        val kokoroVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
+        val kokoroLangs = kokoroVoices
             .map { it.languageCode.substringBefore('-').lowercase() }
             .toSet()
         assertTrue(kokoroLangs.containsAll(listOf("pt", "en", "es", "fr", "it", "ja", "zh", "hi")))
+        assertTrue(kokoroVoices.all { it.isKokoroBacked && it.kokoroSid in 0..52 && it.kokoroLang.isNotBlank() })
 
-        val parlerLangs = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+        val parlerVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.PARLER }
+        val parlerLangs = parlerVoices
             .map { it.languageCode.substringBefore('-').lowercase() }
             .toSet()
         assertTrue("Expected 25+ languages in Parler/Piper catalog, got ${parlerLangs.size}", parlerLangs.size >= 25)
+        assertTrue(parlerVoices.all { it.isPiperBacked && it.piperArchiveName!!.endsWith("-int8.tar.bz2") })
 
         val pocketVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.POCKET }
-        assertTrue(pocketVoices.isNotEmpty() && pocketVoices.all { it.supportsZeroShotClone })
+        assertTrue(pocketVoices.isNotEmpty() && pocketVoices.all { it.supportsZeroShotClone && it.isPocketBacked })
 
         val creditText = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS
             .joinToString(" ") { "${it.projectName} ${it.authors}" }
@@ -1768,19 +1772,22 @@ class ReaderEnhancementsTest {
         assertTrue(creditText.contains("Kyutai", ignoreCase = true))
         assertTrue(creditText.contains("Parler", ignoreCase = true))
         assertTrue(creditText.contains("Piper", ignoreCase = true))
+        assertTrue(creditText.contains("Sherpa-ONNX", ignoreCase = true))
+        assertTrue(creditText.contains("eSpeak-NG", ignoreCase = true))
         assertTrue(creditText.contains("ONNX", ignoreCase = true))
 
         val clone = com.example.engine.ClonedVoiceProfile(
             id = "clone_test_1",
             name = "Minha Voz",
-            languageCode = "pt-BR",
-            baseVoiceId = "kokoro:pf_dora",
+            languageCode = "en-US",
+            baseVoiceId = "pocket:alba_casual",
             sampleAudioPath = "/tmp/sample.wav",
             durationMs = 4500L,
             medianF0Hz = 185f,
             pitchRatio = 0.92f,
             brightnessTilt = 0.62f,
             cadenceRate = 1.04f,
+            referenceText = "Hello readers, this is a zero shot test.",
             styleEmbedding256 = List(256) { idx -> (idx - 128) * 0.005f }
         )
         val json = com.example.engine.OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(listOf(clone))
@@ -1788,6 +1795,7 @@ class ReaderEnhancementsTest {
         assertEquals(1, decoded.size)
         assertEquals("clone_test_1", decoded[0].id)
         assertEquals("Minha Voz", decoded[0].name)
+        assertEquals("Hello readers, this is a zero shot test.", decoded[0].referenceText)
         assertEquals(256, decoded[0].styleEmbedding256.size)
         assertEquals(185f, decoded[0].medianF0Hz, 0.01f)
     }
@@ -1797,10 +1805,15 @@ class ReaderEnhancementsTest {
         val ptIpa = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Coração chuvoso na ilha!", "pt-BR")
         assertTrue(ptIpa.contains("ʃ"))
         assertTrue(ptIpa.contains("ʎ"))
+        assertTrue("Expected onset-aligned 'koɾaˈsɐ̃w', got $ptIpa", ptIpa.contains("koɾaˈsɐ̃w"))
 
-        val esIpa = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Mañana llueve mucho.", "es-ES")
-        assertTrue(esIpa.contains("ɲ"))
-        assertTrue(esIpa.contains("tʃ"))
+        val esEsIpa = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Mañana corazón llueve mucho.", "es-ES")
+        assertTrue(esEsIpa.contains("ɲ"))
+        assertTrue(esEsIpa.contains("tʃ"))
+        assertTrue("Expected Castilian θ in es-ES: $esEsIpa", esEsIpa.contains("θ"))
+
+        val esMxIpa = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Corazón azul.", "es-MX")
+        assertFalse("Latin American es-MX must use seseo rather than θ: $esMxIpa", esMxIpa.contains("θ"))
 
         val clauses = com.example.engine.OfflineNeuralPhonemizer.splitNeuralClauses(
             "Primeira frase longa para teste de divisão neural. " + "Palavra ".repeat(55),
@@ -1811,22 +1824,96 @@ class ReaderEnhancementsTest {
 
         val vocab = mapOf(
             " " to 1L, "k" to 2L, "o" to 3L, "ɾ" to 4L, "ɐ" to 5L,
-            "s" to 6L, "a" to 7L, "w" to 8L, "ʃ" to 9L, "u" to 10L
+            "s" to 6L, "a" to 7L, "w" to 8L, "ʃ" to 9L, "u" to 10L, "ˈ" to 11L, "\u0303" to 12L
         )
         val kokoroIds = com.example.engine.OfflineNeuralPhonemizer.encodeForKokoro("Coração", "pt-BR", vocab)
         assertTrue(kokoroIds.size > 2)
         assertEquals(0L, kokoroIds.first())
         assertEquals(0L, kokoroIds.last())
+        assertTrue("Expected stress token 11 and tilde token 12 in $kokoroIds", 11L in kokoroIds && 12L in kokoroIds)
 
-        val piperMap = mapOf("^" to intArrayOf(1), "$" to intArrayOf(2), "_" to intArrayOf(0), " " to intArrayOf(3), "o" to intArrayOf(11), "l" to intArrayOf(12), "a" to intArrayOf(13))
+        val piperMap = mapOf(
+            "^" to intArrayOf(1), "$" to intArrayOf(2), "_" to intArrayOf(0), " " to intArrayOf(3),
+            "o" to intArrayOf(11), "l" to intArrayOf(12), "a" to intArrayOf(13), "ˈ" to intArrayOf(14),
+            "ã" to intArrayOf(15), "tʃ" to intArrayOf(16)
+        )
         val piperIds = com.example.engine.OfflineNeuralPhonemizer.encodeForPiper("Olá", "pt-BR", piperMap)
         assertTrue(piperIds.size >= 5)
         assertEquals(1L, piperIds.first())
         assertEquals(2L, piperIds.last())
+
+        // Piper NFC precomposed nasal fallback ("ɐ\u0303" -> "ã" when "\u0303" is absent) + multi-char "tʃ"
+        val piperNfcIds = com.example.engine.OfflineNeuralPhonemizer.encodeForPiper("não tia", "pt-BR", piperMap)
+        assertTrue("Expected precomposed 'ã' (15) in Piper IDs", 15L in piperNfcIds)
+        assertTrue("Expected multi-char 'tʃ' (16) for affricate 'ʧ'", 16L in piperNfcIds)
     }
 
     @Test
-    fun voiceCloningAnalyzer_estimatesPitchBlendsEmbeddingsAndShapesPcm() {
+    fun offlineNeuralPhonemizer_appliesPortugueseOnsetStressNormalizationAndMultilingualG2p() {
+        val normalized = com.example.engine.OfflineNeuralPhonemizer.normalizePortugueseTextForTts(
+            "— Cap. 3: às 14h30 o Dr. Silva comprou R$ 19,90 na 2ª edição com 45% de desconto nos EUA (10 km, 1.250.000 leitores), etc."
+        )
+        assertTrue(normalized.contains("capítulo três"))
+        assertTrue(normalized.contains("catorze horas e trinta minutos"))
+        assertTrue(normalized.contains("doutor"))
+        assertTrue(normalized.contains("dezenove reais e noventa centavos"))
+        assertTrue(normalized.contains("segunda edição"))
+        assertTrue(normalized.contains("quarenta e cinco por cento"))
+        assertTrue(normalized.contains("Estados Unidos"))
+        assertTrue(normalized.contains("dez quilômetros"))
+        assertTrue(normalized.contains("um milhão, duzentos e cinquenta mil"))
+        assertTrue(normalized.contains("etcétera"))
+
+        assertEquals("ˈlivɾu", com.example.engine.OfflineNeuralPhonemizer.textToIpa("livro", "pt-BR"))
+        assertEquals("ˈpɾatu", com.example.engine.OfflineNeuralPhonemizer.textToIpa("prato", "pt-BR"))
+        assertEquals("esˈtɾelɐ", com.example.engine.OfflineNeuralPhonemizer.textToIpa("estrela", "pt-BR"))
+        assertEquals("faˈlaʁ", com.example.engine.OfflineNeuralPhonemizer.textToIpa("falar", "pt-BR"))
+        assertEquals("ˈkazɐ", com.example.engine.OfflineNeuralPhonemizer.textToIpa("casa", "pt-BR"))
+        assertEquals("ˈmũjtu", com.example.engine.OfflineNeuralPhonemizer.textToIpa("muito", "pt-BR"))
+
+        val ptComplex = com.example.engine.OfflineNeuralPhonemizer.textToIpa(
+            "exame táxi próximo caixa nascer guarda-chuva falam",
+            "pt-BR"
+        )
+        assertTrue(ptComplex.contains("eˈzɐmi"))
+        assertTrue(ptComplex.contains("ˈtaksi"))
+        assertTrue(ptComplex.contains("ˈpɾɔsimu"))
+        assertTrue(ptComplex.contains("ˈkajʃɐ"))
+        assertTrue(ptComplex.contains("naˈseʁ"))
+        assertFalse("Hyphen must not leak into IPA", ptComplex.contains("-"))
+        assertTrue("3pl verb -am must sound like ɐ̃w", ptComplex.contains("ˈfalɐ̃w"))
+
+        val ptPt = com.example.engine.OfflineNeuralPhonemizer.textToIpa("português noite tia", "pt-PT")
+        assertTrue(ptPt.contains("puɾtuˈɡeʃ"))
+        assertTrue(ptPt.contains("ˈnojtɨ"))
+        assertFalse("pt-PT does not affricate 'ti' to ʧ", ptPt.contains("ʧ"))
+
+        val enUs = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Hello world, the book is great!", "en-US")
+        assertTrue(enUs.contains("həˈloʊ"))
+        assertTrue(enUs.contains("ˈwɜːɹld"))
+        assertTrue(enUs.contains("ðə"))
+        assertTrue(enUs.contains("ˈbʊk"))
+
+        val fr = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Bonjour, c'est très bien.", "fr-FR")
+        assertTrue(fr.contains("bɔ̃ˈʒuʁ"))
+        assertTrue(fr.contains("bjɛ̃"))
+
+        val de = com.example.engine.OfflineNeuralPhonemizer.textToIpa("Deutsch ist schön.", "de-DE")
+        assertTrue("Expected ʧ in Deutsch (not x): $de", de.contains("ʧ"))
+        assertTrue(de.contains("ø"))
+
+        val ja = com.example.engine.OfflineNeuralPhonemizer.textToIpa("ありがとう！", "ja-JP")
+        assertTrue("Expected voiced dakuten ɡ in Japanese: $ja", ja.contains("ɡa"))
+
+        // Kokoro fallback when combining tilde is omitted -> maps to ŋ; ʧ -> t + ʃ
+        val reducedVocab = mapOf("n" to 2L, "ɐ" to 3L, "ŋ" to 4L, "w" to 5L, "t" to 6L, "ʃ" to 7L, "i" to 8L, "a" to 9L)
+        val fallbackIds = com.example.engine.OfflineNeuralPhonemizer.encodeForKokoro("não tia", "pt-BR", reducedVocab)
+        assertTrue(4L in fallbackIds)
+        assertTrue(6L in fallbackIds && 7L in fallbackIds)
+    }
+
+    @Test
+    fun voiceCloningAnalyzer_estimatesPitchResamplesCubicPreprocessesAndParsesFloatWav() {
         val sr = 24_000
         fun sineWave(freqHz: Float, sec: Float = 0.6f): FloatArray {
             val n = (sr * sec).toInt()
@@ -1861,6 +1948,41 @@ class ReaderEnhancementsTest {
         assertEquals(raw.size, shaped.size)
         assertTrue(shaped.all { it.isFinite() && it in -1.0f..1.0f })
         assertTrue(shaped.any { kotlin.math.abs(it) > 0.05f })
+
+        // Cubic resample 24k -> 48k doubles length accurately without distortion
+        val upsampled = com.example.engine.VoiceCloningAnalyzer.resampleCubicMono(raw, 24_000, 48_000)
+        assertEquals(raw.size * 2, upsampled.size)
+        assertTrue(upsampled.all { it.isFinite() && it in -1.0f..1.0f })
+
+        // Reference preprocessing trims heavy silence padding and normalizes within -3 dBFS
+        val speechBurst = sineWave(180f, 0.5f).map { it * 0.1f + 0.04f }.toFloatArray()
+        val padded = FloatArray(12_000) + speechBurst + FloatArray(12_000)
+        val preprocessed = com.example.engine.VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(padded, 24_000)
+        assertTrue("Expected silence trimming (${preprocessed.size} < ${padded.size})", preprocessed.size < padded.size - 8_000)
+        val maxAmp = preprocessed.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+        assertTrue("Normalized peak amplitude $maxAmp should be within 0.2..0.75", maxAmp in 0.2f..0.75f)
+
+        // 32-bit IEEE float WAV parsing check
+        val floatCount = 64
+        val wavBytes = ByteArray(44 + floatCount * 4)
+        val bb = java.nio.ByteBuffer.wrap(wavBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        wavBytes[0] = 'R'.code.toByte(); wavBytes[1] = 'I'.code.toByte(); wavBytes[2] = 'F'.code.toByte(); wavBytes[3] = 'F'.code.toByte()
+        bb.putInt(4, 36 + floatCount * 4)
+        wavBytes[8] = 'W'.code.toByte(); wavBytes[9] = 'A'.code.toByte(); wavBytes[10] = 'V'.code.toByte(); wavBytes[11] = 'E'.code.toByte()
+        wavBytes[12] = 'f'.code.toByte(); wavBytes[13] = 'm'.code.toByte(); wavBytes[14] = 't'.code.toByte(); wavBytes[15] = ' '.code.toByte()
+        bb.putInt(16, 16)
+        bb.putShort(20, 3) // IEEE float
+        bb.putShort(22, 1) // mono
+        bb.putInt(24, 24_000)
+        bb.putInt(28, 24_000 * 4)
+        bb.putShort(32, 4)
+        bb.putShort(34, 32)
+        wavBytes[36] = 'd'.code.toByte(); wavBytes[37] = 'a'.code.toByte(); wavBytes[38] = 't'.code.toByte(); wavBytes[39] = 'a'.code.toByte()
+        bb.putInt(40, floatCount * 4)
+        for (idx in 0 until floatCount) bb.putFloat(44 + idx * 4, 0.5f)
+        val parsedFloatWav = com.example.engine.AudioExportEngine.parseWavPcm(wavBytes)
+        assertTrue(parsedFloatWav != null && parsedFloatWav.samples.size == floatCount)
+        assertTrue(parsedFloatWav!!.samples[0] in 16_000..16_500)
     }
 }
 

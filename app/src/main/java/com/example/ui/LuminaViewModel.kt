@@ -3007,9 +3007,20 @@ class LuminaViewModel(
 
     fun switchTtsEngine(packageName: String) {
         viewModelScope.launch {
-            prefsStore.setTtsEngine(packageName)
-            ttsManager.initEngine(packageName)
-            saveActiveBookVoiceProfileSnapshot { it.copy(ttsEnginePackage = packageName) }
+            prefsStore.switchToSystemEngine(packageName)
+            ttsManager.setNeuralOfflineEnabled(false)
+            ttsManager.setEngineSource(false)
+            ttsManager.setDialogueVoiceConfig(preferences.value.ttsDialogueVoiceEnabled, null)
+            ttsManager.initEngine(packageName, preferredVoiceName = null)
+            saveActiveBookVoiceProfileSnapshot {
+                it.copy(
+                    ttsEnginePackage = packageName,
+                    ttsVoiceName = null,
+                    androidDialogueVoiceName = null,
+                    ttsUseMicrosoftOnline = false,
+                    ttsNeuralOfflineEnabled = false
+                )
+            }
         }
     }
 
@@ -3210,16 +3221,25 @@ class LuminaViewModel(
 
     fun setTtsUseMicrosoftOnline(enabled: Boolean) {
         viewModelScope.launch {
-            if (!enabled) {
-                prefsStore.setTtsNeuralOfflineEnabled(false)
-                ttsManager.setNeuralOfflineEnabled(false)
-            }
-            prefsStore.setTtsUseMicrosoftOnline(enabled)
+            prefsStore.setTtsSourceMode(
+                useOnline = enabled,
+                neuralOfflineEnabled = false
+            )
+            ttsManager.setNeuralOfflineEnabled(false)
             ttsManager.setEngineSource(enabled)
+            if (!enabled) {
+                val prefs = prefsStore.preferences.first()
+                val audioSt = ttsManager.state.value
+                val pkgMismatch = !prefs.ttsEnginePackage.isNullOrBlank() &&
+                    prefs.ttsEnginePackage != audioSt.activeEnginePackage
+                if (!audioSt.isReady || pkgMismatch) {
+                    ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
+                }
+            }
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsUseMicrosoftOnline = enabled,
-                    ttsNeuralOfflineEnabled = if (!enabled) false else it.ttsNeuralOfflineEnabled
+                    ttsNeuralOfflineEnabled = false
                 )
             }
         }
@@ -3228,29 +3248,39 @@ class LuminaViewModel(
     fun setTtsOnlineBackend(backend: String) {
         val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
         viewModelScope.launch {
-            prefsStore.setTtsNeuralOfflineEnabled(false)
+            prefsStore.setTtsSourceMode(
+                useOnline = true,
+                onlineBackend = clean,
+                neuralOfflineEnabled = false
+            )
             ttsManager.setNeuralOfflineEnabled(false)
-            prefsStore.setTtsOnlineMode(enabled = true, backend = clean)
             ttsManager.setOnlineBackend(clean)
             ttsManager.setEngineSource(true)
             saveActiveBookVoiceProfileSnapshot {
-                it.copy(ttsOnlineBackend = clean, ttsUseMicrosoftOnline = true, ttsNeuralOfflineEnabled = false)
+                it.copy(
+                    ttsOnlineBackend = clean,
+                    ttsUseMicrosoftOnline = true,
+                    ttsNeuralOfflineEnabled = false
+                )
             }
         }
     }
 
     fun setTtsNeuralOfflineEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            prefsStore.setTtsNeuralOfflineEnabled(enabled)
+            val keepOnline = if (enabled) false else preferences.value.ttsUseMicrosoftOnline
+            prefsStore.setTtsSourceMode(
+                useOnline = keepOnline,
+                neuralOfflineEnabled = enabled
+            )
             if (enabled) {
-                prefsStore.setTtsUseMicrosoftOnline(false)
                 ttsManager.setEngineSource(false)
             }
             ttsManager.setNeuralOfflineEnabled(enabled)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsNeuralOfflineEnabled = enabled,
-                    ttsUseMicrosoftOnline = if (enabled) false else it.ttsUseMicrosoftOnline
+                    ttsUseMicrosoftOnline = keepOnline
                 )
             }
         }
@@ -3278,7 +3308,7 @@ class LuminaViewModel(
         viewModelScope.launch {
             val res = ttsManager.neuralEngine.downloadKokoroBaseModel()
             res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("Modelo Kokoro-82M offline instalado com sucesso!"))
+                _events.emit(AppEvent.ShowMessage("Kokoro-82M Multi-Lang offline instalado com sucesso!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kokoro-82M."))
             }
@@ -3289,6 +3319,24 @@ class LuminaViewModel(
         viewModelScope.launch {
             ttsManager.neuralEngine.deleteKokoroBaseModel()
             _events.emit(AppEvent.ShowMessage("Modelo base Kokoro-82M removido."))
+        }
+    }
+
+    fun downloadPocketBaseModel() {
+        viewModelScope.launch {
+            val res = ttsManager.neuralEngine.downloadPocketBaseModel()
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("Kyutai Pocket TTS zero-shot instalado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Pocket TTS."))
+            }
+        }
+    }
+
+    fun deletePocketBaseModel() {
+        viewModelScope.launch {
+            ttsManager.neuralEngine.deletePocketBaseModel()
+            _events.emit(AppEvent.ShowMessage("Modelo base Kyutai Pocket TTS removido."))
         }
     }
 
@@ -3312,13 +3360,36 @@ class LuminaViewModel(
     }
 
     fun previewNeuralVoice(voiceId: String, displayName: String) {
-        val sample = "Olá, eu sou $displayName. Assim soará a síntese neural offline durante sua leitura."
+        val cloned = ttsManager.neuralEngine.state.value.clonedVoices.firstOrNull { it.id == voiceId }
+        val langCode = cloned?.languageCode
+            ?: OfflineNeuralVoiceCatalog.findVoice(voiceId)?.languageCode
+            ?: "pt-BR"
+        val sample = when (langCode.substringBefore('-').lowercase()) {
+            "en" -> "Hello, I am $displayName. This is how offline neural synthesis will sound during your reading."
+            "es" -> "Hola, soy $displayName. Así sonará la síntesis neuronal sin conexión durante tu lectura."
+            "fr" -> "Bonjour, je suis $displayName. Voici comment la synthèse vocale hors ligne sonnera pendant votre lecture."
+            "it" -> "Ciao, sono $displayName. Ecco come suonerà la sintesi vocale offline durante la lettura."
+            "de" -> "Hallo, ich bin $displayName. So klingt die Offline-Sprachsynthese beim Lesen."
+            "ja" -> "こんにちは、${displayName}です。オフライン音声合成はこのように聞こえます。"
+            "zh" -> "你好，我是${displayName}。离线神经语音合成将这样为您朗读。"
+            else -> "Olá, eu sou $displayName. Assim soará a síntese neural offline durante sua leitura."
+        }
         ttsManager.speakPreviewText(sample, overrideNeuralVoiceId = voiceId)
     }
 
-    fun cloneVoiceFromUri(voiceName: String, languageCode: String, sourceUri: Uri) {
+    fun cloneVoiceFromUri(
+        voiceName: String,
+        languageCode: String,
+        sourceUri: Uri,
+        referenceText: String = ""
+    ) {
         viewModelScope.launch {
-            val res = ttsManager.neuralEngine.cloneVoiceFromAudioUri(voiceName, languageCode, sourceUri)
+            val res = ttsManager.neuralEngine.cloneVoiceFromAudioUri(
+                voiceName = voiceName,
+                languageCode = languageCode,
+                sourceUri = sourceUri,
+                referenceText = referenceText
+            )
             res.onSuccess { profile ->
                 val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
                 current.add(0, profile)
@@ -3336,9 +3407,19 @@ class LuminaViewModel(
         }
     }
 
-    fun cloneVoiceFromMicSamples(voiceName: String, languageCode: String, samples24k: FloatArray) {
+    fun cloneVoiceFromMicSamples(
+        voiceName: String,
+        languageCode: String,
+        samples24k: FloatArray,
+        referenceText: String = ""
+    ) {
         viewModelScope.launch {
-            val res = ttsManager.neuralEngine.cloneVoiceFromSamples(voiceName, languageCode, samples24k)
+            val res = ttsManager.neuralEngine.cloneVoiceFromSamples(
+                voiceName = voiceName,
+                languageCode = languageCode,
+                samples24k = samples24k,
+                referenceText = referenceText
+            )
             res.onSuccess { profile ->
                 val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
                 current.add(0, profile)

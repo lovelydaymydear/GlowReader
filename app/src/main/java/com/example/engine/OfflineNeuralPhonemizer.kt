@@ -12,35 +12,6 @@ object OfflineNeuralPhonemizer {
 
     private const val MAX_KOKORO_PHONEME_TOKENS = 440
 
-    private val ptAbbreviations = mapOf(
-        "dr." to "doutor",
-        "dra." to "doutora",
-        "sr." to "senhor",
-        "sra." to "senhora",
-        "srta." to "senhorita",
-        "prof." to "professor",
-        "profa." to "professora",
-        "cap." to "capítulo",
-        "pág." to "página",
-        "págs." to "páginas",
-        "vol." to "volume",
-        "ex." to "exemplo",
-        "obs." to "observação",
-        "n." to "número",
-        "nº" to "número",
-        "etc." to "etecetera"
-    )
-
-    private val ptNumberWords = mapOf(
-        "0" to "zero", "1" to "um", "2" to "dois", "3" to "três", "4" to "quatro",
-        "5" to "cinco", "6" to "seis", "7" to "sete", "8" to "oito", "9" to "nove",
-        "10" to "dez", "11" to "onze", "12" to "doze", "13" to "treze", "14" to "quatorze",
-        "15" to "quinze", "16" to "dezesseis", "17" to "dezessete", "18" to "dezoito", "19" to "dezenove",
-        "20" to "vinte", "30" to "trinta", "40" to "quarenta", "50" to "cinquenta",
-        "60" to "sessenta", "70" to "setenta", "80" to "oitenta", "90" to "noventa",
-        "100" to "cem", "1000" to "mil"
-    )
-
     fun loadKokoroVocab(tokenizerJsonFile: File): Map<String, Long> {
         if (!tokenizerJsonFile.exists()) return emptyMap()
         return runCatching {
@@ -82,34 +53,20 @@ object OfflineNeuralPhonemizer {
         vocab: Map<String, Long>
     ): LongArray {
         val ipa = textToIpa(text, languageCode)
-        val ids = ArrayList<Long>(ipa.length + 2)
+        val ids = ArrayList<Long>(ipa.length + 4)
         ids.add(0L)
-
         var i = 0
         while (i < ipa.length && ids.size < MAX_KOKORO_PHONEME_TOKENS) {
             val cp = ipa.codePointAt(i)
             val charStr = String(Character.toChars(cp))
-            val directId = vocab[charStr]
-            if (directId != null && directId > 0L) {
-                ids.add(directId)
+            val direct = vocab[charStr]
+            if (direct != null && direct > 0L) {
+                ids.add(direct)
             } else {
-                val decomposed = Normalizer.normalize(charStr, Normalizer.Form.NFD)
-                    .replace(Regex("\\p{Mn}+"), "")
-                var matchedAny = false
-                for (ch in decomposed) {
-                    val fId = vocab[ch.toString()]
-                    if (fId != null && fId > 0L) {
-                        ids.add(fId)
-                        matchedAny = true
-                    }
-                }
-                if (!matchedAny && charStr == " ") {
-                    vocab[" "]?.takeIf { it > 0L }?.let { ids.add(it) }
-                }
+                appendKokoroFallback(charStr, vocab, ids)
             }
             i += Character.charCount(cp)
         }
-
         if (ids.size <= 1) {
             for (ch in text.lowercase().take(200)) {
                 vocab[ch.toString()]?.takeIf { it > 0L }?.let { ids.add(it) }
@@ -117,6 +74,52 @@ object OfflineNeuralPhonemizer {
         }
         ids.add(0L)
         return ids.toLongArray()
+    }
+
+    private fun appendKokoroFallback(sym: String, vocab: Map<String, Long>, out: MutableList<Long>) {
+        fun addIfPositive(key: String): Boolean {
+            val id = vocab[key]
+            return if (id != null && id > 0L) {
+                out.add(id)
+                true
+            } else {
+                false
+            }
+        }
+        when (sym) {
+            "ʧ" -> {
+                addIfPositive("t")
+                addIfPositive("ʃ")
+            }
+            "ʤ" -> {
+                addIfPositive("d")
+                addIfPositive("ʒ")
+            }
+            "\u0303" -> addIfPositive("ŋ")
+            "ɡ" -> addIfPositive("g")
+            "g" -> addIfPositive("ɡ")
+            "ɨ" -> { if (!addIfPositive("ə") && !addIfPositive("ɪ")) addIfPositive("i") }
+            "ɾ" -> addIfPositive("r")
+            "ʁ" -> { if (!addIfPositive("h")) addIfPositive("r") }
+            "ɹ" -> { if (!addIfPositive("ɾ")) addIfPositive("r") }
+            "r" -> { if (!addIfPositive("ɾ")) addIfPositive("ɹ") }
+            "θ" -> addIfPositive("s")
+            "ð" -> addIfPositive("d")
+            "ɲ" -> { if (addIfPositive("n")) addIfPositive("j") }
+            "ʎ" -> { if (addIfPositive("l")) addIfPositive("j") }
+            "y" -> addIfPositive("i")
+            "ø", "œ" -> { if (!addIfPositive("ɜ")) addIfPositive("e") }
+            "x", "ç" -> addIfPositive("h")
+            "ʝ" -> addIfPositive("j")
+            "…", "—" -> { if (!addIfPositive(",")) addIfPositive(".") }
+            else -> {
+                val asciiFallback = Normalizer.normalize(sym, Normalizer.Form.NFD)
+                    .replace(Regex("\\p{M}+"), "")
+                for (ch in asciiFallback) {
+                    addIfPositive(ch.toString())
+                }
+            }
+        }
     }
 
     fun encodeForPiper(
@@ -134,14 +137,94 @@ object OfflineNeuralPhonemizer {
         bos.forEach { out.add(it.toLong()) }
         pad.forEach { out.add(it.toLong()) }
 
+        fun emitMapped(mapped: IntArray) {
+            mapped.forEach { out.add(it.toLong()) }
+            pad.forEach { out.add(it.toLong()) }
+        }
+
         var i = 0
         while (i < ipa.length) {
+            // 1. Check 2-char precomposed nasal vowel match first when Piper config uses NFC ("ã", "õ", "ẽ", "ĩ", "ũ")
+            if (i + 1 < ipa.length && ipa[i + 1] == '\u0303') {
+                val pair = ipa.substring(i, i + 2)
+                val exactPair = phonemeIdMap[pair]
+                if (exactPair != null) {
+                    emitMapped(exactPair)
+                    i += 2
+                    continue
+                }
+                val precomposedNasal = when (ipa[i]) {
+                    'a', 'ɐ' -> "ã"
+                    'e', 'ɛ' -> "ẽ"
+                    'i' -> "ĩ"
+                    'o', 'ɔ' -> "õ"
+                    'u' -> "ũ"
+                    else -> null
+                }
+                val nfcMapped = precomposedNasal?.let { phonemeIdMap[it] }
+                if (nfcMapped != null && phonemeIdMap["\u0303"] == null) {
+                    emitMapped(nfcMapped)
+                    i += 2
+                    continue
+                }
+            }
+
+            // 2. Longest multi-char key in phonemeIdMap (e.g. "tʃ", "dʒ", "iː", "eɪ", "aɪ")
+            var matchedMulti = false
+            for (len in 3 downTo 2) {
+                if (i + len <= ipa.length) {
+                    val sub = ipa.substring(i, i + len)
+                    val m = phonemeIdMap[sub]
+                    if (m != null) {
+                        emitMapped(m)
+                        i += len
+                        matchedMulti = true
+                        break
+                    }
+                }
+            }
+            if (matchedMulti) continue
+
             val cp = ipa.codePointAt(i)
-            val sym = String(Character.toChars(cp))
-            val mapped = phonemeIdMap[sym] ?: if (sym == " ") spaceIds else null
-            if (mapped != null) {
-                mapped.forEach { out.add(it.toLong()) }
-                pad.forEach { out.add(it.toLong()) }
+            val rawSym = String(Character.toChars(cp))
+            val direct = phonemeIdMap[rawSym] ?: if (rawSym == " ") spaceIds else null
+            if (direct != null) {
+                emitMapped(direct)
+            } else {
+                when (rawSym) {
+                    "ʧ" -> {
+                        val multi = phonemeIdMap["tʃ"]
+                        if (multi != null) {
+                            emitMapped(multi)
+                        } else {
+                            phonemeIdMap["t"]?.let(::emitMapped)
+                            phonemeIdMap["ʃ"]?.let(::emitMapped)
+                        }
+                    }
+                    "ʤ" -> {
+                        val multi = phonemeIdMap["dʒ"]
+                        if (multi != null) {
+                            emitMapped(multi)
+                        } else {
+                            phonemeIdMap["d"]?.let(::emitMapped)
+                            phonemeIdMap["ʒ"]?.let(::emitMapped)
+                        }
+                    }
+                    "ɡ" -> phonemeIdMap["g"]?.let(::emitMapped)
+                    "g" -> phonemeIdMap["ɡ"]?.let(::emitMapped)
+                    "ɐ" -> phonemeIdMap["a"]?.let(::emitMapped)
+                    "ɨ" -> (phonemeIdMap["ə"] ?: phonemeIdMap["ɪ"] ?: phonemeIdMap["i"])?.let(::emitMapped)
+                    "ɾ", "ɹ" -> phonemeIdMap["r"]?.let(::emitMapped)
+                    "ʁ" -> (phonemeIdMap["x"] ?: phonemeIdMap["h"] ?: phonemeIdMap["r"])?.let(::emitMapped)
+                    "\u0303" -> phonemeIdMap["ŋ"]?.let(::emitMapped)
+                    else -> {
+                        val asciiFallback = Normalizer.normalize(rawSym, Normalizer.Form.NFD)
+                            .replace(Regex("\\p{M}+"), "")
+                        for (ch in asciiFallback) {
+                            phonemeIdMap[ch.toString()]?.let(::emitMapped)
+                        }
+                    }
+                }
             }
             i += Character.charCount(cp)
         }
@@ -187,328 +270,43 @@ object OfflineNeuralPhonemizer {
         return clauses.filter { it.isNotBlank() }
     }
 
-    private fun normalizeInputText(rawText: String, prefix: String): String {
-        var out = rawText
-            .replace('—', ',')
-            .replace('–', ',')
-            .replace('“', '"')
-            .replace('”', '"')
-            .replace('’', '\'')
-            .replace(Regex("\\s+"), " ")
-            .trim()
-
-        if (prefix == "pt") {
-            out = out.replace(Regex("(?i)\\b(dr\\.|dra\\.|sr\\.|sra\\.|srta\\.|prof\\.|profa\\.|cap\\.|pág\\.|págs\\.|vol\\.|ex\\.|obs\\.|n\\.|nº|etc\\.)")) { match ->
-                ptAbbreviations[match.value.lowercase()] ?: match.value
-            }
-            out = out.replace(Regex("\\b\\d+\\b")) { match ->
-                ptNumberWords[match.value] ?: match.value.map { ch ->
-                    ptNumberWords[ch.toString()] ?: ch.toString()
-                }.joinToString(" ")
-            }
-            out = out.replace("%", " por cento")
-        }
-        return out
-    }
+    fun normalizePortugueseTextForTts(raw: String): String =
+        PortuguesePhonemizer.normalizePortugueseTextForTts(raw)
 
     fun textToIpa(rawText: String, languageCode: String): String {
         val prefix = languageCode.substringBefore('-').lowercase()
-        val clean = normalizeInputText(rawText, prefix)
-        if (clean.isEmpty()) return ""
+        val preClean = when (prefix) {
+            "pt" -> PortuguesePhonemizer.normalizePortugueseTextForTts(rawText)
+            "en" -> MultilingualPhonemizer.normalizeEnglishTextForTts(rawText)
+            else -> rawText
+                .replace('—', ',')
+                .replace('–', ',')
+                .replace('“', '"')
+                .replace('”', '"')
+                .replace('’', '\'')
+                .replace('‘', '\'')
+                .replace("...", "…")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
+        if (preClean.isEmpty()) return ""
 
-        val tokens = clean.split(' ')
+        val isPortugal = languageCode.equals("pt-PT", ignoreCase = true)
+        val isBritish = languageCode.equals("en-GB", ignoreCase = true)
+        val isCastilian = languageCode.equals("es-ES", ignoreCase = true)
+
+        val tokens = preClean.split(' ')
         return tokens.joinToString(" ") { word ->
             when (prefix) {
-                "pt" -> portugueseWordToIpa(
-                    rawWord = word,
-                    isPortugal = languageCode.equals("pt-PT", ignoreCase = true)
-                )
-                "es" -> spanishWordToIpa(word)
-                "fr" -> frenchWordToIpa(word)
-                "it" -> italianWordToIpa(word)
-                "de" -> germanWordToIpa(word)
-                "ja" -> japaneseKanaToIpa(word)
-                else -> englishOrGeneralWordToIpa(word)
+                "pt" -> PortuguesePhonemizer.tokenToIpa(word, isPortugal = isPortugal)
+                "en" -> MultilingualPhonemizer.englishTokenToIpa(word, isBritish = isBritish)
+                "es" -> MultilingualPhonemizer.spanishTokenToIpa(word, isCastilian = isCastilian)
+                "fr" -> MultilingualPhonemizer.frenchTokenToIpa(word)
+                "it" -> MultilingualPhonemizer.italianTokenToIpa(word)
+                "de" -> MultilingualPhonemizer.germanTokenToIpa(word)
+                "ja" -> MultilingualPhonemizer.japaneseKanaToIpa(word)
+                else -> word.lowercase()
             }
         }
-    }
-
-    private fun portugueseWordToIpa(rawWord: String, isPortugal: Boolean): String {
-        val w = rawWord.lowercase()
-        val leadPunct = w.takeWhile { !it.isLetterOrDigit() }
-        val trailPunct = w.takeLastWhile { !it.isLetterOrDigit() }
-        val core = w.drop(leadPunct.length).dropLast(trailPunct.length)
-        if (core.isEmpty()) return rawWord
-
-        val stressedVowelIndex = findPortugueseStressedVowelIndex(core)
-        val sb = StringBuilder(leadPunct)
-        var i = 0
-        while (i < core.length) {
-            val ch = core[i]
-            val next = core.getOrNull(i + 1)
-            val prev = core.getOrNull(i - 1)
-            val stressPrefix = if (i == stressedVowelIndex) "ˈ" else ""
-
-            when {
-                core.startsWith("ch", i) -> { sb.append('ʃ'); i += 2 }
-                core.startsWith("lh", i) -> { sb.append('ʎ'); i += 2 }
-                core.startsWith("nh", i) -> { sb.append('ɲ'); i += 2 }
-                core.startsWith("rr", i) -> { sb.append('ʁ'); i += 2 }
-                core.startsWith("ss", i) -> { sb.append('s'); i += 2 }
-                core.startsWith("qu", i) -> {
-                    val afterQu = core.getOrNull(i + 2)
-                    if (afterQu in listOf('e', 'i', 'é', 'ê', 'í')) {
-                        sb.append('k'); i += 2
-                    } else {
-                        sb.append("kw"); i += 2
-                    }
-                }
-                core.startsWith("gu", i) -> {
-                    val afterGu = core.getOrNull(i + 2)
-                    if (afterGu in listOf('e', 'i', 'é', 'ê', 'í')) {
-                        sb.append('ɡ'); i += 2
-                    } else {
-                        sb.append("ɡw"); i += 2
-                    }
-                }
-                core.startsWith("ão", i) -> { sb.append("${stressPrefix}aw"); i += 2 }
-                core.startsWith("ãe", i) -> { sb.append("${stressPrefix}aj"); i += 2 }
-                core.startsWith("õe", i) -> { sb.append("${stressPrefix}oj"); i += 2 }
-                ch == 'ç' -> { sb.append('s'); i++ }
-                ch == 'c' && next in listOf('e', 'i', 'é', 'ê', 'í') -> { sb.append('s'); i++ }
-                ch == 'c' -> { sb.append('k'); i++ }
-                ch == 'g' && next in listOf('e', 'i', 'é', 'ê', 'í') -> { sb.append('ʒ'); i++ }
-                ch == 'g' -> { sb.append('ɡ'); i++ }
-                ch == 'j' -> { sb.append('ʒ'); i++ }
-                ch == 'h' -> { i++ }
-                ch == 'r' && (i == 0 || prev == 'n' || prev == 'l' || prev == 's') -> { sb.append('ʁ'); i++ }
-                ch == 'r' -> { sb.append('ɾ'); i++ }
-                ch == 's' && i > 0 && i < core.lastIndex && prev.isPtVowel() && next.isPtVowel() -> {
-                    sb.append('z'); i++
-                }
-                ch == 's' && i == core.lastIndex && isPortugal -> { sb.append('ʃ'); i++ }
-                ch == 'z' && i == core.lastIndex && isPortugal -> { sb.append('ʃ'); i++ }
-                ch == 'z' && i == core.lastIndex -> { sb.append('s'); i++ }
-                ch == 'x' -> {
-                    when {
-                        i == 0 && next.isPtVowel() -> sb.append('ʃ')
-                        core.startsWith("ex", i) && i == 0 && core.getOrNull(2).isPtVowel() -> sb.append('z')
-                        else -> sb.append('ʃ')
-                    }
-                    i++
-                }
-                ch == 't' && !isPortugal && next in listOf('i', 'í') && i >= core.lastIndex - 1 -> {
-                    sb.append("tʃ"); i++
-                }
-                ch == 'd' && !isPortugal && next in listOf('i', 'í') && i >= core.lastIndex - 1 -> {
-                    sb.append("dʒ"); i++
-                }
-                ch == 'l' && !isPortugal && (next == null || !next.isPtVowel()) -> { sb.append('w'); i++ }
-                ch == 'á' || ch == 'à' -> { sb.append("${stressPrefix}a"); i++ }
-                ch == 'â' || ch == 'ã' -> { sb.append("${stressPrefix}a"); i++ }
-                ch == 'é' || ch == 'ê' -> { sb.append("${stressPrefix}e"); i++ }
-                ch == 'í' -> { sb.append("${stressPrefix}i"); i++ }
-                ch == 'ó' || ch == 'ô' || ch == 'õ' -> { sb.append("${stressPrefix}o"); i++ }
-                ch == 'ú' -> { sb.append("${stressPrefix}u"); i++ }
-                ch in "aeiou" && i == stressedVowelIndex -> { sb.append("${stressPrefix}$ch"); i++ }
-                ch in listOf('m', 'n') && (next == null || !next.isPtVowel()) && prev.isPtVowel() -> {
-                    i++
-                }
-                else -> { sb.append(ch); i++ }
-            }
-        }
-        sb.append(trailPunct)
-        return sb.toString()
-    }
-
-    private fun findPortugueseStressedVowelIndex(word: String): Int {
-        val accentedIndices = word.indices.filter { word[it] in "áàâãéêíóôõú" }
-        if (accentedIndices.isNotEmpty()) return accentedIndices.last()
-
-        val vowelIndices = word.indices.filter { word[it] in "aeiou" }
-        if (vowelIndices.isEmpty()) return -1
-        if (vowelIndices.size == 1) return vowelIndices.first()
-
-        val endsWithOxytoneEnding = word.endsWith("r") ||
-            word.endsWith("l") ||
-            word.endsWith("z") ||
-            word.endsWith("im") ||
-            word.endsWith("ins") ||
-            word.endsWith("um") ||
-            word.endsWith("uns")
-
-        return if (endsWithOxytoneEnding) {
-            vowelIndices.last()
-        } else {
-            vowelIndices[vowelIndices.size - 2]
-        }
-    }
-
-    private fun Char?.isPtVowel(): Boolean =
-        this != null && this in "aeiouáàâãéêíóôõú"
-
-    private fun spanishWordToIpa(rawWord: String): String {
-        val w = rawWord.lowercase()
-        val sb = StringBuilder()
-        var i = 0
-        while (i < w.length) {
-            val ch = w[i]
-            val next = w.getOrNull(i + 1)
-            when {
-                w.startsWith("ch", i) -> { sb.append("tʃ"); i += 2 }
-                w.startsWith("ll", i) -> { sb.append('ʝ'); i += 2 }
-                w.startsWith("rr", i) -> { sb.append('r'); i += 2 }
-                w.startsWith("qu", i) -> { sb.append('k'); i += 2 }
-                ch == 'ñ' -> { sb.append('ɲ'); i++ }
-                ch == 'j' -> { sb.append('x'); i++ }
-                ch == 'g' && next in listOf('e', 'i', 'é', 'í') -> { sb.append('x'); i++ }
-                ch == 'c' && next in listOf('e', 'i', 'é', 'í') -> { sb.append('θ'); i++ }
-                ch == 'c' -> { sb.append('k'); i++ }
-                ch == 'z' -> { sb.append('θ'); i++ }
-                ch == 'h' -> i++
-                ch == 'v' -> { sb.append('b'); i++ }
-                ch == 'á' -> { sb.append("ˈa"); i++ }
-                ch == 'é' -> { sb.append("ˈe"); i++ }
-                ch == 'í' -> { sb.append("ˈi"); i++ }
-                ch == 'ó' -> { sb.append("ˈo"); i++ }
-                ch == 'ú' || ch == 'ü' -> { sb.append("ˈu"); i++ }
-                else -> { sb.append(ch); i++ }
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun frenchWordToIpa(rawWord: String): String {
-        val w = rawWord.lowercase()
-        return w.replace("ch", "ʃ")
-            .replace("gn", "ɲ")
-            .replace("ou", "u")
-            .replace("oi", "wa")
-            .replace("eau", "o")
-            .replace("au", "o")
-            .replace("é", "e")
-            .replace("è", "ɛ")
-            .replace("ê", "ɛ")
-            .replace("à", "a")
-            .replace("ç", "s")
-            .replace("j", "ʒ")
-            .replace("r", "ʁ")
-    }
-
-    private fun italianWordToIpa(rawWord: String): String {
-        val w = rawWord.lowercase()
-        return w.replace("gli", "ʎi")
-            .replace("gn", "ɲ")
-            .replace("sci", "ʃi")
-            .replace("sce", "ʃe")
-            .replace("ch", "k")
-            .replace("gh", "ɡ")
-            .replace("ci", "tʃi")
-            .replace("ce", "tʃe")
-            .replace("gi", "dʒi")
-            .replace("ge", "dʒe")
-            .replace("z", "ts")
-    }
-
-    private fun germanWordToIpa(rawWord: String): String {
-        val w = rawWord.lowercase()
-        return w.replace("sch", "ʃ")
-            .replace("ch", "x")
-            .replace("tsch", "tʃ")
-            .replace("ei", "aɪ")
-            .replace("ie", "iː")
-            .replace("eu", "ɔʏ")
-            .replace("äu", "ɔʏ")
-            .replace("ä", "ɛ")
-            .replace("ö", "ø")
-            .replace("ü", "y")
-            .replace("ß", "s")
-            .replace("j", "j")
-            .replace("w", "v")
-            .replace("v", "f")
-            .replace("z", "ts")
-    }
-
-    private fun japaneseKanaToIpa(rawWord: String): String {
-        val sb = StringBuilder()
-        for (ch in rawWord) {
-            val mapped = when (ch) {
-                'あ', 'ア' -> "a"
-                'い', 'イ' -> "i"
-                'う', 'ウ' -> "ɯ"
-                'え', 'エ' -> "e"
-                'お', 'オ' -> "o"
-                'か', 'カ' -> "ka"
-                'き', 'キ' -> "ki"
-                'く', 'ク' -> "kɯ"
-                'け', 'ケ' -> "ke"
-                'こ', 'コ' -> "ko"
-                'さ', 'サ' -> "sa"
-                'し', 'シ' -> "ɕi"
-                'す', 'ス' -> "sɯ"
-                'せ', 'セ' -> "se"
-                'そ', 'ソ' -> "so"
-                'た', 'タ' -> "ta"
-                'ち', 'チ' -> "tɕi"
-                'つ', 'ツ' -> "tsɯ"
-                'て', 'テ' -> "te"
-                'と', 'ト' -> "to"
-                'な', 'ナ' -> "na"
-                'に', 'ニ' -> "ni"
-                'ぬ', 'ヌ' -> "nɯ"
-                'ね', 'ネ' -> "ne"
-                'の', 'ノ' -> "no"
-                'は', 'ハ' -> "ha"
-                'ひ', 'ヒ' -> "çi"
-                'ふ', 'フ' -> "ɸɯ"
-                'へ', 'ヘ' -> "he"
-                'ほ', 'ホ' -> "ho"
-                'ま', 'マ' -> "ma"
-                'み', 'ミ' -> "mi"
-                'む', 'ム' -> "mɯ"
-                'め', 'メ' -> "me"
-                'も', 'モ' -> "mo"
-                'ら', 'ラ' -> "ɾa"
-                'り', 'リ' -> "ɾi"
-                'る', 'ル' -> "ɾɯ"
-                'れ', 'レ' -> "ɾe"
-                'ろ', 'ロ' -> "ɾo"
-                'わ', 'ワ' -> "wa"
-                'を', 'ヲ' -> "o"
-                'ん', 'ン' -> "ɴ"
-                '。' -> "."
-                '、' -> ","
-                else -> ch.toString()
-            }
-            sb.append(mapped)
-        }
-        return sb.toString()
-    }
-
-    private fun englishOrGeneralWordToIpa(rawWord: String): String {
-        val w = rawWord.lowercase()
-        val sb = StringBuilder()
-        var i = 0
-        while (i < w.length) {
-            when {
-                w.startsWith("tion", i) -> { sb.append("ʃən"); i += 4 }
-                w.startsWith("sion", i) -> { sb.append("ʒən"); i += 4 }
-                w.startsWith("th", i) -> { sb.append('θ'); i += 2 }
-                w.startsWith("sh", i) -> { sb.append('ʃ'); i += 2 }
-                w.startsWith("ch", i) -> { sb.append("tʃ"); i += 2 }
-                w.startsWith("ph", i) -> { sb.append('f'); i += 2 }
-                w.startsWith("ng", i) -> { sb.append('ŋ'); i += 2 }
-                w.startsWith("qu", i) -> { sb.append("kw"); i += 2 }
-                w.startsWith("ee", i) -> { sb.append("iː"); i += 2 }
-                w.startsWith("oo", i) -> { sb.append("uː"); i += 2 }
-                w[i] == 'c' && w.getOrNull(i + 1) in listOf('e', 'i', 'y') -> { sb.append('s'); i++ }
-                w[i] == 'c' -> { sb.append('k'); i++ }
-                w[i] == 'j' -> { sb.append("dʒ"); i++ }
-                w[i] == 'r' -> { sb.append('ɹ'); i++ }
-                w[i] == 'y' -> { sb.append('j'); i++ }
-                else -> { sb.append(w[i]); i++ }
-            }
-        }
-        return sb.toString()
     }
 }

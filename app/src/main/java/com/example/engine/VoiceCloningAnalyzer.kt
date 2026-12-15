@@ -257,7 +257,7 @@ object VoiceCloningAnalyzer {
                     else -> 165f
                 }
                 val f0Dist = abs(features.medianF0Hz - anchorF0) / 85f
-                val w = kotlin.math.exp(-f0Dist * f0Dist).toFloat().coerceAtLeast(0.05f)
+                val w = kotlin.math.exp(-f0Dist * f0Dist).coerceAtLeast(0.05f)
                 for (i in 0 until dim) {
                     acc[i] += binFloats[i] * w
                 }
@@ -297,14 +297,14 @@ object VoiceCloningAnalyzer {
     ): FloatArray {
         if (pcm.isEmpty()) return pcm
         val safePitch = pitchRatio.coerceIn(0.72f, 1.42f)
-        val shifted = if (abs(safePitch - 1.0f) < 0.02f) {
+        val shifted = if (abs(safePitch - 1.0f) < 0.03f) {
             pcm.copyOf()
         } else {
             overlapAddPitchShift(pcm, sampleRate, safePitch)
         }
 
         // Apply subtle 1st-order spectral tilt matching sample brightness (0.5 = neutral)
-        val tiltGain = ((brightnessTilt - 0.5f) * 0.42f).coerceIn(-0.22f, 0.24f)
+        val tiltGain = ((brightnessTilt - 0.5f) * 0.28f).coerceIn(-0.14f, 0.16f)
         if (abs(tiltGain) >= 0.02f) {
             var prevIn = 0f
             var prevLow = 0f
@@ -331,50 +331,254 @@ object VoiceCloningAnalyzer {
         pitchRatio: Float
     ): FloatArray {
         val len = pcm.size
-        if (len < 256) return pcm.copyOf()
-        // Step 1: resample to shift pitch
-        val resampledLen = ((len / pitchRatio).roundToInt()).coerceAtLeast(64)
+        if (len < 512) return pcm.copyOf()
+
+        // Step 1: 4-point Catmull-Rom cubic resample to shift F0 cleanly
+        val resampledLen = ((len / pitchRatio).roundToInt()).coerceAtLeast(128)
         val resampled = FloatArray(resampledLen)
         for (i in 0 until resampledLen) {
             val srcPos = i * pitchRatio
-            val idx0 = srcPos.toInt().coerceIn(0, len - 1)
-            val idx1 = (idx0 + 1).coerceAtMost(len - 1)
-            val frac = srcPos - idx0
-            resampled[i] = pcm[idx0] * (1f - frac) + pcm[idx1] * frac
+            val idx1 = srcPos.toInt().coerceIn(0, len - 1)
+            val idx0 = (idx1 - 1).coerceAtLeast(0)
+            val idx2 = (idx1 + 1).coerceAtMost(len - 1)
+            val idx3 = (idx1 + 2).coerceAtMost(len - 1)
+            val t = (srcPos - idx1).coerceIn(0f, 1f)
+            val p0 = pcm[idx0]
+            val p1 = pcm[idx1]
+            val p2 = pcm[idx2]
+            val p3 = pcm[idx3]
+            val c0 = p1
+            val c1 = 0.5f * (p2 - p0)
+            val c2 = p0 - 2.5f * p1 + 2f * p2 - 0.5f * p3
+            val c3 = 0.5f * (p3 - p0) + 1.5f * (p1 - p2)
+            resampled[i] = ((c3 * t + c2) * t + c1) * t + c0
         }
-        // Step 2: WSOLA-lite time-stretch back to original duration (`len`) so cadence/timings remain locked
-        val winSize = ((sampleRate * 26) / 1000).coerceIn(256, 1024)
+
+        // Step 2: Phase-aligned WSOLA time-stretch back to original duration (`len`)
+        var winSize = ((sampleRate * 30) / 1000).coerceIn(384, 1024)
+        if (winSize % 2 != 0) winSize++
+        if (resampledLen <= winSize) return pcm.copyOf()
         val outHop = winSize / 2
-        val inHop = ((outHop * (resampledLen.toFloat() / len.toFloat()))).roundToInt().coerceAtLeast(16)
+        val searchRadius = (winSize / 3).coerceAtLeast(64)
         val hann = FloatArray(winSize) { i ->
-            (0.5f * (1f - cos((2.0 * PI * i) / (winSize - 1)))).toFloat()
+            (0.5 * (1.0 - cos((2.0 * PI * i) / (winSize - 1)))).toFloat()
         }
         val out = FloatArray(len)
         val norm = FloatArray(len)
 
-        var inPos = 0
         var outPos = 0
-        while (outPos < len && inPos < resampledLen) {
-            val count = minOf(winSize, len - outPos, resampledLen - inPos)
+        while (outPos < len) {
+            val nomIn = (((outPos.toLong() * resampledLen) / len).toInt())
+                .coerceIn(0, (resampledLen - winSize).coerceAtLeast(0))
+
+            var bestIn = nomIn
+            if (outPos > 0 && outPos + outHop <= len) {
+                val minCand = (nomIn - searchRadius).coerceAtLeast(0)
+                val maxCand = (nomIn + searchRadius).coerceAtMost(resampledLen - winSize)
+                if (maxCand > minCand) {
+                    val overlapLen = minOf(outHop, len - outPos)
+                    val target = FloatArray(overlapLen)
+                    var targetEnergy = 0.0
+                    for (m in 0 until overlapLen) {
+                        val nrm = norm[outPos + m]
+                        val v = if (nrm > 1e-4f) out[outPos + m] / nrm else 0f
+                        target[m] = v
+                        targetEnergy += v * v
+                    }
+                    if (targetEnergy > 1e-6) {
+                        var bestScore = Double.NEGATIVE_INFINITY
+                        var cand = minCand
+                        while (cand <= maxCand) {
+                            var dot = 0.0
+                            var candEnergy = 0.0
+                            var m = 0
+                            while (m < overlapLen) {
+                                val cv = resampled[cand + m].toDouble()
+                                dot += target[m] * cv
+                                candEnergy += cv * cv
+                                m += 2
+                            }
+                            val denom = sqrt(candEnergy)
+                            val score = if (denom > 1e-6) dot / denom else 0.0
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestIn = cand
+                            }
+                            cand += 2
+                        }
+                        // Fine 1-sample refinement around coarse match
+                        val fineMin = (bestIn - 2).coerceAtLeast(minCand)
+                        val fineMax = (bestIn + 2).coerceAtMost(maxCand)
+                        for (candFine in fineMin..fineMax) {
+                            var dot = 0.0
+                            var candEnergy = 0.0
+                            for (m in 0 until overlapLen) {
+                                val cv = resampled[candFine + m].toDouble()
+                                dot += target[m] * cv
+                                candEnergy += cv * cv
+                            }
+                            val denom = sqrt(candEnergy)
+                            val score = if (denom > 1e-6) dot / denom else 0.0
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestIn = candFine
+                            }
+                        }
+                    }
+                }
+            }
+
+            val count = minOf(winSize, len - outPos, resampledLen - bestIn)
             for (k in 0 until count) {
                 val w = hann[k]
-                out[outPos + k] += resampled[inPos + k] * w
+                out[outPos + k] += resampled[bestIn + k] * w
                 norm[outPos + k] += w
             }
             outPos += outHop
-            inPos += inHop
         }
+
         for (i in out.indices) {
             out[i] = if (norm[i] > 1e-4f) (out[i] / norm[i]).coerceIn(-0.98f, 0.98f) else 0f
         }
         return out
     }
 
+    fun resampleCubicMono(
+        input: FloatArray,
+        srcRate: Int,
+        dstRate: Int
+    ): FloatArray {
+        if (input.isEmpty() || srcRate <= 0 || dstRate <= 0) return FloatArray(0)
+        if (srcRate == dstRate) return input.copyOf()
+        val outLen = (((input.size.toLong() * dstRate) / srcRate).toInt()).coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        val lastIdx = input.lastIndex
+        for (i in 0 until outLen) {
+            val pos = i * ratio
+            val i1 = pos.toInt().coerceIn(0, lastIdx)
+            val i0 = (i1 - 1).coerceAtLeast(0)
+            val i2 = (i1 + 1).coerceAtMost(lastIdx)
+            val i3 = (i1 + 2).coerceAtMost(lastIdx)
+            val t = (pos - i1).toFloat().coerceIn(0f, 1f)
+            val p0 = input[i0]
+            val p1 = input[i1]
+            val p2 = input[i2]
+            val p3 = input[i3]
+            val c0 = p1
+            val c1 = 0.5f * (p2 - p0)
+            val c2 = p0 - 2.5f * p1 + 2f * p2 - 0.5f * p3
+            val c3 = 0.5f * (p3 - p0) + 1.5f * (p1 - p2)
+            out[i] = (((c3 * t + c2) * t + c1) * t + c0).coerceIn(-0.99f, 0.99f)
+        }
+        return out
+    }
+
+    /**
+     * Prepares arbitrary speech audio (from WAV/MediaCodec/Mic/Kyutai prompt) for zero-shot
+     * neural voice cloning:
+     * 1) DC offset removal
+     * 2) Exact Catmull-Rom cubic resampling to 24,000 Hz
+     * 3) Energy VAD trimming of leading/trailing silence (preserving 60ms margin + fade)
+     * 4) Clamping to 12 seconds max clean speech
+     * 5) RMS + peak normalization (-3 dBFS peak guard)
+     */
+    fun preprocessReferenceAudioForCloning(
+        samples: FloatArray,
+        srcRate: Int,
+        targetSampleRate: Int = TARGET_SAMPLE_RATE,
+        maxSeconds: Int = 12
+    ): FloatArray {
+        if (samples.isEmpty() || srcRate <= 0) return FloatArray(0)
+
+        // 1. Resample to 24 kHz cleanly before silence detection
+        val resampled = resampleCubicMono(samples, srcRate, targetSampleRate)
+        if (resampled.size < targetSampleRate / 10) return resampled
+
+        // 2. Frame-level AC RMS VAD trim (10ms windows) — immune to DC bias in either silence or speech
+        val win = (targetSampleRate / 100).coerceAtLeast(160) // 10ms
+        val numFrames = resampled.size / win
+        var trimmed = resampled
+        if (numFrames >= 5) {
+            val frameRms = FloatArray(numFrames)
+            var peakRms = 0f
+            for (f in 0 until numFrames) {
+                val base = f * win
+                var frameSum = 0.0
+                for (k in 0 until win) {
+                    frameSum += resampled[base + k]
+                }
+                val frameMean = frameSum / win
+                var sumSq = 0.0
+                for (k in 0 until win) {
+                    val ac = resampled[base + k] - frameMean
+                    sumSq += ac * ac
+                }
+                val r = sqrt(sumSq / win).toFloat()
+                frameRms[f] = r
+                if (r > peakRms) peakRms = r
+            }
+            val vadThresh = maxOf(0.008f, peakRms * 0.09f)
+            val firstActive = frameRms.indexOfFirst { it >= vadThresh }
+            val lastActive = frameRms.indexOfLast { it >= vadThresh }
+            if (firstActive >= 0 && lastActive > firstActive) {
+                val padSamples = (targetSampleRate * 60) / 1000 // 60ms margin
+                val startSample = (firstActive * win - padSamples).coerceAtLeast(0)
+                val endSample = ((lastActive + 1) * win + padSamples).coerceAtMost(resampled.size)
+                if (endSample - startSample >= targetSampleRate / 4) {
+                    trimmed = resampled.copyOfRange(startSample, endSample)
+                }
+            }
+        }
+
+        // 3. Clamp to maxSeconds
+        val maxSamples = targetSampleRate * maxSeconds.coerceIn(2, 20)
+        if (trimmed.size > maxSamples) {
+            trimmed = trimmed.copyOf(maxSamples)
+        }
+
+        // 4. Remove DC offset on active trimmed speech
+        var mean = 0.0
+        for (s in trimmed) mean += s
+        mean /= trimmed.size.toDouble().coerceAtLeast(1.0)
+        val dcMean = mean.toFloat()
+        for (i in trimmed.indices) {
+            trimmed[i] -= dcMean
+        }
+
+        // 5. RMS + peak normalization (-3 dBFS ceiling = 0.707f)
+        var sumSq = 0.0
+        var maxAbs = 0f
+        for (v in trimmed) {
+            sumSq += v * v
+            val a = abs(v)
+            if (a > maxAbs) maxAbs = a
+        }
+        val rms = sqrt(sumSq / trimmed.size.coerceAtLeast(1)).toFloat()
+        if (rms > 1e-5f && maxAbs > 1e-5f) {
+            val rmsGain = 0.14f / rms
+            val peakCeilingGain = 0.707f / maxAbs
+            val gain = minOf(rmsGain, peakCeilingGain).coerceIn(0.25f, 8.0f)
+            for (i in trimmed.indices) {
+                trimmed[i] = (trimmed[i] * gain).coerceIn(-0.92f, 0.92f)
+            }
+        }
+
+        // 6. Gentle 10ms edge fade to eliminate click boundaries
+        val fadeSamples = minOf((targetSampleRate * 10) / 1000, trimmed.size / 6)
+        for (i in 0 until fadeSamples) {
+            val w = i.toFloat() / fadeSamples.coerceAtLeast(1)
+            trimmed[i] *= w
+            trimmed[trimmed.lastIndex - i] *= w
+        }
+        return trimmed
+    }
+
     suspend fun decodeAudioUriToMono24k(
         context: Context,
         uri: Uri
     ): Pair<FloatArray, Long>? = withContext(Dispatchers.IO) {
-        // Fast path for WAV files
+        // Fast path for WAV files (PCM16, PCM32, or IEEE Float 32)
         val directBytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 val head = ByteArray(12)
@@ -401,12 +605,12 @@ object VoiceCloningAnalyzer {
             val wav = AudioExportEngine.parseWavPcm(directBytes)
             if (wav != null && wav.samples.isNotEmpty() && wav.sampleRate > 0) {
                 val mono = AudioExportEngine.downmixToMono(wav.samples, wav.channels)
-                val resampled = AudioExportEngine.resampleLinear(mono, wav.sampleRate, TARGET_SAMPLE_RATE)
-                val floats = FloatArray(minOf(resampled.size, MAX_ANALYSIS_SAMPLES)) { i ->
-                    resampled[i] / 32768f
+                val rawFloats = FloatArray(mono.size) { i -> mono[i] / 32768f }
+                val processed = preprocessReferenceAudioForCloning(rawFloats, wav.sampleRate)
+                if (processed.isNotEmpty()) {
+                    val durMs = (processed.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
+                    return@withContext processed to durMs
                 }
-                val durMs = (floats.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
-                return@withContext floats to durMs
             }
         }
 
@@ -435,6 +639,11 @@ object VoiceCloningAnalyzer {
 
             var sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            var pcmEncoding = if (trackFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                trackFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
             val pcmOut = ByteArrayOutputStream(240_000)
             val maxRawBytes = MAX_ANALYSIS_SAMPLES * channels * 4
             val info = MediaCodec.BufferInfo()
@@ -466,6 +675,9 @@ object VoiceCloningAnalyzer {
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                         }
+                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
                     }
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
@@ -486,16 +698,28 @@ object VoiceCloningAnalyzer {
 
             val rawBytes = pcmOut.toByteArray()
             if (rawBytes.size < 64) return@withContext null
-            val shorts = ShortArray(rawBytes.size / 2)
-            ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-            val mono = AudioExportEngine.downmixToMono(shorts, channels)
-            val resampled = AudioExportEngine.resampleLinear(mono, sampleRate, TARGET_SAMPLE_RATE)
-            if (resampled.isEmpty()) return@withContext null
-            val floats = FloatArray(minOf(resampled.size, MAX_ANALYSIS_SAMPLES)) { i ->
-                resampled[i] / 32768f
+            val monoFloats: FloatArray = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                val frameFloats = FloatArray(rawBytes.size / 4)
+                ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(frameFloats)
+                if (channels <= 1) frameFloats
+                else {
+                    val frames = frameFloats.size / channels
+                    FloatArray(frames) { f ->
+                        var sum = 0f
+                        for (c in 0 until channels) sum += frameFloats[f * channels + c]
+                        sum / channels
+                    }
+                }
+            } else {
+                val shorts = ShortArray(rawBytes.size / 2)
+                ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+                val mono = AudioExportEngine.downmixToMono(shorts, channels)
+                FloatArray(mono.size) { i -> mono[i] / 32768f }
             }
-            val durMs = (floats.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
-            floats to durMs
+            val processed = preprocessReferenceAudioForCloning(monoFloats, sampleRate)
+            if (processed.isEmpty()) return@withContext null
+            val durMs = (processed.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
+            processed to durMs
         } catch (_: Exception) {
             null
         } finally {
@@ -556,9 +780,11 @@ object VoiceCloningAnalyzer {
                 }
             }
             if (offset < TARGET_SAMPLE_RATE / 2) return@withContext null
-            val trimmed = collected.copyOf(offset)
-            val durMs = (trimmed.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
-            trimmed to durMs
+            val raw = collected.copyOf(offset)
+            val processed = preprocessReferenceAudioForCloning(raw, TARGET_SAMPLE_RATE)
+            if (processed.isEmpty()) return@withContext null
+            val durMs = (processed.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
+            processed to durMs
         } catch (_: SecurityException) {
             null
         } catch (_: Exception) {

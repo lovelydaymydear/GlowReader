@@ -757,6 +757,33 @@ class ReaderPreferencesStore(private val context: Context) {
         context.readerDataStore.edit {
             it[Keys.TTS_USE_MICROSOFT_ONLINE] = enabled
             it[Keys.TTS_ONLINE_BACKEND] = clean
+            if (enabled) it[Keys.TTS_NEURAL_OFFLINE_ENABLED] = false
+        }
+    }
+
+    suspend fun setTtsSourceMode(
+        useOnline: Boolean,
+        onlineBackend: String? = null,
+        neuralOfflineEnabled: Boolean
+    ) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.TTS_NEURAL_OFFLINE_ENABLED] = neuralOfflineEnabled
+            prefs[Keys.TTS_USE_MICROSOFT_ONLINE] = if (neuralOfflineEnabled) false else useOnline
+            if (!onlineBackend.isNullOrBlank()) {
+                val clean = if (onlineBackend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+                prefs[Keys.TTS_ONLINE_BACKEND] = clean
+            }
+        }
+    }
+
+    suspend fun switchToSystemEngine(packageName: String) {
+        val cleanPkg = packageName.trim()
+        context.readerDataStore.edit { prefs ->
+            if (cleanPkg.isBlank()) prefs.remove(Keys.TTS_ENGINE) else prefs[Keys.TTS_ENGINE] = cleanPkg
+            prefs.remove(Keys.TTS_VOICE)
+            prefs.remove(Keys.ANDROID_DIALOGUE_VOICE)
+            prefs[Keys.TTS_USE_MICROSOFT_ONLINE] = false
+            prefs[Keys.TTS_NEURAL_OFFLINE_ENABLED] = false
         }
     }
 

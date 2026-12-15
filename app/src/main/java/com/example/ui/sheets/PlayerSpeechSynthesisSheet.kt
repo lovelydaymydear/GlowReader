@@ -532,6 +532,14 @@ fun PlayerSpeechSynthesisSheet(
                         }
                     }
 
+                    if (!audioState.statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = audioState.statusMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
                     if (audioState.availableVoices.isNotEmpty()) {
                         val currentNarrationAndroid = audioState.availableVoices.firstOrNull {
                             it.name == (preferences.ttsVoiceName ?: audioState.activeVoiceName)
@@ -629,6 +637,39 @@ fun PlayerSpeechSynthesisSheet(
                                             Text("Testar")
                                         }
                                     }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = theme.glassSurface,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, theme.glassBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Motor Ativo", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = "${audioState.activeEngineLabel} • Voz padrão do sistema/app externo",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = theme.onSurfaceVariant
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onPreviewVoice(false) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("player_android_test_active_engine_btn")
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Testar")
                                 }
                             }
                         }
