@@ -158,7 +158,7 @@ object DownloadNotificationBridge {
         if (hasActive) {
             val intent = Intent(appCtx, DownloadForegroundService::class.java).apply {
                 action = DownloadForegroundService.ACTION_UPDATE
-                putExtra(DownloadForegroundService.EXTRA_FOREGROUND, canPostNotifications(appCtx))
+                putExtra(DownloadForegroundService.EXTRA_FOREGROUND, true)
             }
             val started = runCatching {
                 ContextCompat.startForegroundService(appCtx, intent)
@@ -259,13 +259,16 @@ class DownloadForegroundService : Service() {
 
         val tasks = DownloadNotificationBridge.currentTasksSnapshot()
         if (tasks.isEmpty()) {
+            if (!isForeground) {
+                // Satisfy startForegroundService() contract if started just as last task finished
+                promoteToForeground(buildProgressNotification(emptyList()))
+            }
             stopForegroundAndSelf()
             return START_NOT_STICKY
         }
 
         val notification = buildProgressNotification(tasks)
-        val wantForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND, true) != false
-        if (wantForeground && !isForeground) {
+        if (!isForeground) {
             promoteToForeground(notification)
         } else {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -342,17 +345,17 @@ class DownloadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val avgProgress = (tasks.map { it.progress }.average().toFloat() * 100f).roundToInt().coerceIn(0, 100)
-        val anyIndeterminate = tasks.all { it.indeterminate }
-        val title = if (tasks.size == 1) {
-            tasks.first().title
-        } else {
-            "${tasks.size} downloads em andamento • $avgProgress%"
+        val avgProgress = if (tasks.isEmpty()) 100 else (tasks.map { it.progress }.average().toFloat() * 100f).roundToInt().coerceIn(0, 100)
+        val anyIndeterminate = tasks.isNotEmpty() && tasks.all { it.indeterminate }
+        val title = when (tasks.size) {
+            0 -> "Finalizando download..."
+            1 -> tasks.first().title
+            else -> "${tasks.size} downloads em andamento • $avgProgress%"
         }
-        val detail = if (tasks.size == 1) {
-            tasks.first().detail
-        } else {
-            tasks.joinToString(" • ") { t -> "${t.title} (${(t.progress * 100f).roundToInt()}%)" }
+        val detail = when (tasks.size) {
+            0 -> "Preparando arquivos..."
+            1 -> tasks.first().detail
+            else -> tasks.joinToString(" • ") { t -> "${t.title} (${(t.progress * 100f).roundToInt()}%)" }
         }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

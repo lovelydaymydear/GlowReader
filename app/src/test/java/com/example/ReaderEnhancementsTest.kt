@@ -2069,6 +2069,86 @@ class ReaderEnhancementsTest {
         assertTrue("DC bias should be removed near zero, got $tailMean", kotlin.math.abs(tailMean) < 0.04)
         assertTrue(cleaned.any { kotlin.math.abs(it) > 0.1f })
     }
+
+    @Test
+    fun offlineNeuralTtsEngine_validatesKokoroBaseUnwrapsNestedDirAndBuildsSafeParadeeParams() {
+        val tempRoot = kotlin.io.path.createTempDirectory("kokoro_test_").toFile()
+        try {
+            val nested = java.io.File(tempRoot, "kokoro-int8-multi-lang-v1_0").apply { mkdirs() }
+            java.io.File(nested, "model.int8.onnx").writeBytes(ByteArray(12))
+            java.io.File(nested, "voices.bin").writeBytes(ByteArray(16))
+            java.io.File(nested, "tokens.txt").writeText("0 <pad>\n" + "a ".repeat(60))
+            val nestedEspeak = java.io.File(nested, "espeak-ng-data").apply { mkdirs() }
+            listOf("phontab", "phonindex", "phondata", "intonations").forEach { name ->
+                java.io.File(nestedEspeak, name).writeBytes(byteArrayOf(1, 2, 3))
+            }
+            java.io.File(nestedEspeak, "lang").mkdirs()
+
+            com.example.engine.OfflineNeuralTtsEngine.unwrapNestedModelRootIfNeeded(
+                tempRoot,
+                listOf("model.int8.onnx", "model.onnx", "voices.bin")
+            )
+            assertTrue(java.io.File(tempRoot, "model.int8.onnx").exists())
+            assertTrue(java.io.File(tempRoot, "espeak-ng-data/phondata").exists())
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.hasCompleteEspeakData(java.io.File(tempRoot, "espeak-ng-data")))
+
+            // Small placeholder files fail strict Kokoro base check
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
+
+            // Populate minimum valid sizes via RandomAccessFile for fast test
+            java.io.RandomAccessFile(java.io.File(tempRoot, "model.int8.onnx"), "rw").use { it.setLength(55_000_000L) }
+            java.io.RandomAccessFile(java.io.File(tempRoot, "voices.bin"), "rw").use { it.setLength(53L * 510L * 256L * 4L) }
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
+
+            // Truncated voices.bin (off by 4 bytes) fails validation
+            java.io.RandomAccessFile(java.io.File(tempRoot, "voices.bin"), "rw").use { it.setLength(53L * 510L * 256L * 4L - 4L) }
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
+
+            // Missing core eSpeak file fails validation even with correct model/voices sizes
+            java.io.RandomAccessFile(java.io.File(tempRoot, "voices.bin"), "rw").use { it.setLength(53L * 510L * 256L * 4L) }
+            java.io.File(tempRoot, "espeak-ng-data/phondata").delete()
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+
+        // Kokoro Original and Paradee share one native model cache key per language
+        assertEquals("kokoro:pt-br", com.example.engine.OfflineNeuralTtsEngine.buildKokoroCacheKey("pt-br"))
+        assertEquals("kokoro:en-us", com.example.engine.OfflineNeuralTtsEngine.buildKokoroCacheKey("EN-US"))
+
+        val origRate = com.example.engine.OfflineNeuralTtsEngine.computeKokoroEffectiveRate(
+            speechRate = 1.0f,
+            isParadee = false,
+            expressiveness = com.example.data.local.TtsExpressiveness.DEFAULT
+        )
+        val paradeeRate = com.example.engine.OfflineNeuralTtsEngine.computeKokoroEffectiveRate(
+            speechRate = 1.0f,
+            isParadee = true,
+            expressiveness = com.example.data.local.TtsExpressiveness.DEFAULT
+        )
+        assertEquals(1.0f, origRate, 0.001f)
+        assertTrue("Paradee should have slightly livelier cadence ($paradeeRate > $origRate)", paradeeRate > origRate)
+
+        for (q in com.example.data.local.TtsVoiceQuality.entries) {
+            val maxOrig = com.example.engine.OfflineNeuralTtsEngine.resolveKokoroClauseMaxChars(q, false)
+            val maxParadee = com.example.engine.OfflineNeuralTtsEngine.resolveKokoroClauseMaxChars(q, true)
+            assertTrue(maxOrig in 120..240)
+            assertTrue(maxParadee in 120..240)
+        }
+
+        assertEquals("", com.example.engine.OfflineNeuralTtsEngine.sanitizeKokoroClauseText("... — --- \u200B !!"))
+        assertEquals(
+            "Olá, leitor!",
+            com.example.engine.OfflineNeuralTtsEngine.sanitizeKokoroClauseText("  Olá,\u200B\u0007 leitor! ")
+        )
+
+        val doraOrig = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("kokoro:pf_dora")!!
+        val doraParadee = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("kokoro_paradee:pf_dora")!!
+        assertEquals(doraOrig.kokoroSid, doraParadee.kokoroSid)
+        assertEquals(doraOrig.kokoroLang, doraParadee.kokoroLang)
+        assertFalse(doraOrig.isKokoroParadee)
+        assertTrue(doraParadee.isKokoroParadee)
+    }
 }
 
 

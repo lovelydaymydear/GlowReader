@@ -749,6 +749,12 @@ private fun NeuralPresetVoiceRow(
     onSelect: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
+    val selectOrDownloadIfMissing = {
+        onSelect()
+        if (!isDownloaded && !anyDownloading) {
+            onDownload()
+        }
+    }
     Surface(
         color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
         shape = RoundedCornerShape(14.dp),
@@ -756,7 +762,7 @@ private fun NeuralPresetVoiceRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable { onSelect() }
+            .clickable { selectOrDownloadIfMissing() }
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -814,7 +820,9 @@ private fun NeuralPresetVoiceRow(
                     OutlinedButton(
                         onClick = onPreview,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("preview_voice_${voice.id}")
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -826,10 +834,16 @@ private fun NeuralPresetVoiceRow(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .testTag("use_voice_${voice.id}")
                     ) {
                         Text(if (isSelected) "Selecionada" else "Usar Voz")
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("delete_voice_${voice.id}")
+                    ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover pacote")
                     }
                 } else {
@@ -840,6 +854,7 @@ private fun NeuralPresetVoiceRow(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .testTag("download_voice_${voice.id}")
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -856,10 +871,12 @@ private fun NeuralPresetVoiceRow(
                         )
                     }
                     TextButton(
-                        onClick = onSelect,
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        onClick = { selectOrDownloadIfMissing() },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("select_voice_${voice.id}")
                     ) {
-                        Text("Selecionar")
+                        Text("Usar e Baixar")
                     }
                 }
             }

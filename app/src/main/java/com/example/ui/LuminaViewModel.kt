@@ -490,11 +490,17 @@ class LuminaViewModel(
         if (previous == null || previous.ttsOnlineBackend != prefs.ttsOnlineBackend) {
             ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
         }
-        if (previous == null || previous.ttsUseMicrosoftOnline != prefs.ttsUseMicrosoftOnline) {
-            ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
-        }
-        if (previous == null || previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled) {
-            ttsManager.setNeuralOfflineEnabled(prefs.ttsNeuralOfflineEnabled)
+        if (prefs.ttsNeuralOfflineEnabled) {
+            if (previous == null || previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled) {
+                ttsManager.setNeuralOfflineEnabled(true)
+            }
+        } else {
+            if (previous == null || previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled) {
+                ttsManager.setNeuralOfflineEnabled(false)
+            }
+            if (previous == null || previous.ttsUseMicrosoftOnline != prefs.ttsUseMicrosoftOnline) {
+                ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
+            }
         }
         if (previous == null || previous.ttsVoiceQuality != prefs.ttsVoiceQuality) {
             ttsManager.setVoiceQuality(prefs.ttsVoiceQuality)
@@ -635,8 +641,12 @@ class LuminaViewModel(
         ttsManager.setMicrosoftVoices(profile.msNarrationVoiceShortName, profile.msDialogueVoiceShortName)
         ttsManager.setNeuralVoices(profile.ttsNeuralVoiceId, profile.ttsNeuralDialogueVoiceId)
         ttsManager.setOnlineBackend(profile.ttsOnlineBackend)
-        ttsManager.setEngineSource(profile.ttsUseMicrosoftOnline)
-        ttsManager.setNeuralOfflineEnabled(profile.ttsNeuralOfflineEnabled)
+        if (profile.ttsNeuralOfflineEnabled) {
+            ttsManager.setNeuralOfflineEnabled(true)
+        } else {
+            ttsManager.setNeuralOfflineEnabled(false)
+            ttsManager.setEngineSource(profile.ttsUseMicrosoftOnline)
+        }
         val currentEnginePkg = ttsManager.state.value.activeEnginePackage
         if (!profile.ttsEnginePackage.isNullOrBlank() && profile.ttsEnginePackage != currentEnginePkg) {
             ttsManager.initEngine(profile.ttsEnginePackage, profile.ttsVoiceName)
@@ -3350,9 +3360,11 @@ class LuminaViewModel(
                 neuralOfflineEnabled = enabled
             )
             if (enabled) {
-                ttsManager.setEngineSource(false)
+                ttsManager.setNeuralOfflineEnabled(true)
+            } else {
+                ttsManager.setNeuralOfflineEnabled(false)
+                ttsManager.setEngineSource(keepOnline)
             }
-            ttsManager.setNeuralOfflineEnabled(enabled)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsNeuralOfflineEnabled = enabled,
