@@ -1998,6 +1998,77 @@ class ReaderEnhancementsTest {
         assertEquals(0, defaultState.elapsedDurationSec)
         assertEquals(0, defaultState.totalDurationSec)
     }
+
+    @Test
+    fun offlineNeuralVoiceCatalog_splitsKokoroOriginalAndParadeeAndIncludesPocketRafael() {
+        val all = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+        assertEquals("Voice IDs must be unique", all.size, all.map { it.id }.toSet().size)
+
+        val kokoroOrig = all.filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
+        val kokoroParadee = all.filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO_PARADEE }
+        assertTrue(kokoroOrig.isNotEmpty())
+        assertEquals(kokoroOrig.size, kokoroParadee.size)
+        assertTrue(kokoroOrig.all { !it.isKokoroParadee && it.isKokoroBacked })
+        assertTrue(kokoroParadee.all { it.isKokoroParadee && it.isKokoroBacked })
+
+        val rafael = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("pocket:rafael")
+        assertTrue(rafael != null)
+        assertEquals("pt-BR", rafael!!.languageCode)
+        assertEquals("rafael.wav", rafael.pocketPromptPath)
+        assertTrue(rafael.supportsZeroShotClone)
+
+        for (id in listOf("pocket:estelle", "pocket:giovanni", "pocket:lola", "pocket:juergen")) {
+            val preset = com.example.engine.OfflineNeuralVoiceCatalog.findVoice(id)
+            assertTrue("Missing preset $id", preset != null && preset.isPocketBacked)
+        }
+
+        for (lang in listOf("pt-BR", "pt-PT", "en-US", "es-ES", "fr-FR", "de-DE", "it-IT")) {
+            assertTrue("Expected Pocket support for $lang", com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported(lang))
+        }
+        assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported("ja-JP"))
+        assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported("zh-CN"))
+    }
+
+    @Test
+    fun ttsVoiceQualityAndExpressiveness_exposeExpectedTuningValuesAndDefaults() {
+        val prefs = ReaderPreferences()
+        assertEquals(com.example.data.local.TtsVoiceQuality.BALANCED, prefs.ttsVoiceQuality)
+        assertEquals(com.example.data.local.TtsExpressiveness.DEFAULT, prefs.ttsExpressiveness)
+        assertEquals(160, prefs.ttsSentencePauseMs)
+        assertTrue(prefs.ttsPreloadChapters)
+
+        val qualities = com.example.data.local.TtsVoiceQuality.entries
+        assertEquals(3, qualities.size)
+        assertTrue(qualities[0].pocketSteps < qualities[1].pocketSteps)
+        assertTrue(qualities[1].pocketSteps < qualities[2].pocketSteps)
+
+        val expressiveness = com.example.data.local.TtsExpressiveness.entries
+        assertEquals(4, expressiveness.size)
+        assertTrue(expressiveness.first().piperNoiseScale < expressiveness.last().piperNoiseScale)
+    }
+
+    @Test
+    fun voiceCloningAnalyzer_resamplesLinearSincAndRemovesDcBias() {
+        val sr = 24_000
+        val n = sr / 2
+        val raw = FloatArray(n) { i ->
+            (0.4 * kotlin.math.sin(2.0 * Math.PI * 190.0 * i / sr)).toFloat()
+        }
+
+        val linear48k = com.example.engine.VoiceCloningAnalyzer.resampleLinearMono(raw, 24_000, 48_000)
+        val sinc48k = com.example.engine.VoiceCloningAnalyzer.resampleSincMono(raw, 24_000, 48_000)
+        assertEquals(n * 2, linear48k.size)
+        assertEquals(n * 2, sinc48k.size)
+        assertTrue(linear48k.all { it.isFinite() && it in -1.0f..1.0f })
+        assertTrue(sinc48k.all { it.isFinite() && it in -1.0f..1.0f })
+
+        val biased = FloatArray(n) { i -> (raw[i] * 0.5f + 0.35f).coerceIn(-0.99f, 0.99f) }
+        val cleaned = com.example.engine.VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(biased, gentleDeHarsh = true)
+        assertEquals(biased.size, cleaned.size)
+        val tailMean = cleaned.drop(n / 4).average()
+        assertTrue("DC bias should be removed near zero, got $tailMean", kotlin.math.abs(tailMean) < 0.04)
+        assertTrue(cleaned.any { kotlin.math.abs(it) > 0.1f })
+    }
 }
 
 

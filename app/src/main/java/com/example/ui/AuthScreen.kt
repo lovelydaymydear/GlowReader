@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,6 +65,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -78,14 +81,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 private fun resolveWebClientId(context: Context): String? {
+    val direct = runCatching {
+        context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotBlank() }
+    }.getOrNull()
+    if (direct != null) return direct
     return try {
         val resId = context.resources.getIdentifier(
             "default_web_client_id",
             "string",
             context.packageName
         )
-        if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
+        if (resId != 0) context.getString(resId).trim().takeIf { it.isNotBlank() } else null
     } catch (_: Exception) {
         null
     }
@@ -132,7 +145,8 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val activityContext = context.findActivity() ?: context
+            val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -168,18 +182,36 @@ fun onGoogleSignInClicked(
         onAuthError("Configuração Google Sign-In ausente (default_web_client_id).")
         return
     }
+    val activityContext = context.findActivity() ?: run {
+        onAuthError("Contexto de Activity inválido para autenticação.")
+        return
+    }
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
+    val primaryRequest = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
         try {
-            val activityContext = context as? Activity ?: run {
-                onAuthError("Contexto de Activity inválido para autenticação.")
-                return@launch
+            val cred = try {
+                credentialManager.getCredential(activityContext, primaryRequest).credential
+            } catch (primaryEx: Throwable) {
+                if (primaryEx is GetCredentialCancellationException) throw primaryEx
+                if (primaryEx is NoCredentialException || primaryEx is GetCredentialUnsupportedException) {
+                    val fallbackOption = GetGoogleIdOption.Builder()
+                        .setServerClientId(clientId)
+                        .setFilterByAuthorizedAccounts(false)
+                        .setAutoSelectEnabled(false)
+                        .build()
+                    val fallbackRequest = GetCredentialRequest.Builder()
+                        .addCredentialOption(fallbackOption)
+                        .build()
+                    credentialManager.getCredential(activityContext, fallbackRequest).credential
+                } else {
+                    throw primaryEx
+                }
             }
-            val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -190,6 +222,12 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credentials found on device: ${e.message}", e)
+            onAuthError("Nenhuma conta Google encontrada neste aparelho. Adicione uma conta Google nas Configurações do Android ou continue no Modo Offline.")
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.w("Auth", "Credential Manager unsupported: ${e.message}", e)
+            onAuthError("Serviço Google Play Services indisponível para login neste dispositivo. Você pode continuar no Modo Offline.")
         } catch (e: Throwable) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Falha ao entrar com o Google.")

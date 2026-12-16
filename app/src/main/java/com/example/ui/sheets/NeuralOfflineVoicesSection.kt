@@ -147,7 +147,7 @@ fun NeuralOfflineVoicesSection(
                     val readyCount = neuralState.downloadedVoiceIds.size + neuralState.clonedVoices.size
                     val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
                     Text(
-                        text = "Kokoro-82M • Parler / ParadeeVozes • Pocket TTS • $readyCount prontas ($storageLabel)",
+                        text = "Kokoro Original • Kokoro Paradee • Piper VITS • Pocket TTS • $readyCount prontas ($storageLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.8f)
                     )
@@ -304,8 +304,7 @@ fun NeuralOfflineVoicesSection(
             }
             val narReady = actions.neuralState.let { st ->
                 if (selectedNarrationClone != null) {
-                    val isEnClone = selectedNarrationClone.languageCode.startsWith("en", ignoreCase = true)
-                    (isEnClone && st.isPocketBaseReady) || selectedNarrationClone.baseVoiceId in st.downloadedVoiceIds
+                    st.isPocketBaseReady
                 } else {
                     preferences.ttsNeuralVoiceId in st.downloadedVoiceIds
                 }
@@ -316,8 +315,11 @@ fun NeuralOfflineVoicesSection(
                 color = theme.onSurface
             )
             Text(
-                text = if (narReady) "Pronta para leitura 100% offline com sync por palavra"
-                else "Pacote ainda não baixado — toque em Escolher Voz para baixar",
+                text = when {
+                    narReady -> "Pronta para leitura 100% offline com sync por palavra"
+                    selectedNarrationClone != null -> "Instale o motor Kyutai Pocket TTS para usar vozes clonadas"
+                    else -> "Pacote ainda não baixado — toque em Escolher Voz para baixar"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (narReady) theme.primary else MaterialTheme.colorScheme.error
             )
@@ -609,15 +611,17 @@ private fun NeuralVoicePickerDialog(
                 ) {
                     listOf(
                         "ALL" to "Todas",
-                        "KOKORO" to "Kokoro (82M)",
-                        "PARLER" to "Parler / Paradee",
+                        "KOKORO" to "Kokoro Original",
+                        "KOKORO_PARADEE" to "Kokoro Paradee",
+                        "PARLER" to "Piper VITS",
                         "POCKET" to "Pocket (Kyutai)",
                         "CLONED" to "Clonadas (${neuralState.clonedVoices.size})"
                     ).forEach { (key, label) ->
                         FilterChip(
                             selected = selectedFamilyFilter == key,
                             onClick = { selectedFamilyFilter = key },
-                            label = { Text(label, maxLines = 1) }
+                            label = { Text(label, maxLines = 1) },
+                            modifier = Modifier.testTag("neural_family_chip_$key")
                         )
                     }
                 }
@@ -644,8 +648,7 @@ private fun NeuralVoicePickerDialog(
                 ) {
                     items(filteredClones, key = { it.id }) { clone ->
                         val isSelected = clone.id == currentVoiceId
-                        val isBaseReady = (clone.languageCode.startsWith("en", ignoreCase = true) && neuralState.isPocketBaseReady) ||
-                            clone.baseVoiceId in neuralState.downloadedVoiceIds
+                        val isBaseReady = neuralState.isPocketBaseReady
                         Surface(
                             color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
                             shape = RoundedCornerShape(14.dp),
@@ -668,7 +671,7 @@ private fun NeuralVoicePickerDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "${clone.name} (Clonada)",
+                                        text = "${clone.name} (Pocket Clone)",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = theme.onSurface
                                     )
@@ -686,7 +689,7 @@ private fun NeuralVoicePickerDialog(
                                         onClick = { actions.onPreviewNeuralVoice(clone.id, clone.name) },
                                         enabled = isBaseReady,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.heightIn(min = 42.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
@@ -697,13 +700,13 @@ private fun NeuralVoicePickerDialog(
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .heightIn(min = 42.dp)
+                                            .heightIn(min = 48.dp)
                                     ) {
                                         Text(if (isSelected) "Selecionada" else "Usar Voz")
                                     }
                                     IconButton(
                                         onClick = { actions.onDeleteClonedVoice(clone.id) },
-                                        modifier = Modifier.size(44.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover voz clonada")
                                     }
@@ -811,7 +814,7 @@ private fun NeuralPresetVoiceRow(
                     OutlinedButton(
                         onClick = onPreview,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 42.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -822,11 +825,11 @@ private fun NeuralPresetVoiceRow(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 42.dp)
+                            .heightIn(min = 48.dp)
                     ) {
                         Text(if (isSelected) "Selecionada" else "Usar Voz")
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover pacote")
                     }
                 } else {
@@ -836,14 +839,15 @@ private fun NeuralPresetVoiceRow(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 42.dp)
+                            .heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when {
                                 isDownloadingThis -> "Baixando..."
-                                voice.isKokoroBacked -> "Baixar Kokoro Multi-Lang"
+                                voice.isKokoroParadee -> "Baixar Kokoro Paradee"
+                                voice.isKokoroBacked -> "Baixar Kokoro Original"
                                 voice.isPocketBacked -> "Baixar Prompt + Pocket"
                                 else -> "Baixar (~${voice.estimatedMb} MB)"
                             },
@@ -851,7 +855,10 @@ private fun NeuralPresetVoiceRow(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(onClick = onSelect) {
+                    TextButton(
+                        onClick = onSelect,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("Selecionar")
                     }
                 }
@@ -923,16 +930,7 @@ fun VoiceCloningStudioDialog(
         }
     }
 
-    val langChoices = listOf(
-        "pt-BR" to "Português",
-        "en-US" to "Inglês",
-        "es-ES" to "Espanhol",
-        "fr-FR" to "Francês",
-        "it-IT" to "Italiano",
-        "ja-JP" to "Japonês",
-        "zh-CN" to "Chinês",
-        "hi-IN" to "Hindi"
-    )
+    val langChoices = OfflineNeuralVoiceCatalog.SUPPORTED_CLONE_LANGUAGES
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -965,7 +963,7 @@ fun VoiceCloningStudioDialog(
                             color = theme.onSurface
                         )
                         Text(
-                            text = "Extrai F0, timbre espectral e embedding estilo Pocket/Kokoro localmente",
+                            text = "Clonagem zero-shot exclusiva Kyutai Pocket TTS (6 idiomas suportados)",
                             style = MaterialTheme.typography.labelSmall,
                             color = theme.primary
                         )
@@ -975,7 +973,7 @@ fun VoiceCloningStudioDialog(
                     }
                 }
 
-                if (!isKokoroReady && !selectedLang.startsWith("en", ignoreCase = true)) {
+                if (!isPocketReady) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(12.dp),
@@ -986,31 +984,17 @@ fun VoiceCloningStudioDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "O modelo Kokoro-82M Multi-Lang precisa estar instalado para sintetizar este idioma offline.",
+                                text = "A clonagem de voz funciona exclusivamente com o motor Kyutai Pocket TTS (Português, Inglês, Espanhol, Francês, Alemão e Italiano). Vozes Kokoro não clonam voz.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
-                            Button(onClick = onDownloadKokoroBase, shape = RoundedCornerShape(10.dp)) {
-                                Text("Baixar Kokoro Multi-Lang (~115 MB)")
-                            }
-                        }
-                    }
-                } else if (!isPocketReady && selectedLang.startsWith("en", ignoreCase = true)) {
-                    Surface(
-                        color = theme.primaryContainer.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Para clonagem zero-shot neural fiel em Inglês, baixe o motor Kyutai Pocket TTS.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.onSurface
-                            )
-                            Button(onClick = onDownloadPocketBase, shape = RoundedCornerShape(10.dp)) {
+                            Button(
+                                onClick = onDownloadPocketBase,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clone_download_pocket_btn")
+                            ) {
                                 Text("Baixar Kyutai Pocket (~115 MB)")
                             }
                         }
@@ -1139,11 +1123,12 @@ fun VoiceCloningStudioDialog(
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val clonePreviewReady = (clone.languageCode.startsWith("en", ignoreCase = true) && isPocketReady) || isKokoroReady
+                                    val clonePreviewReady = isPocketReady
                                     OutlinedButton(
                                         onClick = { onPreviewVoice(clone.id, clone.name) },
                                         enabled = clonePreviewReady,
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
@@ -1152,11 +1137,16 @@ fun VoiceCloningStudioDialog(
                                     Button(
                                         onClick = { onSelectVoice(clone.id) },
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
                                     ) {
                                         Text("Usar na Leitura")
                                     }
-                                    IconButton(onClick = { onDeleteClone(clone.id) }) {
+                                    IconButton(
+                                        onClick = { onDeleteClone(clone.id) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover voz clonada")
                                     }
                                 }

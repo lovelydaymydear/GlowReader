@@ -24,6 +24,8 @@ import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderPreferencesStore
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.TtsExpressiveness
+import com.example.data.local.TtsVoiceQuality
 import com.example.data.local.UserAiSettings
 import com.example.data.local.encodeChapterMediaBlocksJson
 import com.example.data.local.encodePdfWordBoxesJson
@@ -493,6 +495,18 @@ class LuminaViewModel(
         }
         if (previous == null || previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled) {
             ttsManager.setNeuralOfflineEnabled(prefs.ttsNeuralOfflineEnabled)
+        }
+        if (previous == null || previous.ttsVoiceQuality != prefs.ttsVoiceQuality) {
+            ttsManager.setVoiceQuality(prefs.ttsVoiceQuality)
+        }
+        if (previous == null || previous.ttsExpressiveness != prefs.ttsExpressiveness) {
+            ttsManager.setExpressiveness(prefs.ttsExpressiveness)
+        }
+        if (previous == null || previous.ttsSentencePauseMs != prefs.ttsSentencePauseMs) {
+            ttsManager.setSentencePauseMs(prefs.ttsSentencePauseMs)
+        }
+        if (previous == null || previous.ttsPreloadChapters != prefs.ttsPreloadChapters) {
+            ttsManager.setPreloadChaptersEnabled(prefs.ttsPreloadChapters)
         }
         if (initAndroidIfNeeded) {
             if (!prefs.ttsEnginePackage.isNullOrBlank()) {
@@ -1019,6 +1033,7 @@ class LuminaViewModel(
             _events.emit(AppEvent.OpenBookInReader(bookId))
             scheduleBackgroundPdfRepair(book, chapters)
             scheduleAutoBookOrganization(bookId)
+            triggerPreloadForChapter(targetCh)
         }
     }
 
@@ -1756,6 +1771,7 @@ class LuminaViewModel(
                 }
             }
         }
+        triggerPreloadForChapter(targetCh)
     }
 
     fun updateContinuousVisibleChapter(chapterIndex: Int) {
@@ -2791,6 +2807,8 @@ class LuminaViewModel(
                 forceStart = forceStart,
                 onChapterCompleted = onChapterDone
             )
+            val nextChapter = activeChapters.value.firstOrNull { it.chapterIndex == chapter.chapterIndex + 1 }
+            triggerPreloadForChapter(nextChapter ?: chapter)
             return
         }
 
@@ -3341,6 +3359,57 @@ class LuminaViewModel(
                     ttsUseMicrosoftOnline = keepOnline
                 )
             }
+        }
+    }
+
+    fun setTtsVoiceQuality(quality: TtsVoiceQuality) {
+        viewModelScope.launch {
+            prefsStore.setTtsVoiceQuality(quality)
+            ttsManager.setVoiceQuality(quality)
+        }
+    }
+
+    fun setTtsExpressiveness(expressiveness: TtsExpressiveness) {
+        viewModelScope.launch {
+            prefsStore.setTtsExpressiveness(expressiveness)
+            ttsManager.setExpressiveness(expressiveness)
+        }
+    }
+
+    fun setTtsSentencePauseMs(pauseMs: Int) {
+        viewModelScope.launch {
+            prefsStore.setTtsSentencePauseMs(pauseMs)
+            ttsManager.setSentencePauseMs(pauseMs)
+        }
+    }
+
+    fun setTtsPreloadChapters(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsPreloadChapters(enabled)
+            ttsManager.setPreloadChaptersEnabled(enabled)
+            if (enabled) {
+                val book = activeBook.value
+                val currentCh = activeChapters.value.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
+                triggerPreloadForChapter(currentCh)
+            }
+        }
+    }
+
+    private fun triggerPreloadForChapter(chapter: ChapterEntity?) {
+        if (chapter == null || !preferences.value.ttsPreloadChapters) return
+        val mediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+            .map { it.anchorCharStart..it.anchorCharEnd }
+        val text = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
+            chapter.translatedText
+        } else {
+            chapter.contentText
+        }
+        if (text.isNotBlank()) {
+            ttsManager.preloadChapterSegments(
+                chapterId = chapter.id,
+                chapterText = text,
+                mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges
+            )
         }
     }
 

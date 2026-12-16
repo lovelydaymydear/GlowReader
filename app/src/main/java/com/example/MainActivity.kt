@@ -1907,6 +1907,10 @@ private fun ReaderTabHost(
         onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
         onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
         onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
+        onTtsVoiceQualityChange = { quality -> viewModel.setTtsVoiceQuality(quality) },
+        onTtsExpressivenessChange = { expr -> viewModel.setTtsExpressiveness(expr) },
+        onTtsSentencePauseMsChange = { pauseMs -> viewModel.setTtsSentencePauseMs(pauseMs) },
+        onTtsPreloadChaptersChange = { enabled -> viewModel.setTtsPreloadChapters(enabled) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
         },
@@ -2097,6 +2101,10 @@ private fun SettingsTabHost(
         onPitchChange = { pitch -> viewModel.setTtsPitch(pitch) },
         onTtsNotificationChange = { enabled -> viewModel.setTtsNotificationEnabled(enabled) },
         onTtsReadFiguresAndTablesChange = { enabled -> viewModel.setTtsReadFiguresAndTables(enabled) },
+        onTtsVoiceQualityChange = { quality -> viewModel.setTtsVoiceQuality(quality) },
+        onTtsExpressivenessChange = { expr -> viewModel.setTtsExpressiveness(expr) },
+        onTtsSentencePauseMsChange = { pauseMs -> viewModel.setTtsSentencePauseMs(pauseMs) },
+        onTtsPreloadChaptersChange = { enabled -> viewModel.setTtsPreloadChapters(enabled) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
         },

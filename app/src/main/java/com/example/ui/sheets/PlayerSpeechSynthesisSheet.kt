@@ -22,11 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TheaterComedy
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +49,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,12 +64,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ReaderPreferences
+import com.example.data.local.TtsExpressiveness
+import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.OfflineNeuralVoiceCatalog
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.scaledIconSize
 import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,6 +95,10 @@ fun PlayerSpeechSynthesisSheet(
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onTtsReadFiguresAndTablesChange: (Boolean) -> Unit,
+    onTtsVoiceQualityChange: (TtsVoiceQuality) -> Unit = {},
+    onTtsExpressivenessChange: (TtsExpressiveness) -> Unit = {},
+    onTtsSentencePauseMsChange: (Int) -> Unit = {},
+    onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
@@ -740,6 +751,121 @@ fun PlayerSpeechSynthesisSheet(
                 )
 
                 HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                // Qualidade da voz
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HighQuality,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
+                    Text(
+                        text = "Qualidade da Voz (${preferences.ttsVoiceQuality.labelPt})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val qualities = TtsVoiceQuality.entries
+                    qualities.forEachIndexed { idx, quality ->
+                        SegmentedButton(
+                            selected = preferences.ttsVoiceQuality == quality,
+                            onClick = { onTtsVoiceQualityChange(quality) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, qualities.size),
+                            modifier = Modifier.testTag("player_tts_quality_${quality.name}")
+                        ) {
+                            Text(quality.labelPt, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Text(
+                    text = preferences.ttsVoiceQuality.descriptionPt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurfaceVariant
+                )
+
+                // Expressividade
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TheaterComedy,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
+                    Text(
+                        text = "Expressividade (${preferences.ttsExpressiveness.labelPt})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val levels = TtsExpressiveness.entries
+                    levels.forEachIndexed { idx, expr ->
+                        SegmentedButton(
+                            selected = preferences.ttsExpressiveness == expr,
+                            onClick = { onTtsExpressivenessChange(expr) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, levels.size),
+                            modifier = Modifier.testTag("player_tts_expressiveness_${expr.name}")
+                        ) {
+                            Text(expr.labelPt, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+
+                // Pausa entre frases
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PauseCircleOutline,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(scaledIconSize(20.dp))
+                        )
+                        Text(
+                            text = "Pausa entre frases: ${preferences.ttsSentencePauseMs} ms",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    TextButton(
+                        onClick = { onTtsSentencePauseMsChange(160) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("player_tts_pause_reset_btn")
+                    ) {
+                        Text("Padrão")
+                    }
+                }
+                Slider(
+                    value = preferences.ttsSentencePauseMs.coerceIn(50, 800).toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 10f).roundToInt() * 10).coerceIn(50, 800)
+                        onTtsSentencePauseMsChange(snapped)
+                    },
+                    valueRange = 50f..800f,
+                    modifier = Modifier.testTag("player_tts_pause_slider")
+                )
+
+                HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                PlayerSynthesisSwitchRow(
+                    title = "Pré-carregar capítulos",
+                    subtitle = "Sintetiza antecipadamente os próximos blocos e capítulos para eliminar atrasos",
+                    checked = preferences.ttsPreloadChapters,
+                    onCheckedChange = onTtsPreloadChaptersChange,
+                    tag = "player_switch_tts_preload"
+                )
 
                 PlayerSynthesisSwitchRow(
                     title = "Narrar imagens, tabelas e figuras",

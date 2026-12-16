@@ -170,6 +170,8 @@ import com.example.data.local.HighlightEntity
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
+import com.example.data.local.TtsExpressiveness
+import com.example.data.local.TtsVoiceQuality
 import com.example.data.local.parseChapterHeadingsJson
 import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.data.remote.DictionaryLookupResult
@@ -504,6 +506,10 @@ fun ReaderScreen(
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
     onTtsReadFiguresAndTablesChange: (Boolean) -> Unit = {},
+    onTtsVoiceQualityChange: (TtsVoiceQuality) -> Unit = {},
+    onTtsExpressivenessChange: (TtsExpressiveness) -> Unit = {},
+    onTtsSentencePauseMsChange: (Int) -> Unit = {},
+    onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -3035,6 +3041,10 @@ fun ReaderScreen(
             onSpeechRateChange = onSpeechRateChange,
             onPitchChange = onPitchChange,
             onTtsReadFiguresAndTablesChange = onTtsReadFiguresAndTablesChange,
+            onTtsVoiceQualityChange = onTtsVoiceQualityChange,
+            onTtsExpressivenessChange = onTtsExpressivenessChange,
+            onTtsSentencePauseMsChange = onTtsSentencePauseMsChange,
+            onTtsPreloadChaptersChange = onTtsPreloadChaptersChange,
             onDismiss = { showVoiceSynthesisSheet = false }
         )
     }

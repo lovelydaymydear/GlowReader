@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +83,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +111,8 @@ import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.TtsExpressiveness
+import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
@@ -216,6 +220,10 @@ fun SettingsScreen(
     onPitchChange: (Float) -> Unit,
     onTtsNotificationChange: (Boolean) -> Unit = {},
     onTtsReadFiguresAndTablesChange: (Boolean) -> Unit = {},
+    onTtsVoiceQualityChange: (TtsVoiceQuality) -> Unit = {},
+    onTtsExpressivenessChange: (TtsExpressiveness) -> Unit = {},
+    onTtsSentencePauseMsChange: (Int) -> Unit = {},
+    onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -1464,6 +1472,79 @@ fun SettingsScreen(
                         )
 
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        Text("Qualidade da voz (${preferences.ttsVoiceQuality.labelPt})", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val qualities = TtsVoiceQuality.entries
+                            qualities.forEachIndexed { idx, quality ->
+                                SegmentedButton(
+                                    selected = preferences.ttsVoiceQuality == quality,
+                                    onClick = { onTtsVoiceQualityChange(quality) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, qualities.size),
+                                    modifier = Modifier.testTag("settings_tts_quality_${quality.name}")
+                                ) {
+                                    Text(quality.labelPt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Text(
+                            text = preferences.ttsVoiceQuality.descriptionPt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurfaceVariant
+                        )
+
+                        Text("Expressividade (${preferences.ttsExpressiveness.labelPt})", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val levels = TtsExpressiveness.entries
+                            levels.forEachIndexed { idx, expr ->
+                                SegmentedButton(
+                                    selected = preferences.ttsExpressiveness == expr,
+                                    onClick = { onTtsExpressivenessChange(expr) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, levels.size),
+                                    modifier = Modifier.testTag("settings_tts_expressiveness_${expr.name}")
+                                ) {
+                                    Text(expr.labelPt, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Pausa entre frases: ${preferences.ttsSentencePauseMs} ms",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            TextButton(
+                                onClick = { onTtsSentencePauseMsChange(160) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_tts_pause_reset_btn")
+                            ) {
+                                Text("Padrão")
+                            }
+                        }
+                        Slider(
+                            value = preferences.ttsSentencePauseMs.coerceIn(50, 800).toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 10f).roundToInt() * 10).coerceIn(50, 800)
+                                onTtsSentencePauseMsChange(snapped)
+                            },
+                            valueRange = 50f..800f,
+                            modifier = Modifier.testTag("settings_tts_pause_slider")
+                        )
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        SettingsSwitchRow(
+                            title = "Pré-carregar capítulos",
+                            subtitle = "Pré-sintetiza trechos do capítulo para iniciar sem atraso durante a leitura",
+                            checked = preferences.ttsPreloadChapters,
+                            onCheckedChange = onTtsPreloadChaptersChange,
+                            tag = "settings_switch_tts_preload"
+                        )
 
                         SettingsSwitchRow(
                             title = "Narrar imagens, tabelas e figuras no TTS",

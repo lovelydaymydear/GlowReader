@@ -9,9 +9,15 @@ enum class NeuralTtsFamily(
 ) {
     KOKORO(
         id = "KOKORO",
-        labelPt = "Kokoro-82M Multi-Lang (Sherpa-ONNX)",
+        labelPt = "Kokoro-82M Original (Sherpa-ONNX)",
         shortLabel = "Kokoro",
-        descriptionPt = "Modelo neural Kokoro-82M INT8 + eSpeak-NG C++ nativo com 9 idiomas"
+        descriptionPt = "Modelo neural Kokoro-82M INT8 original com prosódia padrão"
+    ),
+    KOKORO_PARADEE(
+        id = "KOKORO_PARADEE",
+        labelPt = "Kokoro Modo Paradee (Turbo)",
+        shortLabel = "Kokoro Paradee",
+        descriptionPt = "Vozes Kokoro-82M em modo contínuo rápido de baixa latência (compartilha os mesmos arquivos)"
     ),
     PARLER(
         id = "PARLER",
@@ -46,7 +52,8 @@ data class NeuralVoicePreset(
     val prosodyWarmth: Float = 0f,
     val prosodyPitchMul: Float = 1.0f
 ) {
-    val isKokoroBacked: Boolean get() = family == NeuralTtsFamily.KOKORO && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
+    val isKokoroBacked: Boolean get() = (family == NeuralTtsFamily.KOKORO || family == NeuralTtsFamily.KOKORO_PARADEE) && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
+    val isKokoroParadee: Boolean get() = family == NeuralTtsFamily.KOKORO_PARADEE
     val isPiperBacked: Boolean get() = !piperArchiveName.isNullOrBlank()
     val isPocketBacked: Boolean get() = family == NeuralTtsFamily.POCKET && !pocketPromptPath.isNullOrBlank()
 }
@@ -80,6 +87,7 @@ object OfflineNeuralVoiceCatalog {
 
     const val KOKORO_BASE_MODEL_ID = "__kokoro_base_82m__"
     const val POCKET_BASE_MODEL_ID = "__pocket_kyutai_base__"
+    const val KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
 
     const val SHERPA_RELEASES_BASE =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
@@ -89,6 +97,29 @@ object OfflineNeuralVoiceCatalog {
         "${SHERPA_RELEASES_BASE}sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2"
     const val KYUTAI_VOICES_BASE =
         "https://huggingface.co/kyutai/tts-voices/resolve/main/"
+    const val KYUTAI_VOICES_TREE_API =
+        "https://huggingface.co/api/models/kyutai/tts-voices/tree/main"
+    const val HAEX_POCKET_BASE =
+        "https://huggingface.co/haex-space/pocket-tts-sherpa-onnx/resolve/main/"
+    const val HAEX_POCKET_TREE_API =
+        "https://huggingface.co/api/models/haex-space/pocket-tts-sherpa-onnx/tree/main"
+
+    val POCKET_SUPPORTED_LANG_PREFIXES: Set<String> = setOf("pt", "en", "es", "fr", "de", "it", "nl")
+
+    val SUPPORTED_CLONE_LANGUAGES: List<Pair<String, String>> = listOf(
+        "pt-BR" to "Português (Brasil)",
+        "pt-PT" to "Português (Portugal)",
+        "en-US" to "Inglês (EUA)",
+        "es-ES" to "Espanhol",
+        "fr-FR" to "Francês",
+        "de-DE" to "Alemão",
+        "it-IT" to "Italiano"
+    )
+
+    fun isPocketLanguageSupported(languageCode: String?): Boolean {
+        val prefix = languageCode.orEmpty().substringBefore('-').lowercase()
+        return prefix in POCKET_SUPPORTED_LANG_PREFIXES
+    }
 
     fun piperArchiveUrl(archiveName: String): String =
         "$SHERPA_RELEASES_BASE$archiveName"
@@ -103,7 +134,7 @@ object OfflineNeuralVoiceCatalog {
             authors = "hexgrad • Yinghao Aaron Li (StyleTTS 2)",
             license = "Apache 2.0",
             sourceRepo = "huggingface.co/hexgrad/Kokoro-82M",
-            rolePt = "Modelo neural compacto de 82M parâmetros com 53 vozes oficiais em 9 idiomas."
+            rolePt = "Modelo neural compacto de 82M parâmetros com 53 vozes oficiais em 9 idiomas (Original e Modo Paradee)."
         ),
         NeuralModelCreatorCredit(
             id = "pocket_tts",
@@ -111,7 +142,15 @@ object OfflineNeuralVoiceCatalog {
             authors = "Kyutai Labs — Alexandre Défossez, Neil Zeghidour, Manu Orsini et al.",
             license = "CC-BY-4.0 / Apache 2.0",
             sourceRepo = "github.com/kyutai-labs/pocket-tts • huggingface.co/kyutai/tts-voices",
-            rolePt = "Arquitetura flow/LM leve para clonagem zero-shot real em CPU com áudio de referência."
+            rolePt = "Arquitetura flow/LM leve para clonagem zero-shot real em CPU com áudio de referência e vozes como Rafael."
+        ),
+        NeuralModelCreatorCredit(
+            id = "pocket_tts_multilang",
+            projectName = "Pocket TTS Multi-Lingual Sherpa-ONNX",
+            authors = "haex-space & Colaboradores Open Source",
+            license = "Apache 2.0 / CC-BY-4.0",
+            sourceRepo = "huggingface.co/haex-space/pocket-tts-sherpa-onnx",
+            rolePt = "Conversões e modelos Pocket TTS multilíngues em ONNX para português, espanhol, francês, italiano e alemão."
         ),
         NeuralModelCreatorCredit(
             id = "piper_vits",
@@ -147,7 +186,7 @@ object OfflineNeuralVoiceCatalog {
         )
     )
 
-    val ALL_VOICES: List<NeuralVoicePreset> = listOf(
+    private val KOKORO_ORIGINAL_VOICES: List<NeuralVoicePreset> = listOf(
         // ==================== KOKORO-82M MULTI-LANG v1.0 (IDs oficiais 0..52) ====================
         // Português Brasil (pt-br)
         NeuralVoicePreset("kokoro:pf_dora", "Dora (Kokoro PT-BR)", NeuralTtsFamily.KOKORO, "pt-BR", "Português (Brasil)", "Feminina", "Timbre feminino claro e natural para livros", kokoroSpeakerKey = "pf_dora", kokoroSid = 42, kokoroLang = "pt-br", estimatedMb = 1),
@@ -244,6 +283,7 @@ object OfflineNeuralVoiceCatalog {
         NeuralVoicePreset("parler:cy_gb_gwryw_gogleddol", "Gogleddol (Piper CY)", NeuralTtsFamily.PARLER, "cy-GB", "Galês", "Masculina", "Galesa tradicional", piperArchiveName = "vits-piper-cy_GB-gwryw_gogleddol-medium-int8.tar.bz2", estimatedMb = 64),
 
         // ==================== KYUTAI POCKET TTS (Prompts oficiais kyutai/tts-voices, zero-shot real) ====================
+        NeuralVoicePreset("pocket:rafael", "Pocket Rafael (Kyutai PT-BR)", NeuralTtsFamily.POCKET, "pt-BR", "Português (Brasil)", "Masculina", "Voz brasileira oficial Rafael • fluxo contínuo em CPU e clonagem zero-shot", pocketPromptPath = "rafael.wav", estimatedMb = 1, supportsZeroShotClone = true),
         NeuralVoicePreset("pocket:alba_casual", "Pocket Alba Casual (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt oficial Alba casual • fluxo contínuo em CPU", pocketPromptPath = "alba-mackenna/casual.wav", estimatedMb = 1, supportsZeroShotClone = true),
         NeuralVoicePreset("pocket:alba_announcer", "Pocket Alba Narradora (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt oficial Alba locução • articulada para audiobooks", pocketPromptPath = "alba-mackenna/announcer.wav", estimatedMb = 1, supportsZeroShotClone = true),
         NeuralVoicePreset("pocket:vctk_p225", "Pocket Clara VCTK (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Feminina", "Prompt VCTK p225 realçado • britânica nítida", pocketPromptPath = "vctk/p225_023_enhanced.wav", estimatedMb = 1, supportsZeroShotClone = true),
@@ -253,8 +293,34 @@ object OfflineNeuralVoiceCatalog {
         NeuralVoicePreset("pocket:peter_yearsley", "Pocket Peter (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Masculina", "Prompt Voice-Zero Peter • dicção clássica", pocketPromptPath = "voice-zero/peter_yearsley.wav", estimatedMb = 1, supportsZeroShotClone = true),
         NeuralVoicePreset("pocket:expresso_f", "Pocket Expresso Feminina (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt Expresso conversacional feminino", pocketPromptPath = "expresso/ex01-ex02_default_001_channel1_168s.wav", estimatedMb = 1, supportsZeroShotClone = true),
         NeuralVoicePreset("pocket:expresso_m", "Pocket Expresso Masculina (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Masculina", "Prompt Expresso conversacional masculino", pocketPromptPath = "expresso/ex01-ex02_default_001_channel2_198s.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:default_voice", "Pocket Bria Padrão (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Voz padrão Unmute/Bria da Kyutai Labs", pocketPromptPath = "unmute-prod-website/default_voice.wav", estimatedMb = 1, supportsZeroShotClone = true)
+        NeuralVoicePreset("pocket:default_voice", "Pocket Bria Padrão (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Voz padrão Unmute/Bria da Kyutai Labs", pocketPromptPath = "unmute-prod-website/default_voice.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:estelle", "Pocket Estelle (Kyutai FR)", NeuralTtsFamily.POCKET, "fr-FR", "Francês", "Feminina", "Voz francesa oficial Estelle da Kyutai Labs", pocketPromptPath = "estelle.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:giovanni", "Pocket Giovanni (Kyutai IT)", NeuralTtsFamily.POCKET, "it-IT", "Italiano", "Masculina", "Voz italiana oficial Giovanni da Kyutai Labs", pocketPromptPath = "giovanni.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:lola", "Pocket Lola (Kyutai ES)", NeuralTtsFamily.POCKET, "es-ES", "Espanhol", "Feminina", "Voz espanhola oficial Lola da Kyutai Labs", pocketPromptPath = "lola.wav", estimatedMb = 1, supportsZeroShotClone = true),
+        NeuralVoicePreset("pocket:juergen", "Pocket Juergen (Kyutai DE)", NeuralTtsFamily.POCKET, "de-DE", "Alemão", "Masculina", "Voz alemã oficial Juergen da Kyutai Labs", pocketPromptPath = "juergen.wav", estimatedMb = 1, supportsZeroShotClone = true)
     )
+
+    private val KOKORO_PARADEE_VOICES: List<NeuralVoicePreset> = KOKORO_ORIGINAL_VOICES
+        .filter { it.family == NeuralTtsFamily.KOKORO }
+        .map { orig ->
+            val cleanName = if (orig.displayName.endsWith(")")) {
+                orig.displayName.dropLast(1) + " • Paradee)"
+            } else {
+                orig.displayName + " (Paradee)"
+            }
+            orig.copy(
+                id = orig.id.replaceFirst("kokoro:", KOKORO_PARADEE_PREFIX),
+                displayName = cleanName,
+                family = NeuralTtsFamily.KOKORO_PARADEE,
+                styleNotePt = "${orig.styleNotePt} • Modo Paradee contínuo rápido"
+            )
+        }
+
+    val ALL_VOICES: List<NeuralVoicePreset> = buildList {
+        addAll(KOKORO_ORIGINAL_VOICES.filter { it.family == NeuralTtsFamily.KOKORO })
+        addAll(KOKORO_PARADEE_VOICES)
+        addAll(KOKORO_ORIGINAL_VOICES.filter { it.family != NeuralTtsFamily.KOKORO })
+    }
 
     fun findVoice(id: String?): NeuralVoicePreset? {
         if (id.isNullOrBlank()) return null

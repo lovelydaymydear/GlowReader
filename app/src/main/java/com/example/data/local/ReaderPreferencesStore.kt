@@ -104,6 +104,30 @@ enum class AudiobookPlayerLayout(val labelPt: String, val descriptionPt: String)
     CAR_DRIVE("Modo Direção", "Botões ampliados de toque rápido para ouvir em movimento")
 }
 
+enum class TtsVoiceQuality(
+    val labelPt: String,
+    val descriptionPt: String,
+    val pocketSteps: Int,
+    val clauseMaxChars: Int
+) {
+    FAST("Rápida", "Baixa latência e resposta rápida", 2, 360),
+    BALANCED("Equilibrada", "Equilíbrio entre naturalidade e agilidade", 5, 240),
+    HIGH("Alta", "Máxima nitidez e fidelidade acústica", 8, 190)
+}
+
+enum class TtsExpressiveness(
+    val labelPt: String,
+    val descriptionPt: String,
+    val piperNoiseScale: Float,
+    val piperNoiseScaleW: Float,
+    val silenceScaleMul: Float
+) {
+    MODERATE("Moderada", "Leitura calma e contínua", 0.48f, 0.62f, 1.15f),
+    DEFAULT("Padrão", "Entonação natural equilibrada", 0.667f, 0.80f, 1.0f),
+    EXPRESSIVE("Expressiva", "Ênfase dramática nas frases", 0.82f, 0.94f, 0.85f),
+    MAXIMUM("Máxima", "Prosódia intensa para ficção e diálogos", 0.96f, 1.08f, 0.72f)
+}
+
 data class PronunciationRule(
     val id: String,
     val original: String,
@@ -284,6 +308,10 @@ data class ReaderPreferences(
     val uiIconScale: Float = 1.0f,
     val ttsSpeechRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
+    val ttsVoiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
+    val ttsExpressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
+    val ttsSentencePauseMs: Int = 160,
+    val ttsPreloadChapters: Boolean = true,
     val ttsReadFiguresAndTables: Boolean = true,
     val translationTargetLang: String = "Português",
     val pronunciationRules: List<PronunciationRule> = emptyList(),
@@ -361,6 +389,10 @@ class ReaderPreferencesStore(private val context: Context) {
         val UI_ICON_SCALE = floatPreferencesKey("ui_icon_scale")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_VOICE_QUALITY = stringPreferencesKey("tts_voice_quality")
+        val TTS_EXPRESSIVENESS = stringPreferencesKey("tts_expressiveness")
+        val TTS_SENTENCE_PAUSE_MS = intPreferencesKey("tts_sentence_pause_ms")
+        val TTS_PRELOAD_CHAPTERS = booleanPreferencesKey("tts_preload_chapters")
         val TTS_READ_FIGURES_TABLES = booleanPreferencesKey("tts_read_figures_tables")
         val TRANSLATION_LANG = stringPreferencesKey("translation_lang")
         val PRONUNCIATION_RULES = stringPreferencesKey("pronunciation_rules_json")
@@ -513,6 +545,14 @@ class ReaderPreferencesStore(private val context: Context) {
             uiIconScale = prefs[Keys.UI_ICON_SCALE].safeFiniteCoerced(1.0f, 0.75f, 1.45f),
             ttsSpeechRate = prefs[Keys.TTS_RATE].safeFiniteCoerced(1.0f, 0.5f, 2.5f),
             ttsPitch = prefs[Keys.TTS_PITCH].safeFiniteCoerced(1.0f, 0.6f, 1.6f),
+            ttsVoiceQuality = TtsVoiceQuality.entries.firstOrNull {
+                it.name == prefs[Keys.TTS_VOICE_QUALITY]
+            } ?: TtsVoiceQuality.BALANCED,
+            ttsExpressiveness = TtsExpressiveness.entries.firstOrNull {
+                it.name == prefs[Keys.TTS_EXPRESSIVENESS]
+            } ?: TtsExpressiveness.DEFAULT,
+            ttsSentencePauseMs = (prefs[Keys.TTS_SENTENCE_PAUSE_MS] ?: 160).coerceIn(50, 800),
+            ttsPreloadChapters = prefs[Keys.TTS_PRELOAD_CHAPTERS] ?: true,
             ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
             translationTargetLang = prefs[Keys.TRANSLATION_LANG] ?: "Português",
             pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
@@ -848,6 +888,22 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsPitch(pitch: Float) {
         context.readerDataStore.edit { it[Keys.TTS_PITCH] = pitch.safeFiniteCoerced(1.0f, 0.6f, 1.6f) }
+    }
+
+    suspend fun setTtsVoiceQuality(quality: TtsVoiceQuality) {
+        context.readerDataStore.edit { it[Keys.TTS_VOICE_QUALITY] = quality.name }
+    }
+
+    suspend fun setTtsExpressiveness(expressiveness: TtsExpressiveness) {
+        context.readerDataStore.edit { it[Keys.TTS_EXPRESSIVENESS] = expressiveness.name }
+    }
+
+    suspend fun setTtsSentencePauseMs(pauseMs: Int) {
+        context.readerDataStore.edit { it[Keys.TTS_SENTENCE_PAUSE_MS] = pauseMs.coerceIn(50, 800) }
+    }
+
+    suspend fun setTtsPreloadChapters(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_PRELOAD_CHAPTERS] = enabled }
     }
 
     suspend fun setTranslationLanguage(language: String) {

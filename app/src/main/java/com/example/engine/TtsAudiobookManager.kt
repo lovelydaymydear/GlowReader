@@ -14,6 +14,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
@@ -21,6 +22,8 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import com.example.data.local.PronunciationRule
+import com.example.data.local.TtsExpressiveness
+import com.example.data.local.TtsVoiceQuality
 import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -211,6 +214,14 @@ class TtsAudiobookManager(context: Context) {
     private var previewJob: Job? = null
     private var previewAudioTrack: AudioTrack? = null
     private var sleepTimerJob: Job? = null
+    private var liveStallWatchdogJob: Job? = null
+    private var preloadChapterJob: Job? = null
+    private val utteranceErrorRetries = ConcurrentHashMap<Int, Int>()
+    private val engineSynthFailureCounts = ConcurrentHashMap<String, Int>()
+    private val powerManager: PowerManager by lazy {
+        this.context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    }
+    private var playbackWakeLock: PowerManager.WakeLock? = null
 
     private data class RangeSyncItem(
         val uttGen: Long,
@@ -302,6 +313,10 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var useNeuralOffline: Boolean = false
     @Volatile private var neuralNarrationVoiceId: String = "kokoro:pf_dora"
     @Volatile private var neuralDialogueVoiceId: String? = null
+    @Volatile private var voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED
+    @Volatile private var expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT
+    @Volatile private var sentencePauseMs: Int = 160
+    @Volatile private var preloadChaptersEnabled: Boolean = true
 
     @Volatile
     private var readFiguresAndTables: Boolean = true
@@ -380,7 +395,7 @@ class TtsAudiobookManager(context: Context) {
         "android_${chapterId}_${segmentIndex}_${_state.value.speechRate}_${_state.value.pitch}_${androidNarrationVoiceName.orEmpty()}_${if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"}"
 
     private fun neuralPrefetchKey(chapterId: String, segmentIndex: Int): String =
-        "neural_${chapterId}_${segmentIndex}_${_state.value.speechRate}_${_state.value.pitch}_${neuralNarrationVoiceId}_${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else "OFF"}"
+        "neural_${chapterId}_${segmentIndex}_${_state.value.speechRate}_${_state.value.pitch}_${neuralNarrationVoiceId}_${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else "OFF"}_${voiceQuality.name}_${expressiveness.name}_${sentencePauseMs}"
 
     private fun nativePrefetchKey(chapterId: String, segmentIndex: Int): String =
         "${chapterId}_${segmentIndex}_${ttsOnlineBackend}_${_state.value.speechRate}_${_state.value.pitch}_${msNarrationVoice}_${if (dialogueVoiceEnabled) msDialogueVoice else "OFF"}"
@@ -808,7 +823,31 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun acquirePlaybackWakeLock() {
+        runCatching {
+            val wl = playbackWakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "GlowReader::TtsPlaybackWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                playbackWakeLock = this
+            }
+            if (!wl.isHeld) {
+                wl.acquire(4L * 60L * 60L * 1000L)
+            }
+        }
+    }
+
+    private fun releasePlaybackWakeLock() {
+        runCatching {
+            playbackWakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        }
+    }
+
     private fun requestAudioFocus(): Boolean {
+        acquirePlaybackWakeLock()
         if (hasAudioFocus) return true
         val result = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -833,6 +872,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun abandonAudioFocus() {
+        releasePlaybackWakeLock()
         if (!hasAudioFocus && audioFocusRequest == null) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -991,6 +1031,91 @@ class TtsAudiobookManager(context: Context) {
             if (wasPlayingNeural && curChId != null && currentSegments.isNotEmpty()) {
                 val safeIdx = curSegIdx.coerceIn(0, currentSegments.lastIndex)
                 playLiveTtsFromSegment(curChId, safeIdx)
+            }
+        }
+    }
+
+    fun setVoiceQuality(quality: TtsVoiceQuality) {
+        if (voiceQuality != quality) {
+            voiceQuality = quality
+            clearNativePrefetchCache()
+        }
+    }
+
+    fun setExpressiveness(mode: TtsExpressiveness) {
+        if (expressiveness != mode) {
+            expressiveness = mode
+            clearNativePrefetchCache()
+        }
+    }
+
+    fun setSentencePauseMs(pauseMs: Int) {
+        val clamped = pauseMs.coerceIn(50, 800)
+        if (sentencePauseMs != clamped) {
+            sentencePauseMs = clamped
+            clearNativePrefetchCache()
+        }
+    }
+
+    fun setPreloadChaptersEnabled(enabled: Boolean) {
+        preloadChaptersEnabled = enabled
+        if (!enabled) {
+            preloadChapterJob?.cancel()
+            preloadChapterJob = null
+        }
+    }
+
+    fun preloadChapterSegments(
+        chapterId: String,
+        chapterText: String,
+        mediaRanges: List<IntRange> = emptyList()
+    ) {
+        if (!preloadChaptersEnabled || chapterText.isBlank() || isBilingualActive) return
+        preloadChapterJob?.cancel()
+        preloadChapterJob = scope.launch(Dispatchers.IO) {
+            val segments = segmentText(
+                chapterText,
+                if (readFiguresAndTables) emptyList() else mediaRanges,
+                detectDialogue = true
+            ).ifEmpty { segmentText(chapterText, detectDialogue = true) }
+            if (segments.isEmpty()) return@launch
+            val rate = _state.value.speechRate
+            val pitch = _state.value.pitch
+            val maxPrefetch = if (useNeuralOffline) 2 else 1
+            for (idx in 0 until minOf(maxPrefetch, segments.size)) {
+                if (!isActive) break
+                val seg = segments[idx]
+                val mapping = applyPronunciationRules(seg.text, pronunciationRules)
+                if (!hasSpeakableContent(mapping.spokenText)) continue
+                if (useNeuralOffline) {
+                    val voiceId = resolveNeuralVoiceForSegment(seg)
+                    if (!neuralEngine.isVoiceReadyForSynthesis(voiceId)) break
+                    val key = neuralPrefetchKey(chapterId, idx)
+                    if (!neuralPcmPrefetchJobs.containsKey(key)) {
+                        neuralPcmPrefetchJobs[key] = async(Dispatchers.IO) {
+                            neuralEngine.synthesizeToMono48kPcm(
+                                text = mapping.spokenText,
+                                voiceOrCloneId = voiceId,
+                                speechRate = rate,
+                                pitch = pitch,
+                                voiceQuality = voiceQuality,
+                                expressiveness = expressiveness,
+                                sentencePauseMs = sentencePauseMs,
+                                isBackgroundDownload = true
+                            ).getOrNull()
+                        }
+                    }
+                } else if (!useMicrosoftOnline) {
+                    val eng = tts ?: break
+                    val activePkg = _state.value.activeEnginePackage
+                    if (activePkg != null && activePkg in enginesWithoutSynthToFile) break
+                    val key = androidPrefetchKey(chapterId, idx)
+                    if (!androidPcmPrefetchJobs.containsKey(key)) {
+                        androidPcmPrefetchJobs[key] = async(Dispatchers.IO) {
+                            synthesizeAndroidSegmentTo48kPcm(eng, seg, isNetworkAvailable())
+                        }
+                    }
+                }
             }
         }
     }
@@ -1394,11 +1519,11 @@ class TtsAudiobookManager(context: Context) {
 
     fun buildCurrentVoiceStamp(): String = when {
         useNeuralOffline ->
-            "NEURAL|$neuralNarrationVoiceId|${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""}"
+            "NEURAL|$neuralNarrationVoiceId|${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""}|${voiceQuality.name}|${expressiveness.name}|${sentencePauseMs}"
         useMicrosoftOnline ->
-            "ONLINE|$ttsOnlineBackend|$msNarrationVoice|${if (dialogueVoiceEnabled) msDialogueVoice else ""}"
+            "ONLINE|$ttsOnlineBackend|$msNarrationVoice|${if (dialogueVoiceEnabled) msDialogueVoice else ""}|${sentencePauseMs}"
         else ->
-            "ANDROID|${(androidNarrationVoiceName ?: _state.value.activeVoiceName).orEmpty()}|${_state.value.activeEnginePackage.orEmpty()}"
+            "ANDROID|${(androidNarrationVoiceName ?: _state.value.activeVoiceName).orEmpty()}|${_state.value.activeEnginePackage.orEmpty()}|${sentencePauseMs}"
     }
 
     fun isOfflineAudioMatchingCurrentVoice(wavPath: String?): Boolean {
@@ -1451,7 +1576,10 @@ class TtsAudiobookManager(context: Context) {
                     text = spoken,
                     voiceOrCloneId = targetNeuralId,
                     speechRate = _state.value.speechRate,
-                    pitch = _state.value.pitch
+                    pitch = _state.value.pitch,
+                    voiceQuality = voiceQuality,
+                    expressiveness = expressiveness,
+                    sentencePauseMs = sentencePauseMs
                 )
                 if (!isActive || gen != playbackGeneration) return@launch
                 val pcmBytes = res.getOrNull()?.first
@@ -2255,8 +2383,14 @@ class TtsAudiobookManager(context: Context) {
         activeRangeUtteranceId = null
     }
 
+    private fun cancelLiveStallWatchdog() {
+        liveStallWatchdogJob?.cancel()
+        liveStallWatchdogJob = null
+    }
+
     private fun pausePlaybackInternal(abandonFocus: Boolean) {
         playbackGeneration++
+        cancelLiveStallWatchdog()
         msPlaybackJob?.cancel()
         stopPreviewAudio()
         cancelRangeSyncJobs()
@@ -2269,6 +2403,7 @@ class TtsAudiobookManager(context: Context) {
         utteranceSegments.clear()
         utteranceMappings.clear()
         utteranceSpeakLeadShifts.clear()
+        utteranceErrorRetries.clear()
         tts?.stop()
         mediaPlayer?.let {
             runCatching { if (it.isPlaying) it.pause() }
@@ -2277,11 +2412,14 @@ class TtsAudiobookManager(context: Context) {
         syncNotificationState()
         if (abandonFocus && !_notesAudioState.value.isPlaying) {
             abandonAudioFocus()
+        } else {
+            releasePlaybackWakeLock()
         }
     }
 
     fun stopAllPlayback() {
         playbackGeneration++
+        cancelLiveStallWatchdog()
         msPlaybackJob?.cancel()
         stopPreviewAudio()
         pausedByTransientFocusLoss = false
@@ -2295,6 +2433,7 @@ class TtsAudiobookManager(context: Context) {
         utteranceSegments.clear()
         utteranceMappings.clear()
         utteranceSpeakLeadShifts.clear()
+        utteranceErrorRetries.clear()
         prefetchedMsSegments.clear()
         tts?.stop()
         runCatching {
@@ -2345,11 +2484,16 @@ class TtsAudiobookManager(context: Context) {
         downloadTts = null
         downloadTtsPkg = null
 
-        return withTimeoutOrNull(8_000L) {
+        return withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine { cont ->
                 var created: TextToSpeech? = null
                 val listener = TextToSpeech.OnInitListener { status ->
                     if (status == TextToSpeech.SUCCESS) {
+                        runCatching {
+                            if (created?.voice == null) {
+                                created?.language = Locale("pt", "BR")
+                            }
+                        }
                         if (cont.isActive) cont.resume(created)
                     } else {
                         runCatching { created?.shutdown() }
@@ -2373,6 +2517,107 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun splitTextForExternalDownload(spokenText: String, maxLen: Int = 220): List<String> {
+        val clean = spokenText.trim()
+        if (clean.length <= maxLen) return listOf(clean)
+        val out = mutableListOf<String>()
+        var remaining = clean
+        while (remaining.length > maxLen) {
+            val slice = remaining.substring(0, maxLen)
+            val breakIdx = maxOf(
+                slice.lastIndexOf('.'),
+                slice.lastIndexOf('!'),
+                slice.lastIndexOf('?'),
+                slice.lastIndexOf(';'),
+                slice.lastIndexOf(','),
+                slice.lastIndexOf(' ')
+            )
+            val cut = if (breakIdx >= maxLen / 3) breakIdx + 1 else maxLen
+            out.add(remaining.substring(0, cut).trim())
+            remaining = remaining.substring(cut).trimStart()
+        }
+        if (remaining.isNotEmpty()) out.add(remaining)
+        return out.filter { it.isNotEmpty() }
+    }
+
+    private suspend fun synthesizeSingleChunkWithEngine(
+        engineToUse: TextToSpeech,
+        useIsolated: Boolean,
+        chunkText: String,
+        outFile: File,
+        utterancePrefix: String
+    ): Boolean {
+        suspend fun runAttempt(usePfd: Boolean): Boolean {
+            if (outFile.exists()) outFile.delete()
+            return withTimeoutOrNull(35_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val utteranceId = "${utterancePrefix}_${if (usePfd) "pfd" else "file"}_${System.nanoTime()}"
+                    engineToUse.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) {
+                            if (id == utteranceId && cont.isActive) {
+                                if (!useIsolated) attachUtteranceListener(engineToUse)
+                                cont.resume(outFile.exists() && outFile.length() > 44L)
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id == utteranceId && cont.isActive) {
+                                if (!useIsolated) attachUtteranceListener(engineToUse)
+                                cont.resume(false)
+                            }
+                        }
+
+                        override fun onError(id: String?, errorCode: Int) {
+                            if (id == utteranceId && cont.isActive) {
+                                if (!useIsolated) attachUtteranceListener(engineToUse)
+                                cont.resume(false)
+                            }
+                        }
+                    })
+                    var openedPfd: ParcelFileDescriptor? = null
+                    cont.invokeOnCancellation {
+                        runCatching { openedPfd?.close() }
+                        if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
+                    }
+                    val params = Bundle()
+                    val result = if (usePfd && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        runCatching {
+                            outFile.parentFile?.mkdirs()
+                            val pfd = ParcelFileDescriptor.open(
+                                outFile,
+                                ParcelFileDescriptor.MODE_CREATE or
+                                    ParcelFileDescriptor.MODE_TRUNCATE or
+                                    ParcelFileDescriptor.MODE_READ_WRITE
+                            )
+                            openedPfd = pfd
+                            engineToUse.synthesizeToFile(chunkText, params, pfd, utteranceId)
+                        }.getOrDefault(TextToSpeech.ERROR)
+                    } else {
+                        runCatching {
+                            engineToUse.synthesizeToFile(chunkText, params, outFile, utteranceId)
+                        }.getOrDefault(TextToSpeech.ERROR)
+                    }
+                    if (result != TextToSpeech.SUCCESS && cont.isActive) {
+                        runCatching { openedPfd?.close() }
+                        if (!useIsolated) attachUtteranceListener(engineToUse)
+                        cont.resume(false)
+                    }
+                }
+            } ?: run {
+                if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
+                false
+            }
+        }
+
+        if (runAttempt(usePfd = false) && outFile.exists() && outFile.length() > 44L) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (runAttempt(usePfd = true) && outFile.exists() && outFile.length() > 44L) return true
+        }
+        return false
+    }
+
     private suspend fun synthesizeSegmentWithDedicatedBackgroundTts(
         targetPkg: String?,
         segment: SegmentRange,
@@ -2382,58 +2627,59 @@ class TtsAudiobookManager(context: Context) {
         fallbackEngine: TextToSpeech?
     ): Boolean = downloadTtsMutex.withLock {
         val isolated = ensureIsolatedDownloadTts(targetPkg)
-        val engineToUse = isolated ?: fallbackEngine ?: return@withLock false
-        val useIsolated = isolated != null
-        withContext(Dispatchers.Main.immediate) {
-            runCatching {
-                engineToUse.setSpeechRate(speechRate)
-                engineToUse.setPitch(pitch)
-            }
-            applyAndroidVoiceForRole(engineToUse, segment.isDialogue)
-        }
-        val ok = withTimeoutOrNull(14_000L) {
-            suspendCancellableCoroutine { cont ->
-                val utteranceId = "bg_synth_${segment.index}_${System.nanoTime()}"
-                engineToUse.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) {
-                        if (id == utteranceId && cont.isActive) {
-                            if (!useIsolated) attachUtteranceListener(engineToUse)
-                            cont.resume(true)
-                        }
-                    }
+        val candidates = listOfNotNull(
+            isolated?.let { it to true },
+            fallbackEngine?.takeIf { it !== isolated }?.let { it to false }
+        )
+        if (candidates.isEmpty()) return@withLock false
+        val spokenText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
+        val chunks = splitTextForExternalDownload(spokenText, maxLen = 220)
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
-                        if (id == utteranceId && cont.isActive) {
-                            if (!useIsolated) attachUtteranceListener(engineToUse)
-                            cont.resume(false)
-                        }
-                    }
-
-                    override fun onError(id: String?, errorCode: Int) {
-                        if (id == utteranceId && cont.isActive) {
-                            if (!useIsolated) attachUtteranceListener(engineToUse)
-                            cont.resume(false)
-                        }
-                    }
-                })
-                cont.invokeOnCancellation {
-                    if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
+        for ((engineToUse, useIsolated) in candidates) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching {
+                    engineToUse.setSpeechRate(speechRate)
+                    engineToUse.setPitch(pitch)
                 }
-                val params = Bundle()
-                val spokenText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
-                val result = engineToUse.synthesizeToFile(spokenText, params, outFile, utteranceId)
-                if (result != TextToSpeech.SUCCESS && cont.isActive) {
-                    if (!useIsolated) attachUtteranceListener(engineToUse)
-                    cont.resume(false)
+                applyAndroidVoiceForRole(engineToUse, segment.isDialogue)
+            }
+            if (chunks.size <= 1) {
+                val ok = synthesizeSingleChunkWithEngine(
+                    engineToUse = engineToUse,
+                    useIsolated = useIsolated,
+                    chunkText = chunks.firstOrNull().orEmpty(),
+                    outFile = outFile,
+                    utterancePrefix = "bg_synth_${segment.index}"
+                )
+                if (ok) return@withLock true
+            } else {
+                val subFiles = mutableListOf<File>()
+                var allOk = true
+                for ((cIdx, chunk) in chunks.withIndex()) {
+                    val sub = File(outFile.parentFile, "${outFile.nameWithoutExtension}_c$cIdx.wav")
+                    subFiles.add(sub)
+                    val ok = synthesizeSingleChunkWithEngine(
+                        engineToUse = engineToUse,
+                        useIsolated = useIsolated,
+                        chunkText = chunk,
+                        outFile = sub,
+                        utterancePrefix = "bg_synth_${segment.index}_c$cIdx"
+                    )
+                    if (!ok) {
+                        allOk = false
+                        break
+                    }
+                }
+                if (allOk && subFiles.isNotEmpty()) {
+                    mergeWavFiles(subFiles, outFile, pauseMs = 0)
+                    subFiles.forEach { runCatching { it.delete() } }
+                    if (outFile.exists() && outFile.length() > 44L) return@withLock true
+                } else {
+                    subFiles.forEach { runCatching { it.delete() } }
                 }
             }
-        } ?: run {
-            if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
-            false
         }
-        ok
+        false
     }
 
     suspend fun downloadChapterAudiobook(
@@ -2610,6 +2856,9 @@ class TtsAudiobookManager(context: Context) {
                                 voiceOrCloneId = voiceId,
                                 speechRate = activeRate,
                                 pitch = activePitch,
+                                voiceQuality = voiceQuality,
+                                expressiveness = expressiveness,
+                                sentencePauseMs = sentencePauseMs,
                                 isBackgroundDownload = true
                             )
                             val neuralPair = neuralRes.getOrNull()
@@ -2633,7 +2882,7 @@ class TtsAudiobookManager(context: Context) {
                                 fallbackEngine = if (_state.value.isPlaying) null else engine
                             )
                             if (!synthesized || !partFile.exists()) {
-                                error("O motor '${_state.value.activeEngineLabel}' não suportou exportação para arquivo no segmento ${idx + 1}. Tente Neural Offline, Google ou Voz Online.")
+                                error("O motor '${_state.value.activeEngineLabel}' não retornou áudio gravável no segmento ${idx + 1}.")
                             }
                         }
                     }
@@ -2649,9 +2898,10 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
 
+            val interPartPauseMs = sentencePauseMs.coerceIn(50, 800).toLong()
             val capturedTimings = mutableListOf<WordTiming>()
             var cumulativeMs = 0L
-            for (part in synthesizedParts) {
+            for ((partPos, part) in synthesizedParts.withIndex()) {
                 val segDurationMs = estimateWavDurationMs(part.partFile).coerceAtLeast(320L)
                 val segWordTimings = if (!part.exactBoundaries.isNullOrEmpty()) {
                     mapMsBoundariesToSegmentTimings(
@@ -2689,12 +2939,12 @@ class TtsAudiobookManager(context: Context) {
                     }
                 }
                 capturedTimings.addAll(segWordTimings)
-                cumulativeMs += segDurationMs
+                cumulativeMs += segDurationMs + if (partPos < synthesizedParts.lastIndex) interPartPauseMs else 0L
             }
 
             val orderedPartFiles = synthesizedParts.map { it.partFile }
             val finalWav = File(audioDir, "${chapterId}.wav")
-            mergeWavFiles(orderedPartFiles, finalWav)
+            mergeWavFiles(orderedPartFiles, finalWav, pauseMs = interPartPauseMs.toInt())
             orderedPartFiles.forEach { it.delete() }
             runCatching {
                 File("${finalWav.absolutePath}.voice.txt").writeText(buildCurrentVoiceStamp())
@@ -2801,14 +3051,23 @@ class TtsAudiobookManager(context: Context) {
             }
             val ok = synthesizeSegmentToFile(engine, segment, tmpWav)
             if (!ok || !tmpWav.exists() || tmpWav.length() <= 44L) {
-                activePkg?.let { enginesWithoutSynthToFile.add(it) }
+                activePkg?.let { pkg ->
+                    val fails = (engineSynthFailureCounts[pkg] ?: 0) + 1
+                    engineSynthFailureCounts[pkg] = fails
+                    if (fails >= 2) enginesWithoutSynthToFile.add(pkg)
+                }
                 return@withContext null
             }
             val parsed = AudioExportEngine.parseWavPcm(tmpWav.readBytes())
             if (parsed == null || parsed.samples.isEmpty() || parsed.sampleRate <= 0) {
-                activePkg?.let { enginesWithoutSynthToFile.add(it) }
+                activePkg?.let { pkg ->
+                    val fails = (engineSynthFailureCounts[pkg] ?: 0) + 1
+                    engineSynthFailureCounts[pkg] = fails
+                    if (fails >= 2) enginesWithoutSynthToFile.add(pkg)
+                }
                 return@withContext null
             }
+            activePkg?.let { engineSynthFailureCounts.remove(it) }
             val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
             val resampled = AudioExportEngine.resampleLinear(mono, parsed.sampleRate, NATIVE_PCM_SAMPLE_RATE)
             if (resampled.isEmpty()) return@withContext null
@@ -3289,7 +3548,10 @@ class TtsAudiobookManager(context: Context) {
                 text = mapping.spokenText,
                 voiceOrCloneId = voiceId,
                 speechRate = rate,
-                pitch = pitch
+                pitch = pitch,
+                voiceQuality = voiceQuality,
+                expressiveness = expressiveness,
+                sentencePauseMs = sentencePauseMs
             ).getOrNull()
         }
         neuralPcmPrefetchJobs[key] = deferred
@@ -3411,7 +3673,10 @@ class TtsAudiobookManager(context: Context) {
                 text = mapping.spokenText,
                 voiceOrCloneId = targetVoiceId,
                 speechRate = speechRate,
-                pitch = pitch
+                pitch = pitch,
+                voiceQuality = voiceQuality,
+                expressiveness = expressiveness,
+                sentencePauseMs = sentencePauseMs
             ).getOrElse { err ->
                 if (gen == playbackGeneration) {
                     val msg = err.localizedMessage ?: "Falha na síntese neural offline."
@@ -3563,6 +3828,27 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
+    private fun scheduleLiveStallWatchdog(
+        engine: TextToSpeech,
+        segment: SegmentRange,
+        chapterId: String,
+        segmentIndex: Int,
+        gen: Long
+    ) {
+        cancelLiveStallWatchdog()
+        val expectedMs = (estimateSecondsForChars(segment.text.length, _state.value.speechRate) * 1000L)
+            .coerceAtLeast(3_500L)
+        liveStallWatchdogJob = scope.launch {
+            delay(expectedMs + 9_500L)
+            if (!isActive || gen != playbackGeneration || !_state.value.isPlaying) return@launch
+            val nextIdx = segmentIndex + 1
+            attachUtteranceListener(engine)
+            if (nextIdx < currentSegments.size) {
+                playLiveTtsFromSegment(chapterId, nextIdx)
+            }
+        }
+    }
+
     private fun speakAndroidLiveFallbackSegment(
         engine: TextToSpeech,
         segment: SegmentRange,
@@ -3582,12 +3868,15 @@ class TtsAudiobookManager(context: Context) {
             queuedLiveUtterances.remove(utteranceId)
             utteranceSegments.remove(utteranceId)
             utteranceMappings.remove(utteranceId)
+            cancelLiveStallWatchdog()
             _state.update {
                 it.copy(
                     isPlaying = false,
                     statusMessage = "Falha ao iniciar leitura em voz alta."
                 )
             }
+        } else {
+            scheduleLiveStallWatchdog(engine, segment, chapterId, segmentIndex, gen)
         }
         syncNotificationState()
     }
@@ -5005,10 +5294,11 @@ class TtsAudiobookManager(context: Context) {
                         isLive -> {
                             scope.launch {
                                 if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
+                                cancelLiveStallWatchdog()
                                 fallbackWordJob?.cancel()
                                 if (suspiciousSilent) {
                                     consecutiveSilentLiveCompletions++
-                                    if (consecutiveSilentLiveCompletions >= 2 || !isNetworkAvailable()) {
+                                    if (consecutiveSilentLiveCompletions >= 4 || !isNetworkAvailable()) {
                                         cancelRangeSyncJobs()
                                         queuedLiveUtterances.clear()
                                         playbackGeneration++
@@ -5033,11 +5323,15 @@ class TtsAudiobookManager(context: Context) {
                                     }
                                 } else {
                                     consecutiveSilentLiveCompletions = 0
+                                    utteranceErrorRetries.remove(segIdx)
                                 }
                                 val nextIdx = segIdx + 1
                                 if (nextIdx < currentSegments.size) {
                                     val expectedNextId = "live_${uttGen}_${chapterId}_$nextIdx"
                                     if (!queuedLiveUtterances.contains(expectedNextId)) {
+                                        val extraPause = (sentencePauseMs - 60).coerceAtLeast(0).toLong()
+                                        if (extraPause > 0L) delay(extraPause)
+                                        if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
                                         val keepBypass = useMicrosoftOnline &&
                                             (!isNetworkAvailable() || consecutiveOnlineFailures > 0 || onlineCooldownUntilMs > SystemClock.elapsedRealtime())
                                         playLiveTtsFromSegment(chapterId, nextIdx, bypassMicrosoft = keepBypass)
@@ -5067,10 +5361,11 @@ class TtsAudiobookManager(context: Context) {
                         isBilOrig -> {
                             scope.launch {
                                 if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
+                                cancelLiveStallWatchdog()
                                 fallbackWordJob?.cancel()
                                 if (suspiciousSilent) {
                                     consecutiveSilentLiveCompletions++
-                                    if (consecutiveSilentLiveCompletions >= 2 || !isNetworkAvailable()) {
+                                    if (consecutiveSilentLiveCompletions >= 4 || !isNetworkAvailable()) {
                                         cancelRangeSyncJobs()
                                         queuedLiveUtterances.clear()
                                         playbackGeneration++
@@ -5111,6 +5406,7 @@ class TtsAudiobookManager(context: Context) {
                         utteranceId.startsWith("bil_trans_") -> {
                             scope.launch {
                                 if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
+                                cancelLiveStallWatchdog()
                                 val nextIdx = segIdx + 1
                                 if (nextIdx < currentSegments.size) {
                                     playBilingualSegment(chapterId, nextIdx, phase = "ORIGINAL")
@@ -5140,13 +5436,42 @@ class TtsAudiobookManager(context: Context) {
                     utteranceSpeakLeadShifts.remove(it)
                     queuedLiveUtterances.remove(it)
                 }
+                cancelLiveStallWatchdog()
                 cancelRangeSyncJobs()
                 fallbackWordJob?.cancel()
                 scope.launch {
                     if (utteranceId?.startsWith("note_overlay_") == true) {
                         _notesAudioState.update { it.copy(isPlaying = false) }
-                    } else if (utteranceId?.startsWith("preview_") != true) {
-                        _state.update { it.copy(isPlaying = false) }
+                        syncNotificationState()
+                        if (!_state.value.isPlaying) abandonAudioFocus()
+                        return@launch
+                    }
+                    if (utteranceId?.startsWith("preview_") == true) return@launch
+
+                    val isLive = utteranceId?.startsWith("live_") == true
+                    val segIdx = utteranceId?.substringAfterLast('_')?.toIntOrNull()
+                    val chId = _state.value.activeChapterId
+                    val activeGen = playbackGeneration
+                    if (isLive && segIdx != null && chId != null && _state.value.isPlaying) {
+                        val retries = utteranceErrorRetries[segIdx] ?: 0
+                        if (retries < 2) {
+                            utteranceErrorRetries[segIdx] = retries + 1
+                            delay(240L)
+                            if (activeGen == playbackGeneration && _state.value.isPlaying) {
+                                val targetIdx = if (retries == 0) segIdx else segIdx + 1
+                                if (targetIdx < currentSegments.size) {
+                                    playLiveTtsFromSegment(chId, targetIdx)
+                                    return@launch
+                                }
+                            }
+                        }
+                    }
+
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            statusMessage = "Síntese externa interrompida neste trecho."
+                        )
                     }
                     syncNotificationState()
                     if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
@@ -5443,7 +5768,7 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
-    private fun mergeWavFiles(parts: List<File>, dest: File) {
+    private fun mergeWavFiles(parts: List<File>, dest: File, pauseMs: Int = 0) {
         if (parts.isEmpty()) return
         if (parts.size == 1) {
             parts.first().copyTo(dest, overwrite = true)
@@ -5454,13 +5779,17 @@ class TtsAudiobookManager(context: Context) {
             return
         }
         val targetRate = firstDecoded.sampleRate
+        val pauseSamples = ((targetRate.toLong() * pauseMs.coerceIn(0, 1000)) / 1000L).toInt()
         val combined = mutableListOf<Short>()
 
-        for (part in parts) {
+        for ((idx, part) in parts.withIndex()) {
             val parsed = AudioExportEngine.parseWavPcm(part.readBytes()) ?: continue
             val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
             val resampled = AudioExportEngine.resampleLinear(mono, parsed.sampleRate, targetRate)
             for (s in resampled) combined.add(s)
+            if (pauseSamples > 0 && idx < parts.lastIndex) {
+                repeat(pauseSamples) { combined.add(0) }
+            }
         }
 
         val dataLen = combined.size * 2

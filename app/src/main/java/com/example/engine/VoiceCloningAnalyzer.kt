@@ -443,6 +443,27 @@ object VoiceCloningAnalyzer {
         return out
     }
 
+    fun resampleLinearMono(
+        input: FloatArray,
+        srcRate: Int,
+        dstRate: Int
+    ): FloatArray {
+        if (input.isEmpty() || srcRate <= 0 || dstRate <= 0) return FloatArray(0)
+        if (srcRate == dstRate) return input.copyOf()
+        val outLen = (((input.size.toLong() * dstRate) / srcRate).toInt()).coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        val lastIdx = input.lastIndex
+        for (i in 0 until outLen) {
+            val pos = i * ratio
+            val i0 = pos.toInt().coerceIn(0, lastIdx)
+            val i1 = (i0 + 1).coerceAtMost(lastIdx)
+            val frac = (pos - i0).toFloat().coerceIn(0f, 1f)
+            out[i] = (input[i0] + (input[i1] - input[i0]) * frac).coerceIn(-0.99f, 0.99f)
+        }
+        return out
+    }
+
     fun resampleCubicMono(
         input: FloatArray,
         srcRate: Int,
@@ -471,6 +492,80 @@ object VoiceCloningAnalyzer {
             val c3 = 0.5f * (p3 - p0) + 1.5f * (p1 - p2)
             out[i] = (((c3 * t + c2) * t + c1) * t + c0).coerceIn(-0.99f, 0.99f)
         }
+        return out
+    }
+
+    /**
+     * Windowed-sinc anti-imaging resampler (Hann-windowed, 10-tap half-width) for high-fidelity
+     * 24 kHz -> 48 kHz conversion without metallic aliasing harmonics.
+     */
+    fun resampleSincMono(
+        input: FloatArray,
+        srcRate: Int,
+        dstRate: Int
+    ): FloatArray {
+        if (input.isEmpty() || srcRate <= 0 || dstRate <= 0) return FloatArray(0)
+        if (srcRate == dstRate) return input.copyOf()
+        val outLen = (((input.size.toLong() * dstRate) / srcRate).toInt()).coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        val cutoff = minOf(1.0, (dstRate.toDouble() / srcRate.toDouble()) * 0.92)
+        val halfWidth = 8
+        val len = input.size
+        for (i in 0 until outLen) {
+            val center = i * ratio
+            val start = (center.toInt() - halfWidth).coerceAtLeast(0)
+            val end = (center.toInt() + halfWidth).coerceAtMost(len - 1)
+            var sum = 0.0
+            var wSum = 0.0
+            for (k in start..end) {
+                val dx = center - k
+                val sinc = if (abs(dx) < 1e-6) {
+                    cutoff
+                } else {
+                    val x = PI * cutoff * dx
+                    sin(x) / (PI * dx)
+                }
+                val normWin = (dx / halfWidth).coerceIn(-1.0, 1.0)
+                val hann = 0.5 * (1.0 + cos(PI * normWin))
+                val w = sinc * hann
+                sum += input[k] * w
+                wSum += w
+            }
+            val sample = if (abs(wSum) > 1e-9) (sum / wSum).toFloat() else 0f
+            out[i] = sample.coerceIn(-0.99f, 0.99f)
+        }
+        return out
+    }
+
+    /**
+     * Removes low-frequency DC offset / sub-rumble via 1st-order high-pass filter and smooths
+     * upper-band quantizer grit/hiss with a zero-phase-like symmetric 3-tap kernel `[0.12, 0.76, 0.12]`.
+     */
+    fun applyDeHarshAndDcRemoval(
+        samples: FloatArray,
+        gentleDeHarsh: Boolean = true
+    ): FloatArray {
+        if (samples.size < 8) return samples.copyOf()
+        val dcFiltered = FloatArray(samples.size)
+        var xPrev = samples[0]
+        var yPrev = 0f
+        val pole = 0.995f
+        for (i in samples.indices) {
+            val x = samples[i]
+            val y = x - xPrev + pole * yPrev
+            xPrev = x
+            yPrev = y
+            dcFiltered[i] = y.coerceIn(-0.99f, 0.99f)
+        }
+        if (!gentleDeHarsh) return dcFiltered
+        val out = FloatArray(dcFiltered.size)
+        out[0] = dcFiltered[0]
+        for (i in 1 until dcFiltered.lastIndex) {
+            out[i] = (0.12f * dcFiltered[i - 1] + 0.76f * dcFiltered[i] + 0.12f * dcFiltered[i + 1])
+                .coerceIn(-0.99f, 0.99f)
+        }
+        out[dcFiltered.lastIndex] = dcFiltered[dcFiltered.lastIndex]
         return out
     }
 
