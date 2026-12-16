@@ -25,6 +25,7 @@ import com.example.data.local.PronunciationRule
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.exemplo.edgetts.native.EdgeTtsNative
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -1567,11 +1568,71 @@ class TtsAudiobookManager(context: Context) {
 
         if (overrideNeuralVoiceId != null || (useNeuralOffline && overrideMsVoice == null && overrideAndroidVoice == null)) {
             val targetNeuralId = overrideNeuralVoiceId ?: neuralNarrationVoiceId
+            val isParadeePreview = targetNeuralId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX)
             playbackGeneration++
             val gen = playbackGeneration
             requestAudioFocus()
             _state.update { it.copy(statusMessage = "Sintetizando prévia neural offline...") }
             previewJob = scope.launch {
+                if (isParadeePreview) {
+                    val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+                    if (track == null || !isActive || gen != playbackGeneration) {
+                        runCatching { track?.release() }
+                        return@launch
+                    }
+                    previewAudioTrack = track
+                    val writtenPreviewBytes = AtomicLong(0L)
+                    val streamRes = neuralEngine.synthesizeStreamingToMono48kPcm(
+                        text = spoken,
+                        voiceOrCloneId = targetNeuralId,
+                        speechRate = _state.value.speechRate,
+                        pitch = _state.value.pitch,
+                        voiceQuality = voiceQuality,
+                        expressiveness = expressiveness,
+                        sentencePauseMs = sentencePauseMs
+                    ) { chunkBytes, _ ->
+                        if (!isActive || gen != playbackGeneration) throw CancellationException("Preview cancelled")
+                        if (writtenPreviewBytes.get() == 0L) {
+                            _state.update { it.copy(statusMessage = null) }
+                            runCatching { track.play() }
+                        }
+                        var offset = 0
+                        while (offset < chunkBytes.size && isActive && gen == playbackGeneration) {
+                            val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, chunkBytes.size - offset)
+                            val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                track.write(chunkBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                track.write(chunkBytes, offset, sliceLen)
+                            }
+                            if (written <= 0) break
+                            writtenPreviewBytes.addAndGet(written.toLong())
+                            offset += written
+                        }
+                    }
+                    if (!isActive || gen != playbackGeneration) return@launch
+                    if (streamRes.isSuccess && writtenPreviewBytes.get() >= 64L) {
+                        withContext(Dispatchers.IO) {
+                            val totalFrames = (writtenPreviewBytes.get() / 2L).coerceAtLeast(1L)
+                            val durMs = (totalFrames * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
+                            val deadline = SystemClock.elapsedRealtime() + durMs + 600L
+                            while (isActive && gen == playbackGeneration && SystemClock.elapsedRealtime() < deadline) {
+                                val played = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(totalFrames)
+                                if (played >= totalFrames) break
+                                delay(24L)
+                            }
+                        }
+                        stopPreviewAudio()
+                    } else {
+                        val msg = streamRes.exceptionOrNull()?.localizedMessage
+                            ?: "Baixe esta voz neural offline primeiro para ouvir a prévia."
+                        _state.update { it.copy(statusMessage = msg) }
+                        onStatusError?.invoke(msg)
+                        stopPreviewAudio()
+                    }
+                    return@launch
+                }
+
                 val res = neuralEngine.synthesizeToMono48kPcm(
                     text = spoken,
                     voiceOrCloneId = targetNeuralId,
@@ -3665,11 +3726,196 @@ class TtsAudiobookManager(context: Context) {
         msPlaybackJob = scope.launch {
             val prefKey = neuralPrefetchKey(chapterId, segmentIndex)
             val prefDeferred = neuralPcmPrefetchJobs.remove(prefKey)
-            val pcmResult = if (prefDeferred != null) {
+            val prefetchedPcm = if (prefDeferred != null) {
                 withContext(Dispatchers.IO) { runCatching { prefDeferred.await() }.getOrNull() }
             } else {
                 null
-            } ?: neuralEngine.synthesizeToMono48kPcm(
+            }
+            if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+
+            val isParadeeLiveStream = prefetchedPcm == null &&
+                targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX)
+
+            if (isParadeeLiveStream) {
+                val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
+                    ?: withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+                if (track == null || gen != playbackGeneration || !_state.value.isPlaying) {
+                    if (track != null && track !== reuseTrack) runCatching { track.release() }
+                    stopNativeAudioTrackAndSession()
+                    _state.update { it.copy(isPlaying = false, statusMessage = "Falha ao abrir saída de áudio.") }
+                    syncNotificationState()
+                    return@launch
+                }
+                audioTrack = track
+                bindAudioTrackForTelemetry(track)
+                val effectiveBaseFrames = if (reuseTrack != null) {
+                    maxOf(trackBaseFrames, getAccuratePlayedFrames(track))
+                } else 0L
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { track.play() }
+                }
+
+                val writtenPcmBytes = AtomicLong(0L)
+                val streamLeadTrimRef = AtomicLong(0L)
+                val estSegDurMs = (estimateSegmentDurationMsFromWeight(segment.text, speechRate, 5.2f) / 1.20f)
+                    .toLong()
+                    .coerceAtLeast(240L)
+                val actualDurationMsRef = AtomicLong(estSegDurMs)
+                val fullStreamedPcm = ByteArrayOutputStream()
+                val fullStreamedRef = AtomicReference<ByteArray?>(null)
+                val hasNextSegment = segmentIndex + 1 < currentSegments.size
+
+                startNativePcmWordTicker(
+                    segment = segment,
+                    initialTimings = buildSegmentWordTimings(segment, 0L, estSegDurMs),
+                    leadingTrimmedMsRef = streamLeadTrimRef,
+                    fullPcmBytes = null,
+                    fullPcmRef = fullStreamedRef,
+                    boundariesDeferred = null,
+                    spokenMapping = mapping,
+                    actualDurationMsRef = actualDurationMsRef,
+                    writtenPcmBytes = writtenPcmBytes,
+                    track = track,
+                    trackBaseFrames = effectiveBaseFrames,
+                    gen = gen
+                )
+
+                var firstChunk = true
+                val streamResult = neuralEngine.synthesizeStreamingToMono48kPcm(
+                    text = mapping.spokenText,
+                    voiceOrCloneId = targetVoiceId,
+                    speechRate = speechRate,
+                    pitch = pitch,
+                    voiceQuality = voiceQuality,
+                    expressiveness = expressiveness,
+                    sentencePauseMs = sentencePauseMs
+                ) { chunkBytes, leadTrimMs ->
+                    if (!isActive || gen != playbackGeneration || !_state.value.isPlaying) {
+                        throw CancellationException("Playback cancelled")
+                    }
+                    if (firstChunk) {
+                        firstChunk = false
+                        streamLeadTrimRef.set(leadTrimMs)
+                    }
+                    fullStreamedPcm.write(chunkBytes)
+                    var offset = 0
+                    while (offset < chunkBytes.size && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                        val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, chunkBytes.size - offset)
+                        val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            track.write(chunkBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            track.write(chunkBytes, offset, sliceLen)
+                        }
+                        if (written <= 0) break
+                        writtenPcmBytes.addAndGet(written.toLong())
+                        offset += written
+                    }
+                }
+
+                if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+                if (streamResult.isFailure) {
+                    val msg = streamResult.exceptionOrNull()?.localizedMessage ?: "Falha na síntese neural offline."
+                    stopNativeAudioTrackAndSession()
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            activeSegmentRange = null,
+                            activeWordRange = null,
+                            statusMessage = msg
+                        )
+                    }
+                    onStatusError?.invoke(msg)
+                    syncNotificationState()
+                    return@launch
+                }
+
+                val streamedBytes = fullStreamedPcm.toByteArray()
+                if (streamedBytes.size < 64) {
+                    val nextIdx = segmentIndex + 1
+                    if (nextIdx < currentSegments.size) {
+                        playNeuralOfflineSegment(chapterId, nextIdx, reuseTrack = track, trackBaseFrames = effectiveBaseFrames)
+                    } else {
+                        stopNativeAudioTrackAndSession()
+                        val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                currentProgressFraction = 1f,
+                                elapsedDurationSec = finTot,
+                                totalDurationSec = finTot,
+                                remainingDurationSec = 0,
+                                activeSegmentRange = null,
+                                activeWordRange = null
+                            )
+                        }
+                        syncNotificationState()
+                        onChapterFinishedCallback?.invoke()
+                    }
+                    return@launch
+                }
+
+                // Synthesis mutex is now free while AudioTrack finishes draining this segment: prefetch next segment immediately!
+                prefetchNeuralPcmSegment(chapterId, segmentIndex + 1)
+
+                val totalMs = ((streamedBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
+                actualDurationMsRef.set(totalMs)
+                fullStreamedRef.set(streamedBytes)
+
+                val completedOk = withContext(Dispatchers.IO) {
+                    val segEndFrames = effectiveBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                    val earlyLeadFrames = if (hasNextSegment) 1440L else 240L
+                    val targetPlayFrames = (segEndFrames - earlyLeadFrames).coerceAtLeast(effectiveBaseFrames)
+                    val waitDeadline = SystemClock.elapsedRealtime() + totalMs + 1400L
+                    while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                        val playedFrames = getAccuratePlayedFrames(track)
+                        if (playedFrames >= targetPlayFrames || SystemClock.elapsedRealtime() >= waitDeadline) break
+                        delay(16L)
+                    }
+                    shouldTreatPcmStreamAsCompleted(hadError = false, writtenPcmBytes = writtenPcmBytes.get())
+                }
+
+                if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+                if (!completedOk) {
+                    stopNativeAudioTrackAndSession()
+                    _state.update { it.copy(isPlaying = false, statusMessage = "Interrupção na reprodução neural.") }
+                    syncNotificationState()
+                    return@launch
+                }
+
+                val nextIdx = segmentIndex + 1
+                segmentMeasuredDurationsMs[segmentIndex] = totalMs
+                if (nextIdx < currentSegments.size) {
+                    val nextBaseFrames = effectiveBaseFrames + (writtenPcmBytes.get() / 2L)
+                    if (nextBaseFrames < 300_000_000L && track.state == AudioTrack.STATE_INITIALIZED) {
+                        playNeuralOfflineSegment(chapterId, nextIdx, reuseTrack = track, trackBaseFrames = nextBaseFrames)
+                    } else {
+                        stopNativeAudioTrackAndSession()
+                        playNeuralOfflineSegment(chapterId, nextIdx)
+                    }
+                } else {
+                    stopNativeAudioTrackAndSession()
+                    clearNativePrefetchCache()
+                    val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            currentProgressFraction = 1f,
+                            elapsedDurationSec = finTot,
+                            totalDurationSec = finTot,
+                            remainingDurationSec = 0,
+                            activeSegmentRange = null,
+                            activeWordRange = null
+                        )
+                    }
+                    syncNotificationState()
+                    onChapterFinishedCallback?.invoke()
+                    if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) abandonAudioFocus()
+                }
+                return@launch
+            }
+
+            val pcmResult = prefetchedPcm ?: neuralEngine.synthesizeToMono48kPcm(
                 text = mapping.spokenText,
                 voiceOrCloneId = targetVoiceId,
                 speechRate = speechRate,

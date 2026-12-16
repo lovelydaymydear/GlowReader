@@ -880,7 +880,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                         val nativeRate = runCatching { tts.sampleRate() }.getOrDefault(0).takeIf { it > 0 } ?: 24_000
                         val allFloats = ArrayList<Float>(clauses.size * nativeRate * 2)
                         val dynamicPauseMs = if (isParadee) {
-                            (safePauseMs * 0.62f * expressiveness.silenceScaleMul).roundToInt().coerceIn(45, 700)
+                            (safePauseMs * 0.42f * expressiveness.silenceScaleMul).roundToInt().coerceIn(30, 520)
                         } else {
                             (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(50, 800)
                         }
@@ -893,9 +893,9 @@ class OfflineNeuralTtsEngine(context: Context) {
                             if (rawChunk.isNotEmpty()) {
                                 val cleanedChunk = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
                                     samples = rawChunk,
-                                    gentleDeHarsh = effectivePreset.isKokoroBacked || effectivePreset.isPiperBacked
+                                    gentleDeHarsh = !isParadee && (effectivePreset.isKokoroBacked || effectivePreset.isPiperBacked)
                                 )
-                                applySmoothEdgeFades(cleanedChunk, nativeRate, fadeMs = 8)
+                                applySmoothEdgeFades(cleanedChunk, nativeRate, fadeMs = if (isParadee) 6 else 8)
                                 for (s in cleanedChunk) allFloats.add(s)
                                 if (clauseIdx < clauses.lastIndex) {
                                     repeat(pauseSamples) { allFloats.add(0f) }
@@ -940,6 +940,153 @@ class OfflineNeuralTtsEngine(context: Context) {
             if (!isBackgroundDownload) {
                 livePlaybackPriorityCount.decrementAndGet()
             }
+        }
+    }
+
+    /**
+     * Low-latency clause-by-clause streaming synthesis used by Kokoro Modo Paradee (Turbo).
+     * Breaks the opening clause compactly so audio begins playing in a fraction of a second,
+     * then streams subsequent clauses directly into AudioTrack as they finish decoding.
+     */
+    suspend fun synthesizeStreamingToMono48kPcm(
+        text: String,
+        voiceOrCloneId: String,
+        speechRate: Float = 1.0f,
+        pitch: Float = 1.0f,
+        voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
+        expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
+        sentencePauseMs: Int = 160,
+        onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
+    ): Result<Unit> {
+        livePlaybackPriorityCount.incrementAndGet()
+        val safePauseMs = sentencePauseMs.coerceIn(50, 800)
+        return try {
+            synthesisMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    try {
+                        val rawText = text.trim()
+                        if (rawText.isEmpty()) return@withContext Result.success(Unit)
+
+                        val effectivePreset = resolvePresetOrLegacyAlias(voiceOrCloneId)
+                        if (effectivePreset == null || !effectivePreset.isKokoroBacked) {
+                            val single = synthesizeToMono48kPcm(
+                                text = rawText,
+                                voiceOrCloneId = voiceOrCloneId,
+                                speechRate = speechRate,
+                                pitch = pitch,
+                                voiceQuality = voiceQuality,
+                                expressiveness = expressiveness,
+                                sentencePauseMs = sentencePauseMs,
+                                isBackgroundDownload = false
+                            ).getOrThrow()
+                            if (single.first.isNotEmpty()) {
+                                onChunk48k(single.first, single.second)
+                            }
+                            return@withContext Result.success(Unit)
+                        }
+
+                        val isParadee = effectivePreset.isKokoroParadee
+                        val langPrefix = effectivePreset.languageCode.substringBefore('-').lowercase()
+                        val normalizedText = prepareTextForInference(rawText, langPrefix)
+                        if (normalizedText.isEmpty()) return@withContext Result.success(Unit)
+
+                        val tailMaxChars = resolveKokoroClauseMaxChars(voiceQuality, isParadee)
+                        val clauses = if (isParadee) {
+                            splitParadeeStreamingClauses(normalizedText, tailMaxChars = tailMaxChars)
+                        } else {
+                            OfflineNeuralPhonemizer.splitNeuralClauses(normalizedText, maxChars = tailMaxChars)
+                                .mapNotNull { c -> sanitizeKokoroClauseText(c).takeIf { it.isNotEmpty() } }
+                        }
+                        if (clauses.isEmpty()) return@withContext Result.success(Unit)
+
+                        val effectiveRate = computeKokoroEffectiveRate(speechRate, isParadee, expressiveness)
+                        val tts = getOrCreateKokoroTts(kokoroLang = effectivePreset.kokoroLang)
+                        val speakerCount = runCatching { tts.numSpeakers() }.getOrDefault(0)
+                        if (speakerCount <= 0) {
+                            error("Modelo Kokoro sem locutores válidos ($speakerCount).")
+                        }
+                        val sid = effectivePreset.kokoroSid.coerceIn(0, speakerCount - 1)
+                        val nativeRate = runCatching { tts.sampleRate() }.getOrDefault(0).takeIf { it > 0 } ?: 24_000
+                        val dynamicPauseMs = if (isParadee) {
+                            (safePauseMs * 0.42f * expressiveness.silenceScaleMul).roundToInt().coerceIn(30, 520)
+                        } else {
+                            (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(50, 800)
+                        }
+                        val pauseSamples = ((nativeRate.toLong() * dynamicPauseMs) / 1000L).toInt().coerceAtLeast(16)
+                        val pitchMul = pitch.coerceIn(0.72f, 1.42f)
+                        val applyPitch = abs(pitchMul - 1.0f) >= 0.025f
+
+                        var emittedAny = false
+                        for ((clauseIdx, clause) in clauses.withIndex()) {
+                            currentCoroutineContext().ensureActive()
+                            val generated = tts.generate(text = clause, sid = sid, speed = effectiveRate)
+                            val rawChunk = generated.samples
+                            if (rawChunk.isEmpty()) continue
+
+                            var chunkFloat = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
+                                samples = rawChunk,
+                                gentleDeHarsh = !isParadee
+                            )
+                            applySmoothEdgeFades(chunkFloat, nativeRate, fadeMs = if (isParadee) 6 else 8)
+                            if (applyPitch) {
+                                chunkFloat = VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+                                    pcm = chunkFloat,
+                                    sampleRate = nativeRate,
+                                    pitchRatio = pitchMul,
+                                    brightnessTilt = 0.5f
+                                )
+                            }
+                            chunkFloat = normalizeOutputGain(chunkFloat)
+
+                            val nativeWithPause = if (clauseIdx < clauses.lastIndex) {
+                                FloatArray(chunkFloat.size + pauseSamples).also { arr ->
+                                    chunkFloat.copyInto(arr, 0)
+                                }
+                            } else {
+                                chunkFloat
+                            }
+
+                            val upsampled48k = when {
+                                isParadee || voiceQuality == TtsVoiceQuality.FAST ->
+                                    VoiceCloningAnalyzer.resampleLinearMono(nativeWithPause, nativeRate, 48_000)
+                                voiceQuality == TtsVoiceQuality.HIGH ->
+                                    VoiceCloningAnalyzer.resampleSincMono(nativeWithPause, nativeRate, 48_000)
+                                else ->
+                                    VoiceCloningAnalyzer.resampleCubicMono(nativeWithPause, nativeRate, 48_000)
+                            }
+                            val rawPcm = ByteArray(upsampled48k.size * 2)
+                            val bb = ByteBuffer.wrap(rawPcm).order(ByteOrder.LITTLE_ENDIAN)
+                            for (i in upsampled48k.indices) {
+                                bb.putShort(i * 2, (upsampled48k[i].coerceIn(-0.99f, 0.99f) * 32767f).roundToInt().toShort())
+                            }
+
+                            val (emitBytes, leadTrimMs) = if (!emittedAny) {
+                                trimPcmSilenceWithOffset(rawPcm, 48_000)
+                            } else {
+                                rawPcm to 0L
+                            }
+                            if (emitBytes.isNotEmpty()) {
+                                emittedAny = true
+                                onChunk48k(emitBytes, leadTrimMs)
+                            }
+                        }
+
+                        if (!emittedAny) {
+                            return@withContext Result.failure(IllegalStateException("Áudio neural vazio gerado (${effectivePreset.displayName})."))
+                        }
+                        Result.success(Unit)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Streaming offline neural synthesis failed ($voiceOrCloneId)", t)
+                        Result.failure(
+                            if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha nativa no motor neural offline.", t)
+                        )
+                    }
+                }
+            }
+        } finally {
+            livePlaybackPriorityCount.decrementAndGet()
         }
     }
 
@@ -1871,8 +2018,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                 TtsExpressiveness.EXPRESSIVE -> 1.02f
                 TtsExpressiveness.MAXIMUM -> 1.04f
             }
-            val modeFactor = if (isParadee) 1.08f else 1.0f
-            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.05f)
+            val modeFactor = if (isParadee) 1.20f else 1.0f
+            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.25f)
         }
 
         internal fun resolveKokoroClauseMaxChars(
@@ -1882,6 +2029,38 @@ class OfflineNeuralTtsEngine(context: Context) {
             TtsVoiceQuality.HIGH -> if (isParadee) 185 else 165
             TtsVoiceQuality.BALANCED -> if (isParadee) 220 else 195
             TtsVoiceQuality.FAST -> if (isParadee) 240 else 215
+        }
+
+        internal fun splitParadeeStreamingClauses(
+            normalizedText: String,
+            tailMaxChars: Int,
+            firstMaxChars: Int = 78
+        ): List<String> {
+            val clean = normalizedText.replace(Regex("\\s+"), " ").trim()
+            if (clean.isEmpty()) return emptyList()
+            if (clean.length <= firstMaxChars) {
+                return listOfNotNull(sanitizeKokoroClauseText(clean).takeIf { it.isNotEmpty() })
+            }
+
+            // Cut an expressive, compact opening clause (preferring punctuation, then word boundary)
+            // so Paradee starts speaking within a fraction of a second.
+            val searchSlice = clean.substring(0, minOf(clean.length, firstMaxChars))
+            val punctIdx = searchSlice.indexOfLast { it in charArrayOf('.', '!', '?', ';', ':', '…', ',') }
+            val splitIdx = when {
+                punctIdx >= 24 -> punctIdx + 1
+                else -> searchSlice.lastIndexOf(' ').takeIf { it >= 24 } ?: firstMaxChars
+            }.coerceIn(1, clean.length)
+
+            val head = clean.substring(0, splitIdx).trim()
+            val tail = clean.substring(splitIdx).trim()
+            val out = mutableListOf<String>()
+            sanitizeKokoroClauseText(head).takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            if (tail.isNotEmpty()) {
+                OfflineNeuralPhonemizer.splitNeuralClauses(tail, maxChars = tailMaxChars).forEach { chunk ->
+                    sanitizeKokoroClauseText(chunk).takeIf { it.isNotEmpty() }?.let { out.add(it) }
+                }
+            }
+            return out
         }
 
         internal fun sanitizeKokoroClauseText(rawClause: String): String {

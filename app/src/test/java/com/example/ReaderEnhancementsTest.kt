@@ -2127,7 +2127,14 @@ class ReaderEnhancementsTest {
             expressiveness = com.example.data.local.TtsExpressiveness.DEFAULT
         )
         assertEquals(1.0f, origRate, 0.001f)
-        assertTrue("Paradee should have slightly livelier cadence ($paradeeRate > $origRate)", paradeeRate > origRate)
+        assertTrue("Paradee should have noticeably brisker cadence ($paradeeRate >= 1.18)", paradeeRate >= 1.18f)
+
+        val streamClauses = com.example.engine.OfflineNeuralTtsEngine.splitParadeeStreamingClauses(
+            "Naquela noite silenciosa, o vento soprava forte pelas árvores antigas do vale enquanto o viajante seguia seu caminho pela estrada estreita.",
+            tailMaxChars = 200
+        )
+        assertTrue("Streaming must break long paragraph into 2+ chunks for fast start", streamClauses.size >= 2)
+        assertTrue("First streaming clause must stay compact (<= 78 chars): ${streamClauses[0].length}", streamClauses[0].length <= 78)
 
         for (q in com.example.data.local.TtsVoiceQuality.entries) {
             val maxOrig = com.example.engine.OfflineNeuralTtsEngine.resolveKokoroClauseMaxChars(q, false)
