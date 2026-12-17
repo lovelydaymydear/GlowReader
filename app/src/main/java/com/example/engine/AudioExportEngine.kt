@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.floor
@@ -47,6 +48,12 @@ class AudioExportEngine(private val context: Context) {
         try {
             if (wavFiles.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("Nenhum áudio disponível para exportar."))
+            }
+            val invalidFile = wavFiles.firstOrNull { !isValidWavFile(it) }
+            if (invalidFile != null) {
+                return@withContext Result.failure(
+                    IllegalStateException("Arquivo de áudio ausente, vazio ou inválido: ${invalidFile.name}")
+                )
             }
 
             onProgress(0.05f)
@@ -116,6 +123,11 @@ class AudioExportEngine(private val context: Context) {
 
             chapters.forEachIndexed { idx, (chapterNum, chapterTitle, wavFile) ->
                 onProgress(idx, chapters.size, chapterTitle)
+                if (!isValidWavFile(wavFile)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Arquivo de áudio ausente, vazio ou inválido para '$chapterTitle'.")
+                    )
+                }
                 val safeChapTitle = sanitizeAudioFileName(chapterTitle).ifBlank { "Capitulo_${chapterNum + 1}" }
                 val prefix = String.format("%02d - ", idx + 1)
                 val fileName = "$prefix$safeChapTitle.${format.extension}"
@@ -268,6 +280,49 @@ class AudioExportEngine(private val context: Context) {
     }
 
     companion object {
+        /**
+         * Fast structural check without loading the audio data: the file must be a RIFF/WAVE
+         * with an fmt chunk and a non-empty data chunk fully contained in the file.
+         * Detects missing, empty, truncated and incomplete WAV files.
+         */
+        fun isValidWavFile(file: File): Boolean {
+            if (!file.isFile || file.length() <= 44L) return false
+            return try {
+                RandomAccessFile(file, "r").use { raf ->
+                    val len = raf.length()
+                    if (len < 44L) return@use false
+                    val header = ByteArray(12)
+                    raf.readFully(header)
+                    if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                        String(header, 8, 4, Charsets.US_ASCII) != "WAVE"
+                    ) return@use false
+                    var pos = 12L
+                    var foundFmt = false
+                    while (pos + 8 <= len) {
+                        raf.seek(pos)
+                        val chunkHeader = ByteArray(8)
+                        raf.readFully(chunkHeader)
+                        val id = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+                        val size = ByteBuffer.wrap(chunkHeader).order(ByteOrder.LITTLE_ENDIAN)
+                            .getInt(4).toLong() and 0xFFFFFFFFL
+                        val bodyStart = pos + 8
+                        if (id == "fmt ") {
+                            if (size < 16L || bodyStart + size > len) return@use false
+                            foundFmt = true
+                        } else if (id == "data") {
+                            return@use foundFmt && size >= 2L && bodyStart + size <= len
+                        }
+                        val next = bodyStart + size + (size and 1L)
+                        if (next <= pos) return@use false
+                        pos = next
+                    }
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun parseWavPcm(bytes: ByteArray): DecodedWavPcm? {
             if (bytes.size < 44) return null
             if (bytes[0].toInt().toChar() != 'R' || bytes[1].toInt().toChar() != 'I' ||

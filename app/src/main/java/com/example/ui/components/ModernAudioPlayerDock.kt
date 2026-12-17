@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ChapterEntity
+import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.SleepTimerUiState
 import com.example.engine.TtsAudiobookManager
@@ -345,7 +346,7 @@ fun ModernAudiobookDock(
         rawStyle
     }
 
-    val hasOfflineAudio = !chapter.audioFilePath.isNullOrBlank() && File(chapter.audioFilePath).exists()
+    val hasOfflineAudio = !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
     val isThisChapterAudio = audioState.activeChapterId == chapter.id
     val isPlaying = audioState.isPlaying && isThisChapterAudio
     val displayProgress = safeProgressFraction(

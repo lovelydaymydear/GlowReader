@@ -116,6 +116,7 @@ import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
 import com.example.data.remote.DictionaryLookupResult
+import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
@@ -1558,7 +1559,7 @@ fun BatchAudioDownloadSheet(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(chapters, key = { it.chapterIndex }) { ch ->
-                    val alreadyDownloaded = !ch.audioFilePath.isNullOrBlank() && File(ch.audioFilePath).exists()
+                    val alreadyDownloaded = !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
                     val isChecked = ch.chapterIndex in selectedIndices
                     Row(
                         modifier = Modifier
