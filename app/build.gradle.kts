@@ -70,6 +70,12 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      // The sherpa AAR ships an old x86 libonnxruntime.so (1.12.24). Keep one copy per ABI.
+      pickFirsts += "lib/x86/libonnxruntime.so"
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
