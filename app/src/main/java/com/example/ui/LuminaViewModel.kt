@@ -3472,6 +3472,18 @@ class LuminaViewModel(
         }
     }
 
+    fun downloadPocketLanguageModel(languageCode: String) {
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+            val res = ttsManager.neuralEngine.downloadPocketLanguageModel(languageCode)
+            val label = com.example.engine.OfflineNeuralVoiceCatalog.pocketLangLabelPt(languageCode)
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("Modelo Pocket $label instalado para clonagem de voz."))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar o modelo Pocket $label."))
+            }
+        }
+    }
+
     fun deletePocketBaseModel() {
         viewModelScope.launch {
             ttsManager.neuralEngine.deletePocketBaseModel()

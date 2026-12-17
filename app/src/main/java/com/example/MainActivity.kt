@@ -423,6 +423,7 @@ private fun LuminaMainShell(
             onDownloadKokoroBase = { viewModel.downloadKokoroBaseModel() },
             onDeleteKokoroBase = { viewModel.deleteKokoroBaseModel() },
             onDownloadPocketBase = { viewModel.downloadPocketBaseModel() },
+            onDownloadPocketLanguage = { viewModel.downloadPocketLanguageModel(it) },
             onDeletePocketBase = { viewModel.deletePocketBaseModel() },
             onDownloadPhononBase = { viewModel.downloadPhononBaseModel() },
             onDeletePhononBase = { viewModel.deletePhononBaseModel() },
