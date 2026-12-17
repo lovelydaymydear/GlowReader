@@ -100,14 +100,19 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Preparar debug.keystore, .env e google-services.json para o build
+      - name: Preparar assinatura (Keystore), .env e google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f "./debug.keystore" ] && [ -f "./debug.keystore.base64" ]; then
+          # 1. Restaura keystore fixa do Secret ou do repositório (para o SHA-1 nunca mudar)
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > ./debug.keystore
+          elif [ ! -f "./debug.keystore" ] && [ -f "./debug.keystore.base64" ]; then
             base64 -d ./debug.keystore.base64 > ./debug.keystore || true
           fi
 
+          # 2. Se ainda não existir, gera uma nova keystore
           if [ ! -s "./debug.keystore" ]; then
             rm -f ./debug.keystore
             keytool -genkeypair -v \
@@ -121,18 +126,20 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+          # 3. Mostra o SHA-1 exato nos logs para você colar no Firebase Console
+          echo "==================== COPIE ESTE SHA-1 PARA O FIREBASE ===================="
+          keytool -list -v -keystore ./debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:"
+          echo "=========================================================================="
+
           if [ ! -f "./.env" ] && [ -f "./.env.example" ]; then
             cp ./.env.example ./.env
           fi
 
+          # 4. Grava o google-services.json real (do Secret) ou usa o placeholder só para compilar
           mkdir -p ./app
-          # Se o repositório tiver o google-services.json real (secret GOOGLE_SERVICES_JSON),
-          # ele é usado. O arquivo de exemplo abaixo só existe para o build compilar: ele NÃO
-          # serve para login com o Google nem para sincronização na nuvem.
-          if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f "./app/google-services.json" ]; then
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > ./app/google-services.json
-          fi
-          if [ ! -f "./app/google-services.json" ]; then
+          elif [ ! -f "./app/google-services.json" ]; then
             cat << 'EOF' > ./app/google-services.json
           {
             "project_info": {
