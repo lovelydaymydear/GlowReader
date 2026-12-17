@@ -1866,6 +1866,98 @@ class ReaderEnhancementsTest {
     }
 
     @Test
+    fun kittenSentencePhonemizationAndFade_matchReferenceBehavior() {
+        // Untied piper-phonemize output: preserve Portuguese hiatus/clusters (voo, futsal, tsunami)
+        // while still folding always-tied pt-br diphthongs/affricates and mapping ASCII g -> IPA ɡ.
+        assertEquals("vˈoʊ", com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("vˈoʊ"))
+        assertEquals("ˌAŋʒˈoʊ", com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("ˌeɪŋʒˈoʊ"))
+        assertEquals("futsˈW", com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("futsˈaʊ"))
+        assertEquals("tsˌunɐ\u0303mˈi", com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("tsˌunɐ\u0303mˈi"))
+        assertEquals("ɡˈatʊ", com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("gˈatʊ"))
+        // Tied espeak-ng output: keep untied tʃ in "tchau" and fold only tied pairs.
+        assertEquals("tʃˈW pˈiʦæ", com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("tʃˈa^ʊ pˈit^sæ"))
+
+        // Isolated single-word accented-vowel clauses must not be spoken as accent names.
+        assertEquals(
+            "sˈiŋ, ˈɛ!",
+            com.example.engine.kitten.KittenVoicePack.fixIsolatedPtEspeakQuirks("sˈiŋ, ˌɛaɡˈudʊ!", "Sim, é!")
+        )
+        assertEquals(
+            "ˌɛaɡˈudʊ",
+            com.example.engine.kitten.KittenVoicePack.fixIsolatedPtEspeakQuirks("ˌɛaɡˈudʊ", "é agudo")
+        )
+
+        val vocab = mapOf(
+            " " to 16L, "," to 3L, "." to 4L, "!" to 5L, "…" to 10L,
+            "ʊ" to 135L, "a" to 43L, "i" to 51L, "e" to 47L, "ɛ" to 86L,
+            "ɡ" to 92L, "t" to 62L, "k" to 53L, "z" to 68L, "æ" to 72L,
+            "s" to 61L, "ŋ" to 112L, "n" to 56L, "ˈ" to 156L, "p" to 58L
+        )
+
+        // Sentence-level phonemization passes full sentences (never one isolated word at a time)
+        // and preserves trailing ellipses dropped by piper-phonemize.
+        val seenCalls = mutableListOf<String>()
+        val text = "O gato e a casa… Sim, é!"
+        val chunks = com.example.engine.kitten.KittenVoicePack.prepareSentenceChunks(
+            normalizedText = text,
+            vocab = vocab,
+            maxPhonemes = 350,
+            phonemizeSentence = { sent ->
+                seenCalls.add(sent)
+                when (sent) {
+                    "O gato e a casa…" -> "ʊ ɡˈatʊ i a kˈazæ"
+                    "Sim, é!" -> com.example.engine.kitten.KittenVoicePack.fixIsolatedPtEspeakQuirks("sˈiŋ, ˌɛaɡˈudʊ!", sent)
+                    else -> null
+                }
+            }
+        )
+        assertEquals(listOf("O gato e a casa…", "Sim, é!"), seenCalls)
+        assertEquals(1, chunks.size)
+        val chunk = chunks[0]
+        assertEquals(0L, chunk.tokens.first())
+        assertEquals(10L, chunk.tokens[chunk.tokens.size - 2])
+        assertEquals(0L, chunk.tokens.last())
+        // Leading "O" became ʊ (135), "e" became i (51), ellipsis … (10) preserved mid-chunk.
+        assertEquals(135L, chunk.tokens[1])
+        assertTrue(chunk.tokens.contains(51L))
+        assertTrue(chunk.tokens.drop(1).dropLast(2).contains(10L))
+        assertEquals(7, chunk.words.size)
+        assertEquals("O", text.substring(chunk.words[0].textRange))
+        assertEquals("é!", text.substring(chunk.words.last().textRange))
+
+        // Divergent word counts still preserve every phoneme and map word timings monotonically.
+        val mismatchChunks = com.example.engine.kitten.KittenVoicePack.prepareSentenceChunks(
+            normalizedText = "um dois",
+            vocab = vocab,
+            phonemizeSentence = { "a i e s" }
+        )
+        assertEquals(1, mismatchChunks.size)
+        assertEquals(listOf(0L, 43L, 16L, 51L, 16L, 47L, 16L, 61L, 10L, 0L), mismatchChunks[0].tokens.toList())
+        assertEquals(2, mismatchChunks[0].words.size)
+        assertTrue(mismatchChunks[0].words[0].tokenRange.first < mismatchChunks[0].words[1].tokenRange.first)
+
+        // Over-long single token is capped at 512 (ALBERT max_position_embeddings).
+        val capped = com.example.engine.kitten.KittenVoicePack.prepareSentenceChunks(
+            normalizedText = "longa",
+            vocab = vocab,
+            maxPhonemes = 600,
+            phonemizeSentence = { "a".repeat(600) }
+        )
+        assertEquals(1, capped.size)
+        assertEquals(512, capped[0].tokens.size)
+
+        // Fade-in and fade-out must both taper symmetrically to 0 at the chunk edges.
+        val dur = longArrayOf(3L, 2L, 2L, 4L)
+        val wav = FloatArray(600 * dur.sum().toInt()) { 1f }
+        val processed = com.example.engine.kitten.KittenVoicePack.processChunk(wav, dur, keepStart = true)
+        assertEquals(600 * (3 + 2 + 2 + 1), processed.size)
+        assertEquals(0f, processed.first(), 0.0001f)
+        assertEquals(0f, processed.last(), 0.0001f)
+        assertEquals(1f, processed[processed.size / 2], 0.0001f)
+        assertTrue(processed[processed.lastIndex - 119] > 0.99f)
+    }
+
+    @Test
     fun offlineNeuralCatalog_coversAllLanguagesCreditsAndCloneJsonRoundTrip() {
         val kokoroVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }

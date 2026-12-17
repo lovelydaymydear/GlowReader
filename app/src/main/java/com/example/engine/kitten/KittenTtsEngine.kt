@@ -1,6 +1,7 @@
 package com.example.engine.kitten
 
 import android.content.Context
+import android.util.Log
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -63,25 +64,27 @@ class KittenTtsEngine(
     fun availableVoiceKeys(): Set<String> = voicePacks.keys
 
     fun synthesize(text: String, voiceKey: String, speed: Float = 1.0f): KittenSynthesisResult {
-        // Kitten TTS 2 was trained on espeak-ng phonemes for Portuguese. Prefer the real
-        // espeak-ng frontend and fall back to the built-in phonemizer only if it fails.
-        val words = if (lang.equals("pt", ignoreCase = true) && context != null) {
-            KittenVoicePack.phonemizePtWordsWithEspeak(text, context)
-                ?: KittenVoicePack.phonemizePtWords(text)
+        // Kitten TTS 2 was trained on full-sentence espeak-ng phonemes for non-English languages.
+        // Phonemizing whole sentences preserves Portuguese clitic reduction (e/o/a/é/à),
+        // cross-word voicing/liaison, and sentence-level stress.
+        val chunks = if (context != null) {
+            KittenVoicePack.prepareChunksWithEspeak(text, lang, context, vocab)
+                ?: run {
+                    Log.w("KittenTtsEngine", "espeak-ng unavailable; using fallback phonemizer for lang=$lang")
+                    KittenVoicePack.prepareFallbackChunks(text, lang, vocab)
+                }
         } else {
-            KittenVoicePack.phonemizePtWords(text)
+            KittenVoicePack.prepareFallbackChunks(text, lang, vocab)
         }
-        if (words.isEmpty()) return KittenSynthesisResult(FloatArray(0), emptyList())
+        if (chunks.isEmpty()) return KittenSynthesisResult(FloatArray(0), emptyList())
         val pack = voicePacks[voiceKey.lowercase()]
             ?: voicePacks.values.firstOrNull()
             ?: error("Pacote de vozes Kitten vazio.")
-        val chunks = KittenVoicePack.chunkWords(words)
         val outChunks = ArrayList<FloatArray>(chunks.size)
-        val timings = ArrayList<KittenWordTiming>(words.size)
+        val timings = ArrayList<KittenWordTiming>()
         var timelineSamples = 0L
         var emittedAny = false
-        for (chunk in chunks) {
-            val tokenized = KittenVoicePack.buildWordTokens(chunk, vocab)
+        for (tokenized in chunks) {
             if (tokenized.tokens.size <= 3) continue
             val style = KittenVoicePack.styleFor(pack, tokenized.tokens.size)
             val (waveform, durations) = runModel(tokenized.tokens, style, speed.coerceIn(0.5f, 2.0f))
@@ -100,8 +103,8 @@ class KittenTtsEngine(
             }
             val spf = processed.samplesPerFrame.coerceAtLeast(1)
             val maxSample = processed.samples.size.toLong()
-            for ((wi, word) in chunk.withIndex()) {
-                val range = tokenized.wordTokenRanges.getOrNull(wi) ?: continue
+            for (word in tokenized.words) {
+                val range = word.tokenRange
                 val a = range.first.coerceIn(0, tokenized.tokens.size)
                 val b = (range.last + 1).coerceIn(a, tokenized.tokens.size)
                 val startSample = (prefixFrames[a] * spf - processed.leadTrimSamples).coerceIn(0L, maxSample)
