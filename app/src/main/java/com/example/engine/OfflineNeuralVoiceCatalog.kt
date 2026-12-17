@@ -106,6 +106,27 @@ object OfflineNeuralVoiceCatalog {
 
     const val KOKORO_BASE_MODEL_ID = "__kokoro_base_82m__"
     const val POCKET_BASE_MODEL_ID = "__pocket_kyutai_base__"
+    const val POCKET_LANG_MODEL_PREFIX = "__pocket_lang_"
+
+    fun pocketLangModelId(langPrefix: String): String =
+        "$POCKET_LANG_MODEL_PREFIX${langPrefix.substringBefore('-').lowercase().trim()}__"
+
+    fun pocketLangLabelPt(langPrefix: String): String = when (langPrefix.substringBefore('-').lowercase().trim()) {
+        "pt" -> "Português"
+        "en" -> "Inglês"
+        "es" -> "Espanhol"
+        "fr" -> "Francês"
+        "de" -> "Alemão"
+        "it" -> "Italiano"
+        "nl" -> "Holandês"
+        else -> langPrefix.uppercase()
+    }
+
+    fun pocketLangDownloadMb(langPrefix: String): Int = when (langPrefix.substringBefore('-').lowercase().trim()) {
+        "fr" -> 375
+        "en" -> 115
+        else -> 150
+    }
     const val KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
     const val PHONON_DEFAULT_LANG = "pt"
     const val PHONON_VOICES_BASE = "https://huggingface.co/gradium/phonon-voices/resolve/main/"

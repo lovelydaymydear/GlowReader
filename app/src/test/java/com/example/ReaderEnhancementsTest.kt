@@ -2148,6 +2148,16 @@ class ReaderEnhancementsTest {
         }
         assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported("ja-JP"))
         assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported("zh-CN"))
+
+        assertEquals(
+            "__pocket_lang_pt__",
+            com.example.engine.OfflineNeuralVoiceCatalog.pocketLangModelId("pt-BR")
+        )
+        assertEquals("Português", com.example.engine.OfflineNeuralVoiceCatalog.pocketLangLabelPt("pt-BR"))
+        assertTrue(
+            com.example.engine.OfflineNeuralVoiceCatalog.pocketLangDownloadMb("fr") >
+                com.example.engine.OfflineNeuralVoiceCatalog.pocketLangDownloadMb("pt")
+        )
     }
 
     @Test
