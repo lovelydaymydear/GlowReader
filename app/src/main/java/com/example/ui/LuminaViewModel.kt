@@ -3479,6 +3479,13 @@ class LuminaViewModel(
         }
     }
 
+    fun savePhononHfToken(token: String) {
+        viewModelScope.launch {
+            ttsManager.neuralEngine.savePhononHfToken(token)
+            _events.emit(AppEvent.ShowMessage("Token do Hugging Face salvo para o Phonon."))
+        }
+    }
+
     fun downloadPhononBaseModel() {
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadPhononBaseModel()

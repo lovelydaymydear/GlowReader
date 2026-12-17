@@ -1,6 +1,7 @@
 package com.example.ui.sheets
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -63,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -90,6 +93,7 @@ data class NeuralVoiceActions(
     val onDeletePocketBase: () -> Unit = {},
     val onDownloadPhononBase: () -> Unit = {},
     val onDeletePhononBase: () -> Unit = {},
+    val onSavePhononHfToken: (String) -> Unit = {},
     val onDownloadKittenBase: () -> Unit = {},
     val onDeleteKittenBase: () -> Unit = {},
     val onDownloadNeuralVoice: (String) -> Unit = {},
@@ -112,6 +116,7 @@ fun NeuralOfflineVoicesSection(
     var showDialoguePicker by remember { mutableStateOf(false) }
     var showCloneStudio by remember { mutableStateOf(false) }
     var showCreatorCredits by remember { mutableStateOf(false) }
+    var showPhononAuthDialog by remember { mutableStateOf(false) }
 
     val selectedNarrationPreset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralVoiceId)
     val selectedNarrationClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralVoiceId }
@@ -334,10 +339,25 @@ fun NeuralOfflineVoicesSection(
                 }
             }
             Text(
-                text = "Phonon (Gradium): vozes neurais rápidas em CPU. O modelo PT é CC BY-NC 4.0 e pede token Hugging Face (PHONON_HF_TOKEN).",
+                text = "Phonon (Gradium): vozes neurais rápidas em CPU. O modelo PT é CC BY-NC 4.0 e exige aceitar os termos e usar um token de leitura do Hugging Face.",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.onSurface.copy(alpha = 0.7f)
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { showPhononAuthDialog = true },
+                    modifier = Modifier.heightIn(min = 40.dp)
+                ) {
+                    Text(
+                        if (neuralState.hasPhononHfToken) "Token do Hugging Face salvo • alterar"
+                        else "Termos e token do Hugging Face"
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -638,6 +658,93 @@ fun NeuralOfflineVoicesSection(
     if (showCreatorCredits) {
         NeuralCreatorCreditsDialog(onDismiss = { showCreatorCredits = false })
     }
+
+    if (showPhononAuthDialog) {
+        PhononHuggingFaceDialog(
+            hasSavedToken = neuralState.hasPhononHfToken,
+            onSaveToken = { token ->
+                actions.onSavePhononHfToken(token)
+                showPhononAuthDialog = false
+            },
+            onDismiss = { showPhononAuthDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun PhononHuggingFaceDialog(
+    hasSavedToken: Boolean,
+    onSaveToken: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val theme = LocalReaderTheme.current
+    var tokenInput by remember { mutableStateOf("") }
+    val repoUrl = OfflineNeuralVoiceCatalog.phononRepoUrl(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = theme.surface,
+        title = {
+            Text(
+                text = "Phonon Português no Hugging Face",
+                style = MaterialTheme.typography.titleMedium,
+                color = theme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "O modelo Phonon PT fica em um repositório restrito (CC BY-NC 4.0). Faça assim:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurface
+                )
+                Text(
+                    text = "1. Toque em 'Abrir página de termos' e faça login no Hugging Face.\n2. Aceite os termos de acesso ao modelo.\n3. Crie ou copie um token de leitura em huggingface.co/settings/tokens.\n4. Cole o token abaixo e toque em 'Salvar token'.\n5. Volte e toque em 'Baixar Phonon PT'.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurface.copy(alpha = 0.85f)
+                )
+                if (hasSavedToken) {
+                    Text(
+                        text = "Já existe um token salvo no app. Informe outro para substituir.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.primary
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl)))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Abrir página de termos")
+                }
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    label = { Text("Token do Hugging Face (hf_...)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveToken(tokenInput.trim()) },
+                enabled = tokenInput.isNotBlank()
+            ) {
+                Text("Salvar token")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Fechar")
+            }
+        }
+    )
 }
 
 @Composable

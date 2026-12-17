@@ -70,6 +70,7 @@ data class NeuralEngineUiState(
     val downloadedVoiceIds: Set<String> = emptySet(),
     val activeDownloadId: String? = null,
     val activeDownloadProgress: Float = 0f,
+    val hasPhononHfToken: Boolean = false,
     val clonedVoices: List<ClonedVoiceProfile> = emptyList(),
     val storageUsedMb: Float = 0f,
     val lastError: String? = null
@@ -78,6 +79,9 @@ data class NeuralEngineUiState(
 class OfflineNeuralTtsEngine(context: Context) {
 
     private val appContext: Context = context.applicationContext
+    private val phononAuthPrefs by lazy {
+        appContext.getSharedPreferences("glowreader_phonon_auth", Context.MODE_PRIVATE)
+    }
     private val rootDir: File get() = File(appContext.filesDir, "neural_tts").apply { mkdirs() }
     private val kokoroDir: File get() = File(rootDir, "kokoro_v1").apply { mkdirs() }
     private val pocketDir: File get() = File(rootDir, "pocket_v1").apply { mkdirs() }
@@ -150,6 +154,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 isPocketBaseReady = pocketReady,
                 isKittenBaseReady = kittenReady,
                 phononReadyLangs = phononReadyLangs,
+                hasPhononHfToken = phononHfToken().isNotBlank(),
                 downloadedVoiceIds = downloaded,
                 storageUsedMb = (totalBytes / (1024f * 1024f))
             )
@@ -236,8 +241,24 @@ class OfflineNeuralTtsEngine(context: Context) {
             defaultVoice.isFile && defaultVoice.length() > 10_000L
     }
 
+    /** Token saved in the app takes precedence over the optional build-time PHONON_HF_TOKEN. */
+    fun phononHfToken(): String {
+        val stored = runCatching { phononAuthPrefs.getString("token", "") }.getOrNull().orEmpty().trim()
+        if (stored.isNotBlank()) return stored
+        return runCatching { BuildConfig.PHONON_HF_TOKEN }.getOrDefault("").trim()
+    }
+
+    fun savePhononHfToken(rawToken: String) {
+        val clean = rawToken.trim()
+            .removePrefix("Bearer ")
+            .removePrefix("bearer ")
+            .trim()
+        runCatching { phononAuthPrefs.edit().putString("token", clean).apply() }
+        _state.update { it.copy(hasPhononHfToken = phononHfToken().isNotBlank(), lastError = null) }
+    }
+
     private fun phononAuthHeaders(langPrefix: String): Map<String, String> {
-        val token = runCatching { BuildConfig.PHONON_HF_TOKEN }.getOrDefault("").trim()
+        val token = phononHfToken()
         return if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
     }
 
@@ -245,7 +266,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         val lang = langPrefix.lowercase()
         if (!OfflineNeuralVoiceCatalog.phononRequiresToken(lang)) return ""
         if (phononAuthHeaders(lang).isNotEmpty()) return " Confira se o token tem acesso ao modelo ${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}."
-        return " O modelo Phonon ${lang.uppercase()} (${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}) é restrito no Hugging Face (CC BY-NC 4.0): aceite os termos em huggingface.co/gradium/phonon-40m-$lang e configure PHONON_HF_TOKEN no build."
+        return " O modelo Phonon ${lang.uppercase()} (${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}) é restrito no Hugging Face (CC BY-NC 4.0): abra a seção Phonon, toque em 'Termos e token do Hugging Face', aceite os termos em huggingface.co/gradium/phonon-40m-$lang e salve seu token de leitura no app."
     }
 
     private fun hasValidKokoroBase(dir: File): Boolean = isValidKokoroBaseDirectory(dir)
@@ -442,9 +463,15 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
-    suspend fun downloadPhononBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG): Result<Unit> = downloadMutex.withLock {
+    suspend fun downloadPhononBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG): Result<Unit> {
+        val lang = langPrefix.lowercase()
+        if (OfflineNeuralVoiceCatalog.phononRequiresToken(lang) && phononHfToken().isBlank()) {
+            val msg = "O modelo Phonon ${lang.uppercase()} é restrito no Hugging Face. Abra 'Termos e token do Hugging Face' na seção Phonon, aceite os termos em ${OfflineNeuralVoiceCatalog.phononRepoUrl(lang)} e salve seu token de leitura no app."
+            _state.update { it.copy(lastError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        return downloadMutex.withLock {
         withContext(Dispatchers.IO) {
-            val lang = langPrefix.lowercase()
             val taskId = "neural:${OfflineNeuralVoiceCatalog.phononBaseModelId(lang)}"
             val taskTitle = "Baixando modelo Phonon ${lang.uppercase()}"
             activeDownloadJob = currentCoroutineContext()[Job]
@@ -507,6 +534,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                     activeDownloadJob = null
                 }
             }
+        }
         }
     }
 
