@@ -1,0 +1,657 @@
+package com.example.engine
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+internal enum class PrefetchEngineKind {
+    ONLINE_MICROSOFT,
+    ONLINE_RUST,
+    NEURAL_OFFLINE,
+    ANDROID_EXTERNAL_FILE,
+    ANDROID_EXTERNAL_LIVE_FALLBACK
+}
+
+internal data class PrefetchEngineProfile(
+    val workerConcurrency: Int,
+    val maxAheadSegments: Int,
+    val maxRamBytes: Long,
+    val maxDiskBytes: Long,
+    val idlePreloadSegments: Int
+) {
+    val maxTotalBytes: Long get() = maxRamBytes + maxDiskBytes
+}
+
+internal object PrefetchEngineProfiles {
+    const val MB: Long = 1024L * 1024L
+
+    fun forEngine(
+        kind: PrefetchEngineKind,
+        hasDistinctDialogueModel: Boolean = false
+    ): PrefetchEngineProfile = when (kind) {
+        PrefetchEngineKind.ONLINE_MICROSOFT -> PrefetchEngineProfile(
+            workerConcurrency = 4,
+            maxAheadSegments = 64,
+            maxRamBytes = 16L * MB,
+            maxDiskBytes = 128L * MB,
+            idlePreloadSegments = 4
+        )
+        PrefetchEngineKind.ONLINE_RUST -> PrefetchEngineProfile(
+            workerConcurrency = 1,
+            maxAheadSegments = 48,
+            maxRamBytes = 16L * MB,
+            maxDiskBytes = 128L * MB,
+            idlePreloadSegments = 2
+        )
+        PrefetchEngineKind.NEURAL_OFFLINE -> PrefetchEngineProfile(
+            workerConcurrency = if (hasDistinctDialogueModel) 2 else 1,
+            maxAheadSegments = 64,
+            maxRamBytes = 12L * MB,
+            maxDiskBytes = 128L * MB,
+            idlePreloadSegments = 3
+        )
+        PrefetchEngineKind.ANDROID_EXTERNAL_FILE -> PrefetchEngineProfile(
+            workerConcurrency = 1,
+            maxAheadSegments = 64,
+            maxRamBytes = 12L * MB,
+            maxDiskBytes = 128L * MB,
+            idlePreloadSegments = 2
+        )
+        PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK -> PrefetchEngineProfile(
+            workerConcurrency = 1,
+            maxAheadSegments = 5,
+            maxRamBytes = 0L,
+            maxDiskBytes = 0L,
+            idlePreloadSegments = 0
+        )
+    }
+}
+
+internal data class SynthesizedSegment<M>(
+    val pcmBytes: ByteArray,
+    val metadata: M
+)
+
+/**
+ * Bounded segment buffer that keeps the nearest upcoming PCM segments in RAM for zero-latency
+ * handoff and spills farther completed segments to temporary files in [spillDir].
+ *
+ * Eviction and spilling are strictly ordered by distance from the active playback position
+ * (never arbitrary map iteration order), so the next segment to be spoken is preserved first.
+ */
+internal class SpillableSegmentCache<M>(
+    private val spillDir: File,
+    initialMaxRamBytes: Long = 12L * PrefetchEngineProfiles.MB,
+    initialMaxDiskBytes: Long = 128L * PrefetchEngineProfiles.MB
+) {
+    private class Entry<M>(
+        val key: String,
+        val chapterId: String,
+        val segmentIndex: Int,
+        val sizeBytes: Int,
+        val metadata: M,
+        var pcmBytes: ByteArray?,
+        var diskFile: File?
+    )
+
+    private val lock = Any()
+    private val entries = HashMap<String, Entry<M>>()
+    private val fileSeq = AtomicLong(0L)
+    private val cleanedOrphans = AtomicBoolean(false)
+
+    private var maxRamBytes: Long = initialMaxRamBytes.coerceAtLeast(0L)
+    private var maxDiskBytes: Long = initialMaxDiskBytes.coerceAtLeast(0L)
+    private var ramBytes: Long = 0L
+    private var diskBytes: Long = 0L
+
+    fun updateLimits(ramBytesLimit: Long, diskBytesLimit: Long) {
+        synchronized(lock) {
+            maxRamBytes = ramBytesLimit.coerceAtLeast(0L)
+            maxDiskBytes = diskBytesLimit.coerceAtLeast(0L)
+        }
+    }
+
+    fun put(
+        key: String,
+        chapterId: String,
+        segmentIndex: Int,
+        pcmBytes: ByteArray,
+        metadata: M,
+        activeChapterId: String? = chapterId
+    ) {
+        ensureOrphansCleaned()
+        synchronized(lock) {
+            removeLocked(key)
+            val entry = Entry(
+                key = key,
+                chapterId = chapterId,
+                segmentIndex = segmentIndex,
+                sizeBytes = pcmBytes.size,
+                metadata = metadata,
+                pcmBytes = pcmBytes,
+                diskFile = null
+            )
+            entries[key] = entry
+            ramBytes += pcmBytes.size
+            spillOrEvictLocked(activeChapterId)
+        }
+    }
+
+    fun take(key: String): SynthesizedSegment<M>? {
+        synchronized(lock) {
+            val entry = entries.remove(key) ?: return null
+            val inMemory = entry.pcmBytes
+            if (inMemory != null) {
+                ramBytes = (ramBytes - entry.sizeBytes).coerceAtLeast(0L)
+                return SynthesizedSegment(inMemory, entry.metadata)
+            }
+            val file = entry.diskFile ?: return null
+            diskBytes = (diskBytes - entry.sizeBytes).coerceAtLeast(0L)
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            runCatching { file.delete() }
+            if (bytes == null || bytes.isEmpty()) return null
+            return SynthesizedSegment(bytes, entry.metadata)
+        }
+    }
+
+    fun contains(key: String): Boolean = synchronized(lock) { entries.containsKey(key) }
+
+    fun removeByIndex(chapterId: String, segmentIndex: Int) {
+        synchronized(lock) {
+            val toRemove = entries.values
+                .filter { it.chapterId == chapterId && it.segmentIndex == segmentIndex }
+                .map { it.key }
+            toRemove.forEach { removeLocked(it) }
+        }
+    }
+
+    fun pruneBehind(chapterId: String, minKeepIndex: Int, maxKeepIndex: Int = Int.MAX_VALUE) {
+        synchronized(lock) {
+            val toRemove = entries.values
+                .filter { it.chapterId == chapterId && (it.segmentIndex < minKeepIndex || it.segmentIndex > maxKeepIndex) }
+                .map { it.key }
+            toRemove.forEach { removeLocked(it) }
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            entries.values.forEach { entry ->
+                entry.diskFile?.let { runCatching { it.delete() } }
+            }
+            entries.clear()
+            ramBytes = 0L
+            diskBytes = 0L
+        }
+        cleanedOrphans.set(true)
+        runCatching {
+            if (spillDir.exists()) {
+                spillDir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.name.startsWith(SPILL_PREFIX) && file.name.endsWith(SPILL_SUFFIX)) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+        }
+    }
+
+    fun size(): Int = synchronized(lock) { entries.size }
+    fun ramBytes(): Long = synchronized(lock) { ramBytes }
+    fun diskBytes(): Long = synchronized(lock) { diskBytes }
+    fun totalBytes(): Long = synchronized(lock) { ramBytes + diskBytes }
+
+    private fun removeLocked(key: String) {
+        val prev = entries.remove(key) ?: return
+        if (prev.pcmBytes != null) {
+            ramBytes = (ramBytes - prev.sizeBytes).coerceAtLeast(0L)
+        } else if (prev.diskFile != null) {
+            diskBytes = (diskBytes - prev.sizeBytes).coerceAtLeast(0L)
+            runCatching { prev.diskFile?.delete() }
+        }
+    }
+
+    private fun spillOrEvictLocked(activeChapterId: String?) {
+        while (ramBytes > maxRamBytes) {
+            var ramCount = 0
+            var farthest: Entry<M>? = null
+            for (entry in entries.values) {
+                if (entry.pcmBytes == null) continue
+                ramCount++
+                val cur = farthest
+                if (cur == null || isFarther(entry, cur, activeChapterId)) {
+                    farthest = entry
+                }
+            }
+            val candidate = farthest ?: break
+            val bytes = candidate.pcmBytes ?: break
+
+            // Always allow a single nearest segment to remain hot when RAM limit is positive,
+            // so a very long sentence does not bounce to disk before playback consumes it.
+            if (ramCount <= 1 && maxRamBytes > 0L) break
+
+            val canSpill = maxDiskBytes > 0L && (diskBytes + candidate.sizeBytes) <= maxDiskBytes
+            if (canSpill) {
+                val targetFile = writeSpillFile(bytes)
+                if (targetFile != null) {
+                    candidate.pcmBytes = null
+                    candidate.diskFile = targetFile
+                    ramBytes = (ramBytes - candidate.sizeBytes).coerceAtLeast(0L)
+                    diskBytes += candidate.sizeBytes
+                    continue
+                }
+            }
+            if (ramCount <= 1) break
+            entries.remove(candidate.key)
+            ramBytes = (ramBytes - candidate.sizeBytes).coerceAtLeast(0L)
+        }
+
+        while (diskBytes > maxDiskBytes) {
+            var farthestDisk: Entry<M>? = null
+            for (entry in entries.values) {
+                if (entry.diskFile == null) continue
+                val cur = farthestDisk
+                if (cur == null || isFarther(entry, cur, activeChapterId)) {
+                    farthestDisk = entry
+                }
+            }
+            val candidate = farthestDisk ?: break
+            removeLocked(candidate.key)
+        }
+    }
+
+    private fun isFarther(a: Entry<M>, b: Entry<M>, activeChapterId: String?): Boolean {
+        val aOther = if (activeChapterId != null && a.chapterId != activeChapterId) 1 else 0
+        val bOther = if (activeChapterId != null && b.chapterId != activeChapterId) 1 else 0
+        if (aOther != bOther) return aOther > bOther
+        return a.segmentIndex > b.segmentIndex
+    }
+
+    private fun writeSpillFile(bytes: ByteArray): File? = runCatching {
+        if (!spillDir.exists()) spillDir.mkdirs()
+        val file = File(spillDir, "$SPILL_PREFIX${fileSeq.incrementAndGet()}$SPILL_SUFFIX")
+        file.writeBytes(bytes)
+        file
+    }.getOrNull()
+
+    private fun ensureOrphansCleaned() {
+        if (!cleanedOrphans.compareAndSet(false, true)) return
+        runCatching {
+            if (spillDir.exists()) {
+                spillDir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.name.startsWith(SPILL_PREFIX) && file.name.endsWith(SPILL_SUFFIX)) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val SPILL_PREFIX = "seg_"
+        const val SPILL_SUFFIX = ".pcm"
+    }
+}
+
+/**
+ * Coordinates continuous, strictly ordered background pre-generation across a chapter.
+ *
+ * Workers always pick the lowest unbuffered, non-in-flight segment index at or after [minIndex],
+ * apply backpressure once the horizon or combined RAM+disk byte budget is filled, wake up as soon
+ * as playback advances, and survive [pause] without throwing away already-completed segments.
+ */
+internal class OrderedChapterPrefetchCoordinator<M>(
+    private val scope: CoroutineScope,
+    spillDir: File,
+    private val workerDispatcher: CoroutineDispatcher = Dispatchers.IO
+) {
+    private class InFlightEntry(
+        val chapterId: String,
+        val index: Int,
+        val segJob: CompletableJob,
+        val done: CompletableDeferred<Unit>
+    )
+
+    private data class Claim(
+        val index: Int,
+        val key: String,
+        val entry: InFlightEntry
+    )
+
+    private val lock = Any()
+    private val cache = SpillableSegmentCache<M>(spillDir)
+    private val inFlight = HashMap<String, InFlightEntry>()
+    private val skippedKeys = HashSet<String>()
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    private var sessionId: Long = 0L
+    private var activeChapterId: String? = null
+    private var activeSessionTag: String? = null
+    private var activeProfile: PrefetchEngineProfile =
+        PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE)
+    private var totalSegments: Int = 0
+    private var minIndex: Int = 0
+    private var stopAtHorizon: Boolean = false
+    private var poolJob: Job? = null
+
+    private var keyForIndex: (Int) -> String = { it.toString() }
+    private var shouldContinue: () -> Boolean = { true }
+    private var synthesize: suspend (Int) -> SynthesizedSegment<M>? = { null }
+
+    fun startOrAdvance(
+        chapterId: String,
+        nextIndex: Int,
+        totalSegments: Int,
+        profile: PrefetchEngineProfile,
+        sessionTag: String,
+        stopAtHorizon: Boolean = false,
+        keyForIndex: (Int) -> String,
+        shouldContinue: () -> Boolean,
+        synthesize: suspend (Int) -> SynthesizedSegment<M>?
+    ) {
+        val safeNext = nextIndex.coerceAtLeast(0)
+        val safeTotal = totalSegments.coerceAtLeast(0)
+        var launchSessionId: Long? = null
+        var workerCount = 0
+
+        synchronized(lock) {
+            val tagChanged = activeSessionTag != null && activeSessionTag != sessionTag
+            val chapterChanged = activeChapterId != null && activeChapterId != chapterId
+            if (tagChanged) {
+                cache.clearAll()
+                skippedKeys.clear()
+            } else if (chapterChanged) {
+                skippedKeys.clear()
+            }
+
+            cache.updateLimits(profile.maxRamBytes, profile.maxDiskBytes)
+            cache.pruneBehind(chapterId, minKeepIndex = safeNext)
+
+            // Cancel in-flight work that is now behind the playback cursor or for a different session.
+            val staleKeys = inFlight.entries
+                .filter { (_, entry) -> entry.chapterId != chapterId || entry.index < safeNext || tagChanged }
+                .map { it.key }
+            staleKeys.forEach { k ->
+                inFlight.remove(k)?.let { entry ->
+                    entry.segJob.cancel()
+                    entry.done.complete(Unit)
+                }
+            }
+
+            this.keyForIndex = keyForIndex
+            this.shouldContinue = shouldContinue
+            this.synthesize = synthesize
+            this.totalSegments = safeTotal
+            this.minIndex = safeNext
+            this.stopAtHorizon = stopAtHorizon
+            this.activeSessionTag = sessionTag
+
+            val canReusePool = poolJob?.isActive == true &&
+                activeChapterId == chapterId &&
+                !tagChanged &&
+                activeProfile.workerConcurrency == profile.workerConcurrency
+
+            this.activeChapterId = chapterId
+            this.activeProfile = profile
+
+            if (safeNext >= safeTotal || profile.workerConcurrency <= 0 || profile.maxAheadSegments <= 0) {
+                if (!canReusePool) {
+                    cancelPoolLocked()
+                }
+            } else if (!canReusePool) {
+                cancelPoolLocked()
+                sessionId++
+                launchSessionId = sessionId
+                workerCount = profile.workerConcurrency
+            }
+        }
+
+        val sid = launchSessionId
+        if (sid != null) {
+            val job = scope.launch(workerDispatcher) {
+                supervisorScope {
+                    repeat(workerCount) {
+                        launch { runWorkerLoop(sid, chapterId) }
+                    }
+                }
+            }
+            synchronized(lock) {
+                if (sessionId == sid) {
+                    poolJob = job
+                } else {
+                    job.cancel()
+                }
+            }
+        } else {
+            wakeSignal.trySend(Unit)
+        }
+    }
+
+    /**
+     * Stops active background workers and cancels unfinished in-flight requests while keeping all
+     * already-completed buffered segments (RAM + disk) so resuming playback is instant.
+     */
+    fun pause() {
+        synchronized(lock) {
+            sessionId++
+            cancelPoolLocked()
+            inFlight.values.forEach { entry ->
+                entry.segJob.cancel()
+                entry.done.complete(Unit)
+            }
+            inFlight.clear()
+            skippedKeys.clear()
+        }
+        wakeSignal.trySend(Unit)
+    }
+
+    /** Stops workers, cancels in-flight requests, and wipes both RAM and spilled disk buffers. */
+    fun clearAll() {
+        synchronized(lock) {
+            sessionId++
+            cancelPoolLocked()
+            inFlight.values.forEach { entry ->
+                entry.segJob.cancel()
+                entry.done.complete(Unit)
+            }
+            inFlight.clear()
+            skippedKeys.clear()
+            activeChapterId = null
+            activeSessionTag = null
+            totalSegments = 0
+            minIndex = 0
+            cache.clearAll()
+        }
+        wakeSignal.trySend(Unit)
+    }
+
+    /** Drops a single buffered or in-flight segment (for example after slicing a sentence on tap). */
+    fun invalidateSegment(chapterId: String, segmentIndex: Int) {
+        synchronized(lock) {
+            cache.removeByIndex(chapterId, segmentIndex)
+            val matching = inFlight.entries
+                .filter { (_, entry) -> entry.chapterId == chapterId && entry.index == segmentIndex }
+                .map { it.key }
+            matching.forEach { k ->
+                inFlight.remove(k)?.let { entry ->
+                    entry.segJob.cancel()
+                    entry.done.complete(Unit)
+                }
+                skippedKeys.remove(k)
+            }
+            if (activeChapterId == chapterId) {
+                runCatching { keyForIndex(segmentIndex) }.getOrNull()?.let { skippedKeys.remove(it) }
+            }
+        }
+        wakeSignal.trySend(Unit)
+    }
+
+    /**
+     * Returns a completed buffered segment immediately, or suspends until its currently running
+     * worker finishes. When [cancelIfInFlight] is true (used by low-latency Kokoro streaming),
+     * an unfinished prefetch is cancelled and `null` is returned right away.
+     */
+    suspend fun takeOrAwait(key: String, cancelIfInFlight: Boolean = false): SynthesizedSegment<M>? {
+        val pending: InFlightEntry = synchronized(lock) {
+            cache.take(key)?.let {
+                wakeSignal.trySend(Unit)
+                return it
+            }
+            val entry = inFlight[key] ?: return null
+            if (cancelIfInFlight) {
+                inFlight.remove(key)
+                entry.segJob.cancel()
+                entry.done.complete(Unit)
+                return null
+            }
+            entry
+        }
+
+        pending.done.await()
+        return cache.take(key)?.also { wakeSignal.trySend(Unit) }
+    }
+
+    fun hasBuffered(key: String): Boolean = cache.contains(key)
+    fun bufferedCount(): Int = cache.size()
+    fun bufferedRamBytes(): Long = cache.ramBytes()
+    fun bufferedDiskBytes(): Long = cache.diskBytes()
+
+    private suspend fun runWorkerLoop(expectedSessionId: Long, chapterId: String) {
+        val workerJob = currentCoroutineContext().job
+        while (currentCoroutineContext().isActive) {
+            val checkFn = synchronized(lock) {
+                if (sessionId != expectedSessionId) return
+                shouldContinue
+            }
+            if (!runCatching { checkFn() }.getOrDefault(false)) break
+
+            val claim = claimNextIndex(expectedSessionId, chapterId, workerJob)
+            if (claim == null) {
+                val keepWaiting = hasRemainingWork(expectedSessionId, chapterId)
+                if (!keepWaiting) break
+                withTimeoutOrNull(350L) { wakeSignal.receive() }
+                continue
+            }
+
+            val synthFn = synchronized(lock) { synthesize }
+            var produced: SynthesizedSegment<M>? = null
+            var cancelled = false
+            try {
+                produced = withContext(claim.entry.segJob) { synthFn(claim.index) }
+            } catch (ce: CancellationException) {
+                cancelled = true
+                if (!currentCoroutineContext().isActive) {
+                    completeClaim(expectedSessionId, chapterId, claim, null, wasCancelled = true)
+                    throw ce
+                }
+                // Only this single segment was cancelled (e.g. cursor jumped ahead); stay alive.
+            } catch (_: Throwable) {
+                produced = null
+            } finally {
+                val entryCancelled = cancelled || claim.entry.segJob.isCancelled
+                completeClaim(expectedSessionId, chapterId, claim, if (entryCancelled) null else produced, entryCancelled)
+                wakeSignal.trySend(Unit)
+            }
+        }
+    }
+
+    private fun claimNextIndex(
+        expectedSessionId: Long,
+        chapterId: String,
+        workerJob: Job
+    ): Claim? = synchronized(lock) {
+        if (sessionId != expectedSessionId || activeChapterId != chapterId) return null
+        val profile = activeProfile
+        val start = minIndex
+        val horizon = minOf(totalSegments, start + profile.maxAheadSegments)
+        if (start >= horizon) return null
+        val overBudget = profile.maxTotalBytes > 0L && cache.totalBytes() >= profile.maxTotalBytes
+        val limit = if (overBudget) minOf(horizon, start + 1) else horizon
+
+        for (idx in start until limit) {
+            val key = keyForIndex(idx)
+            if (cache.contains(key) || inFlight.containsKey(key) || skippedKeys.contains(key)) continue
+            val entry = InFlightEntry(
+                chapterId = chapterId,
+                index = idx,
+                segJob = Job(workerJob),
+                done = CompletableDeferred()
+            )
+            inFlight[key] = entry
+            return Claim(idx, key, entry)
+        }
+        null
+    }
+
+    private fun completeClaim(
+        expectedSessionId: Long,
+        chapterId: String,
+        claim: Claim,
+        result: SynthesizedSegment<M>?,
+        wasCancelled: Boolean
+    ) {
+        synchronized(lock) {
+            val current = inFlight[claim.key]
+            if (current === claim.entry) {
+                inFlight.remove(claim.key)
+            }
+            val stillValid = !wasCancelled &&
+                sessionId == expectedSessionId &&
+                activeChapterId == chapterId &&
+                claim.index >= minIndex
+            if (stillValid) {
+                if (result != null && result.pcmBytes.isNotEmpty()) {
+                    cache.put(
+                        key = claim.key,
+                        chapterId = chapterId,
+                        segmentIndex = claim.index,
+                        pcmBytes = result.pcmBytes,
+                        metadata = result.metadata,
+                        activeChapterId = activeChapterId
+                    )
+                } else {
+                    skippedKeys.add(claim.key)
+                }
+            }
+            claim.entry.segJob.complete()
+            claim.entry.done.complete(Unit)
+        }
+    }
+
+    private fun hasRemainingWork(expectedSessionId: Long, chapterId: String): Boolean = synchronized(lock) {
+        if (sessionId != expectedSessionId || activeChapterId != chapterId) return false
+        val start = minIndex
+        val total = totalSegments
+        if (start >= total) return false
+        val limit = if (stopAtHorizon) minOf(total, start + activeProfile.maxAheadSegments) else total
+        if (stopAtHorizon && activeProfile.maxTotalBytes > 0L && cache.totalBytes() >= activeProfile.maxTotalBytes) {
+            return false
+        }
+        for (idx in start until limit) {
+            val key = keyForIndex(idx)
+            if (!cache.contains(key) && !inFlight.containsKey(key) && !skippedKeys.contains(key)) {
+                return true
+            }
+        }
+        false
+    }
+
+    private fun cancelPoolLocked() {
+        poolJob?.cancel()
+        poolJob = null
+    }
+}

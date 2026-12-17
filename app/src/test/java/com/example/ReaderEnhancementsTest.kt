@@ -21,7 +21,13 @@ import com.example.engine.MsWordBoundary
 import com.example.engine.NotesAudioUiState
 import com.example.engine.NotesExportFormat
 import com.example.engine.OcrPdfEngine
+import com.example.engine.OrderedChapterPrefetchCoordinator
+import com.example.engine.PrefetchEngineKind
+import com.example.engine.PrefetchEngineProfile
+import com.example.engine.PrefetchEngineProfiles
 import com.example.engine.SegmentRange
+import com.example.engine.SpillableSegmentCache
+import com.example.engine.SynthesizedSegment
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.PendingScrollTarget
 import com.example.ui.components.adjustJustifiedSpanBounds
@@ -2532,6 +2538,222 @@ class ReaderEnhancementsTest {
             assertFalse(helper.hasValidSafetensorsHeader(badSt))
         } finally {
             tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun chapterPrefetch_engineProfilesHaveExpectedConcurrencyAndBudgets() {
+        val ms = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT)
+        assertEquals(4, ms.workerConcurrency)
+        assertEquals(4, ms.idlePreloadSegments)
+        assertTrue(ms.maxAheadSegments >= 48)
+        assertTrue(ms.maxRamBytes > 0L && ms.maxDiskBytes > ms.maxRamBytes)
+
+        val rust = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_RUST)
+        assertEquals(1, rust.workerConcurrency)
+
+        val neuralSingle = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.NEURAL_OFFLINE, hasDistinctDialogueModel = false)
+        val neuralDual = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.NEURAL_OFFLINE, hasDistinctDialogueModel = true)
+        assertEquals(1, neuralSingle.workerConcurrency)
+        assertEquals(2, neuralDual.workerConcurrency)
+        assertTrue(neuralSingle.idlePreloadSegments >= 3)
+
+        val androidFile = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE)
+        assertEquals(1, androidFile.workerConcurrency)
+        assertTrue(androidFile.maxAheadSegments >= 48)
+
+        val androidLive = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK)
+        assertEquals(5, androidLive.maxAheadSegments)
+        assertEquals(0L, androidLive.maxTotalBytes)
+    }
+
+    @Test
+    fun chapterPrefetch_spillableCacheSpillsFarthestAndCleansOnPruneAndClear() {
+        val dir = java.nio.file.Files.createTempDirectory("prefetch_spill_test").toFile()
+        try {
+            val cache = SpillableSegmentCache<Int>(dir, initialMaxRamBytes = 1000L, initialMaxDiskBytes = 4000L)
+            val b0 = ByteArray(600) { 10 }
+            val b1 = ByteArray(600) { 20 }
+            val b2 = ByteArray(600) { 30 }
+
+            cache.put("k0", "ch1", 0, b0, 0)
+            cache.put("k1", "ch1", 1, b1, 1)
+            cache.put("k2", "ch1", 2, b2, 2)
+
+            assertEquals(3, cache.size())
+            assertEquals(1800L, cache.totalBytes())
+            assertEquals(600L, cache.ramBytes())
+            assertEquals(1200L, cache.diskBytes())
+            assertEquals(2, dir.listFiles()?.size ?: 0)
+
+            val taken2 = cache.take("k2")
+            assertEquals(2, taken2?.metadata)
+            assertEquals(600, taken2?.pcmBytes?.size)
+            assertEquals(30.toByte(), taken2?.pcmBytes?.first())
+            assertEquals(600L, cache.diskBytes())
+            assertEquals(1, dir.listFiles()?.size ?: 0)
+
+            cache.pruneBehind("ch1", minKeepIndex = 1)
+            assertFalse(cache.contains("k0"))
+            assertTrue(cache.contains("k1"))
+            assertEquals(0L, cache.ramBytes())
+            assertEquals(600L, cache.diskBytes())
+
+            cache.clearAll()
+            assertEquals(0, cache.size())
+            assertEquals(0L, cache.totalBytes())
+            assertTrue(dir.listFiles().isNullOrEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun chapterPrefetch_coordinatorOrdersByIndexRespectsConcurrencyAndPreservesOnPause() {
+        val dir = java.nio.file.Files.createTempDirectory("prefetch_coord_test").toFile()
+        kotlinx.coroutines.runBlocking {
+            val workerScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+            )
+            try {
+                val coord = OrderedChapterPrefetchCoordinator<Int>(workerScope, dir, kotlinx.coroutines.Dispatchers.Default)
+                val order = java.util.Collections.synchronizedList(mutableListOf<Int>())
+                val doneAll = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val singleProfile = PrefetchEngineProfile(1, 10, 1024L * 1024L, 1024L * 1024L, 2)
+
+                coord.startOrAdvance(
+                    chapterId = "ch1",
+                    nextIndex = 1,
+                    totalSegments = 5,
+                    profile = singleProfile,
+                    sessionTag = "t1",
+                    stopAtHorizon = true,
+                    keyForIndex = { "t1_ch1_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx ->
+                        order.add(idx)
+                        kotlinx.coroutines.delay(15L)
+                        if (order.size == 4) doneAll.complete(Unit)
+                        SynthesizedSegment(ByteArray(128) { idx.toByte() }, idx)
+                    }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { doneAll.await() }
+                kotlinx.coroutines.delay(40L)
+                assertEquals(listOf(1, 2, 3, 4), order.toList())
+
+                // Pause keeps already-completed segments available for instant resume.
+                coord.pause()
+                assertTrue(coord.hasBuffered("t1_ch1_1"))
+                assertTrue(coord.hasBuffered("t1_ch1_2"))
+                assertEquals(1, coord.takeOrAwait("t1_ch1_1")?.metadata)
+
+                // Switching to a 4-worker online-style session clears the old tag and runs up to 4 concurrently.
+                val active = java.util.concurrent.atomic.AtomicInteger(0)
+                val peak = java.util.concurrent.atomic.AtomicInteger(0)
+                val completed = java.util.concurrent.atomic.AtomicInteger(0)
+                val doneParallel = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val quadProfile = PrefetchEngineProfile(4, 12, 1024L * 1024L, 1024L * 1024L, 4)
+                coord.startOrAdvance(
+                    chapterId = "ch1",
+                    nextIndex = 0,
+                    totalSegments = 8,
+                    profile = quadProfile,
+                    sessionTag = "t2",
+                    stopAtHorizon = true,
+                    keyForIndex = { "t2_ch1_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx ->
+                        val now = active.incrementAndGet()
+                        peak.accumulateAndGet(now, ::maxOf)
+                        kotlinx.coroutines.delay(40L)
+                        active.decrementAndGet()
+                        if (completed.incrementAndGet() == 8) doneParallel.complete(Unit)
+                        SynthesizedSegment(ByteArray(128) { idx.toByte() }, idx)
+                    }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { doneParallel.await() }
+                assertFalse(coord.hasBuffered("t1_ch1_2"))
+                assertTrue("Expected concurrent workers (>1), was ${peak.get()}", peak.get() in 2..4)
+
+                coord.clearAll()
+                assertEquals(0, coord.bufferedCount())
+            } finally {
+                workerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun chapterPrefetch_coordinatorCancelIfInFlightAndAdvancePrunesBehind() {
+        val dir = java.nio.file.Files.createTempDirectory("prefetch_cancel_test").toFile()
+        kotlinx.coroutines.runBlocking {
+            val workerScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+            )
+            try {
+                val coord = OrderedChapterPrefetchCoordinator<Int>(workerScope, dir, kotlinx.coroutines.Dispatchers.Default)
+                val started1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val cancelled1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val gate1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val done4 = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val profile = PrefetchEngineProfile(1, 2, 1024L * 1024L, 1024L * 1024L, 2)
+
+                coord.startOrAdvance(
+                    chapterId = "ch1",
+                    nextIndex = 0,
+                    totalSegments = 5,
+                    profile = profile,
+                    sessionTag = "tk",
+                    stopAtHorizon = false,
+                    keyForIndex = { "tk_ch1_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx ->
+                        if (idx == 1) {
+                            started1.complete(Unit)
+                            try {
+                                gate1.await()
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                cancelled1.complete(Unit)
+                                throw ce
+                            }
+                        }
+                        if (idx == 4) done4.complete(Unit)
+                        SynthesizedSegment(ByteArray(128) { idx.toByte() }, idx)
+                    }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { started1.await() }
+                assertTrue(coord.hasBuffered("tk_ch1_0"))
+
+                // Cancel in-flight segment 1 without blocking (used by Kokoro live streaming).
+                assertNull(coord.takeOrAwait("tk_ch1_1", cancelIfInFlight = true))
+                kotlinx.coroutines.withTimeout(3000L) { cancelled1.await() }
+
+                // Advance cursor past 0..2: should prune 0 and generate 3 and 4.
+                coord.startOrAdvance(
+                    chapterId = "ch1",
+                    nextIndex = 3,
+                    totalSegments = 5,
+                    profile = profile,
+                    sessionTag = "tk",
+                    stopAtHorizon = false,
+                    keyForIndex = { "tk_ch1_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx ->
+                        if (idx == 4) done4.complete(Unit)
+                        SynthesizedSegment(ByteArray(128) { idx.toByte() }, idx)
+                    }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { done4.await() }
+                kotlinx.coroutines.delay(40L)
+                assertFalse(coord.hasBuffered("tk_ch1_0"))
+                assertEquals(3, coord.takeOrAwait("tk_ch1_3")?.metadata)
+                assertEquals(4, coord.takeOrAwait("tk_ch1_4")?.metadata)
+                coord.clearAll()
+            } finally {
+                workerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                dir.deleteRecursively()
+            }
         }
     }
 }

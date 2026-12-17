@@ -121,6 +121,7 @@ class OfflineNeuralTtsEngine(context: Context) {
     private val downloadMutex = Mutex()
     private val kittenWordTimingsCache = ConcurrentHashMap<String, List<KittenWordTiming>>()
     private val livePlaybackPriorityCount = AtomicInteger(0)
+    private val livePlaybackPriorityByLock = ConcurrentHashMap<String, AtomicInteger>()
     @Volatile
     private var activeDownloadJob: Job? = null
     private val ttsCache = LinkedHashMap<String, OfflineTts>(4, 0.75f, true)
@@ -1647,18 +1648,23 @@ class OfflineNeuralTtsEngine(context: Context) {
         voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
         expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
         sentencePauseMs: Int = 160,
-        isBackgroundDownload: Boolean = false
+        isBackgroundDownload: Boolean = false,
+        isPrefetch: Boolean = false
     ): Result<Pair<ByteArray, Long>> {
-        if (!isBackgroundDownload) {
+        val lockKey = synthesisLockKeyFor(voiceOrCloneId)
+        val lockPriorityCounter = livePlaybackPriorityByLock.computeIfAbsent(lockKey) { AtomicInteger(0) }
+        val isLiveRequest = !isBackgroundDownload && !isPrefetch
+        if (isLiveRequest) {
             livePlaybackPriorityCount.incrementAndGet()
+            lockPriorityCounter.incrementAndGet()
         } else {
-            // Yield cleanly to live reader playback whenever both run concurrently
-            while (livePlaybackPriorityCount.get() > 0) {
-                delay(35L)
-            }
+            // Yield cleanly to live reader playback whenever both compete for synthesis.
+            // Prefetch only yields to live playback sharing the same model lock so a distinct
+            // dialogue model can prepare in parallel without stalling narration.
+            yieldForLivePlayback(isBackgroundDownload, lockPriorityCounter)
         }
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
-        val voiceLock = synthesisLockFor(voiceOrCloneId)
+        val voiceLock = synthesisLocks.computeIfAbsent(lockKey) { Mutex() }
         return try {
                 withContext(Dispatchers.IO) {
                     try {
@@ -1832,6 +1838,9 @@ class OfflineNeuralTtsEngine(context: Context) {
 
                         for ((clauseIdx, clause) in clauses.withIndex()) {
                             currentCoroutineContext().ensureActive()
+                            if (!isLiveRequest) {
+                                yieldForLivePlayback(isBackgroundDownload, lockPriorityCounter)
+                            }
                             // Lock only the native inference so streaming playback and prefetch
                             // can share the model fairly between clauses.
                             val rawChunk = voiceLock.withLock {
@@ -1883,7 +1892,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     }
                 }
         } finally {
-            if (!isBackgroundDownload) {
+            if (isLiveRequest) {
+                lockPriorityCounter.decrementAndGet()
                 livePlaybackPriorityCount.decrementAndGet()
             }
         }
@@ -1943,8 +1953,11 @@ class OfflineNeuralTtsEngine(context: Context) {
                 )
             }
         }
+        val lockKey = synthesisLockKeyFor(voiceOrCloneId)
+        val lockPriorityCounter = livePlaybackPriorityByLock.computeIfAbsent(lockKey) { AtomicInteger(0) }
         livePlaybackPriorityCount.incrementAndGet()
-        val voiceLock = synthesisLockFor(voiceOrCloneId)
+        lockPriorityCounter.incrementAndGet()
+        val voiceLock = synthesisLocks.computeIfAbsent(lockKey) { Mutex() }
         return try {
             withContext(Dispatchers.IO) {
                     try {
@@ -2068,6 +2081,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                     }
                 }
         } finally {
+            lockPriorityCounter.decrementAndGet()
             livePlaybackPriorityCount.decrementAndGet()
         }
     }
@@ -2426,9 +2440,24 @@ class OfflineNeuralTtsEngine(context: Context) {
     }
 
     /** Each voice family/language gets its own synthesis lock so one busy voice never blocks the others. */
-    private fun synthesisLockFor(voiceOrCloneId: String): Mutex {
+    private suspend fun yieldForLivePlayback(
+        isBackgroundDownload: Boolean,
+        lockPriorityCounter: AtomicInteger
+    ) {
+        while (if (isBackgroundDownload) livePlaybackPriorityCount.get() > 0 else lockPriorityCounter.get() > 0) {
+            currentCoroutineContext().ensureActive()
+            delay(if (isBackgroundDownload) 35L else 20L)
+        }
+    }
+
+    fun hasDistinctSynthesisLock(voiceA: String, voiceB: String?): Boolean {
+        if (voiceB.isNullOrBlank()) return false
+        return synthesisLockKeyFor(voiceA) != synthesisLockKeyFor(voiceB)
+    }
+
+    private fun synthesisLockKeyFor(voiceOrCloneId: String): String {
         val preset = resolvePresetOrLegacyAlias(voiceOrCloneId)
-        val key = when {
+        return when {
             voiceOrCloneId.startsWith("clone:") -> "pocket:clone"
             preset == null -> "voice:$voiceOrCloneId"
             preset.isKittenBacked -> "kitten:${preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()}"
@@ -2438,8 +2467,10 @@ class OfflineNeuralTtsEngine(context: Context) {
             preset.isPiperBacked -> "piper:${preset.id}"
             else -> "voice:${preset.id}"
         }
-        return synthesisLocks.computeIfAbsent(key) { Mutex() }
     }
+
+    private fun synthesisLockFor(voiceOrCloneId: String): Mutex =
+        synthesisLocks.computeIfAbsent(synthesisLockKeyFor(voiceOrCloneId)) { Mutex() }
 
     private fun resolveLanguageForVoice(voiceOrCloneId: String): String {
         val clonedProfile = _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId }

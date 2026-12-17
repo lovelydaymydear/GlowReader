@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -57,6 +58,10 @@ class MicrosoftTtsClient(private val context: Context) {
 
     private val appContext = context.applicationContext
     private val client = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 24
+            maxRequestsPerHost = 8
+        })
         .connectTimeout(14, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -216,8 +221,9 @@ class MicrosoftTtsClient(private val context: Context) {
             if (bytes.size <= 128 || !isValidMp3Header(bytes)) {
                 return@withContext Result.failure(IllegalStateException("Áudio Microsoft retornou formato inválido ou vazio."))
             }
-            val tmpMp3 = File(mp3CacheDir, "$cacheKey.mp3.tmp")
-            val tmpMeta = File(mp3CacheDir, "$cacheKey.meta.json.tmp")
+            val uniqueSuffix = "${System.nanoTime()}_${UUID.randomUUID().toString().take(8)}"
+            val tmpMp3 = File(mp3CacheDir, "$cacheKey.$uniqueSuffix.mp3.tmp")
+            val tmpMeta = File(mp3CacheDir, "$cacheKey.$uniqueSuffix.meta.json.tmp")
             tmpMp3.writeBytes(bytes)
             if (outMp3.exists()) outMp3.delete()
             if (!tmpMp3.renameTo(outMp3)) {
@@ -401,9 +407,9 @@ class MicrosoftTtsClient(private val context: Context) {
 
     private fun pruneCacheIfLarge() {
         val files = mp3CacheDir.listFiles()?.toList() ?: return
-        if (files.size > 160) {
+        if (files.size > 260) {
             files.sortedBy { it.lastModified() }
-                .take(files.size - 100)
+                .take(files.size - 180)
                 .forEach { it.delete() }
         }
     }
