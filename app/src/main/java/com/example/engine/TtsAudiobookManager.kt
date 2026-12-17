@@ -3909,16 +3909,23 @@ class TtsAudiobookManager(context: Context) {
         msPlaybackJob = scope.launch {
             val prefKey = neuralPrefetchKey(chapterId, segmentIndex)
             val prefDeferred = neuralPcmPrefetchJobs.remove(prefKey)
+            val isKokoroVoice = targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ||
+                targetVoiceId.startsWith("kokoro:")
             val prefetchedPcm = if (prefDeferred != null) {
-                withContext(Dispatchers.IO) { runCatching { prefDeferred.await() }.getOrNull() }
+                // For Kokoro, do not wait for a full-segment prefetch. Start clause streaming
+                // right away; it gives audio much sooner on slow devices.
+                if (isKokoroVoice && !prefDeferred.isCompleted) {
+                    prefDeferred.cancel()
+                    null
+                } else {
+                    withContext(Dispatchers.IO) { runCatching { prefDeferred.await() }.getOrNull() }
+                }
             } else {
                 null
             }
             if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
 
-            val isKokoroLiveStream = prefetchedPcm == null &&
-                (targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ||
-                    targetVoiceId.startsWith("kokoro:"))
+            val isKokoroLiveStream = prefetchedPcm == null && isKokoroVoice
             val timingMapping = neuralTimingMapping(mapping, targetVoiceId)
 
             if (isKokoroLiveStream) {
@@ -4049,6 +4056,9 @@ class TtsAudiobookManager(context: Context) {
                     if (firstChunk) {
                         firstChunk = false
                         streamLeadTrimRef.set(leadTrimMs)
+                        // Start decoding the next segment as soon as audio begins, so it is
+                        // ready before this segment ends.
+                        prefetchNeuralPcmSegment(chapterId, segmentIndex + 1)
                     }
                     fullStreamedPcm.write(chunkBytes)
                     var offset = 0

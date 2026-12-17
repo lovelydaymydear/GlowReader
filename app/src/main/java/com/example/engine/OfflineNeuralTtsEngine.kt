@@ -1214,7 +1214,6 @@ class OfflineNeuralTtsEngine(context: Context) {
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
         val voiceLock = synthesisLockFor(voiceOrCloneId)
         return try {
-            voiceLock.withLock {
                 withContext(Dispatchers.IO) {
                     try {
                         val rawText = text.trim()
@@ -1258,17 +1257,19 @@ class OfflineNeuralTtsEngine(context: Context) {
                                         "Falha ao preparar o áudio de referência de '${clonedProfile.name}' para Pocket TTS."
                                     )
                                 )
-                            return@withContext runPocketSynthesisPipeline(
-                                langPrefix = langPrefix,
-                                normalizedText = normalizedText,
-                                referenceAudio24k = refFloats24k,
-                                referenceText = clonedProfile.referenceText,
-                                speed = (speechRate * clonedProfile.cadenceRate).coerceIn(0.65f, 1.85f),
-                                userPitch = pitch,
-                                voiceQuality = voiceQuality,
-                                expressiveness = expressiveness,
-                                sentencePauseMs = safePauseMs
-                            )
+                            return@withContext voiceLock.withLock {
+                                runPocketSynthesisPipeline(
+                                    langPrefix = langPrefix,
+                                    normalizedText = normalizedText,
+                                    referenceAudio24k = refFloats24k,
+                                    referenceText = clonedProfile.referenceText,
+                                    speed = (speechRate * clonedProfile.cadenceRate).coerceIn(0.65f, 1.85f),
+                                    userPitch = pitch,
+                                    voiceQuality = voiceQuality,
+                                    expressiveness = expressiveness,
+                                    sentencePauseMs = safePauseMs
+                                )
+                            }
                         }
 
                         val effectivePreset = resolvePresetOrLegacyAlias(voiceOrCloneId)
@@ -1277,22 +1278,26 @@ class OfflineNeuralTtsEngine(context: Context) {
                             )
 
                         if (effectivePreset.isPhononBacked) {
-                            return@withContext runPhononSynthesisPipeline(
-                                preset = effectivePreset,
-                                text = rawText,
-                                pitch = pitch,
-                                voiceQuality = voiceQuality
-                            )
+                            return@withContext voiceLock.withLock {
+                                runPhononSynthesisPipeline(
+                                    preset = effectivePreset,
+                                    text = rawText,
+                                    pitch = pitch,
+                                    voiceQuality = voiceQuality
+                                )
+                            }
                         }
 
                         if (effectivePreset.isKittenBacked) {
-                            return@withContext runKittenSynthesisPipeline(
-                                preset = effectivePreset,
-                                normalizedText = normalizedText,
-                                speechRate = speechRate,
-                                pitch = pitch,
-                                voiceQuality = voiceQuality
-                            )
+                            return@withContext voiceLock.withLock {
+                                runKittenSynthesisPipeline(
+                                    preset = effectivePreset,
+                                    normalizedText = normalizedText,
+                                    speechRate = speechRate,
+                                    pitch = pitch,
+                                    voiceQuality = voiceQuality
+                                )
+                            }
                         }
 
                         val isParadee = effectivePreset.isKokoroParadee
@@ -1335,17 +1340,19 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 ?: return@withContext Result.failure(
                                     IllegalStateException("Falha ao carregar áudio de referência Kyutai Pocket.")
                                 )
-                            return@withContext runPocketSynthesisPipeline(
-                                langPrefix = langPrefix,
-                                normalizedText = normalizedText,
-                                referenceAudio24k = refFloats24k,
-                                referenceText = "",
-                                speed = effectiveRate,
-                                userPitch = pitch,
-                                voiceQuality = voiceQuality,
-                                expressiveness = expressiveness,
-                                sentencePauseMs = safePauseMs
-                            )
+                            return@withContext voiceLock.withLock {
+                                runPocketSynthesisPipeline(
+                                    langPrefix = langPrefix,
+                                    normalizedText = normalizedText,
+                                    referenceAudio24k = refFloats24k,
+                                    referenceText = "",
+                                    speed = effectiveRate,
+                                    userPitch = pitch,
+                                    voiceQuality = voiceQuality,
+                                    expressiveness = expressiveness,
+                                    sentencePauseMs = safePauseMs
+                                )
+                            }
                         }
 
                         val tts = when {
@@ -1378,8 +1385,11 @@ class OfflineNeuralTtsEngine(context: Context) {
 
                         for ((clauseIdx, clause) in clauses.withIndex()) {
                             currentCoroutineContext().ensureActive()
-                            val generated = tts.generate(text = clause, sid = sid, speed = effectiveRate)
-                            val rawChunk = generated.samples
+                            // Lock only the native inference so streaming playback and prefetch
+                            // can share the model fairly between clauses.
+                            val rawChunk = voiceLock.withLock {
+                                tts.generate(text = clause, sid = sid, speed = effectiveRate).samples
+                            }
                             if (rawChunk.isNotEmpty()) {
                                 val cleanedChunk = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
                                     samples = rawChunk,
@@ -1425,7 +1435,6 @@ class OfflineNeuralTtsEngine(context: Context) {
                         )
                     }
                 }
-            }
         } finally {
             if (!isBackgroundDownload) {
                 livePlaybackPriorityCount.decrementAndGet()
@@ -1490,8 +1499,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         livePlaybackPriorityCount.incrementAndGet()
         val voiceLock = synthesisLockFor(voiceOrCloneId)
         return try {
-            voiceLock.withLock {
-                withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                     try {
                         val rawText = text.trim()
                         if (rawText.isEmpty()) return@withContext Result.success(Unit)
@@ -1504,12 +1512,13 @@ class OfflineNeuralTtsEngine(context: Context) {
                         if (normalizedText.isEmpty()) return@withContext Result.success(Unit)
 
                         val tailMaxChars = resolveKokoroClauseMaxChars(voiceQuality, isParadee)
-                        val clauses = if (isParadee) {
-                            splitParadeeStreamingClauses(normalizedText, tailMaxChars = tailMaxChars)
-                        } else {
-                            OfflineNeuralPhonemizer.splitNeuralClauses(normalizedText, maxChars = tailMaxChars)
-                                .mapNotNull { c -> sanitizeKokoroClauseText(c).takeIf { it.isNotEmpty() } }
-                        }
+                        // Compact opening clause for both variants: audio starts after a short
+                        // first inference instead of waiting for a long sentence.
+                        val clauses = splitParadeeStreamingClauses(
+                            normalizedText,
+                            tailMaxChars = tailMaxChars,
+                            firstMaxChars = if (isParadee) 78 else 90
+                        )
                         if (clauses.isEmpty()) return@withContext Result.success(Unit)
                         val clauseRanges = locateClauseRanges(normalizedText, clauses)
 
@@ -1533,8 +1542,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                         var emittedAny = false
                         for ((clauseIdx, clause) in clauses.withIndex()) {
                             currentCoroutineContext().ensureActive()
-                            val generated = tts.generate(text = clause, sid = sid, speed = effectiveRate)
-                            val rawChunk = generated.samples
+                            // Hold the voice lock only around the native inference. AudioTrack writes
+                            // and CPU post-processing run outside it, so the next segment can be
+                            // prefetched while this one is still playing.
+                            val rawChunk = voiceLock.withLock {
+                                tts.generate(text = clause, sid = sid, speed = effectiveRate).samples
+                            }
                             if (rawChunk.isEmpty()) continue
 
                             var chunkFloat = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
@@ -1607,7 +1620,6 @@ class OfflineNeuralTtsEngine(context: Context) {
                         )
                     }
                 }
-            }
         } finally {
             livePlaybackPriorityCount.decrementAndGet()
         }
@@ -2039,7 +2051,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         evictCacheIfFull()
 
         val cores = Runtime.getRuntime().availableProcessors()
-        val threads = cores.coerceIn(2, 4)
+        val threads = cores.coerceIn(2, 8)
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
@@ -2776,8 +2788,8 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
         }
 
-        internal const val KOKORO_ORIGINAL_BASE_RATE = 1.25f
-        internal const val KOKORO_PARADEE_BASE_RATE = 1.45f
+        internal const val KOKORO_ORIGINAL_BASE_RATE = 1.0f
+        internal const val KOKORO_PARADEE_BASE_RATE = 1.20f
 
         internal fun buildKokoroCacheKey(kokoroLang: String): String =
             "kokoro:${kokoroLang.ifBlank { "pt-br" }.lowercase()}"
@@ -2793,10 +2805,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                 TtsExpressiveness.EXPRESSIVE -> 1.02f
                 TtsExpressiveness.MAXIMUM -> 1.04f
             }
-            // Kokoro PT-BR speaks slowly at native speed. Give both variants a brisker
-            // base cadence; Paradee stays faster than Original.
             val modeFactor = if (isParadee) KOKORO_PARADEE_BASE_RATE else KOKORO_ORIGINAL_BASE_RATE
-            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.50f)
+            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.25f)
         }
 
         internal fun resolveKokoroClauseMaxChars(
