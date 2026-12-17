@@ -126,9 +126,11 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          # 3. Mostra o SHA-1 exato nos logs para você colar no Firebase Console
+          # 3. Mostra o SHA-1 e o BASE64 exatos nos logs
           echo "==================== COPIE ESTE SHA-1 PARA O FIREBASE ===================="
           keytool -list -v -keystore ./debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:"
+          echo "==================== COPIE ESTE BASE64 PARA O SECRET ====================="
+          base64 -w 0 ./debug.keystore && echo ""
           echo "=========================================================================="
 
           if [ ! -f "./.env" ] && [ -f "./.env.example" ]; then
