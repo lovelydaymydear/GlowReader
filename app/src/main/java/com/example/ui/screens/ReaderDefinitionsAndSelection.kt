@@ -1460,6 +1460,11 @@ fun BatchAudioDownloadSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Text(
+                text = "Os arquivos WAV ficam no armazenamento privado do app (pasta audiobooks) para a reprodução offline. Para copiá-los para uma pasta acessível, como Downloads ou Google Drive, use os botões de exportação em MP3 ou M4A abaixo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             if (batchDownloadState.isDownloading || audioState.isDownloadingAudio) {
                 Card(

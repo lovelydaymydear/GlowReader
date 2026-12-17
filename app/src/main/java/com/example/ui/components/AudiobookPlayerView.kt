@@ -419,6 +419,32 @@ fun AudiobookPlayerScreen(
                 label = { Text(activeVoiceSummary, maxLines = 1) },
                 modifier = Modifier.testTag("audiobook_voice_synthesis_chip")
             )
+
+            if (audioState.isPlaying || audioState.isOfflineAudioMode) {
+                FilterChip(
+                    selected = false,
+                    onClick = {},
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (audioState.isOfflineAudioMode) {
+                                Icons.Rounded.Download
+                            } else {
+                                Icons.Rounded.GraphicEq
+                            },
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            if (audioState.isOfflineAudioMode) "Baixado" else "Síntese ao vivo",
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier.testTag("audiobook_audio_source_chip")
+                )
+            }
         }
 
         // 2. 5 Player Layout Picker Chips
