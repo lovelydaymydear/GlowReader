@@ -3053,7 +3053,7 @@ class TtsAudiobookManager(context: Context) {
                         val pcm = ByteArray(mono.size * 2)
                         val bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
                         for (i in mono.indices) bb.putShort(i * 2, mono[i])
-                        buildAcousticPcmWordTimings(part.segment, pcm, parsedWav.sampleRate, part.acousticMapping)
+                        buildAcousticPcmWordTimings(part.segment, pcm, parsedWav.sampleRate, part.acousticMapping ?: part.spokenMapping)
                     } else null
 
                     if (!acoustic.isNullOrEmpty()) {
@@ -3637,7 +3637,7 @@ class TtsAudiobookManager(context: Context) {
                 val writtenPcmBytes = AtomicLong(0L)
                 val totalMs = ((pcmBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
                 val actualDurationMsRef = AtomicLong(totalMs)
-                val timings = buildAcousticPcmWordTimings(segment, pcmBytes, NATIVE_PCM_SAMPLE_RATE)
+                val timings = buildAcousticPcmWordTimings(segment, pcmBytes, NATIVE_PCM_SAMPLE_RATE, mapping)
                 val hasNextSegment = segmentIndex + 1 < currentSegments.size
 
                 startNativePcmWordTicker(
@@ -3652,7 +3652,8 @@ class TtsAudiobookManager(context: Context) {
                     writtenPcmBytes = writtenPcmBytes,
                     track = track,
                     trackBaseFrames = effectiveBaseFrames,
-                    gen = gen
+                    gen = gen,
+                    acousticMapping = mapping
                 )
 
                 val completedOk = withContext(Dispatchers.IO) {
@@ -4716,7 +4717,7 @@ class TtsAudiobookManager(context: Context) {
                         actualAudioDurationMs = totalMs
                     )
                 } else {
-                    buildAcousticPcmWordTimings(segment, ready.pcmBytes, NATIVE_PCM_SAMPLE_RATE)
+                    buildAcousticPcmWordTimings(segment, ready.pcmBytes, NATIVE_PCM_SAMPLE_RATE, effectiveMapping)
                 }
 
                 startNativePcmWordTicker(
@@ -4791,7 +4792,8 @@ class TtsAudiobookManager(context: Context) {
                     writtenPcmBytes = writtenPcmBytes,
                     track = track,
                     trackBaseFrames = effectiveTrackBaseFrames,
-                    gen = gen
+                    gen = gen,
+                    acousticMapping = mapping
                 )
 
                 withContext(Dispatchers.IO) {
