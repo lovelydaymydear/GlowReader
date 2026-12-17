@@ -107,11 +107,13 @@ import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.SmartIndexEntry
+import com.example.engine.AudioExportEngine
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
 import com.example.ui.theme.HighlightInkColor
 import com.example.ui.theme.LocalReaderTheme
+import java.io.File
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1547,7 +1549,7 @@ fun SmartIndexAndChaptersSheet(
                                                 )
                                             }
                                         }
-                                        if (!ch.audioFilePath.isNullOrBlank()) {
+                                        if (!ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))) {
                                             Icon(
                                                 Icons.Rounded.CloudDone,
                                                 contentDescription = "Áudio offline disponível",

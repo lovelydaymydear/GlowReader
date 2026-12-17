@@ -1530,7 +1530,7 @@ class TtsAudiobookManager(context: Context) {
     fun isOfflineAudioMatchingCurrentVoice(wavPath: String?): Boolean {
         if (wavPath.isNullOrBlank()) return false
         val wavFile = File(wavPath)
-        if (!wavFile.exists() || wavFile.length() <= 44L) return false
+        if (!AudioExportEngine.isValidWavFile(wavFile)) return false
         val sidecar = File("${wavFile.absolutePath}.voice.txt")
         if (!sidecar.exists()) {
             return !useMicrosoftOnline && !useNeuralOffline
@@ -6112,19 +6112,7 @@ class TtsAudiobookManager(context: Context) {
         }
     }
 
-    private fun isValidWavFile(file: File): Boolean {
-        if (!file.isFile || file.length() <= 44L) return false
-        return try {
-            val header = ByteArray(12)
-            val read = file.inputStream().use { it.read(header) }
-            if (read < 12) return false
-            val riff = String(header, 0, 4, Charsets.US_ASCII)
-            val wave = String(header, 8, 4, Charsets.US_ASCII)
-            riff == "RIFF" && wave == "WAVE"
-        } catch (_: Exception) {
-            false
-        }
-    }
+    private fun isValidWavFile(file: File): Boolean = AudioExportEngine.isValidWavFile(file)
 
     private fun mergeWavFiles(parts: List<File>, dest: File, pauseMs: Int = 0) {
         if (parts.isEmpty()) return

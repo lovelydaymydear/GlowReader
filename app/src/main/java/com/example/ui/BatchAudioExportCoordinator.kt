@@ -152,7 +152,7 @@ internal class BatchAudioExportCoordinator(
                     )
                     res.onSuccess { (audioPath, timingsJson) ->
                         val audioFile = File(audioPath)
-                        if (!audioFile.isFile || audioFile.length() <= 44L) {
+                        if (!AudioExportEngine.isValidWavFile(audioFile)) {
                             failedCount++
                             if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                         } else {
@@ -259,10 +259,11 @@ internal class BatchAudioExportCoordinator(
         val job = DownloadNotificationBridge.downloadScope.launch {
             try {
                 val wavFiles = mutableListOf<File>()
+                var failedCount = 0
                 var firstError: String? = null
                 targets.forEachIndexed { idx, ch ->
                     if (activeToken != token) return@launch
-                    val existingFile = ch.audioFilePath?.let { File(it) }?.takeIf { it.exists() }
+                    val existingFile = ch.audioFilePath?.let { File(it) }?.takeIf { AudioExportEngine.isValidWavFile(it) }
                     if (existingFile != null) {
                         wavFiles.add(existingFile)
                     } else {
@@ -288,7 +289,8 @@ internal class BatchAudioExportCoordinator(
                         val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
                         res.onSuccess { (audioPath, timingsJson) ->
                             val audioFile = File(audioPath)
-                            if (!audioFile.isFile || audioFile.length() <= 44L) {
+                            if (!AudioExportEngine.isValidWavFile(audioFile)) {
+                                failedCount++
                                 if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                             } else {
                                 withContext(Dispatchers.IO) {
@@ -297,6 +299,7 @@ internal class BatchAudioExportCoordinator(
                                 wavFiles.add(audioFile)
                             }
                         }.onFailure { err ->
+                            failedCount++
                             if (firstError == null) {
                                 firstError = err.localizedMessage ?: "Falha na síntese de '${ch.title}'."
                             }
@@ -352,7 +355,10 @@ internal class BatchAudioExportCoordinator(
                 )
                 if (activeToken == token) {
                     exportRes.onSuccess {
-                        val msg = "Áudio exportado em ${format.extension.uppercase()} com sucesso!"
+                        val failSuffix = if (failedCount > 0) {
+                            " $failedCount capítulo(s) falharam${firstError?.let { ": $it" } ?: "."}"
+                        } else ""
+                        val msg = "Áudio exportado em ${format.extension.uppercase()} com sucesso!$failSuffix"
                         DownloadNotificationBridge.completeTask(
                             context = appContext,
                             taskId = taskId,
@@ -418,10 +424,11 @@ internal class BatchAudioExportCoordinator(
         val job = DownloadNotificationBridge.downloadScope.launch {
             try {
                 val chapterWavPairs = mutableListOf<Triple<Int, String, File>>()
+                var failedCount = 0
                 var firstError: String? = null
                 targets.forEachIndexed { idx, ch ->
                     if (activeToken != token) return@launch
-                    val existingFile = ch.audioFilePath?.let { File(it) }?.takeIf { it.exists() }
+                    val existingFile = ch.audioFilePath?.let { File(it) }?.takeIf { AudioExportEngine.isValidWavFile(it) }
                     if (existingFile != null) {
                         chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, existingFile))
                     } else {
@@ -447,7 +454,8 @@ internal class BatchAudioExportCoordinator(
                         val res = ttsManager.downloadChapterAudiobook(ch.id, ch.contentText, mediaRanges)
                         res.onSuccess { (audioPath, timingsJson) ->
                             val audioFile = File(audioPath)
-                            if (!audioFile.isFile || audioFile.length() <= 44L) {
+                            if (!AudioExportEngine.isValidWavFile(audioFile)) {
+                                failedCount++
                                 if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                             } else {
                                 withContext(Dispatchers.IO) {
@@ -456,6 +464,7 @@ internal class BatchAudioExportCoordinator(
                                 chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, audioFile))
                             }
                         }.onFailure { err ->
+                            failedCount++
                             if (firstError == null) {
                                 firstError = err.localizedMessage ?: "Falha na síntese de '${ch.title}'."
                             }
@@ -507,7 +516,10 @@ internal class BatchAudioExportCoordinator(
                 )
                 if (activeToken == token) {
                     res.onSuccess { count ->
-                        val msg = "$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!"
+                        val failSuffix = if (failedCount > 0) {
+                            " $failedCount capítulo(s) falharam${firstError?.let { ": $it" } ?: "."}"
+                        } else ""
+                        val msg = "$count capítulo(s) salvos em ${format.extension.uppercase()} com o título de cada capítulo!$failSuffix"
                         DownloadNotificationBridge.completeTask(
                             context = appContext,
                             taskId = taskId,
