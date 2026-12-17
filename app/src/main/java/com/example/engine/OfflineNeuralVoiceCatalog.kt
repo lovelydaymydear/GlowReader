@@ -11,13 +11,13 @@ enum class NeuralTtsFamily(
         id = "KOKORO",
         labelPt = "Kokoro-82M Original (Sherpa-ONNX)",
         shortLabel = "Kokoro",
-        descriptionPt = "Modelo neural Kokoro-82M INT8 original com prosódia padrão"
+        descriptionPt = "Modelo neural Kokoro-82M original em precisão total FP32 (sem chiado INT8)"
     ),
-    KOKORO_PARADEE(
-        id = "KOKORO_PARADEE",
-        labelPt = "Kokoro Modo Paradee (Turbo)",
-        shortLabel = "Kokoro Paradee",
-        descriptionPt = "Vozes Kokoro-82M em modo contínuo rápido de baixa latência (compartilha os mesmos arquivos)"
+    PARADEE(
+        id = "PARADEE",
+        labelPt = "Paradee-8M (ONNX Ultra-Rápido)",
+        shortLabel = "Paradee",
+        descriptionPt = "Sintetizador independente de 8M parâmetros via ONNX Runtime (~25–60× mais rápido que tempo real em CPU)"
     ),
     PARLER(
         id = "PARLER",
@@ -67,10 +67,15 @@ data class NeuralVoicePreset(
     val phononVoiceFile: String? = null,
     val phononModelLang: String = "",
     val kittenVoiceKey: String? = null,
-    val kittenModelLang: String = ""
+    val kittenModelLang: String = "",
+    val paradeeVoiceKey: String? = null,
+    val paradeePackKey: String = "",
+    val paradeeModelFile: String? = null,
+    val paradeeRemotePath: String? = null,
+    val paradeeVoiceIndex: Int = 0
 ) {
-    val isKokoroBacked: Boolean get() = (family == NeuralTtsFamily.KOKORO || family == NeuralTtsFamily.KOKORO_PARADEE) && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
-    val isKokoroParadee: Boolean get() = family == NeuralTtsFamily.KOKORO_PARADEE
+    val isKokoroBacked: Boolean get() = family == NeuralTtsFamily.KOKORO && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
+    val isParadeeBacked: Boolean get() = family == NeuralTtsFamily.PARADEE && !paradeeVoiceKey.isNullOrBlank() && paradeePackKey.isNotBlank() && !paradeeModelFile.isNullOrBlank()
     val isPiperBacked: Boolean get() = !piperArchiveName.isNullOrBlank()
     val isPocketBacked: Boolean get() = family == NeuralTtsFamily.POCKET && !pocketPromptPath.isNullOrBlank()
     val isPhononBacked: Boolean get() = family == NeuralTtsFamily.PHONON && !phononVoiceName.isNullOrBlank() && !phononVoiceFile.isNullOrBlank() && phononModelLang.isNotBlank()
@@ -127,7 +132,25 @@ object OfflineNeuralVoiceCatalog {
         "en" -> 115
         else -> 150
     }
-    const val KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
+    const val PARADEE_PREFIX = "paradee:"
+    const val LEGACY_KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
+    const val PARADEE_PACK_PT_BR = "pt-br"
+    const val PARADEE_PACK_MULTI = "multi-v1.3"
+    const val PARADEE_PT_BR_BASE_MODEL_ID = "__paradee_base_pt_br__"
+    const val PARADEE_MULTI_BASE_MODEL_ID = "__paradee_base_multi__"
+    const val PARADEE_PT_BR_REPO = "eraldohug/Paradee-8M-PtBr"
+    const val PARADEE_MULTI_REPO = "sahilmahendrakar/Paradee-8M-v1.3"
+
+    fun paradeeRepoForPack(packKey: String): String = when (packKey.lowercase()) {
+        PARADEE_PACK_PT_BR -> PARADEE_PT_BR_REPO
+        else -> PARADEE_MULTI_REPO
+    }
+
+    fun paradeeFileUrl(packKey: String, remotePath: String): String =
+        "https://huggingface.co/${paradeeRepoForPack(packKey)}/resolve/main/${remotePath.trimStart('/')}"
+
+    fun paradeeTreeApiUrl(packKey: String): String =
+        "https://huggingface.co/api/models/${paradeeRepoForPack(packKey)}/tree/main"
     const val PHONON_DEFAULT_LANG = "pt"
     const val PHONON_MULTILINGUAL_KEY = "multilingual"
     const val PHONON_MULTILINGUAL_REPO = "gradium/phonon-40m-multilingual"
@@ -173,7 +196,7 @@ object OfflineNeuralVoiceCatalog {
     const val SHERPA_RELEASES_BASE =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
     const val KOKORO_ARCHIVE_URL =
-        "${SHERPA_RELEASES_BASE}kokoro-int8-multi-lang-v1_0.tar.bz2"
+        "${SHERPA_RELEASES_BASE}kokoro-multi-lang-v1_0.tar.bz2"
     const val POCKET_ARCHIVE_URL =
         "${SHERPA_RELEASES_BASE}sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2"
     const val KYUTAI_VOICES_BASE =
@@ -211,11 +234,27 @@ object OfflineNeuralVoiceCatalog {
     val CREATOR_CREDITS: List<NeuralModelCreatorCredit> = listOf(
         NeuralModelCreatorCredit(
             id = "kokoro",
-            projectName = "Kokoro-82M Multi-Lang v1.0",
+            projectName = "Kokoro-82M Multi-Lang v1.0 (FP32)",
             authors = "hexgrad • Yinghao Aaron Li (StyleTTS 2)",
             license = "Apache 2.0",
             sourceRepo = "huggingface.co/hexgrad/Kokoro-82M",
-            rolePt = "Modelo neural compacto de 82M parâmetros com 53 vozes oficiais em 9 idiomas (Original e Modo Paradee)."
+            rolePt = "Modelo neural original de 82M parâmetros em precisão total FP32 via Sherpa-ONNX (35 vozes em 9 idiomas)."
+        ),
+        NeuralModelCreatorCredit(
+            id = "paradee_tts",
+            projectName = "Paradee-8M v1.3",
+            authors = "Sahil Mahendrakar",
+            license = "Apache 2.0",
+            sourceRepo = "github.com/sahilmahendrakar/paradee • huggingface.co/sahilmahendrakar/Paradee-8M-v1.3",
+            rolePt = "Sintetizador independente ultraleve de 8M parâmetros (ONNX Runtime, ~8,5 MB INT8) com 8 vozes em inglês, espanhol, francês e hindi."
+        ),
+        NeuralModelCreatorCredit(
+            id = "paradee_ptbr",
+            projectName = "Paradee-8M-PtBr",
+            authors = "eraldohug (baseado em Paradee-8M / Kokoro-82M)",
+            license = "Apache 2.0",
+            sourceRepo = "huggingface.co/eraldohug/Paradee-8M-PtBr",
+            rolePt = "Modelos Paradee-8M dedicados para português do Brasil (~8,5 MB por voz: Dora e Alex)."
         ),
         NeuralModelCreatorCredit(
             id = "pocket_tts",
@@ -243,7 +282,7 @@ object OfflineNeuralVoiceCatalog {
         ),
         NeuralModelCreatorCredit(
             id = "parler_tts",
-            projectName = "Parler-TTS (ParadeeVozes)",
+            projectName = "Parler-TTS",
             authors = "Hugging Face — Yoach Lacombe, Sanchit Gandhi & Colaboradores",
             license = "Apache 2.0",
             sourceRepo = "github.com/huggingface/parler-tts",
@@ -562,25 +601,168 @@ object OfflineNeuralVoiceCatalog {
         NeuralVoicePreset("kitten:pt_caio", "Caio (Kitten PT-BR)", NeuralTtsFamily.KITTEN, "pt-BR", "Português (Brasil)", "Masculina", "Voz neural leve Kitten TTS 2 Nano • masculina 2", kittenVoiceKey = "caio", kittenModelLang = "pt", estimatedMb = 21)
     )
 
-    private val KOKORO_PARADEE_VOICES: List<NeuralVoicePreset> = KOKORO_ORIGINAL_VOICES
-        .filter { it.family == NeuralTtsFamily.KOKORO }
-        .map { orig ->
-            val cleanName = if (orig.displayName.endsWith(")")) {
-                orig.displayName.dropLast(1) + " • Paradee)"
-            } else {
-                orig.displayName + " (Paradee)"
-            }
-            orig.copy(
-                id = orig.id.replaceFirst("kokoro:", KOKORO_PARADEE_PREFIX),
-                displayName = cleanName,
-                family = NeuralTtsFamily.KOKORO_PARADEE,
-                styleNotePt = "${orig.styleNotePt} • Modo Paradee contínuo rápido"
-            )
-        }
+    // ==================== PARADEE-8M (Sintetizador ONNX independente, ~8,5 MB INT8) ====================
+    private val PARADEE_VOICES: List<NeuralVoicePreset> = listOf(
+        // Português Brasil — eraldohug/Paradee-8M-PtBr (1 arquivo ONNX por voz, Apache 2.0)
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}pf_dora",
+            displayName = "Dora (Paradee PT-BR)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "pt-BR",
+            languageLabelPt = "Português (Brasil)",
+            gender = "Feminina",
+            styleNotePt = "Motor Paradee-8M PT-BR dedicado (~8,5 MB) • feminino natural e ultra-rápido em CPU",
+            estimatedMb = 9,
+            paradeeVoiceKey = "pf_dora",
+            paradeePackKey = PARADEE_PACK_PT_BR,
+            paradeeModelFile = "paradee_dora_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_dora_int8.onnx",
+            paradeeVoiceIndex = 0
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}pm_alex",
+            displayName = "Alex (Paradee PT-BR)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "pt-BR",
+            languageLabelPt = "Português (Brasil)",
+            gender = "Masculina",
+            styleNotePt = "Motor Paradee-8M PT-BR dedicado (~8,5 MB) • masculino claro e ultra-rápido em CPU",
+            estimatedMb = 9,
+            paradeeVoiceKey = "pm_alex",
+            paradeePackKey = PARADEE_PACK_PT_BR,
+            paradeeModelFile = "paradee_alex_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_alex_int8.onnx",
+            paradeeVoiceIndex = 0
+        ),
+        // Multilíngue oficial — sahilmahendrakar/Paradee-8M-v1.3 (8 vozes no mesmo arquivo ~8,5 MB, Apache 2.0)
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}af_heart",
+            displayName = "Heart (Paradee EN-US)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "en-US",
+            languageLabelPt = "Inglês (EUA)",
+            gender = "Feminina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz principal americana em CPU",
+            estimatedMb = 9,
+            paradeeVoiceKey = "af_heart",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 0
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}am_puck",
+            displayName = "Puck (Paradee EN-US)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "en-US",
+            languageLabelPt = "Inglês (EUA)",
+            gender = "Masculina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz masculina americana dinâmica",
+            estimatedMb = 9,
+            paradeeVoiceKey = "am_puck",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 2
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}bf_isabella",
+            displayName = "Isabella (Paradee EN-GB)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "en-GB",
+            languageLabelPt = "Inglês (Reino Unido)",
+            gender = "Feminina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz feminina britânica literária",
+            estimatedMb = 9,
+            paradeeVoiceKey = "bf_isabella",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 1
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}bm_fable",
+            displayName = "Fable (Paradee EN-GB)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "en-GB",
+            languageLabelPt = "Inglês (Reino Unido)",
+            gender = "Masculina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz masculina britânica narrativa",
+            estimatedMb = 9,
+            paradeeVoiceKey = "bm_fable",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 3
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}em_alex",
+            displayName = "Alex (Paradee ES)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "es-ES",
+            languageLabelPt = "Espanhol",
+            gender = "Masculina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz masculina espanhola",
+            estimatedMb = 9,
+            paradeeVoiceKey = "em_alex",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 7
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}ff_siwis",
+            displayName = "Siwis (Paradee FR)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "fr-FR",
+            languageLabelPt = "Francês",
+            gender = "Feminina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz feminina francesa natural",
+            estimatedMb = 9,
+            paradeeVoiceKey = "ff_siwis",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 6
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}hf_alpha",
+            displayName = "Alpha (Paradee HI)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "hi-IN",
+            languageLabelPt = "Hindi",
+            gender = "Feminina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz feminina hindi",
+            estimatedMb = 9,
+            paradeeVoiceKey = "hf_alpha",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 4
+        ),
+        NeuralVoicePreset(
+            id = "${PARADEE_PREFIX}hm_omega",
+            displayName = "Omega (Paradee HI)",
+            family = NeuralTtsFamily.PARADEE,
+            languageCode = "hi-IN",
+            languageLabelPt = "Hindi",
+            gender = "Masculina",
+            styleNotePt = "Paradee-8M v1.3 oficial • voz masculina hindi",
+            estimatedMb = 9,
+            paradeeVoiceKey = "hm_omega",
+            paradeePackKey = PARADEE_PACK_MULTI,
+            paradeeModelFile = "paradee_int8.onnx",
+            paradeeRemotePath = "onnx/paradee_int8.onnx",
+            paradeeVoiceIndex = 5
+        )
+    )
+
+    fun paradeeVoicesForPack(packKey: String): List<NeuralVoicePreset> =
+        PARADEE_VOICES.filter { it.paradeePackKey == packKey }
 
     val ALL_VOICES: List<NeuralVoicePreset> = buildList {
         addAll(KOKORO_ORIGINAL_VOICES.filter { it.family == NeuralTtsFamily.KOKORO })
-        addAll(KOKORO_PARADEE_VOICES)
+        addAll(PARADEE_VOICES)
         addAll(KOKORO_ORIGINAL_VOICES.filter { it.family != NeuralTtsFamily.KOKORO })
         addAll(PHONON_VOICES)
         addAll(KITTEN_VOICES)
@@ -589,6 +771,26 @@ object OfflineNeuralVoiceCatalog {
     fun findVoice(id: String?): NeuralVoicePreset? {
         if (id.isNullOrBlank()) return null
         return ALL_VOICES.firstOrNull { it.id == id }
+    }
+
+    /**
+     * Resolves a canonical voice ID or a legacy saved ID (such as `kokoro_paradee:*` from older builds)
+     * without breaking existing user preferences or book voice profiles.
+     */
+    fun resolveVoiceOrLegacy(id: String?): NeuralVoicePreset? {
+        if (id.isNullOrBlank()) return null
+        findVoice(id)?.let { return it }
+        if (id.startsWith(LEGACY_KOKORO_PARADEE_PREFIX)) {
+            val suffix = id.removePrefix(LEGACY_KOKORO_PARADEE_PREFIX)
+            findVoice("$PARADEE_PREFIX$suffix")?.let { return it }
+            findVoice("kokoro:$suffix")?.let { return it }
+        }
+        return when (id) {
+            "kokoro:em_santa" -> findVoice("kokoro:em_alex")
+            "pocket:alba_pt", "pocket:azelma_en" -> findVoice("pocket:alba_casual")
+            "pocket:marius_pt", "pocket:jean_en" -> findVoice("pocket:rafael")
+            else -> null
+        }
     }
 
     fun findPhononVoiceByFileName(normalizedBaseName: String): NeuralVoicePreset? {

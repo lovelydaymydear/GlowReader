@@ -89,6 +89,8 @@ data class NeuralVoiceActions(
     val onSelectNeuralDialogueVoice: (String?) -> Unit = {},
     val onDownloadKokoroBase: () -> Unit = {},
     val onDeleteKokoroBase: () -> Unit = {},
+    val onDownloadParadeePack: (String) -> Unit = {},
+    val onDeleteParadeePack: (String) -> Unit = {},
     val onDownloadPocketBase: () -> Unit = {},
     val onDownloadPocketLanguage: (String) -> Unit = {},
     val onDeletePocketBase: () -> Unit = {},
@@ -120,12 +122,17 @@ fun NeuralOfflineVoicesSection(
     var showCreatorCredits by remember { mutableStateOf(false) }
     var showPhononAuthDialog by remember { mutableStateOf(false) }
 
-    val selectedNarrationPreset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralVoiceId)
+    val selectedNarrationPreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralVoiceId)
     val selectedNarrationClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralVoiceId }
-    val selectedDialoguePreset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralDialogueVoiceId)
+    val selectedDialoguePreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralDialogueVoiceId)
     val selectedDialogueClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralDialogueVoiceId }
 
     val isKokoroBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
+    val isParadeePtDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID
+    val isParadeeMultiDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
+    val paradeePtTotal = remember {
+        OfflineNeuralVoiceCatalog.paradeeVoicesForPack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR).size
+    }
     val isPocketBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
     val phononBaseId = OfflineNeuralVoiceCatalog.phononBaseModelId(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
     val isPhononBaseDownloading = neuralState.activeDownloadId == phononBaseId
@@ -173,7 +180,7 @@ fun NeuralOfflineVoicesSection(
                     val readyCount = neuralState.downloadedVoiceIds.size + neuralState.clonedVoices.size
                     val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
                     Text(
-                        text = "Kokoro Original • Kokoro Paradee • Piper VITS • Pocket TTS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
+                        text = "Kokoro Original • Paradee-8M • Piper VITS • Pocket TTS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.8f)
                     )
@@ -195,36 +202,65 @@ fun NeuralOfflineVoicesSection(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                    if (neuralState.isKokoroBaseReady) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Kokoro-82M Original (FP32) — Sherpa-ONNX
+            if (neuralState.isKokoroBaseReady && !neuralState.isKokoroLegacyInt8Installed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Kokoro-82M Original (FP32) instalado",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = actions.onDeleteKokoroBase,
+                        enabled = neuralState.activeDownloadId == null,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_kokoro_base_btn")
+                    ) {
+                        Text("Remover")
+                    }
+                }
+            } else if (neuralState.isKokoroBaseReady && neuralState.isKokoroLegacyInt8Installed) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Kokoro-82M INT8 legado instalado (pode gerar chiado)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = theme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Kokoro-82M Multi-Lang instalado",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = theme.onSurface
-                            )
-                        }
-                        TextButton(
-                            onClick = actions.onDeleteKokoroBase,
-                            enabled = neuralState.activeDownloadId == null
-                        ) {
-                            Text("Remover")
-                        }
-                    } else {
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(
                             onClick = actions.onDownloadKokoroBase,
                             enabled = !isKokoroBaseDownloading,
@@ -232,20 +268,197 @@ fun NeuralOfflineVoicesSection(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("download_kokoro_base_btn")
+                                .testTag("upgrade_kokoro_fp32_btn")
                         ) {
                             if (isKokoroBaseDownloading) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Baixando...")
+                                Text("Atualizando...")
                             } else {
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Baixar Kokoro Multi-Lang (~115 MB)")
+                                Text("Atualizar FP32 (~350 MB)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        TextButton(
+                            onClick = actions.onDeleteKokoroBase,
+                            enabled = neuralState.activeDownloadId == null,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("delete_kokoro_base_btn")
+                        ) {
+                            Text("Remover")
                         }
                     }
                 }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = actions.onDownloadKokoroBase,
+                        enabled = !isKokoroBaseDownloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_kokoro_base_btn")
+                    ) {
+                        if (isKokoroBaseDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixando...")
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixar Kokoro Original FP32 (~350 MB)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "Kokoro-82M Original (Hexgrad / Sherpa-ONNX): versão em precisão total FP32 (~401 MB extraído), sem o chiado da versão antiga INT8.",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.onSurface.copy(alpha = 0.7f)
+            )
+
+            HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.6f))
+
+            // Paradee-8M (ONNX Runtime) — independent ultra-fast synthesizer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (neuralState.isParadeePtBrReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Paradee-8M PT-BR instalado (Dora e Alex)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = { actions.onDeleteParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR) },
+                        enabled = neuralState.activeDownloadId == null,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_paradee_pt_br_btn")
+                    ) {
+                        Text("Remover")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { actions.onDownloadParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR) },
+                        enabled = !isParadeePtDownloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_paradee_pt_br_btn")
+                    ) {
+                        if (isParadeePtDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixando...")
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val label = if (neuralState.paradeePtBrInstalledCount > 0) {
+                                "Completar Paradee PT-BR (${neuralState.paradeePtBrInstalledCount}/$paradeePtTotal)"
+                            } else {
+                                "Baixar Paradee PT-BR (~17 MB • 2 vozes)"
+                            }
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (neuralState.paradeePtBrInstalledCount > 0) {
+                        TextButton(
+                            onClick = { actions.onDeleteParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR) },
+                            enabled = neuralState.activeDownloadId == null,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("delete_paradee_pt_br_btn")
+                        ) {
+                            Text("Remover")
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (neuralState.isParadeeMultiReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Paradee-8M v1.3 instalado (8 vozes)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = { actions.onDeleteParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI) },
+                        enabled = neuralState.activeDownloadId == null,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_paradee_multi_btn")
+                    ) {
+                        Text("Remover")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { actions.onDownloadParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI) },
+                        enabled = !isParadeeMultiDownloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_paradee_multi_btn")
+                    ) {
+                        if (isParadeeMultiDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixando...")
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixar Paradee v1.3 (~9 MB • 8 vozes)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "Paradee-8M (ONNX Runtime): motor separado de 8M (~25–60× mais rápido que tempo real em CPU). PT-BR traz Dora e Alex; v1.3 traz 8 vozes em EN, ES, FR e HI. Não compartilha arquivos com o Kokoro.",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.onSurface.copy(alpha = 0.7f)
+            )
+
+            HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.6f))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -540,7 +753,8 @@ fun NeuralOfflineVoicesSection(
                 if (selectedNarrationClone != null) {
                     st.isPocketBaseReady
                 } else {
-                    preferences.ttsNeuralVoiceId in st.downloadedVoiceIds
+                    val resolvedId = selectedNarrationPreset?.id ?: preferences.ttsNeuralVoiceId
+                    resolvedId in st.downloadedVoiceIds
                 }
             }
             Text(
@@ -936,8 +1150,11 @@ private fun NeuralVoicePickerDialog(
 ) {
     val theme = LocalReaderTheme.current
     val neuralState = actions.neuralState
+    val resolvedCurrentId = remember(currentVoiceId) {
+        OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(currentVoiceId)?.id ?: currentVoiceId
+    }
     var search by remember { mutableStateOf("") }
-    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, KOKORO, PARLER, POCKET, CLONED
+    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, KOKORO, PARADEE, PARLER, POCKET, PHONON, KITTEN, CLONED
     var selectedLangFilter by remember { mutableStateOf("ALL") }
 
     val langFilters = remember { OfflineNeuralVoiceCatalog.availableLanguageFilters() }
@@ -1021,7 +1238,7 @@ private fun NeuralVoicePickerDialog(
                     listOf(
                         "ALL" to "Todas",
                         "KOKORO" to "Kokoro Original",
-                        "KOKORO_PARADEE" to "Kokoro Paradee",
+                        "PARADEE" to "Paradee-8M",
                         "PARLER" to "Piper VITS",
                         "POCKET" to "Pocket (Kyutai)",
                         "PHONON" to "Phonon (Gradium)",
@@ -1032,7 +1249,9 @@ private fun NeuralVoicePickerDialog(
                             selected = selectedFamilyFilter == key,
                             onClick = { selectedFamilyFilter = key },
                             label = { Text(label, maxLines = 1) },
-                            modifier = Modifier.testTag("neural_family_chip_$key")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("neural_family_chip_$key")
                         )
                     }
                 }
@@ -1127,13 +1346,22 @@ private fun NeuralVoicePickerDialog(
                     }
 
                     items(filteredPresets, key = { it.id }) { voice ->
+                        val paradeePackActionId = if (voice.isParadeeBacked) {
+                            if (voice.paradeePackKey.equals(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR, ignoreCase = true)) {
+                                OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID
+                            } else {
+                                OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
+                            }
+                        } else null
                         NeuralPresetVoiceRow(
                             voice = voice,
-                            isSelected = voice.id == currentVoiceId,
+                            isSelected = voice.id == currentVoiceId || voice.id == resolvedCurrentId,
                             isDownloaded = voice.id in neuralState.downloadedVoiceIds,
                             isPhononBaseReady = voice.isPhononBacked &&
                                 voice.phononModelLang.lowercase() in neuralState.phononReadyLangs,
-                            isDownloadingThis = neuralState.activeDownloadId == voice.id,
+                            isDownloadingThis = neuralState.activeDownloadId == voice.id ||
+                                (paradeePackActionId != null && neuralState.activeDownloadId == paradeePackActionId) ||
+                                (voice.isKokoroBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID),
                             downloadProgress = neuralState.activeDownloadProgress,
                             anyDownloading = neuralState.activeDownloadId != null,
                             onDownload = { actions.onDownloadNeuralVoice(voice.id) },
@@ -1279,8 +1507,8 @@ private fun NeuralPresetVoiceRow(
                         Text(
                             text = when {
                                 isDownloadingThis -> "Baixando..."
-                                voice.isKokoroParadee -> "Baixar Kokoro Paradee"
-                                voice.isKokoroBacked -> "Baixar Kokoro Original"
+                                voice.isParadeeBacked -> "Baixar Paradee (~${voice.estimatedMb} MB)"
+                                voice.isKokoroBacked -> "Baixar Kokoro FP32"
                                 voice.isPocketBacked -> "Baixar Prompt + Pocket"
                                 voice.isPhononBacked && isPhononBaseReady -> "Baixar voz (sem token)"
                                 voice.isPhononBacked && voice.phononModelLang.lowercase() == "en" -> "Baixar Phonon EN (sem token)"

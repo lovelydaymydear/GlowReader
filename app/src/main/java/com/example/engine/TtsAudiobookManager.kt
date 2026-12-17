@@ -519,7 +519,7 @@ class TtsAudiobookManager(context: Context) {
         "android_${_state.value.activeEnginePackage.orEmpty()}_${_state.value.speechRate}_${_state.value.pitch}_${androidNarrationVoiceName.orEmpty()}_${if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"}"
 
     private fun neuralPrefetchSessionTag(): String =
-        "neural_${_state.value.speechRate}_${_state.value.pitch}_${neuralNarrationVoiceId}_${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else "OFF"}_${voiceQuality.name}_${expressiveness.name}_${sentencePauseMs}"
+        "neural_v2_${_state.value.speechRate}_${_state.value.pitch}_${neuralNarrationVoiceId}_${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else "OFF"}_${neuralEngine.kokoroPrecisionTag()}_${voiceQuality.name}_${expressiveness.name}_${sentencePauseMs}"
 
     private fun nativePrefetchSessionTag(): String =
         "online_${ttsOnlineBackend}_${_state.value.speechRate}_${_state.value.pitch}_${msNarrationVoice}_${if (dialogueVoiceEnabled) msDialogueVoice else "OFF"}"
@@ -1791,8 +1791,12 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun buildCurrentVoiceStamp(): String = when {
-        useNeuralOffline ->
-            "NEURAL|$neuralNarrationVoiceId|${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""}|${voiceQuality.name}|${expressiveness.name}|${sentencePauseMs}"
+        useNeuralOffline -> {
+            val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
+            val usesKokoro = neuralNarrationVoiceId.startsWith("kokoro:") || activeDia.startsWith("kokoro:")
+            val kokoroSuffix = if (usesKokoro) "|${neuralEngine.kokoroPrecisionTag()}" else ""
+            "NEURAL|$neuralNarrationVoiceId|$activeDia|${voiceQuality.name}|${expressiveness.name}|${sentencePauseMs}$kokoroSuffix"
+        }
         useMicrosoftOnline ->
             "ONLINE|$ttsOnlineBackend|$msNarrationVoice|${if (dialogueVoiceEnabled) msDialogueVoice else ""}|${sentencePauseMs}"
         else ->
@@ -1853,7 +1857,8 @@ class TtsAudiobookManager(context: Context) {
 
         if (overrideNeuralVoiceId != null || (useNeuralOffline && overrideMsVoice == null && overrideAndroidVoice == null)) {
             val targetNeuralId = overrideNeuralVoiceId ?: neuralNarrationVoiceId
-            val isParadeePreview = targetNeuralId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX)
+            val previewPreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(targetNeuralId)
+            val isParadeePreview = previewPreset?.isParadeeBacked == true
             playbackGeneration++
             val gen = playbackGeneration
             requestAudioFocus()
@@ -4332,12 +4337,14 @@ class TtsAudiobookManager(context: Context) {
         msPlaybackJob = scope.launch {
             val prefKey = neuralPrefetchKey(chapterId, segmentIndex)
             val recentKey = recentSegmentCacheKey(neuralPrefetchSessionTag(), chapterId, segment, mapping.spokenText)
-            val isKokoroVoice = targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ||
-                targetVoiceId.startsWith("kokoro:")
-            // For Kokoro, do not block on a partial full-segment prefetch; start clause streaming right away.
+            val resolvedVoicePreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(targetVoiceId)
+            val isStreamingNeuralVoice = resolvedVoicePreset?.isKokoroBacked == true ||
+                resolvedVoicePreset?.isParadeeBacked == true
+            // For streaming neural engines (Kokoro Original and Paradee-8M), start streaming
+            // without blocking on a partial full-segment prefetch.
             val prefEntry = withContext(Dispatchers.IO) {
                 runCatching {
-                    chapterPrefetchCoordinator.takeOrAwait(prefKey, cancelIfInFlight = isKokoroVoice)
+                    chapterPrefetchCoordinator.takeOrAwait(prefKey, cancelIfInFlight = isStreamingNeuralVoice)
                 }.getOrNull()
             }
             val recentHit = if (prefEntry == null) {
@@ -4354,7 +4361,7 @@ class TtsAudiobookManager(context: Context) {
                 scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
             }
 
-            val isKokoroLiveStream = prefetchedPcm == null && isKokoroVoice
+            val isKokoroLiveStream = prefetchedPcm == null && isStreamingNeuralVoice
             val timingMapping = neuralTimingMapping(mapping, targetVoiceId)
 
             if (isKokoroLiveStream) {
@@ -4378,14 +4385,7 @@ class TtsAudiobookManager(context: Context) {
 
                 val writtenPcmBytes = AtomicLong(0L)
                 val streamLeadTrimRef = AtomicLong(0L)
-                val kokoroModeBoost = when {
-                    targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ->
-                        OfflineNeuralTtsEngine.KOKORO_PARADEE_BASE_RATE
-                    targetVoiceId.startsWith("kokoro:") ->
-                        OfflineNeuralTtsEngine.KOKORO_ORIGINAL_BASE_RATE
-                    else -> 1.0f
-                }
-                val estSegDurMs = (estimateSegmentDurationMsFromWeight(segment.text, speechRate, 5.2f) / kokoroModeBoost)
+                val estSegDurMs = estimateSegmentDurationMsFromWeight(segment.text, speechRate, 5.2f)
                     .toLong()
                     .coerceAtLeast(240L)
                 val actualDurationMsRef = AtomicLong(estSegDurMs)

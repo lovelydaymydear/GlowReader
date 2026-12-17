@@ -422,6 +422,8 @@ private fun LuminaMainShell(
             onSelectNeuralDialogueVoice = { viewModel.setNeuralDialogueVoice(it) },
             onDownloadKokoroBase = { viewModel.downloadKokoroBaseModel() },
             onDeleteKokoroBase = { viewModel.deleteKokoroBaseModel() },
+            onDownloadParadeePack = { viewModel.downloadParadeePack(it) },
+            onDeleteParadeePack = { viewModel.deleteParadeePack(it) },
             onDownloadPocketBase = { viewModel.downloadPocketBaseModel() },
             onDownloadPocketLanguage = { viewModel.downloadPocketLanguageModel(it) },
             onDeletePocketBase = { viewModel.deletePocketBaseModel() },

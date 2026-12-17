@@ -10,6 +10,8 @@ import com.example.data.local.TtsVoiceQuality
 import com.example.engine.kitten.KittenTtsEngine
 import com.example.engine.kitten.KittenVoicePack
 import com.example.engine.kitten.KittenWordTiming
+import com.example.engine.paradee.ParadeeTtsEngine
+import com.example.engine.paradee.ParadeeVoicePack
 import com.example.engine.phonon.PhononModelImportHelper
 import com.example.engine.phonon.PhononNativeSupport
 import com.example.engine.phonon.PhononPickedFileKind
@@ -68,6 +70,10 @@ import kotlin.math.sqrt
 
 data class NeuralEngineUiState(
     val isKokoroBaseReady: Boolean = false,
+    val isKokoroLegacyInt8Installed: Boolean = false,
+    val isParadeePtBrReady: Boolean = false,
+    val isParadeeMultiReady: Boolean = false,
+    val paradeePtBrInstalledCount: Int = 0,
     val isPocketBaseReady: Boolean = false,
     val pocketReadyLangs: Set<String> = emptySet(),
     val isKittenBaseReady: Boolean = false,
@@ -90,6 +96,8 @@ class OfflineNeuralTtsEngine(context: Context) {
     }
     private val rootDir: File get() = File(appContext.filesDir, "neural_tts").apply { mkdirs() }
     private val kokoroDir: File get() = File(rootDir, "kokoro_v1").apply { mkdirs() }
+    private val paradeeRootDir: File get() = File(rootDir, "paradee").apply { mkdirs() }
+    private val paradeeEngineCache = LinkedHashMap<String, ParadeeTtsEngine>(3, 0.75f, true)
     private val pocketDir: File get() = File(rootDir, "pocket_v1").apply { mkdirs() }
     private val pocketPromptsDir: File get() = File(rootDir, "pocket_prompts").apply { mkdirs() }
     private val piperDir: File get() = File(rootDir, "piper_v1").apply { mkdirs() }
@@ -138,8 +146,14 @@ class OfflineNeuralTtsEngine(context: Context) {
     }
 
     fun refreshLocalInventory() {
-        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.int8.onnx", "model.onnx", "voices.bin"))
+        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.onnx", "model.int8.onnx", "voices.bin"))
         val kokoroReady = hasValidKokoroBase(kokoroDir)
+        val kokoroLegacyInt8 = isKokoroLegacyInt8Directory(kokoroDir)
+        val paradeePtVoices = OfflineNeuralVoiceCatalog.paradeeVoicesForPack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR)
+        val paradeePtInstalledCount = paradeePtVoices.count { hasValidParadeeVoice(it) }
+        val paradeePtReady = paradeePtVoices.isNotEmpty() && paradeePtInstalledCount == paradeePtVoices.size
+        val paradeeMultiVoices = OfflineNeuralVoiceCatalog.paradeeVoicesForPack(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI)
+        val paradeeMultiReady = paradeeMultiVoices.isNotEmpty() && paradeeMultiVoices.all { hasValidParadeeVoice(it) }
         val pocketReady = hasValidPocketBase(pocketDir)
         val pocketReadyLangs = OfflineNeuralVoiceCatalog.POCKET_SUPPORTED_LANG_PREFIXES.filter { lang ->
             if (lang == "en") pocketReady else hasValidPocketBase(pocketLangDir(lang))
@@ -167,6 +181,10 @@ class OfflineNeuralTtsEngine(context: Context) {
         _state.update {
             it.copy(
                 isKokoroBaseReady = kokoroReady,
+                isKokoroLegacyInt8Installed = kokoroLegacyInt8,
+                isParadeePtBrReady = paradeePtReady,
+                isParadeeMultiReady = paradeeMultiReady,
+                paradeePtBrInstalledCount = paradeePtInstalledCount,
                 isPocketBaseReady = pocketReady,
                 pocketReadyLangs = pocketReadyLangs,
                 isKittenBaseReady = kittenReady,
@@ -177,6 +195,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 storageUsedMb = (totalBytes / (1024f * 1024f))
             )
         }
+    }
+
+    fun kokoroPrecisionTag(): String = when {
+        hasKokoroFp32Model(kokoroDir) -> "fp32"
+        isKokoroLegacyInt8Directory(kokoroDir) -> "int8"
+        else -> "none"
     }
 
     fun isVoiceReadyForSynthesis(voiceOrCloneId: String?): Boolean {
@@ -212,16 +236,8 @@ class OfflineNeuralTtsEngine(context: Context) {
         else hasValidPocketBase(pocketLangDir(clean))
     }
 
-    private fun resolvePresetOrLegacyAlias(voiceId: String?): NeuralVoicePreset? {
-        if (voiceId.isNullOrBlank()) return null
-        OfflineNeuralVoiceCatalog.findVoice(voiceId)?.let { return it }
-        return when (voiceId) {
-            "kokoro:em_santa" -> OfflineNeuralVoiceCatalog.findVoice("kokoro:em_alex")
-            "pocket:alba_pt", "pocket:azelma_en" -> OfflineNeuralVoiceCatalog.findVoice("pocket:alba_casual")
-            "pocket:marius_pt", "pocket:jean_en" -> OfflineNeuralVoiceCatalog.findVoice("pocket:rafael")
-            else -> null
-        }
-    }
+    private fun resolvePresetOrLegacyAlias(voiceId: String?): NeuralVoicePreset? =
+        OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)
 
     private fun isVoiceDownloaded(
         preset: NeuralVoicePreset,
@@ -230,6 +246,7 @@ class OfflineNeuralTtsEngine(context: Context) {
     ): Boolean {
         return when {
             preset.isKokoroBacked -> kokoroReady
+            preset.isParadeeBacked -> hasValidParadeeVoice(preset)
             preset.isPiperBacked -> hasValidPiperDir(File(piperDir, safeFileBase(preset.id)))
             preset.isPocketBacked -> {
                 val promptName = safeFileBase(preset.id) + ".wav"
@@ -280,6 +297,15 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     private fun kittenModelDir(langPrefix: String): File =
         File(kittenRootDir, "kitten-${langPrefix.lowercase()}")
+
+    private fun paradeePackDir(packKey: String): File =
+        File(paradeeRootDir, safeFileBase(packKey.lowercase()))
+
+    private fun hasValidParadeeVoice(preset: NeuralVoicePreset): Boolean {
+        val modelFile = preset.paradeeModelFile?.takeIf { it.isNotBlank() } ?: return false
+        if (preset.paradeePackKey.isBlank()) return false
+        return ParadeeTtsEngine.isValidModelInDir(paradeePackDir(preset.paradeePackKey), modelFile)
+    }
 
     private fun phononVoiceFileIn(modelDir: File, preset: NeuralVoicePreset): File =
         File(modelDir, "voices/${preset.phononVoiceName}.safetensors")
@@ -411,7 +437,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     progressStart = 0.02f,
                     progressEnd = 0.99f,
                     notifTaskId = taskId,
-                    notifTitle = taskTitle
+                    notifTitle = taskTitle,
+                    requireFp32 = true
                 )
                 _state.update {
                     it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
@@ -419,8 +446,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                 DownloadNotificationBridge.completeTask(
                     context = appContext,
                     taskId = taskId,
-                    completionTitle = "Kokoro-82M pronto offline",
-                    completionDetail = "Vozes neurais multi-idiomas instaladas."
+                    completionTitle = "Kokoro-82M Original (FP32) pronto",
+                    completionDetail = "Vozes neurais multi-idiomas sem chiado INT8 instaladas."
                 )
                 refreshLocalInventory()
                 Result.success(Unit)
@@ -819,6 +846,220 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    suspend fun downloadParadeePack(packKey: String): Result<Unit> = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cleanPack = packKey.lowercase()
+            val actionId = if (cleanPack == OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR) {
+                OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID
+            } else {
+                OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
+            }
+            val label = if (cleanPack == OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR) {
+                "Paradee-8M PT-BR"
+            } else {
+                "Paradee-8M v1.3 (EN/ES/FR/HI)"
+            }
+            val taskId = "neural:$actionId"
+            val taskTitle = "Baixando $label"
+            activeDownloadJob = currentCoroutineContext()[Job]
+            try {
+                _state.update {
+                    it.copy(activeDownloadId = actionId, activeDownloadProgress = 0.02f, lastError = null)
+                }
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = taskId,
+                    title = taskTitle,
+                    detail = "Conectando ao Hugging Face...",
+                    progress = 0.02f,
+                    forceNotify = true,
+                    onCancel = { cancelActiveDownload() }
+                )
+                val voices = OfflineNeuralVoiceCatalog.paradeeVoicesForPack(cleanPack)
+                val uniqueModels = voices.mapNotNull { v ->
+                    val local = v.paradeeModelFile ?: return@mapNotNull null
+                    val remote = v.paradeeRemotePath ?: "onnx/$local"
+                    local to remote
+                }.distinctBy { it.first }
+                if (uniqueModels.isEmpty()) error("Pacote Paradee inválido: $packKey")
+                ensureParadeeModelsInstalledLocked(
+                    packKey = cleanPack,
+                    models = uniqueModels,
+                    progressStart = 0.02f,
+                    progressEnd = 0.99f,
+                    notifTaskId = taskId,
+                    notifTitle = taskTitle
+                )
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(
+                    context = appContext,
+                    taskId = taskId,
+                    completionTitle = "$label pronto offline",
+                    completionDetail = "Sintetizador Paradee-8M instalado."
+                )
+                refreshLocalInventory()
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(appContext, taskId)
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Paradee pack download failed ($cleanPack)", e)
+                val msg = e.localizedMessage ?: "Falha ao baixar $label."
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
+                }
+                DownloadNotificationBridge.failTask(
+                    context = appContext,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar $label",
+                    errorDetail = msg
+                )
+                Result.failure(e)
+            } finally {
+                if (activeDownloadJob == currentCoroutineContext()[Job]) {
+                    activeDownloadJob = null
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureParadeeModelsInstalledLocked(
+        packKey: String,
+        models: List<Pair<String, String>>,
+        progressStart: Float,
+        progressEnd: Float,
+        notifTaskId: String? = null,
+        notifTitle: String = "Paradee-8M"
+    ) {
+        val dir = paradeePackDir(packKey)
+        dir.mkdirs()
+        val configFile = File(dir, ParadeeTtsEngine.CONFIG_FILE_NAME)
+        val needConfig = !configFile.isFile || configFile.length() < ParadeeTtsEngine.MIN_CONFIG_BYTES
+        val missingModels = models.filter { (localName, _) ->
+            val f = File(dir, localName)
+            !f.isFile || f.length() < ParadeeTtsEngine.MIN_MODEL_BYTES
+        }
+        if (!needConfig && missingModels.isEmpty()) return
+
+        val span = (progressEnd - progressStart).coerceAtLeast(0.01f)
+        val configWeight = if (needConfig) 0.03f else 0f
+        var cursor = progressStart
+
+        if (needConfig) {
+            val fileStart = cursor
+            val fileEnd = fileStart + span * configWeight
+            cursor = fileEnd
+            downloadParadeeFileWithDiscovery(
+                packKey = packKey,
+                primaryRemotePath = ParadeeTtsEngine.CONFIG_FILE_NAME,
+                dest = configFile
+            ) { frac, detail ->
+                val p = fileStart + (fileEnd - fileStart) * frac
+                _state.update { it.copy(activeDownloadProgress = p) }
+                if (notifTaskId != null) {
+                    DownloadNotificationBridge.updateTask(
+                        appContext, notifTaskId, notifTitle, "${configFile.name} • $detail", p
+                    )
+                }
+            }
+            if (!configFile.isFile || configFile.length() < ParadeeTtsEngine.MIN_CONFIG_BYTES) {
+                runCatching { configFile.delete() }
+                error("Arquivo config.json do Paradee-8M veio incompleto.")
+            }
+        }
+
+        val perModelSpan = if (missingModels.isNotEmpty()) (progressEnd - cursor) / missingModels.size else 0f
+        for ((localName, remotePath) in missingModels) {
+            currentCoroutineContext().ensureActive()
+            val fileStart = cursor
+            val fileEnd = fileStart + perModelSpan
+            cursor = fileEnd
+            val dest = File(dir, localName)
+            val cacheKey = paradeeCacheKey(packKey, localName)
+            ttsMutex.withLock {
+                paradeeEngineCache.remove(cacheKey)?.let { runCatching { it.close() } }
+            }
+            downloadParadeeFileWithDiscovery(
+                packKey = packKey,
+                primaryRemotePath = remotePath,
+                dest = dest
+            ) { frac, detail ->
+                val p = fileStart + (fileEnd - fileStart) * frac
+                _state.update { it.copy(activeDownloadProgress = p) }
+                if (notifTaskId != null) {
+                    DownloadNotificationBridge.updateTask(
+                        appContext, notifTaskId, notifTitle, "$localName • $detail", p
+                    )
+                }
+            }
+            if (!ParadeeTtsEngine.isValidModelInDir(dir, localName)) {
+                runCatching { dest.delete() }
+                error("Modelo Paradee-8M ($localName) veio incompleto ou corrompido.")
+            }
+        }
+        _state.update { it.copy(activeDownloadProgress = progressEnd) }
+    }
+
+    private suspend fun downloadParadeeFileWithDiscovery(
+        packKey: String,
+        primaryRemotePath: String,
+        dest: File,
+        onProgress: (Float, String) -> Unit
+    ) {
+        val candidates = linkedSetOf(OfflineNeuralVoiceCatalog.paradeeFileUrl(packKey, primaryRemotePath))
+        val targetFileName = dest.name.lowercase()
+        val firstErr = try {
+            downloadFileTo(candidates.first(), dest, onProgress)
+            if (dest.isFile && dest.length() > 0L) return
+            null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            e
+        }
+
+        // Fall back to the Hugging Face tree API in case a model file lives under a different subfolder.
+        runCatching {
+            val req = Request.Builder()
+                .url("${OfflineNeuralVoiceCatalog.paradeeTreeApiUrl(packKey)}?recursive=true")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val arr = JSONArray(resp.body?.string().orEmpty())
+                    val stem = targetFileName.removeSuffix(".onnx")
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i)?.optString("path").orEmpty()
+                        val base = p.substringAfterLast('/').lowercase()
+                        if (base == targetFileName ||
+                            (targetFileName.endsWith(".onnx") && base.endsWith(".onnx") && base.contains(stem))
+                        ) {
+                            candidates.add(OfflineNeuralVoiceCatalog.paradeeFileUrl(packKey, p))
+                        }
+                    }
+                }
+            }
+        }
+
+        var lastErr: Exception? = firstErr
+        for (url in candidates.drop(1)) {
+            currentCoroutineContext().ensureActive()
+            try {
+                downloadFileTo(url, dest, onProgress)
+                if (dest.isFile && dest.length() > 0L) return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw (lastErr ?: IllegalStateException("Falha ao baixar ${dest.name} do Paradee-8M."))
+    }
+
     suspend fun downloadVoicePack(voiceId: String): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
             val preset = resolvePresetOrLegacyAlias(voiceId)
@@ -882,12 +1123,25 @@ class OfflineNeuralTtsEngine(context: Context) {
                             notifTitle = taskTitle
                         )
                     }
+                    preset.isParadeeBacked -> {
+                        val localName = preset.paradeeModelFile ?: error("Arquivo Paradee ausente.")
+                        val remotePath = preset.paradeeRemotePath ?: "onnx/$localName"
+                        ensureParadeeModelsInstalledLocked(
+                            packKey = preset.paradeePackKey,
+                            models = listOf(localName to remotePath),
+                            progressStart = 0.02f,
+                            progressEnd = 0.99f,
+                            notifTaskId = taskId,
+                            notifTitle = taskTitle
+                        )
+                    }
                     preset.isKokoroBacked -> {
                         ensureKokoroBaseInstalledLocked(
                             progressStart = 0.02f,
                             progressEnd = 0.98f,
                             notifTaskId = taskId,
-                            notifTitle = taskTitle
+                            notifTitle = taskTitle,
+                            requireFp32 = false
                         )
                     }
                     preset.isPiperBacked -> {
@@ -993,10 +1247,12 @@ class OfflineNeuralTtsEngine(context: Context) {
         progressStart: Float,
         progressEnd: Float,
         notifTaskId: String? = null,
-        notifTitle: String = "Kokoro-82M"
+        notifTitle: String = "Kokoro-82M",
+        requireFp32: Boolean = false
     ) {
-        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.int8.onnx", "model.onnx", "voices.bin"))
-        if (hasValidKokoroBase(kokoroDir)) return
+        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.onnx", "model.int8.onnx", "voices.bin"))
+        val alreadyReady = hasValidKokoroBase(kokoroDir) && (!requireFp32 || hasKokoroFp32Model(kokoroDir))
+        if (alreadyReady) return
         synthesisMutex.withLock {
             ttsMutex.withLock {
                 val keysToEvict = ttsCache.keys.filter { it.startsWith("kokoro:") }
@@ -1011,13 +1267,14 @@ class OfflineNeuralTtsEngine(context: Context) {
             progressEnd = progressEnd,
             notifTaskId = notifTaskId,
             notifTitle = notifTitle,
-            markerFiles = listOf("model.int8.onnx", "model.onnx", "voices.bin")
+            markerFiles = listOf("model.onnx", "model.int8.onnx", "voices.bin")
         )
-        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.int8.onnx", "model.onnx", "voices.bin"))
-        if (!hasValidKokoroBase(kokoroDir)) {
+        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.onnx", "model.int8.onnx", "voices.bin"))
+        if (!hasValidKokoroBase(kokoroDir) || (requireFp32 && !hasKokoroFp32Model(kokoroDir))) {
             runCatching { kokoroDir.deleteRecursively() }
             kokoroDir.mkdirs()
-            error("Pacote Kokoro-82M extraído está incompleto ou corrompido (voices.bin / espeak-ng-data). Tente baixar novamente.")
+            val detail = if (requireFp32) "model.onnx FP32 / voices.bin / espeak-ng-data" else "voices.bin / espeak-ng-data"
+            error("Pacote Kokoro-82M Original extraído está incompleto ou corrompido ($detail). Tente baixar novamente.")
         }
     }
 
@@ -1450,6 +1707,30 @@ class OfflineNeuralTtsEngine(context: Context) {
             preset.isPocketBacked -> {
                 runCatching { File(pocketPromptsDir, "${safeFileBase(preset.id)}.wav").delete() }
             }
+            preset.isParadeeBacked -> {
+                val modelFileName = preset.paradeeModelFile
+                val packKey = preset.paradeePackKey.lowercase()
+                if (!modelFileName.isNullOrBlank() && packKey.isNotBlank()) {
+                    val lock = synthesisLockFor(preset.id)
+                    lock.withLock {
+                        val cacheKey = paradeeCacheKey(packKey, modelFileName)
+                        ttsMutex.withLock {
+                            paradeeEngineCache.remove(cacheKey)?.let { runCatching { it.close() } }
+                        }
+                        val dir = paradeePackDir(packKey)
+                        runCatching { File(dir, modelFileName).delete() }
+                        val hasRemainingOnnx = dir.listFiles()?.any {
+                            it.isFile && it.name.endsWith(".onnx", ignoreCase = true)
+                        } == true
+                        if (!hasRemainingOnnx) {
+                            runCatching { File(dir, ParadeeTtsEngine.CONFIG_FILE_NAME).delete() }
+                            if (dir.listFiles().isNullOrEmpty()) {
+                                runCatching { dir.delete() }
+                            }
+                        }
+                    }
+                }
+            }
             preset.isKokoroBacked -> {
                 // Kokoro multi-lang shares the unified base package; removing one notifies inventory cleanly
                 // without breaking sibling Kokoro speakers unless base itself is removed.
@@ -1520,6 +1801,31 @@ class OfflineNeuralTtsEngine(context: Context) {
                 kittenEngineCache.remove(lang)?.let { runCatching { it.close() } }
             }
             runCatching { kittenModelDir(lang).deleteRecursively() }
+        }
+        refreshLocalInventory()
+    }
+
+    suspend fun deleteParadeePack(packKey: String) = withContext(Dispatchers.IO) {
+        val cleanPack = packKey.lowercase()
+        val packLockKeys = OfflineNeuralVoiceCatalog.paradeeVoicesForPack(cleanPack)
+            .map { resolveSynthesisLockKey(it.id) }
+            .distinct()
+            .sorted()
+        val acquired = ArrayList<Mutex>(packLockKeys.size)
+        try {
+            for (key in packLockKeys) {
+                val m = synthesisLocks.computeIfAbsent(key) { Mutex() }
+                m.lock()
+                acquired.add(m)
+            }
+            ttsMutex.withLock {
+                val prefix = "$cleanPack:"
+                val keys = paradeeEngineCache.keys.filter { it.startsWith(prefix) }
+                keys.forEach { k -> paradeeEngineCache.remove(k)?.let { runCatching { it.close() } } }
+            }
+            runCatching { paradeePackDir(cleanPack).deleteRecursively() }
+        } finally {
+            acquired.asReversed().forEach { runCatching { it.unlock() } }
         }
         refreshLocalInventory()
     }
@@ -1753,9 +2059,22 @@ class OfflineNeuralTtsEngine(context: Context) {
                             }
                         }
 
-                        val isParadee = effectivePreset.isKokoroParadee
+                        if (effectivePreset.isParadeeBacked) {
+                            return@withContext voiceLock.withLock {
+                                runParadeeSynthesisPipeline(
+                                    preset = effectivePreset,
+                                    normalizedText = normalizedText,
+                                    speechRate = speechRate,
+                                    pitch = pitch,
+                                    voiceQuality = voiceQuality,
+                                    expressiveness = expressiveness,
+                                    sentencePauseMs = safePauseMs
+                                )
+                            }
+                        }
+
                         val maxChars = if (effectivePreset.isKokoroBacked) {
-                            resolveKokoroClauseMaxChars(voiceQuality, isParadee)
+                            resolveKokoroClauseMaxChars(voiceQuality)
                         } else {
                             voiceQuality.clauseMaxChars
                         }
@@ -1768,7 +2087,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                         if (clauses.isEmpty()) return@withContext Result.success(ByteArray(0) to 0L)
 
                         val effectiveRate = if (effectivePreset.isKokoroBacked) {
-                            computeKokoroEffectiveRate(speechRate, isParadee, expressiveness)
+                            computeKokoroOriginalRate(speechRate, expressiveness)
                         } else {
                             speechRate.coerceIn(0.60f, 2.0f)
                         }
@@ -1818,6 +2137,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                             )
                             else -> error("Modelo offline não suportado: ${effectivePreset.id}")
                         }
+                        val isKokoroFp32 = effectivePreset.isKokoroBacked && hasKokoroFp32Model(kokoroDir)
 
                         val sid = if (effectivePreset.isKokoroBacked) {
                             val speakerCount = runCatching { tts.numSpeakers() }.getOrDefault(0)
@@ -1829,11 +2149,7 @@ class OfflineNeuralTtsEngine(context: Context) {
 
                         val nativeRate = runCatching { tts.sampleRate() }.getOrDefault(0).takeIf { it > 0 } ?: 24_000
                         val allFloats = FloatAccumulator(clauses.size * nativeRate * 2)
-                        val dynamicPauseMs = if (isParadee) {
-                            (safePauseMs * 0.42f * expressiveness.silenceScaleMul).roundToInt().coerceIn(30, 520)
-                        } else {
-                            (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(50, 800)
-                        }
+                        val dynamicPauseMs = (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(50, 800)
                         val pauseSamples = ((nativeRate.toLong() * dynamicPauseMs) / 1000L).toInt().coerceAtLeast(16)
 
                         for ((clauseIdx, clause) in clauses.withIndex()) {
@@ -1849,9 +2165,9 @@ class OfflineNeuralTtsEngine(context: Context) {
                             if (rawChunk.isNotEmpty()) {
                                 val cleanedChunk = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
                                     samples = rawChunk,
-                                    gentleDeHarsh = !isParadee && (effectivePreset.isKokoroBacked || effectivePreset.isPiperBacked)
+                                    gentleDeHarsh = (effectivePreset.isKokoroBacked && !isKokoroFp32) || effectivePreset.isPiperBacked
                                 )
-                                applySmoothEdgeFades(cleanedChunk, nativeRate, fadeMs = if (isParadee) 6 else 8)
+                                applySmoothEdgeFades(cleanedChunk, nativeRate, fadeMs = 8)
                                 allFloats.addAll(cleanedChunk)
                                 if (clauseIdx < clauses.lastIndex) {
                                     allFloats.addZeros(pauseSamples)
@@ -1879,7 +2195,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 nativeFloat = monoFloat,
                                 nativeRate = nativeRate,
                                 voiceQuality = voiceQuality,
-                                isParadee = isParadee
+                                preserveDynamics = effectivePreset.isKokoroBacked,
+                                forceSincResample = effectivePreset.isKokoroBacked
                             )
                         )
                     } catch (ce: CancellationException) {
@@ -1900,9 +2217,8 @@ class OfflineNeuralTtsEngine(context: Context) {
     }
 
     /**
-     * Low-latency clause-by-clause streaming synthesis used by Kokoro Modo Paradee (Turbo).
-     * Breaks the opening clause compactly so audio begins playing in a fraction of a second,
-     * then streams subsequent clauses directly into AudioTrack as they finish decoding.
+     * Clause-by-clause streaming synthesis used by the standalone Paradee-8M engine and
+     * Kokoro-82M Original. Each synthesizer runs its own ONNX session, lock, and DSP chain.
      */
     suspend fun synthesizeStreamingToMono48kPcm(
         text: String,
@@ -1916,11 +2232,9 @@ class OfflineNeuralTtsEngine(context: Context) {
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
-        // Non-Kokoro voices (Pocket, cloned, Piper, Phonon) synthesize the full segment at once.
-        // Run that fallback before taking synthesisMutex: synthesizeToMono48kPcm locks the same
-        // non-reentrant mutex, which would otherwise deadlock forever.
+        // Other offline voices (Pocket, cloned, Piper, Phonon, Kitten) synthesize the full segment at once.
         val streamingPreset = resolvePresetOrLegacyAlias(voiceOrCloneId)
-        if (streamingPreset == null || !streamingPreset.isKokoroBacked) {
+        if (streamingPreset == null || (!streamingPreset.isKokoroBacked && !streamingPreset.isParadeeBacked)) {
             return try {
                 val rawText = text.trim()
                 if (rawText.isEmpty()) return Result.success(Unit)
@@ -1965,36 +2279,42 @@ class OfflineNeuralTtsEngine(context: Context) {
                         if (rawText.isEmpty()) return@withContext Result.success(Unit)
 
                         val effectivePreset = streamingPreset
-                        val isParadee = effectivePreset.isKokoroParadee
                         val langPrefix = effectivePreset.languageCode.substringBefore('-').lowercase()
                         val inferenceMapping = prepareTextMappingForInference(text, langPrefix)
                         val normalizedText = inferenceMapping.text
                         if (normalizedText.isEmpty()) return@withContext Result.success(Unit)
 
-                        val tailMaxChars = resolveKokoroClauseMaxChars(voiceQuality, isParadee)
-                        // Compact opening clause for both variants: audio starts after a short
-                        // first inference instead of waiting for a long sentence.
-                        val clauses = splitParadeeStreamingClauses(
-                            normalizedText,
-                            tailMaxChars = tailMaxChars,
-                            firstMaxChars = if (isParadee) 78 else 90
-                        )
+                        if (effectivePreset.isParadeeBacked) {
+                            return@withContext runParadeeStreamingPipeline(
+                                preset = effectivePreset,
+                                inferenceMapping = inferenceMapping,
+                                voiceLock = voiceLock,
+                                speechRate = speechRate,
+                                pitch = pitch,
+                                expressiveness = expressiveness,
+                                safePauseMs = safePauseMs,
+                                onClauseTiming = onClauseTiming,
+                                onChunk48k = onChunk48k
+                            )
+                        }
+
+                        // Kokoro-82M Original: keep natural full sentences instead of chopping mid-sentence.
+                        val maxChars = resolveKokoroClauseMaxChars(voiceQuality)
+                        val clauses = OfflineNeuralPhonemizer.splitNeuralClauses(normalizedText, maxChars = maxChars)
+                            .mapNotNull { c -> sanitizeKokoroClauseText(c).takeIf { it.isNotEmpty() } }
                         if (clauses.isEmpty()) return@withContext Result.success(Unit)
                         val clauseRanges = locateClauseRanges(normalizedText, clauses)
 
-                        val effectiveRate = computeKokoroEffectiveRate(speechRate, isParadee, expressiveness)
+                        val effectiveRate = computeKokoroOriginalRate(speechRate, expressiveness)
                         val tts = getOrCreateKokoroTts(kokoroLang = effectivePreset.kokoroLang)
+                        val isKokoroFp32 = hasKokoroFp32Model(kokoroDir)
                         val speakerCount = runCatching { tts.numSpeakers() }.getOrDefault(0)
                         if (speakerCount <= 0) {
                             error("Modelo Kokoro sem locutores válidos ($speakerCount).")
                         }
                         val sid = effectivePreset.kokoroSid.coerceIn(0, speakerCount - 1)
                         val nativeRate = runCatching { tts.sampleRate() }.getOrDefault(0).takeIf { it > 0 } ?: 24_000
-                        val dynamicPauseMs = if (isParadee) {
-                            (safePauseMs * 0.42f * expressiveness.silenceScaleMul).roundToInt().coerceIn(30, 520)
-                        } else {
-                            (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(50, 800)
-                        }
+                        val dynamicPauseMs = (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(50, 800)
                         val pauseSamples = ((nativeRate.toLong() * dynamicPauseMs) / 1000L).toInt().coerceAtLeast(16)
                         val pitchMul = pitch.coerceIn(0.72f, 1.42f)
                         val applyPitch = abs(pitchMul - 1.0f) >= 0.025f
@@ -2002,9 +2322,6 @@ class OfflineNeuralTtsEngine(context: Context) {
                         var emittedAny = false
                         for ((clauseIdx, clause) in clauses.withIndex()) {
                             currentCoroutineContext().ensureActive()
-                            // Hold the voice lock only around the native inference. AudioTrack writes
-                            // and CPU post-processing run outside it, so the next segment can be
-                            // prefetched while this one is still playing.
                             val rawChunk = voiceLock.withLock {
                                 tts.generate(text = clause, sid = sid, speed = effectiveRate).samples
                             }
@@ -2012,9 +2329,9 @@ class OfflineNeuralTtsEngine(context: Context) {
 
                             var chunkFloat = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
                                 samples = rawChunk,
-                                gentleDeHarsh = !isParadee
+                                gentleDeHarsh = !isKokoroFp32
                             )
-                            applySmoothEdgeFades(chunkFloat, nativeRate, fadeMs = if (isParadee) 6 else 8)
+                            applySmoothEdgeFades(chunkFloat, nativeRate, fadeMs = 8)
                             if (applyPitch) {
                                 chunkFloat = VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
                                     pcm = chunkFloat,
@@ -2023,7 +2340,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     brightnessTilt = 0.5f
                                 )
                             }
-                            chunkFloat = normalizeOutputGain(chunkFloat)
+                            chunkFloat = VoiceCloningAnalyzer.limitPeakOnly(chunkFloat)
 
                             val nativeWithPause = if (clauseIdx < clauses.lastIndex) {
                                 FloatArray(chunkFloat.size + pauseSamples).also { arr ->
@@ -2033,19 +2350,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 chunkFloat
                             }
 
-                            val upsampled48k = when {
-                                isParadee || voiceQuality == TtsVoiceQuality.FAST ->
-                                    VoiceCloningAnalyzer.resampleLinearMono(nativeWithPause, nativeRate, 48_000)
-                                voiceQuality == TtsVoiceQuality.HIGH ->
-                                    VoiceCloningAnalyzer.resampleSincMono(nativeWithPause, nativeRate, 48_000)
-                                else ->
-                                    VoiceCloningAnalyzer.resampleCubicMono(nativeWithPause, nativeRate, 48_000)
-                            }
-                            val rawPcm = ByteArray(upsampled48k.size * 2)
-                            val bb = ByteBuffer.wrap(rawPcm).order(ByteOrder.LITTLE_ENDIAN)
-                            for (i in upsampled48k.indices) {
-                                bb.putShort(i * 2, (upsampled48k[i].coerceIn(-0.99f, 0.99f) * 32767f).roundToInt().toShort())
-                            }
+                            val upsampled48k = VoiceCloningAnalyzer.resampleSincMono(nativeWithPause, nativeRate, 48_000)
+                            val rawPcm = floatMonoToPcm16Le(upsampled48k)
 
                             val (emitBytes, leadTrimMs) = if (!emittedAny) {
                                 trimPcmSilenceWithOffset(rawPcm, 48_000)
@@ -2174,8 +2480,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 finalizeNativeFloatToTrimmed48kPcm(
                     nativeFloat = monoFloat,
                     nativeRate = nativeRate,
-                    voiceQuality = voiceQuality,
-                    isParadee = false
+                    voiceQuality = voiceQuality
                 )
             )
         } catch (ce: CancellationException) {
@@ -2192,6 +2497,166 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
             Result.failure(err)
         }
+    }
+
+    private fun paradeeCacheKey(packKey: String, modelFile: String): String =
+        "${packKey.lowercase()}:$modelFile"
+
+    private suspend fun getOrCreateParadeeEngine(packKey: String, modelFile: String): ParadeeTtsEngine = ttsMutex.withLock {
+        val cleanPack = packKey.lowercase()
+        val dir = paradeePackDir(cleanPack)
+        if (!ParadeeTtsEngine.isValidModelInDir(dir, modelFile)) {
+            error("Modelo Paradee-8M ($modelFile) ainda não foi baixado nas Vozes Neurais Offline.")
+        }
+        val cacheKey = paradeeCacheKey(cleanPack, modelFile)
+        paradeeEngineCache[cacheKey]?.let { return@withLock it }
+        while (paradeeEngineCache.size >= 3) {
+            val oldest = paradeeEngineCache.keys.firstOrNull() ?: break
+            paradeeEngineCache.remove(oldest)?.let { runCatching { it.close() } }
+        }
+        val instance = ParadeeTtsEngine(
+            modelFile = File(dir, modelFile),
+            configFile = File(dir, ParadeeTtsEngine.CONFIG_FILE_NAME),
+            context = appContext
+        )
+        paradeeEngineCache[cacheKey] = instance
+        instance
+    }
+
+    private suspend fun runParadeeSynthesisPipeline(
+        preset: NeuralVoicePreset,
+        normalizedText: String,
+        speechRate: Float,
+        pitch: Float,
+        voiceQuality: TtsVoiceQuality,
+        expressiveness: TtsExpressiveness,
+        sentencePauseMs: Int
+    ): Result<Pair<ByteArray, Long>> {
+        return try {
+            val modelFile = preset.paradeeModelFile?.takeIf { it.isNotBlank() }
+                ?: error("Arquivo ONNX Paradee-8M ausente para ${preset.displayName}.")
+            val engine = getOrCreateParadeeEngine(preset.paradeePackKey, modelFile)
+            val nativeRate = engine.sampleRate
+            val dynamicPauseMs = (sentencePauseMs.coerceIn(50, 800) * expressiveness.silenceScaleMul)
+                .roundToInt()
+                .coerceIn(40, 800)
+            val gapSamples = ((nativeRate.toLong() * dynamicPauseMs) / 1000L).toInt().coerceAtLeast(16)
+            var monoFloat = engine.synthesize(
+                text = normalizedText,
+                lang = preset.languageCode,
+                voiceKey = preset.paradeeVoiceKey.orEmpty(),
+                fallbackVoiceIndex = preset.paradeeVoiceIndex,
+                speed = speechRate.coerceIn(0.60f, 2.0f),
+                gapSamples = gapSamples
+            )
+            if (monoFloat.isEmpty()) {
+                return Result.failure(IllegalStateException("Áudio Paradee-8M vazio gerado (${preset.displayName})."))
+            }
+            val pitchMul = pitch.coerceIn(0.72f, 1.42f)
+            if (abs(pitchMul - 1.0f) >= 0.025f) {
+                monoFloat = VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+                    pcm = monoFloat,
+                    sampleRate = nativeRate,
+                    pitchRatio = pitchMul,
+                    brightnessTilt = 0.5f
+                )
+            }
+            Result.success(
+                finalizeNativeFloatToTrimmed48kPcm(
+                    nativeFloat = monoFloat,
+                    nativeRate = nativeRate,
+                    voiceQuality = voiceQuality,
+                    preserveDynamics = true,
+                    forceSincResample = true
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "Paradee-8M synthesis failed (${preset.id})", t)
+            Result.failure(
+                if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha no motor Paradee-8M.", t)
+            )
+        }
+    }
+
+    private suspend fun runParadeeStreamingPipeline(
+        preset: NeuralVoicePreset,
+        inferenceMapping: MappedText,
+        voiceLock: Mutex,
+        speechRate: Float,
+        pitch: Float,
+        expressiveness: TtsExpressiveness,
+        safePauseMs: Int,
+        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, chunkDurationMs: Long) -> Unit)?,
+        onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
+    ): Result<Unit> {
+        val modelFile = preset.paradeeModelFile?.takeIf { it.isNotBlank() }
+            ?: error("Arquivo ONNX Paradee-8M ausente para ${preset.displayName}.")
+        val engine = getOrCreateParadeeEngine(preset.paradeePackKey, modelFile)
+        val clauses = engine.prepareStreamingClauses(inferenceMapping.text, preset.languageCode)
+        if (clauses.isEmpty()) return Result.success(Unit)
+
+        val nativeRate = engine.sampleRate
+        val safeSpeed = speechRate.coerceIn(0.60f, 2.0f)
+        val voiceKey = preset.paradeeVoiceKey.orEmpty()
+        val dynamicPauseMs = (safePauseMs * expressiveness.silenceScaleMul).roundToInt().coerceIn(40, 800)
+        val pauseSamples = ((nativeRate.toLong() * dynamicPauseMs) / 1000L).toInt().coerceAtLeast(16)
+        val pitchMul = pitch.coerceIn(0.72f, 1.42f)
+        val applyPitch = abs(pitchMul - 1.0f) >= 0.025f
+        val mapLen = inferenceMapping.text.length
+
+        var emittedAny = false
+        for ((idx, clause) in clauses.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            var chunkFloat = voiceLock.withLock {
+                engine.synthesizeClause(
+                    clause = clause,
+                    voiceKey = voiceKey,
+                    fallbackVoiceIndex = preset.paradeeVoiceIndex,
+                    speed = safeSpeed
+                )
+            }
+            if (chunkFloat.isEmpty()) continue
+            if (applyPitch) {
+                chunkFloat = VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+                    pcm = chunkFloat,
+                    sampleRate = nativeRate,
+                    pitchRatio = pitchMul,
+                    brightnessTilt = 0.5f
+                )
+            }
+            chunkFloat = VoiceCloningAnalyzer.limitPeakOnly(chunkFloat)
+            val nativeWithPause = if (idx < clauses.lastIndex) {
+                FloatArray(chunkFloat.size + pauseSamples).also { arr ->
+                    chunkFloat.copyInto(arr, 0)
+                }
+            } else {
+                chunkFloat
+            }
+            val upsampled48k = VoiceCloningAnalyzer.resampleSincMono(nativeWithPause, nativeRate, 48_000)
+            val rawPcm = floatMonoToPcm16Le(upsampled48k)
+            val (emitBytes, leadTrimMs) = if (!emittedAny) {
+                trimPcmSilenceWithOffset(rawPcm, 48_000)
+            } else {
+                rawPcm to 0L
+            }
+            if (emitBytes.isNotEmpty()) {
+                emittedAny = true
+                onChunk48k(emitBytes, leadTrimMs)
+                if (onClauseTiming != null && mapLen > 0) {
+                    val inStart = inferenceMapping.mapToOriginalStart[clause.textRange.first.coerceIn(0, mapLen - 1)]
+                    val inEnd = inferenceMapping.mapToOriginalEnd[clause.textRange.last.coerceIn(0, mapLen - 1)]
+                        .coerceAtLeast(inStart + 1)
+                    val chunkMs = ((emitBytes.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                    onClauseTiming.invoke(inStart, inEnd, chunkMs)
+                }
+            }
+        }
+        if (!emittedAny) {
+            return Result.failure(IllegalStateException("Áudio Paradee-8M vazio gerado (${preset.displayName})."))
+        }
+        return Result.success(Unit)
     }
 
     private suspend fun getOrCreateKittenEngine(langPrefix: String): KittenTtsEngine = ttsMutex.withLock {
@@ -2258,8 +2723,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             val finalized = finalizeNativeFloatToTrimmed48kPcm(
                 nativeFloat = monoFloat,
                 nativeRate = nativeRate,
-                voiceQuality = voiceQuality,
-                isParadee = false
+                voiceQuality = voiceQuality
             )
             val leadTrimMs = finalized.second
             val adjustedTimings = kittenResult.wordTimings.map { t ->
@@ -2340,8 +2804,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             finalizeNativeFloatToTrimmed48kPcm(
                 nativeFloat = monoFloat,
                 nativeRate = nativeRate,
-                voiceQuality = voiceQuality,
-                isParadee = false
+                voiceQuality = voiceQuality
             )
         )
     }
@@ -2356,27 +2819,36 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    private fun floatMonoToPcm16Le(samples: FloatArray): ByteArray {
+        val pcmBytes = ByteArray(samples.size * 2)
+        val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in samples.indices) {
+            val raw = samples[i]
+            val safe = if (raw.isFinite()) raw.coerceIn(-0.99f, 0.99f) else 0f
+            bb.putShort(i * 2, (safe * 32767f).roundToInt().toShort())
+        }
+        return pcmBytes
+    }
+
     private fun finalizeNativeFloatToTrimmed48kPcm(
         nativeFloat: FloatArray,
         nativeRate: Int,
         voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
-        isParadee: Boolean = false
+        preserveDynamics: Boolean = false,
+        forceSincResample: Boolean = false
     ): Pair<ByteArray, Long> {
-        val normalized = normalizeOutputGain(nativeFloat)
+        val leveled = if (preserveDynamics) {
+            VoiceCloningAnalyzer.limitPeakOnly(nativeFloat)
+        } else {
+            normalizeOutputGain(nativeFloat)
+        }
         val resampled48k = when {
-            voiceQuality == TtsVoiceQuality.FAST || isParadee ->
-                VoiceCloningAnalyzer.resampleLinearMono(normalized, nativeRate, 48_000)
-            voiceQuality == TtsVoiceQuality.HIGH ->
-                VoiceCloningAnalyzer.resampleSincMono(normalized, nativeRate, 48_000)
+            forceSincResample || voiceQuality == TtsVoiceQuality.HIGH || nativeRate == 24_000 ->
+                VoiceCloningAnalyzer.resampleSincMono(leveled, nativeRate, 48_000)
             else ->
-                VoiceCloningAnalyzer.resampleCubicMono(normalized, nativeRate, 48_000)
+                VoiceCloningAnalyzer.resampleCubicMono(leveled, nativeRate, 48_000)
         }
-        val pcmBytes = ByteArray(resampled48k.size * 2)
-        val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in resampled48k.indices) {
-            val s = (resampled48k[i].coerceIn(-0.99f, 0.99f) * 32767f).roundToInt().toShort()
-            bb.putShort(i * 2, s)
-        }
+        val pcmBytes = floatMonoToPcm16Le(resampled48k)
         return trimPcmSilenceWithOffset(pcmBytes, 48_000)
     }
 
@@ -2384,20 +2856,30 @@ class OfflineNeuralTtsEngine(context: Context) {
         if (samples.isEmpty()) return samples
         var peak = 0f
         var sumSq = 0.0
+        var hasNonFinite = false
         for (v in samples) {
+            if (!v.isFinite()) {
+                hasNonFinite = true
+                continue
+            }
             val a = abs(v)
             if (a > peak) peak = a
             sumSq += v * v
         }
         val rms = sqrt(sumSq / samples.size.coerceAtLeast(1)).toFloat()
-        if (peak <= 0.01f || rms < 0.015f) return samples
+        if (peak <= 0.01f || rms < 0.015f) {
+            return if (hasNonFinite) FloatArray(samples.size) { i -> samples[i].takeIf { it.isFinite() } ?: 0f } else samples
+        }
         val gain = when {
             peak > 0.96f -> 0.92f / peak
             peak < 0.55f -> (0.76f / peak).coerceAtMost(1.45f)
             else -> 1f
         }
-        if (abs(gain - 1f) < 0.04f) return samples
-        return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.97f, 0.97f) }
+        if (abs(gain - 1f) < 0.04f && !hasNonFinite) return samples
+        return FloatArray(samples.size) { i ->
+            val v = samples[i]
+            if (v.isFinite()) (v * gain).coerceIn(-0.97f, 0.97f) else 0f
+        }
     }
 
     private fun prepareTextForInference(rawText: String, langPrefix: String): String =
@@ -2455,19 +2937,8 @@ class OfflineNeuralTtsEngine(context: Context) {
         return synthesisLockKeyFor(voiceA) != synthesisLockKeyFor(voiceB)
     }
 
-    private fun synthesisLockKeyFor(voiceOrCloneId: String): String {
-        val preset = resolvePresetOrLegacyAlias(voiceOrCloneId)
-        return when {
-            voiceOrCloneId.startsWith("clone:") -> "pocket:clone"
-            preset == null -> "voice:$voiceOrCloneId"
-            preset.isKittenBacked -> "kitten:${preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()}"
-            preset.isPhononBacked -> "phonon"
-            preset.isKokoroBacked -> "kokoro:${preset.kokoroLang}"
-            preset.isPocketBacked -> "pocket:${preset.languageCode.substringBefore('-').lowercase()}"
-            preset.isPiperBacked -> "piper:${preset.id}"
-            else -> "voice:${preset.id}"
-        }
-    }
+    private fun synthesisLockKeyFor(voiceOrCloneId: String): String =
+        resolveSynthesisLockKey(voiceOrCloneId)
 
     private fun synthesisLockFor(voiceOrCloneId: String): Mutex =
         synthesisLocks.computeIfAbsent(synthesisLockKeyFor(voiceOrCloneId)) { Mutex() }
@@ -2513,13 +2984,12 @@ class OfflineNeuralTtsEngine(context: Context) {
             ttsCache.remove(cacheKey)
         }
 
-        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.int8.onnx", "model.onnx", "voices.bin"))
-        if (!hasValidKokoroBase(kokoroDir)) {
+        unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.onnx", "model.int8.onnx", "voices.bin"))
+        val modelFile = selectKokoroModelFile(kokoroDir)
+        if (modelFile == null || !hasValidKokoroBase(kokoroDir)) {
             refreshLocalInventory()
-            error("Base Kokoro-82M ausente ou incompleta. Baixe o Kokoro-82M Multi-Lang nas Vozes Neurais.")
+            error("Base Kokoro-82M Original ausente ou incompleta. Baixe o Kokoro Original FP32 nas Vozes Neurais.")
         }
-
-        val modelFile = findModelFile(kokoroDir, "model.int8.onnx", "model.onnx")!!
         val voicesFile = File(kokoroDir, "voices.bin")
         val tokensFile = File(kokoroDir, "tokens.txt")
         val espeakDir = findEspeakDataDir(kokoroDir, allowSharedKokoroFallback = false)
@@ -2549,7 +3019,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         evictCacheIfFull()
 
         val cores = Runtime.getRuntime().availableProcessors()
-        val threads = cores.coerceIn(2, 8)
+        val threads = cores.coerceIn(2, 4)
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
@@ -3221,6 +3691,7 @@ class OfflineNeuralTtsEngine(context: Context) {
     companion object {
         private const val TAG = "OfflineNeuralTtsEngine"
         private const val MIN_KOKORO_MODEL_BYTES = 50_000_000L
+        internal const val MIN_KOKORO_FP32_MODEL_BYTES = 180_000_000L
         private const val MIN_KOKORO_VOICES_BYTES = 20_000_000L
         private const val KOKORO_SPEAKER_TABLE_STRIDE_BYTES = 510L * 256L * 4L
 
@@ -3240,22 +3711,49 @@ class OfflineNeuralTtsEngine(context: Context) {
                 .firstOrNull { it.isDirectory && it.name == "espeak-ng-data" && hasCompleteEspeakData(it) }
         }
 
+        /** Prefers the clean unquantized FP32 checkpoint (`model.onnx`) over the legacy INT8 file. */
+        internal fun selectKokoroModelFile(dir: File): File? {
+            if (!dir.isDirectory) return null
+            val fp32 = File(dir, "model.onnx")
+            if (fp32.isFile && fp32.length() >= MIN_KOKORO_FP32_MODEL_BYTES) return fp32
+            val int8 = File(dir, "model.int8.onnx")
+            if (int8.isFile && int8.length() >= MIN_KOKORO_MODEL_BYTES) return int8
+            return null
+        }
+
+        internal fun hasKokoroFp32Model(dir: File): Boolean =
+            dir.isDirectory && File(dir, "model.onnx").let { it.isFile && it.length() >= MIN_KOKORO_FP32_MODEL_BYTES }
+
+        internal fun isKokoroLegacyInt8Directory(dir: File): Boolean =
+            isValidKokoroBaseDirectory(dir) && !hasKokoroFp32Model(dir)
+
         internal fun isValidKokoroBaseDirectory(dir: File): Boolean {
             if (!dir.isDirectory) return false
-            val model = listOf("model.int8.onnx", "model.onnx")
-                .map { File(dir, it) }
-                .firstOrNull { it.isFile && it.length() >= MIN_KOKORO_MODEL_BYTES }
-                ?: return false
+            selectKokoroModelFile(dir) ?: return false
             val voices = File(dir, "voices.bin")
             val tokens = File(dir, "tokens.txt")
             val espeak = findCompleteEspeakDataDir(dir)
             val voicesValid = voices.isFile &&
                 voices.length() >= MIN_KOKORO_VOICES_BYTES &&
                 voices.length() % KOKORO_SPEAKER_TABLE_STRIDE_BYTES == 0L
-            return model.length() >= MIN_KOKORO_MODEL_BYTES &&
-                voicesValid &&
+            return voicesValid &&
                 tokens.isFile && tokens.length() >= 100L &&
                 espeak != null
+        }
+
+        internal fun resolveSynthesisLockKey(voiceOrCloneId: String): String {
+            if (voiceOrCloneId.startsWith("clone:")) return "pocket:clone"
+            val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceOrCloneId)
+            return when {
+                preset == null -> "voice:$voiceOrCloneId"
+                preset.isParadeeBacked -> "paradee:${preset.paradeePackKey.lowercase()}:${preset.paradeeModelFile}"
+                preset.isKittenBacked -> "kitten:${preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()}"
+                preset.isPhononBacked -> "phonon"
+                preset.isKokoroBacked -> "kokoro:${preset.kokoroLang}"
+                preset.isPocketBacked -> "pocket:${preset.languageCode.substringBefore('-').lowercase()}"
+                preset.isPiperBacked -> "piper:${preset.id}"
+                else -> "voice:${preset.id}"
+            }
         }
 
         internal fun unwrapNestedModelRootIfNeeded(destDir: File, markerFiles: List<String>) {
@@ -3294,14 +3792,12 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
 
         internal const val KOKORO_ORIGINAL_BASE_RATE = 1.0f
-        internal const val KOKORO_PARADEE_BASE_RATE = 1.20f
 
         internal fun buildKokoroCacheKey(kokoroLang: String): String =
             "kokoro:${kokoroLang.ifBlank { "pt-br" }.lowercase()}"
 
-        internal fun computeKokoroEffectiveRate(
+        internal fun computeKokoroOriginalRate(
             speechRate: Float,
-            isParadee: Boolean,
             expressiveness: TtsExpressiveness
         ): Float {
             val exprFactor = when (expressiveness) {
@@ -3310,49 +3806,15 @@ class OfflineNeuralTtsEngine(context: Context) {
                 TtsExpressiveness.EXPRESSIVE -> 1.02f
                 TtsExpressiveness.MAXIMUM -> 1.04f
             }
-            val modeFactor = if (isParadee) KOKORO_PARADEE_BASE_RATE else KOKORO_ORIGINAL_BASE_RATE
-            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.25f)
+            return (speechRate * KOKORO_ORIGINAL_BASE_RATE * exprFactor).coerceIn(0.60f, 2.25f)
         }
 
         internal fun resolveKokoroClauseMaxChars(
-            voiceQuality: TtsVoiceQuality,
-            isParadee: Boolean
+            voiceQuality: TtsVoiceQuality
         ): Int = when (voiceQuality) {
-            TtsVoiceQuality.HIGH -> if (isParadee) 185 else 165
-            TtsVoiceQuality.BALANCED -> if (isParadee) 220 else 195
-            TtsVoiceQuality.FAST -> if (isParadee) 240 else 215
-        }
-
-        internal fun splitParadeeStreamingClauses(
-            normalizedText: String,
-            tailMaxChars: Int,
-            firstMaxChars: Int = 78
-        ): List<String> {
-            val clean = normalizedText.replace(Regex("\\s+"), " ").trim()
-            if (clean.isEmpty()) return emptyList()
-            if (clean.length <= firstMaxChars) {
-                return listOfNotNull(sanitizeKokoroClauseText(clean).takeIf { it.isNotEmpty() })
-            }
-
-            // Cut an expressive, compact opening clause (preferring punctuation, then word boundary)
-            // so Paradee starts speaking within a fraction of a second.
-            val searchSlice = clean.substring(0, minOf(clean.length, firstMaxChars))
-            val punctIdx = searchSlice.indexOfLast { it in charArrayOf('.', '!', '?', ';', ':', '…', ',') }
-            val splitIdx = when {
-                punctIdx >= 24 -> punctIdx + 1
-                else -> searchSlice.lastIndexOf(' ').takeIf { it >= 24 } ?: firstMaxChars
-            }.coerceIn(1, clean.length)
-
-            val head = clean.substring(0, splitIdx).trim()
-            val tail = clean.substring(splitIdx).trim()
-            val out = mutableListOf<String>()
-            sanitizeKokoroClauseText(head).takeIf { it.isNotEmpty() }?.let { out.add(it) }
-            if (tail.isNotEmpty()) {
-                OfflineNeuralPhonemizer.splitNeuralClauses(tail, maxChars = tailMaxChars).forEach { chunk ->
-                    sanitizeKokoroClauseText(chunk).takeIf { it.isNotEmpty() }?.let { out.add(it) }
-                }
-            }
-            return out
+            TtsVoiceQuality.HIGH -> 220
+            TtsVoiceQuality.BALANCED -> 260
+            TtsVoiceQuality.FAST -> 300
         }
 
         internal fun locateClauseRanges(normalizedText: String, clauses: List<String>): List<IntRange?> {

@@ -2224,11 +2224,43 @@ class ReaderEnhancementsTest {
         assertEquals("Voice IDs must be unique", all.size, all.map { it.id }.toSet().size)
 
         val kokoroOrig = all.filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
-        val kokoroParadee = all.filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO_PARADEE }
+        val paradee = all.filter { it.family == com.example.engine.NeuralTtsFamily.PARADEE }
         assertTrue(kokoroOrig.isNotEmpty())
-        assertEquals(kokoroOrig.size, kokoroParadee.size)
-        assertTrue(kokoroOrig.all { !it.isKokoroParadee && it.isKokoroBacked })
-        assertTrue(kokoroParadee.all { it.isKokoroParadee && it.isKokoroBacked })
+        assertEquals("Paradee-8M should expose exactly 10 real voices (2 PT-BR + 8 multi v1.3)", 10, paradee.size)
+        assertTrue(kokoroOrig.all { it.isKokoroBacked && !it.isParadeeBacked })
+        assertTrue(paradee.all { it.isParadeeBacked && !it.isKokoroBacked })
+
+        val paradeePt = com.example.engine.OfflineNeuralVoiceCatalog.paradeeVoicesForPack(
+            com.example.engine.OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR
+        )
+        val paradeeMulti = com.example.engine.OfflineNeuralVoiceCatalog.paradeeVoicesForPack(
+            com.example.engine.OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI
+        )
+        assertEquals(setOf("paradee:pf_dora", "paradee:pm_alex"), paradeePt.map { it.id }.toSet())
+        assertEquals(
+            setOf(
+                "paradee:af_heart", "paradee:bf_isabella", "paradee:am_puck", "paradee:bm_fable",
+                "paradee:hf_alpha", "paradee:hm_omega", "paradee:ff_siwis", "paradee:em_alex"
+            ),
+            paradeeMulti.map { it.id }.toSet()
+        )
+
+        // Kokoro Original must download the clean unquantized FP32 archive, not the noisy INT8 archive.
+        assertTrue(com.example.engine.OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL.endsWith("kokoro-multi-lang-v1_0.tar.bz2"))
+        assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL.contains("kokoro-int8-"))
+
+        // Legacy saved kokoro_paradee:* IDs resolve to real Paradee-8M when available, else Kokoro Original.
+        assertEquals("paradee:pf_dora", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:pf_dora")?.id)
+        assertEquals("paradee:af_heart", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:af_heart")?.id)
+        assertEquals("kokoro:pm_santa", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:pm_santa")?.id)
+
+        val creditIds = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS.map { it.id }.toSet()
+        assertTrue("Missing paradee_tts credit", "paradee_tts" in creditIds)
+        assertTrue("Missing paradee_ptbr credit", "paradee_ptbr" in creditIds)
+        val parlerCredit = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS.firstOrNull { it.id == "parler_tts" }
+        if (parlerCredit != null) {
+            assertFalse(parlerCredit.projectName.contains("Paradee", ignoreCase = true))
+        }
 
         val rafael = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("pocket:rafael")
         assertTrue(rafael != null)
@@ -2297,6 +2329,27 @@ class ReaderEnhancementsTest {
         val tailMean = cleaned.drop(n / 4).average()
         assertTrue("DC bias should be removed near zero, got $tailMean", kotlin.math.abs(tailMean) < 0.04)
         assertTrue(cleaned.any { kotlin.math.abs(it) > 0.1f })
+
+        // Non-finite samples must never poison sinc resampling or the DC-blocker IIR state.
+        val corrupted = raw.copyOf()
+        corrupted[10] = Float.NaN
+        corrupted[25] = Float.POSITIVE_INFINITY
+        corrupted[40] = Float.NEGATIVE_INFINITY
+        val sincClean = com.example.engine.VoiceCloningAnalyzer.resampleSincMono(corrupted, 24_000, 48_000)
+        assertTrue(sincClean.all { it.isFinite() })
+        val dcClean = com.example.engine.VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(corrupted, gentleDeHarsh = false)
+        assertTrue(dcClean.all { it.isFinite() })
+
+        // limitPeakOnly preserves quiet dynamics without pumping noise, and clamps loud peaks.
+        val quiet = FloatArray(256) { i -> (0.10 * kotlin.math.sin(2.0 * Math.PI * 10.0 * i / 256.0)).toFloat() }
+        val quietOut = com.example.engine.VoiceCloningAnalyzer.limitPeakOnly(quiet)
+        val quietMax = quietOut.maxOf { kotlin.math.abs(it) }
+        assertTrue("Quiet sine should not be boosted ($quietMax)", quietMax <= 0.105f)
+
+        val loud = floatArrayOf(0f, 1.5f, -1.2f, 0.75f)
+        val loudOut = com.example.engine.VoiceCloningAnalyzer.limitPeakOnly(loud, ceiling = 0.94f)
+        val loudMax = loudOut.maxOf { kotlin.math.abs(it) }
+        assertTrue("Loud peak should be capped at <= 0.94 ($loudMax)", loudMax in 0.93f..0.941f)
     }
 
     @Test
@@ -2324,10 +2377,24 @@ class ReaderEnhancementsTest {
             // Small placeholder files fail strict Kokoro base check
             assertFalse(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
 
-            // Populate minimum valid sizes via RandomAccessFile for fast test
+            // Populate legacy INT8 minimum valid sizes via RandomAccessFile for fast test
             java.io.RandomAccessFile(java.io.File(tempRoot, "model.int8.onnx"), "rw").use { it.setLength(55_000_000L) }
             java.io.RandomAccessFile(java.io.File(tempRoot, "voices.bin"), "rw").use { it.setLength(53L * 510L * 256L * 4L) }
             assertTrue(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.hasKokoroFp32Model(tempRoot))
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyInt8Directory(tempRoot))
+            assertEquals("model.int8.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
+
+            // Truncated FP32 file (< 180 MB) must not override valid INT8 fallback
+            java.io.RandomAccessFile(java.io.File(tempRoot, "model.onnx"), "rw").use { it.setLength(100_000_000L) }
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.hasKokoroFp32Model(tempRoot))
+            assertEquals("model.int8.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
+
+            // Full FP32 model.onnx takes priority over legacy model.int8.onnx
+            java.io.RandomAccessFile(java.io.File(tempRoot, "model.onnx"), "rw").use { it.setLength(200_000_000L) }
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.hasKokoroFp32Model(tempRoot))
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyInt8Directory(tempRoot))
+            assertEquals("model.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
 
             // Truncated voices.bin (off by 4 bytes) fails validation
             java.io.RandomAccessFile(java.io.File(tempRoot, "voices.bin"), "rw").use { it.setLength(53L * 510L * 256L * 4L - 4L) }
@@ -2341,35 +2408,28 @@ class ReaderEnhancementsTest {
             tempRoot.deleteRecursively()
         }
 
-        // Kokoro Original and Paradee share one native model cache key per language
         assertEquals("kokoro:pt-br", com.example.engine.OfflineNeuralTtsEngine.buildKokoroCacheKey("pt-br"))
         assertEquals("kokoro:en-us", com.example.engine.OfflineNeuralTtsEngine.buildKokoroCacheKey("EN-US"))
 
-        val origRate = com.example.engine.OfflineNeuralTtsEngine.computeKokoroEffectiveRate(
+        // Kokoro and Paradee must use completely distinct synthesis lock keys
+        val kokoroDoraLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("kokoro:pf_dora")
+        val paradeeDoraLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:pf_dora")
+        val paradeeAlexLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:pm_alex")
+        val paradeeHeartLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:af_heart")
+        val paradeeEmAlexLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:em_alex")
+        assertEquals(4, setOf(kokoroDoraLock, paradeeDoraLock, paradeeAlexLock, paradeeHeartLock).size)
+        assertEquals(paradeeDoraLock, com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("kokoro_paradee:pf_dora"))
+        assertEquals(paradeeHeartLock, paradeeEmAlexLock)
+
+        val origRate = com.example.engine.OfflineNeuralTtsEngine.computeKokoroOriginalRate(
             speechRate = 1.0f,
-            isParadee = false,
-            expressiveness = com.example.data.local.TtsExpressiveness.DEFAULT
-        )
-        val paradeeRate = com.example.engine.OfflineNeuralTtsEngine.computeKokoroEffectiveRate(
-            speechRate = 1.0f,
-            isParadee = true,
             expressiveness = com.example.data.local.TtsExpressiveness.DEFAULT
         )
         assertEquals(1.0f, origRate, 0.001f)
-        assertTrue("Paradee should have noticeably brisker cadence ($paradeeRate >= 1.18)", paradeeRate >= 1.18f)
-
-        val streamClauses = com.example.engine.OfflineNeuralTtsEngine.splitParadeeStreamingClauses(
-            "Naquela noite silenciosa, o vento soprava forte pelas árvores antigas do vale enquanto o viajante seguia seu caminho pela estrada estreita.",
-            tailMaxChars = 200
-        )
-        assertTrue("Streaming must break long paragraph into 2+ chunks for fast start", streamClauses.size >= 2)
-        assertTrue("First streaming clause must stay compact (<= 78 chars): ${streamClauses[0].length}", streamClauses[0].length <= 78)
 
         for (q in com.example.data.local.TtsVoiceQuality.entries) {
-            val maxOrig = com.example.engine.OfflineNeuralTtsEngine.resolveKokoroClauseMaxChars(q, false)
-            val maxParadee = com.example.engine.OfflineNeuralTtsEngine.resolveKokoroClauseMaxChars(q, true)
-            assertTrue(maxOrig in 120..240)
-            assertTrue(maxParadee in 120..240)
+            val maxOrig = com.example.engine.OfflineNeuralTtsEngine.resolveKokoroClauseMaxChars(q)
+            assertTrue("Expected Kokoro clause max in 220..300, got $maxOrig", maxOrig in 220..300)
         }
 
         assertEquals("", com.example.engine.OfflineNeuralTtsEngine.sanitizeKokoroClauseText("... — --- \u200B !!"))
@@ -2377,13 +2437,61 @@ class ReaderEnhancementsTest {
             "Olá, leitor!",
             com.example.engine.OfflineNeuralTtsEngine.sanitizeKokoroClauseText("  Olá,\u200B\u0007 leitor! ")
         )
+    }
 
-        val doraOrig = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("kokoro:pf_dora")!!
-        val doraParadee = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("kokoro_paradee:pf_dora")!!
-        assertEquals(doraOrig.kokoroSid, doraParadee.kokoroSid)
-        assertEquals(doraOrig.kokoroLang, doraParadee.kokoroLang)
-        assertFalse(doraOrig.isKokoroParadee)
-        assertTrue(doraParadee.isKokoroParadee)
+    @Test
+    fun paradeeVoicePack_parsesConfigTokenizesAndValidatesModelDir() {
+        val json = """
+            {
+              "sample_rate": 24000,
+              "voices": ["af_heart", "bf_isabella", "am_puck", "em_alex"],
+              "vocab": {"a": 1, "b": 2, "I": 3, "ɡ": 4, " ": 5}
+            }
+        """.trimIndent()
+        val cfg = com.example.engine.paradee.ParadeeVoicePack.parseConfigJson(json)
+        assertEquals(24_000, cfg.sampleRate)
+        assertEquals(4, cfg.voices.size)
+        assertEquals(1L, cfg.vocab["a"])
+        assertEquals(0, com.example.engine.paradee.ParadeeVoicePack.resolveVoiceIndex(cfg, "af_heart", 3))
+        assertEquals(3, com.example.engine.paradee.ParadeeVoicePack.resolveVoiceIndex(cfg, "EM_ALEX", 0))
+        assertEquals(2, com.example.engine.paradee.ParadeeVoicePack.resolveVoiceIndex(cfg, "unknown", 2))
+
+        // [0] + ids + [0] with NO extra END_TOKEN (10)
+        val tokens = com.example.engine.paradee.ParadeeVoicePack.buildTokens("ab I", cfg.vocab)
+        assertTrue(tokens.contentEquals(longArrayOf(0L, 1L, 2L, 5L, 3L, 0L)))
+
+        // Truncated to 510 phoneme tokens + 2 padding zeros = 512 max
+        val longTokens = com.example.engine.paradee.ParadeeVoicePack.buildTokens("a".repeat(600), cfg.vocab)
+        assertEquals(512, longTokens.size)
+        assertEquals(0L, longTokens.first())
+        assertEquals(0L, longTokens.last())
+
+        assertEquals("I ɡ", com.example.engine.paradee.ParadeeVoicePack.espeakToParadeeIpa("a^ɪ g", "en-US"))
+        assertTrue(com.example.engine.paradee.ParadeeVoicePack.espeakToParadeeIpa("vˈoʊ", "pt-BR").contains("oʊ"))
+        assertEquals("O", com.example.engine.paradee.ParadeeVoicePack.espeakToParadeeIpa("oʊ", "en-US"))
+
+        val clauses = com.example.engine.paradee.ParadeeVoicePack.prepareClauses(
+            normalizedText = "Olá mundo. Tudo bem!",
+            vocab = cfg.vocab,
+            streaming = true,
+            phonemize = { "ab I" },
+            fallback = { "ab" }
+        )
+        assertEquals(2, clauses.size)
+        assertEquals(0..9, clauses[0].textRange)
+        assertEquals(11..19, clauses[1].textRange)
+
+        val tempDir = kotlin.io.path.createTempDirectory("paradee_test_").toFile()
+        try {
+            assertFalse(com.example.engine.paradee.ParadeeTtsEngine.isValidModelInDir(tempDir, "paradee_dora_int8.onnx"))
+            java.io.File(tempDir, "config.json").writeText(json + " ".repeat(120))
+            java.io.RandomAccessFile(java.io.File(tempDir, "paradee_dora_int8.onnx"), "rw").use { it.setLength(1_000_000L) }
+            assertFalse(com.example.engine.paradee.ParadeeTtsEngine.isValidModelInDir(tempDir, "paradee_dora_int8.onnx"))
+            java.io.RandomAccessFile(java.io.File(tempDir, "paradee_dora_int8.onnx"), "rw").use { it.setLength(2_500_000L) }
+            assertTrue(com.example.engine.paradee.ParadeeTtsEngine.isValidModelInDir(tempDir, "paradee_dora_int8.onnx"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test

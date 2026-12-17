@@ -128,7 +128,7 @@ fun PlayerSpeechSynthesisSheet(
                 val clone = neuralVoiceActions.neuralState.clonedVoices.firstOrNull {
                     it.id == preferences.ttsNeuralVoiceId
                 }
-                val preset = OfflineNeuralVoiceCatalog.findVoice(preferences.ttsNeuralVoiceId)
+                val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralVoiceId)
                 val voiceLabel = clone?.name ?: preset?.displayName ?: preferences.ttsNeuralVoiceId
                 "Neural Offline • $voiceLabel"
             }

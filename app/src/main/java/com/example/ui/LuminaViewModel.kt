@@ -3510,9 +3510,9 @@ class LuminaViewModel(
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadKokoroBaseModel()
             res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("Kokoro-82M Multi-Lang offline instalado com sucesso!"))
+                _events.emit(AppEvent.ShowMessage("Kokoro-82M Original (FP32) instalado com sucesso!"))
             }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kokoro-82M."))
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kokoro-82M Original."))
             }
         }
     }
@@ -3520,7 +3520,35 @@ class LuminaViewModel(
     fun deleteKokoroBaseModel() {
         viewModelScope.launch {
             ttsManager.neuralEngine.deleteKokoroBaseModel()
-            _events.emit(AppEvent.ShowMessage("Modelo base Kokoro-82M removido."))
+            _events.emit(AppEvent.ShowMessage("Modelo base Kokoro-82M Original removido."))
+        }
+    }
+
+    fun downloadParadeePack(packKey: String) {
+        val label = if (packKey.equals(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR, ignoreCase = true)) {
+            "Paradee-8M PT-BR (Dora e Alex)"
+        } else {
+            "Paradee-8M Multilíngue v1.3"
+        }
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+            val res = ttsManager.neuralEngine.downloadParadeePack(packKey)
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("$label instalado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar $label."))
+            }
+        }
+    }
+
+    fun deleteParadeePack(packKey: String) {
+        val label = if (packKey.equals(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR, ignoreCase = true)) {
+            "Paradee-8M PT-BR"
+        } else {
+            "Paradee-8M Multilíngue v1.3"
+        }
+        viewModelScope.launch {
+            ttsManager.neuralEngine.deleteParadeePack(packKey)
+            _events.emit(AppEvent.ShowMessage("Pacote $label removido."))
         }
     }
 
@@ -3614,7 +3642,7 @@ class LuminaViewModel(
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadVoicePack(voiceId)
             res.onSuccess {
-                val preset = OfflineNeuralVoiceCatalog.findVoice(voiceId)
+                val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)
                 _events.emit(AppEvent.ShowMessage("Voz '${preset?.displayName ?: voiceId}' pronta offline!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao baixar voz offline."))
@@ -3632,7 +3660,7 @@ class LuminaViewModel(
     fun previewNeuralVoice(voiceId: String, displayName: String) {
         val cloned = ttsManager.neuralEngine.state.value.clonedVoices.firstOrNull { it.id == voiceId }
         val langCode = cloned?.languageCode
-            ?: OfflineNeuralVoiceCatalog.findVoice(voiceId)?.languageCode
+            ?: OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)?.languageCode
             ?: "pt-BR"
         val sample = when (langCode.substringBefore('-').lowercase()) {
             "en" -> "Hello, I am $displayName. This is how offline neural synthesis will sound during your reading."
@@ -3640,6 +3668,7 @@ class LuminaViewModel(
             "fr" -> "Bonjour, je suis $displayName. Voici comment la synthèse vocale hors ligne sonnera pendant votre lecture."
             "it" -> "Ciao, sono $displayName. Ecco come suonerà la sintesi vocale offline durante la lettura."
             "de" -> "Hallo, ich bin $displayName. So klingt die Offline-Sprachsynthese beim Lesen."
+            "hi" -> "नमस्ते, मैं $displayName हूँ। ऑफ़लाइन न्यूरल आवाज़ आपकी पढ़ाई के दौरान ऐसी सुनाई देगी।"
             "ja" -> "こんにちは、${displayName}です。オフライン音声合成はこのように聞こえます。"
             "zh" -> "你好，我是${displayName}。离线神经语音合成将这样为您朗读。"
             else -> "Olá, eu sou $displayName. Assim soará a síntese neural offline durante sua leitura."
