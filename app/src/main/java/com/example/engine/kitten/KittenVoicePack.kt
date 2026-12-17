@@ -43,6 +43,16 @@ object KittenVoicePack {
         "\u0263" to "g", "\u03c7" to "\u0281", "\u0294" to ""
     )
 
+    private val ESPEAK_E2M = listOf(
+        "a^ɪ" to "I", "a^ʊ" to "W", "d^z" to "ʣ", "d^ʒ" to "ʤ",
+        "e^ɪ" to "A", "o^ʊ" to "O", "ə^ʊ" to "Q", "t^s" to "ʦ",
+        "t^ʃ" to "ʧ", "ɔ^ɪ" to "Y",
+        // piper-phonemize returns IPA without tie marks: map the same sequences plain.
+        "aɪ" to "I", "aʊ" to "W", "dʒ" to "ʤ", "dz" to "ʣ",
+        "eɪ" to "A", "oʊ" to "O", "əʊ" to "Q", "tʃ" to "ʧ", "ts" to "ʦ",
+        "ɔɪ" to "Y"
+    )
+
     data class WordIpa(val textRange: IntRange, val ipa: String)
 
     data class TokenizedChunk(
@@ -64,17 +74,54 @@ object KittenVoicePack {
         return out.trim()
     }
 
-    /** Phonemizes each whitespace-separated word of already-normalized Portuguese text. */
-    fun phonemizePtWords(normalizedText: String): List<WordIpa> {
+    /**
+     * Converts espeak-ng IPA into the exact symbol set Kitten TTS 2 learned.
+     * Kitten's training frontend (misaki) replaces tied diphthongs/affricates with
+     * single symbols (e.g. eɪ -> A, dʒ -> ʤ, tʃ -> ʧ), removes ties and hyphens,
+     * folds rare symbols, then drops anything outside the vocab.
+     */
+    fun espeakToKittenIpa(raw: String): String {
+        var ps = raw.trim()
+        for ((src, dst) in ESPEAK_E2M) {
+            if (ps.contains(src)) ps = ps.replace(src, dst)
+        }
+        ps = ps.replace("^", "")
+            .replace("-", "")
+            .replace('«', '(')
+            .replace('»', ')')
+        return foldIpa(ps)
+    }
+
+    /** Phonemizes each whitespace-separated word using real espeak-ng, keeping word ranges. */
+    fun phonemizePtWordsWithEspeak(normalizedText: String, context: android.content.Context): List<WordIpa>? {
+        if (!EspeakPhonemizer.ensureInitialized(context)) return null
+        return phonemizeWords(normalizedText) { token ->
+            if (token.any { it.isLetterOrDigit() }) {
+                EspeakPhonemizer.phonemize(token, "pt-br")?.let { espeakToKittenIpa(it) }
+            } else null
+        }
+    }
+
+    /** Pure helper: phonemizes each whitespace word with [espeakToken], falling back per word. */
+    internal fun phonemizeWords(normalizedText: String, espeakToken: (String) -> String?): List<WordIpa> {
         val out = ArrayList<WordIpa>()
         val regex = Regex("\\S+")
         for (m in regex.findAll(normalizedText)) {
             val token = m.value
-            val rawIpa = OfflineNeuralPhonemizer.textToIpa(token, "pt-BR")
-            out.add(WordIpa(m.range, foldIpa(rawIpa)))
+            val fromEspeak = espeakToken(token)
+            val ipa = if (!fromEspeak.isNullOrBlank()) {
+                fromEspeak
+            } else {
+                foldIpa(OfflineNeuralPhonemizer.textToIpa(token, "pt-BR"))
+            }
+            out.add(WordIpa(m.range, ipa))
         }
         return out
     }
+
+    /** Fallback phonemizer (pure Kotlin) used when espeak-ng is unavailable. */
+    fun phonemizePtWords(normalizedText: String): List<WordIpa> =
+        phonemizeWords(normalizedText) { null }
 
     /** Groups whole words into chunks that fit Kitten's maximum phoneme length. */
     fun chunkWords(words: List<WordIpa>, maxPhonemes: Int = MAX_PHONEMES): List<List<WordIpa>> {

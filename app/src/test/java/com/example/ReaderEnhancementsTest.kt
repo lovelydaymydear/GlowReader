@@ -1846,6 +1846,23 @@ class ReaderEnhancementsTest {
         val tokenized = com.example.engine.kitten.KittenVoicePack.buildWordTokens(chunks[0], nasalVocab)
         assertEquals(chunks[0].size, tokenized.wordTokenRanges.size)
         assertTrue(tokenized.wordTokenRanges.all { it.first >= 1 && it.last < tokenized.tokens.size - 2 })
+
+        // espeak-ng output (piper-phonemize, no ties) must become Kitten training symbols.
+        val espeakIpa = com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("bˈeɪŋ tˈudʊ fˌelisidˈadʒy")
+        assertEquals("bˈAŋ tˈudʊ fˌelisidˈaʤy", espeakIpa)
+        val espeakWords = com.example.engine.kitten.KittenVoicePack.phonemizeWords("Olá, tempo felicidade") { token ->
+            when (token) {
+                "Olá," -> com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("olˈa,")
+                "tempo" -> com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("tˈeɪmpʊ")
+                "felicidade" -> com.example.engine.kitten.KittenVoicePack.espeakToKittenIpa("fˌelisidˈadʒy")
+                else -> null
+            }
+        }
+        assertEquals(3, espeakWords.size)
+        assertEquals("olˈa,", espeakWords[0].ipa)
+        assertEquals("tˈAmpʊ", espeakWords[1].ipa)
+        assertEquals("fˌelisidˈaʤy", espeakWords[2].ipa)
+        assertEquals(0..3, espeakWords[0].textRange)
     }
 
     @Test

@@ -139,6 +139,8 @@ dependencies {
   // sherpa-onnx AAR bundles ONNX Runtime natively; the Kitten TTS 2 engine needs the Java ORT API.
   implementation(libs.onnxruntime.android)
   implementation(files("libs/sherpa-onnx-static-link-onnxruntime-1.12.24.aar"))
+  // espeak-ng phonemizer (Piper) needed by Kitten TTS 2 for non-English languages.
+  implementation(files("libs/piper-phonemize-1.5.9.aar"))
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
