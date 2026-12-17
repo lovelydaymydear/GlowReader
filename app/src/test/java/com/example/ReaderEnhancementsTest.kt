@@ -1823,6 +1823,29 @@ class ReaderEnhancementsTest {
         val style = com.example.engine.kitten.KittenVoicePack.styleFor(pack, 10)
         assertEquals(2 * 256f, style[0], 0.001f)
         assertEquals(256, style.size)
+
+        // Precomposed nasal vowels (ẽ, ĩ, õ, ũ) must become base vowel + tilde, not be dropped.
+        val nasalVocab = mapOf(
+            " " to 16L, "e" to 47L, "i" to 51L, "o" to 57L, "u" to 63L, "\u0303" to 17L,
+            "t" to 130L, "\u0272" to 123L, "s" to 118L, "ɐ" to 70L, "w" to 65L, "k" to 53L
+        )
+        val folded = com.example.engine.kitten.KittenVoicePack.foldIpa("t\u1ebd\u0272u \u02c8s\u0129")
+        assertFalse(folded.contains('\u1ebd') || folded.contains('\u0129'))
+        assertTrue(folded.contains("e\u0303") && folded.contains("i\u0303"))
+        val nasalTokens = com.example.engine.kitten.KittenVoicePack.buildTokens(folded, nasalVocab)
+        // leading 0 + t e tilde ɲ u space ˈ s i tilde + end 10 + 0
+        assertEquals(0L, nasalTokens.first())
+        assertEquals(10L, nasalTokens[nasalTokens.size - 2])
+        assertTrue(nasalTokens.count { it == 17L } == 2)
+        assertFalse(nasalTokens.contains(0L) && nasalTokens.drop(1).dropLast(2).count { it == 0L } > 0)
+
+        val words = com.example.engine.kitten.KittenVoicePack.phonemizePtWords("Coração chove na ilha")
+        assertEquals(4, words.size)
+        val chunks = com.example.engine.kitten.KittenVoicePack.chunkWords(words, maxPhonemes = 8)
+        assertTrue(chunks.size >= 1 && chunks.flatten().size == 4)
+        val tokenized = com.example.engine.kitten.KittenVoicePack.buildWordTokens(chunks[0], nasalVocab)
+        assertEquals(chunks[0].size, tokenized.wordTokenRanges.size)
+        assertTrue(tokenized.wordTokenRanges.all { it.first >= 1 && it.last < tokenized.tokens.size - 2 })
     }
 
     @Test

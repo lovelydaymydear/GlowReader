@@ -8,6 +8,7 @@ import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.engine.kitten.KittenTtsEngine
 import com.example.engine.kitten.KittenVoicePack
+import com.example.engine.kitten.KittenWordTiming
 import com.example.engine.phonon.PhononNativeSupport
 import com.example.engine.phonon.PhononTTS
 import com.k2fsa.sherpa.onnx.GenerationConfig
@@ -51,6 +52,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -105,7 +107,9 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     private val ttsMutex = Mutex()
     private val synthesisMutex = Mutex()
+    private val synthesisLocks = ConcurrentHashMap<String, Mutex>()
     private val downloadMutex = Mutex()
+    private val kittenWordTimingsCache = ConcurrentHashMap<String, List<KittenWordTiming>>()
     private val livePlaybackPriorityCount = AtomicInteger(0)
     @Volatile
     private var activeDownloadJob: Job? = null
@@ -1180,8 +1184,9 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
         }
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
+        val voiceLock = synthesisLockFor(voiceOrCloneId)
         return try {
-            synthesisMutex.withLock {
+            voiceLock.withLock {
                 withContext(Dispatchers.IO) {
                     try {
                         val rawText = text.trim()
@@ -1455,8 +1460,9 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
         }
         livePlaybackPriorityCount.incrementAndGet()
+        val voiceLock = synthesisLockFor(voiceOrCloneId)
         return try {
-            synthesisMutex.withLock {
+            voiceLock.withLock {
                 withContext(Dispatchers.IO) {
                     try {
                         val rawText = text.trim()
@@ -1683,6 +1689,17 @@ class OfflineNeuralTtsEngine(context: Context) {
         instance
     }
 
+    private fun kittenTimingKey(normalizedText: String, voiceId: String, speechRate: Float, pitch: Float): String =
+        "$voiceId|${normalizedText.length}|${normalizedText.hashCode()}|$speechRate|$pitch"
+
+    internal fun takeKittenWordTimings(
+        normalizedText: String,
+        voiceId: String,
+        speechRate: Float,
+        pitch: Float
+    ): List<KittenWordTiming> =
+        kittenWordTimingsCache.remove(kittenTimingKey(normalizedText, voiceId, speechRate, pitch)).orEmpty()
+
     private suspend fun runKittenSynthesisPipeline(
         preset: NeuralVoicePreset,
         normalizedText: String,
@@ -1693,11 +1710,12 @@ class OfflineNeuralTtsEngine(context: Context) {
         return try {
             val lang = preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }
             val engine = getOrCreateKittenEngine(lang)
-            val raw = engine.synthesize(
+            val kittenResult = engine.synthesize(
                 text = normalizedText,
                 voiceKey = preset.kittenVoiceKey.orEmpty(),
                 speed = speechRate.coerceIn(0.60f, 2.0f)
             )
+            val raw = kittenResult.samples
             if (raw.isEmpty()) {
                 return Result.failure(IllegalStateException("Áudio Kitten vazio gerado (${preset.displayName})."))
             }
@@ -1716,14 +1734,23 @@ class OfflineNeuralTtsEngine(context: Context) {
                     brightnessTilt = 0.5f
                 )
             }
-            Result.success(
-                finalizeNativeFloatToTrimmed48kPcm(
-                    nativeFloat = monoFloat,
-                    nativeRate = nativeRate,
-                    voiceQuality = voiceQuality,
-                    isParadee = false
-                )
+            val finalized = finalizeNativeFloatToTrimmed48kPcm(
+                nativeFloat = monoFloat,
+                nativeRate = nativeRate,
+                voiceQuality = voiceQuality,
+                isParadee = false
             )
+            val leadTrimMs = finalized.second
+            val adjustedTimings = kittenResult.wordTimings.map { t ->
+                val s = (t.startMs - leadTrimMs).coerceAtLeast(0L)
+                val e = (t.endMs - leadTrimMs).coerceAtLeast(s)
+                t.copy(startMs = s, endMs = maxOf(e, s + 15L))
+            }
+            if (adjustedTimings.isNotEmpty()) {
+                if (kittenWordTimingsCache.size > 24) kittenWordTimingsCache.clear()
+                kittenWordTimingsCache[kittenTimingKey(normalizedText, preset.id, speechRate, pitch)] = adjustedTimings
+            }
+            Result.success(finalized)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -1889,6 +1916,22 @@ class OfflineNeuralTtsEngine(context: Context) {
         if (trimmed.isEmpty()) return MappedText(trimmed, IntArray(0), IntArray(0))
         val leadShift = rawInput.indexOf(trimmed).coerceAtLeast(0)
         return prepareTextForInferenceMapped(trimmed, langPrefix).shiftOriginalOffsets(leadShift)
+    }
+
+    /** Each voice family/language gets its own synthesis lock so one busy voice never blocks the others. */
+    private fun synthesisLockFor(voiceOrCloneId: String): Mutex {
+        val preset = resolvePresetOrLegacyAlias(voiceOrCloneId)
+        val key = when {
+            voiceOrCloneId.startsWith("clone:") -> "pocket:clone"
+            preset == null -> "voice:$voiceOrCloneId"
+            preset.isKittenBacked -> "kitten:${preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()}"
+            preset.isPhononBacked -> "phonon:${preset.phononModelLang.lowercase()}"
+            preset.isKokoroBacked -> "kokoro:${preset.kokoroLang}"
+            preset.isPocketBacked -> "pocket:${preset.languageCode.substringBefore('-').lowercase()}"
+            preset.isPiperBacked -> "piper:${preset.id}"
+            else -> "voice:${preset.id}"
+        }
+        return synthesisLocks.computeIfAbsent(key) { Mutex() }
     }
 
     private fun resolveLanguageForVoice(voiceOrCloneId: String): String {
@@ -2492,7 +2535,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 val cur = downloadedBytes.addAndGet(read.toLong())
                                 val now = SystemClock.elapsedRealtime()
                                 val prev = lastTickMs.get()
-                                if (now - prev >= 160L && lastTickMs.compareAndSet(prev, now)) {
+                                if (now - prev >= 300L && lastTickMs.compareAndSet(prev, now)) {
                                     val frac = (cur.toFloat() / totalLen).coerceIn(0f, 1f)
                                     val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
                                     val mbps = (cur / (1024f * 1024f)) / elapsedSec
@@ -2549,7 +2592,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                         output.write(buf, 0, read)
                         copied += read
                         val now = SystemClock.elapsedRealtime()
-                        if (now - lastTickMs >= 160L) {
+                        if (now - lastTickMs >= 300L) {
                             lastTickMs = now
                             val frac = if (totalLen > 0L) (copied.toFloat() / totalLen).coerceIn(0f, 1f) else 0.35f
                             val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
