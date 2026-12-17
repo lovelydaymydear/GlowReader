@@ -36,6 +36,12 @@ enum class NeuralTtsFamily(
         labelPt = "Phonon (Gradium On-Device)",
         shortLabel = "Phonon",
         descriptionPt = "Vozes neurais Phonon da Gradium rodando no aparelho em CPU (rápido e offline)"
+    ),
+    KITTEN(
+        id = "KITTEN",
+        labelPt = "Kitten TTS 2 Nano (KittenML)",
+        shortLabel = "Kitten",
+        descriptionPt = "Vozes neurais leves da KittenML (17M) rodando offline em CPU via ONNX Runtime (24 kHz)"
     )
 }
 
@@ -59,13 +65,16 @@ data class NeuralVoicePreset(
     val prosodyPitchMul: Float = 1.0f,
     val phononVoiceName: String? = null,
     val phononVoiceFile: String? = null,
-    val phononModelLang: String = ""
+    val phononModelLang: String = "",
+    val kittenVoiceKey: String? = null,
+    val kittenModelLang: String = ""
 ) {
     val isKokoroBacked: Boolean get() = (family == NeuralTtsFamily.KOKORO || family == NeuralTtsFamily.KOKORO_PARADEE) && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
     val isKokoroParadee: Boolean get() = family == NeuralTtsFamily.KOKORO_PARADEE
     val isPiperBacked: Boolean get() = !piperArchiveName.isNullOrBlank()
     val isPocketBacked: Boolean get() = family == NeuralTtsFamily.POCKET && !pocketPromptPath.isNullOrBlank()
     val isPhononBacked: Boolean get() = family == NeuralTtsFamily.PHONON && !phononVoiceName.isNullOrBlank() && !phononVoiceFile.isNullOrBlank() && phononModelLang.isNotBlank()
+    val isKittenBacked: Boolean get() = family == NeuralTtsFamily.KITTEN && !kittenVoiceKey.isNullOrBlank() && kittenModelLang.isNotBlank()
 }
 
 data class ClonedVoiceProfile(
@@ -100,6 +109,17 @@ object OfflineNeuralVoiceCatalog {
     const val KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
     const val PHONON_DEFAULT_LANG = "pt"
     const val PHONON_VOICES_BASE = "https://huggingface.co/gradium/phonon-voices/resolve/main/"
+    const val KITTEN_DEFAULT_LANG = "pt"
+    const val KITTEN_BASE_MODEL_ID = "__kitten_base_pt__"
+    const val KITTEN_REPO_BASE = "https://huggingface.co/KittenML/kitten-tts-2-nano/resolve/main/"
+
+    fun kittenModelFile(langPrefix: String): String =
+        "kitten_tts_2_nano_${langPrefix.lowercase()}.onnx"
+
+    fun kittenVoicesFile(langPrefix: String): String =
+        "voices_${langPrefix.lowercase()}.npz"
+
+    fun kittenFileUrl(fileName: String): String = "$KITTEN_REPO_BASE$fileName"
 
     fun phononBaseModelId(langPrefix: String): String = "__phonon_base_${langPrefix.lowercase()}__"
 
@@ -214,6 +234,14 @@ object OfflineNeuralVoiceCatalog {
             license = "Código MIT/Apache-2.0 • Modelo EN Apache-2.0 • Modelos 40m CC BY-NC 4.0",
             sourceRepo = "github.com/gradium-ai/xn-ptts • huggingface.co/gradium/phonon-voices",
             rolePt = "Motor neural leve e rápido em CPU com 153 vozes oficiais em 15 idiomas (Phonon 31m EN e Phonon 40m por idioma)."
+        ),
+        NeuralModelCreatorCredit(
+            id = "kitten_tts",
+            projectName = "Kitten TTS 2 Nano (KittenML)",
+            authors = "KittenML & Colaboradores",
+            license = "Apache 2.0",
+            sourceRepo = "github.com/KittenML/KittenTTS • huggingface.co/KittenML/kitten-tts-2-nano",
+            rolePt = "Modelos neurais leves de 17M parâmetros com 37 vozes em 8 idiomas (4 vozes em português do Brasil)."
         ),
         NeuralModelCreatorCredit(
             id = "onnx_runtime",
@@ -496,6 +524,14 @@ object OfflineNeuralVoiceCatalog {
         NeuralVoicePreset("phonon:ja_haruto", "Haruto (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Masculina", "Voz neural Phonon (JA-JP) • masculina", phononVoiceName = "Haruto", phononVoiceFile = "voices/oTELpIPLXz0V1T0X.safetensors", phononModelLang = "ja", estimatedMb = 75),
     )
 
+    // ==================== KITTEN TTS 2 NANO (KittenML, catálogo kitten-tts-2-nano) ====================
+    private val KITTEN_VOICES: List<NeuralVoicePreset> = listOf(
+        NeuralVoicePreset("kitten:pt_juliana", "Juliana (Kitten PT-BR)", NeuralTtsFamily.KITTEN, "pt-BR", "Português (Brasil)", "Feminina", "Voz neural leve Kitten TTS 2 Nano • feminina 1", kittenVoiceKey = "juliana", kittenModelLang = "pt", estimatedMb = 21),
+        NeuralVoicePreset("kitten:pt_larissa", "Larissa (Kitten PT-BR)", NeuralTtsFamily.KITTEN, "pt-BR", "Português (Brasil)", "Feminina", "Voz neural leve Kitten TTS 2 Nano • feminina 2", kittenVoiceKey = "larissa", kittenModelLang = "pt", estimatedMb = 21),
+        NeuralVoicePreset("kitten:pt_gustavo", "Gustavo (Kitten PT-BR)", NeuralTtsFamily.KITTEN, "pt-BR", "Português (Brasil)", "Masculina", "Voz neural leve Kitten TTS 2 Nano • masculina 1", kittenVoiceKey = "gustavo", kittenModelLang = "pt", estimatedMb = 21),
+        NeuralVoicePreset("kitten:pt_caio", "Caio (Kitten PT-BR)", NeuralTtsFamily.KITTEN, "pt-BR", "Português (Brasil)", "Masculina", "Voz neural leve Kitten TTS 2 Nano • masculina 2", kittenVoiceKey = "caio", kittenModelLang = "pt", estimatedMb = 21)
+    )
+
     private val KOKORO_PARADEE_VOICES: List<NeuralVoicePreset> = KOKORO_ORIGINAL_VOICES
         .filter { it.family == NeuralTtsFamily.KOKORO }
         .map { orig ->
@@ -517,6 +553,7 @@ object OfflineNeuralVoiceCatalog {
         addAll(KOKORO_PARADEE_VOICES)
         addAll(KOKORO_ORIGINAL_VOICES.filter { it.family != NeuralTtsFamily.KOKORO })
         addAll(PHONON_VOICES)
+        addAll(KITTEN_VOICES)
     }
 
     fun findVoice(id: String?): NeuralVoicePreset? {
