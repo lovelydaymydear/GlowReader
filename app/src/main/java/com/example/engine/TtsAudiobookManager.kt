@@ -339,7 +339,27 @@ class TtsAudiobookManager(context: Context) {
     private val nativePrefetchJobs = ConcurrentHashMap<String, Deferred<PreparedOnlineSegment?>>()
     private val androidPcmPrefetchJobs = ConcurrentHashMap<String, Deferred<Pair<ByteArray, Long>?>>()
     private val neuralPcmPrefetchJobs = ConcurrentHashMap<String, Deferred<Pair<ByteArray, Long>?>>()
-    private val enginesWithoutSynthToFile = ConcurrentHashMap.newKeySet<String>()
+    private val enginesWithoutSynthToFileAtMs = ConcurrentHashMap<String, Long>()
+    private val androidEngineRecoveryAtMs = AtomicLong(0L)
+    @Volatile private var androidEngineRecoveryInFlight: Boolean = false
+
+    private fun isEngineMarkedWithoutSynthToFile(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        val at = enginesWithoutSynthToFileAtMs[pkg] ?: return false
+        // Transient failures (busy engine, timeout) must not disable file synthesis forever.
+        if (SystemClock.elapsedRealtime() - at > 180_000L) {
+            enginesWithoutSynthToFileAtMs.remove(pkg)
+            return false
+        }
+        return true
+    }
+
+    private fun markEngineWithoutSynthToFile(pkg: String?) {
+        if (pkg.isNullOrBlank()) return
+        enginesWithoutSynthToFileAtMs[pkg] = SystemClock.elapsedRealtime()
+    }
+
+    private enum class SynthToFileResult { OK, REJECTED, FAILED }
     private val androidSynthMutex = Mutex()
     private val rustAudioSemaphore = Semaphore(1)
     private val msLiveSemaphore = Semaphore(2)
@@ -1109,7 +1129,7 @@ class TtsAudiobookManager(context: Context) {
                 } else if (!useMicrosoftOnline) {
                     val eng = tts ?: break
                     val activePkg = _state.value.activeEnginePackage
-                    if (activePkg != null && activePkg in enginesWithoutSynthToFile) break
+                    if (isEngineMarkedWithoutSynthToFile(activePkg)) break
                     val key = androidPrefetchKey(chapterId, idx)
                     if (!androidPcmPrefetchJobs.containsKey(key)) {
                         androidPcmPrefetchJobs[key] = async(Dispatchers.IO) {
@@ -2034,6 +2054,7 @@ class TtsAudiobookManager(context: Context) {
 
     fun initEngine(enginePackage: String?, preferredVoiceName: String? = null) {
         hasRequestedEngineInit = true
+        _state.update { it.copy(isReady = false) }
         val targetPkg = enginePackage?.trim()?.takeIf { it.isNotBlank() }
         val previousPkg = _state.value.activeEnginePackage
         val samePackageAsBefore = targetPkg == null || targetPkg == previousPkg
@@ -2049,7 +2070,7 @@ class TtsAudiobookManager(context: Context) {
             androidNarrationVoiceName = null
             androidDialogueVoiceName = null
         }
-        targetPkg?.let { enginesWithoutSynthToFile.remove(it) }
+        targetPkg?.let { enginesWithoutSynthToFileAtMs.remove(it) }
 
         runCatching { pausePlaybackInternal(abandonFocus = false) }
         releaseOfflineMediaPlayerIfActive()
@@ -2059,9 +2080,10 @@ class TtsAudiobookManager(context: Context) {
         tts = null
         engineSupportsRangeStart = false
 
+        val createdEngineHolder = arrayOfNulls<TextToSpeech>(1)
         val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val engine = tts ?: return@OnInitListener
+                val engine = createdEngineHolder[0] ?: tts ?: return@OnInitListener
                 runCatching {
                     runCatching { engine.setAudioAttributes(speechAudioAttributes) }
                     val defaultPkg = runCatching { engine.defaultEngine }.getOrNull()
@@ -2154,7 +2176,7 @@ class TtsAudiobookManager(context: Context) {
             }
         }
 
-        tts = runCatching {
+        val createdEngine = runCatching {
             if (targetPkg == null) {
                 TextToSpeech(context.applicationContext, listener)
             } else {
@@ -2169,6 +2191,8 @@ class TtsAudiobookManager(context: Context) {
                 )
             }
         }.getOrNull()
+        createdEngineHolder[0] = createdEngine
+        tts = createdEngine
     }
 
     fun selectVoice(voiceName: String) {
@@ -2542,40 +2566,70 @@ class TtsAudiobookManager(context: Context) {
     private suspend fun ensureIsolatedDownloadTts(targetPkg: String?): TextToSpeech? {
         val existing = downloadTts
         if (existing != null && downloadTtsPkg == targetPkg) return existing
-        existing?.let { runCatching { it.shutdown() } }
-        downloadTts = null
-        downloadTtsPkg = null
+        releaseIsolatedDownloadTts()
+        downloadTtsPkg = targetPkg
 
-        return withTimeoutOrNull(12_000L) {
-            suspendCancellableCoroutine { cont ->
-                var created: TextToSpeech? = null
-                val listener = TextToSpeech.OnInitListener { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        runCatching {
-                            if (created?.voice == null) {
-                                created?.language = Locale("pt", "BR")
+        // TextToSpeech must be created and driven on the main thread with a Looper.
+        // Creating it from Dispatchers.IO makes several third-party engines fail to answer.
+        val created = withTimeoutOrNull(12_000L) {
+            withContext(Dispatchers.Main.immediate) {
+                suspendCancellableCoroutine { cont ->
+                    var createdEngine: TextToSpeech? = null
+                    var pendingStatus: Int? = null
+                    var finished = false
+                    fun finishInit(status: Int, engine: TextToSpeech?) {
+                        if (finished || !cont.isActive) return
+                        finished = true
+                        if (status == TextToSpeech.SUCCESS && engine != null) {
+                            runCatching {
+                                if (engine.voice == null) engine.language = Locale("pt", "BR")
                             }
+                            cont.resume(engine)
+                        } else {
+                            runCatching { engine?.shutdown() }
+                            cont.resume(null)
                         }
-                        if (cont.isActive) cont.resume(created)
-                    } else {
-                        runCatching { created?.shutdown() }
-                        if (cont.isActive) cont.resume(null)
                     }
-                }
-                created = runCatching {
-                    if (targetPkg.isNullOrBlank()) {
-                        TextToSpeech(context, listener)
-                    } else {
-                        TextToSpeech(context, listener, targetPkg)
+                    val listener = TextToSpeech.OnInitListener { status ->
+                        val eng = createdEngine
+                        if (eng == null) {
+                            pendingStatus = status
+                        } else {
+                            finishInit(status, eng)
+                        }
                     }
-                }.getOrNull()
-                if (created == null && cont.isActive) {
-                    cont.resume(null)
+                    createdEngine = runCatching {
+                        if (targetPkg.isNullOrBlank()) {
+                            TextToSpeech(context.applicationContext, listener)
+                        } else {
+                            TextToSpeech(context.applicationContext, listener, targetPkg)
+                        }
+                    }.getOrNull()
+                    val pending = pendingStatus
+                    if (createdEngine == null) {
+                        if (!finished && cont.isActive) cont.resume(null)
+                    } else if (pending != null) {
+                        finishInit(pending, createdEngine)
+                    }
+                    cont.invokeOnCancellation {
+                        if (!finished) runCatching { createdEngine?.shutdown() }
+                    }
                 }
             }
-        }?.also {
-            downloadTts = it
-            downloadTtsPkg = targetPkg
+        }
+        downloadTts = created
+        if (created == null) downloadTtsPkg = null
+        return created
+    }
+
+    private suspend fun releaseIsolatedDownloadTts() {
+        val old = downloadTts
+        downloadTts = null
+        downloadTtsPkg = null
+        if (old != null) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching { old.shutdown() }
+            }
         }
     }
 
@@ -2607,11 +2661,15 @@ class TtsAudiobookManager(context: Context) {
         useIsolated: Boolean,
         chunkText: String,
         outFile: File,
-        utterancePrefix: String
+        utterancePrefix: String,
+        speechRate: Float = 1.0f
     ): Boolean {
+        val timeoutMs = (((chunkText.length * 130.0) / speechRate.coerceAtLeast(0.5f)).toLong() + 20_000L)
+            .coerceIn(25_000L, 180_000L)
         suspend fun runAttempt(usePfd: Boolean): Boolean {
             if (outFile.exists()) outFile.delete()
-            return withTimeoutOrNull(35_000L) {
+            return withTimeoutOrNull(timeoutMs) {
+                withContext(Dispatchers.Main.immediate) {
                 suspendCancellableCoroutine { cont ->
                     val utteranceId = "${utterancePrefix}_${if (usePfd) "pfd" else "file"}_${System.nanoTime()}"
                     engineToUse.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -2667,6 +2725,7 @@ class TtsAudiobookManager(context: Context) {
                         cont.resume(false)
                     }
                 }
+                }
             } ?: run {
                 if (!useIsolated) runCatching { attachUtteranceListener(engineToUse) }
                 false
@@ -2698,6 +2757,7 @@ class TtsAudiobookManager(context: Context) {
         val chunks = splitTextForExternalDownload(spokenText, maxLen = 220)
 
         for ((engineToUse, useIsolated) in candidates) {
+            if (useIsolated && engineToUse !== isolated) continue
             withContext(Dispatchers.Main.immediate) {
                 runCatching {
                     engineToUse.setSpeechRate(speechRate)
@@ -2711,7 +2771,8 @@ class TtsAudiobookManager(context: Context) {
                     useIsolated = useIsolated,
                     chunkText = chunks.firstOrNull().orEmpty(),
                     outFile = outFile,
-                    utterancePrefix = "bg_synth_${segment.index}"
+                    utterancePrefix = "bg_synth_${segment.index}",
+                    speechRate = speechRate
                 )
                 if (ok) return@withLock true
             } else {
@@ -2725,7 +2786,8 @@ class TtsAudiobookManager(context: Context) {
                         useIsolated = useIsolated,
                         chunkText = chunk,
                         outFile = sub,
-                        utterancePrefix = "bg_synth_${segment.index}_c$cIdx"
+                        utterancePrefix = "bg_synth_${segment.index}_c$cIdx",
+                        speechRate = speechRate
                     )
                     if (!ok) {
                         allOk = false
@@ -2740,6 +2802,11 @@ class TtsAudiobookManager(context: Context) {
                     subFiles.forEach { runCatching { it.delete() } }
                 }
             }
+        }
+        if (isolated != null) {
+            // Drop the extra binder after a failed run; stale isolated connections make
+            // third-party engines stop answering on the next attempt.
+            releaseIsolatedDownloadTts()
         }
         false
     }
@@ -3037,8 +3104,10 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
             onProgress(1f)
+            runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
             Result.success(finalWav.absolutePath to timingsJson)
         } catch (e: Exception) {
+            runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
             tempFiles.forEach { runCatching { it.delete() } }
             Log.e(TAG, "Failed to synthesize offline audiobook", e)
             withContext(Dispatchers.Main.immediate) {
@@ -3062,48 +3131,56 @@ class TtsAudiobookManager(context: Context) {
         engine: TextToSpeech,
         segment: SegmentRange,
         outFile: File
-    ): Boolean = androidSynthMutex.withLock {
-        withTimeoutOrNull(14_000L) {
-            suspendCancellableCoroutine { cont ->
-                val utteranceId = "synth_${segment.index}_${System.nanoTime()}"
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) {
-                        if (id == utteranceId && cont.isActive) {
-                            attachUtteranceListener(engine)
-                            cont.resume(true)
+    ): SynthToFileResult = androidSynthMutex.withLock {
+        val spokenText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
+        // File synthesis normally takes at least as long as speaking the text. A fixed 14s timeout
+        // made long segments fail and permanently marked real engines as not supporting files.
+        val timeoutMs = (((spokenText.length * 130.0) / _state.value.speechRate.coerceAtLeast(0.5f)).toLong() + 20_000L)
+            .coerceIn(25_000L, 180_000L)
+        withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Main.immediate) {
+                suspendCancellableCoroutine { cont ->
+                    val utteranceId = "synth_${segment.index}_${System.nanoTime()}"
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) {
+                            if (id == utteranceId && cont.isActive) {
+                                attachUtteranceListener(engine)
+                                cont.resume(SynthToFileResult.OK)
+                            }
                         }
-                    }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
-                        if (id == utteranceId && cont.isActive) {
-                            attachUtteranceListener(engine)
-                            cont.resume(false)
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id == utteranceId && cont.isActive) {
+                                attachUtteranceListener(engine)
+                                cont.resume(SynthToFileResult.FAILED)
+                            }
                         }
-                    }
 
-                    override fun onError(id: String?, errorCode: Int) {
-                        if (id == utteranceId && cont.isActive) {
-                            attachUtteranceListener(engine)
-                            cont.resume(false)
+                        override fun onError(id: String?, errorCode: Int) {
+                            if (id == utteranceId && cont.isActive) {
+                                attachUtteranceListener(engine)
+                                cont.resume(SynthToFileResult.FAILED)
+                            }
                         }
+                    })
+                    cont.invokeOnCancellation {
+                        runCatching { attachUtteranceListener(engine) }
                     }
-                })
-                cont.invokeOnCancellation {
-                    runCatching { attachUtteranceListener(engine) }
-                }
-                val params = Bundle()
-                val spokenText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
-                val result = engine.synthesizeToFile(spokenText, params, outFile, utteranceId)
-                if (result != TextToSpeech.SUCCESS && cont.isActive) {
-                    attachUtteranceListener(engine)
-                    cont.resume(false)
+                    val params = Bundle()
+                    val result = runCatching {
+                        engine.synthesizeToFile(spokenText, params, outFile, utteranceId)
+                    }.getOrDefault(TextToSpeech.ERROR)
+                    if (result != TextToSpeech.SUCCESS && cont.isActive) {
+                        attachUtteranceListener(engine)
+                        cont.resume(SynthToFileResult.REJECTED)
+                    }
                 }
             }
         } ?: run {
             runCatching { attachUtteranceListener(engine) }
-            false
+            SynthToFileResult.FAILED
         }
     }
 
@@ -3112,21 +3189,23 @@ class TtsAudiobookManager(context: Context) {
         segment: SegmentRange,
         networkAvailable: Boolean
     ): Pair<ByteArray, Long>? = withContext(Dispatchers.IO) {
-        val cleanText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
+                val cleanText = applyPronunciationRules(segment.text, pronunciationRules).spokenText
         if (!hasSpeakableContent(cleanText)) return@withContext null
         val activePkg = _state.value.activeEnginePackage
-        if (activePkg != null && activePkg in enginesWithoutSynthToFile) return@withContext null
+        if (isEngineMarkedWithoutSynthToFile(activePkg)) return@withContext null
         val tmpWav = File(context.cacheDir, "android_seg_${segment.index}_${System.nanoTime()}.wav")
+
         try {
             withContext(Dispatchers.Main.immediate) {
                 applyAndroidVoiceForRole(engine, segment.isDialogue, networkAvailable)
             }
-            val ok = synthesizeSegmentToFile(engine, segment, tmpWav)
-            if (!ok || !tmpWav.exists() || tmpWav.length() <= 44L) {
+            val synthResult = synthesizeSegmentToFile(engine, segment, tmpWav)
+            if (synthResult != SynthToFileResult.OK || !tmpWav.exists() || tmpWav.length() <= 44L) {
                 activePkg?.let { pkg ->
                     val fails = (engineSynthFailureCounts[pkg] ?: 0) + 1
                     engineSynthFailureCounts[pkg] = fails
-                    if (fails >= 2) enginesWithoutSynthToFile.add(pkg)
+                    val threshold = if (synthResult == SynthToFileResult.REJECTED) 2 else 4
+                    if (fails >= threshold) markEngineWithoutSynthToFile(pkg)
                 }
                 return@withContext null
             }
@@ -3135,11 +3214,14 @@ class TtsAudiobookManager(context: Context) {
                 activePkg?.let { pkg ->
                     val fails = (engineSynthFailureCounts[pkg] ?: 0) + 1
                     engineSynthFailureCounts[pkg] = fails
-                    if (fails >= 2) enginesWithoutSynthToFile.add(pkg)
+                    if (fails >= 3) markEngineWithoutSynthToFile(pkg)
                 }
                 return@withContext null
             }
-            activePkg?.let { engineSynthFailureCounts.remove(it) }
+            activePkg?.let {
+                engineSynthFailureCounts.remove(it)
+                enginesWithoutSynthToFileAtMs.remove(it)
+            }
             val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
             val resampled = AudioExportEngine.resampleLinear(mono, parsed.sampleRate, NATIVE_PCM_SAMPLE_RATE)
             if (resampled.isEmpty()) return@withContext null
@@ -3166,7 +3248,7 @@ class TtsAudiobookManager(context: Context) {
     ) {
         if (isBilingualActive) return
         val activePkg = _state.value.activeEnginePackage
-        if (activePkg != null && activePkg in enginesWithoutSynthToFile) return
+        if (isEngineMarkedWithoutSynthToFile(activePkg)) return
         val segment = currentSegments.getOrNull(segmentIndex) ?: return
         val key = androidPrefetchKey(chapterId, segmentIndex)
         if (androidPcmPrefetchJobs.containsKey(key)) return
@@ -3250,6 +3332,50 @@ class TtsAudiobookManager(context: Context) {
         val elapsedSec = (elapsedMs / 1000.0).roundToInt().coerceIn(0, totalSec)
         val remSec = (remMs / 1000.0).roundToInt().coerceAtLeast(0)
         return Triple(elapsedSec, totalSec, remSec)
+    }
+
+    /**
+     * Recreates the Android TextToSpeech binding when a third-party engine stops answering.
+     * TextToSpeech has no disconnect callback, so after the engine process is killed or its
+     * binder goes stale the old instance keeps returning errors forever.
+     */
+    private fun recoverAndroidEngineAndRestart(chapterId: String, segmentIndex: Int): Boolean {
+        if (androidEngineRecoveryInFlight) return false
+        val now = SystemClock.elapsedRealtime()
+        val last = androidEngineRecoveryAtMs.get()
+        if (now - last < 20_000L) return false
+        if (!androidEngineRecoveryAtMs.compareAndSet(last, now)) return false
+        androidEngineRecoveryInFlight = true
+        val targetSeg = segmentIndex.coerceIn(0, (currentSegments.size - 1).coerceAtLeast(0))
+        val pkg = _state.value.activeEnginePackage
+        val voice = androidNarrationVoiceName ?: _state.value.activeVoiceName
+        Log.w(TAG, "Reconectando motor TTS ($pkg) após falhas consecutivas")
+        initEngine(pkg, voice)
+        scope.launch {
+            try {
+                var waited = 0L
+                while (waited < 8_000L && !_state.value.isReady) {
+                    delay(150L)
+                    waited += 150L
+                }
+                if (_state.value.isReady && !useMicrosoftOnline && !useNeuralOffline &&
+                    _state.value.activeChapterId == chapterId
+                ) {
+                    _state.update { it.copy(isPlaying = true, statusMessage = null) }
+                    playLiveTtsFromSegment(chapterId, targetSeg)
+                } else if (!_state.value.isReady) {
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            statusMessage = "O motor de voz externo não respondeu. Reconecte ou escolha outro motor."
+                        )
+                    }
+                }
+            } finally {
+                androidEngineRecoveryInFlight = false
+            }
+        }
+        return true
     }
 
     private fun playLiveTtsFromSegment(
@@ -3470,7 +3596,7 @@ class TtsAudiobookManager(context: Context) {
         }
 
         val activePkg = _state.value.activeEnginePackage
-        if (activePkg != null && activePkg in enginesWithoutSynthToFile) {
+        if (isEngineMarkedWithoutSynthToFile(activePkg)) {
             stopNativeAudioTrackAndSession()
             speakAndroidLiveFallbackSegment(engine, segment, mapping, chapterId, segmentIndex, gen)
             return
@@ -4206,6 +4332,10 @@ class TtsAudiobookManager(context: Context) {
             utteranceSegments.remove(utteranceId)
             utteranceMappings.remove(utteranceId)
             cancelLiveStallWatchdog()
+            if (recoverAndroidEngineAndRestart(chapterId, segmentIndex)) {
+                syncNotificationState()
+                return
+            }
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -5643,6 +5773,7 @@ class TtsAudiobookManager(context: Context) {
                                 if (suspiciousSilent) {
                                     consecutiveSilentLiveCompletions++
                                     if (consecutiveSilentLiveCompletions >= 4 || !isNetworkAvailable()) {
+                                        if (recoverAndroidEngineAndRestart(chapterId, segIdx)) return@launch
                                         cancelRangeSyncJobs()
                                         queuedLiveUtterances.clear()
                                         playbackGeneration++
@@ -5808,6 +5939,11 @@ class TtsAudiobookManager(context: Context) {
                                     return@launch
                                 }
                             }
+                        }
+                        if (activeGen == playbackGeneration && _state.value.isPlaying &&
+                            recoverAndroidEngineAndRestart(chId, segIdx)
+                        ) {
+                            return@launch
                         }
                     }
 
