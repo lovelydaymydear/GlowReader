@@ -130,7 +130,7 @@ jobs:
           echo "==================== COPIE ESTE SHA-1 PARA O FIREBASE ===================="
           keytool -list -v -keystore ./debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:"
           echo "==================== COPIE ESTE BASE64 PARA O SECRET ====================="
-          base64 -w 0 ./debug.keystore && echo ""
+          base64 -w 64 ./debug.keystore && echo ""
           echo "=========================================================================="
 
           if [ ! -f "./.env" ] && [ -f "./.env.example" ]; then
