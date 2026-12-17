@@ -339,6 +339,7 @@ class TtsAudiobookManager(context: Context) {
     private val nativePrefetchJobs = ConcurrentHashMap<String, Deferred<PreparedOnlineSegment?>>()
     private val androidPcmPrefetchJobs = ConcurrentHashMap<String, Deferred<Pair<ByteArray, Long>?>>()
     private val neuralPcmPrefetchJobs = ConcurrentHashMap<String, Deferred<Pair<ByteArray, Long>?>>()
+    private val neuralPrefetchMutex = Mutex()
     private val enginesWithoutSynthToFileAtMs = ConcurrentHashMap<String, Long>()
     private val androidEngineRecoveryAtMs = AtomicLong(0L)
     @Volatile private var androidEngineRecoveryInFlight: Boolean = false
@@ -1113,16 +1114,17 @@ class TtsAudiobookManager(context: Context) {
                     val key = neuralPrefetchKey(chapterId, idx)
                     if (!neuralPcmPrefetchJobs.containsKey(key)) {
                         neuralPcmPrefetchJobs[key] = async(Dispatchers.IO) {
-                            neuralEngine.synthesizeToMono48kPcm(
-                                text = mapping.spokenText,
-                                voiceOrCloneId = voiceId,
-                                speechRate = rate,
-                                pitch = pitch,
-                                voiceQuality = voiceQuality,
-                                expressiveness = expressiveness,
-                                sentencePauseMs = sentencePauseMs,
-                                isBackgroundDownload = true
-                            ).getOrNull()
+                            neuralPrefetchMutex.withLock {
+                                neuralEngine.synthesizeToMono48kPcm(
+                                    text = mapping.spokenText,
+                                    voiceOrCloneId = voiceId,
+                                    speechRate = rate,
+                                    pitch = pitch,
+                                    voiceQuality = voiceQuality,
+                                    expressiveness = expressiveness,
+                                    sentencePauseMs = sentencePauseMs
+                                ).getOrNull()
+                            }
                         }
                     }
                 } else if (!useMicrosoftOnline) {
@@ -3778,27 +3780,35 @@ class TtsAudiobookManager(context: Context) {
         val segment = currentSegments.getOrNull(segmentIndex) ?: return
         val key = neuralPrefetchKey(chapterId, segmentIndex)
         if (neuralPcmPrefetchJobs.containsKey(key)) return
-        if (neuralPcmPrefetchJobs.size > 3) {
-            val drop = neuralPcmPrefetchJobs.keys.filter { it != key }.take(neuralPcmPrefetchJobs.size - 2)
-            drop.forEach { k -> neuralPcmPrefetchJobs.remove(k)?.let { runCatching { it.cancel() } } }
-        }
         val voiceId = resolveNeuralVoiceForSegment(segment)
         val rate = _state.value.speechRate
         val pitch = _state.value.pitch
         val mapping = applyPronunciationRules(segment.text, pronunciationRules)
         val deferred = scope.async(Dispatchers.IO) {
-            if (!hasSpeakableContent(mapping.spokenText)) return@async null
-            neuralEngine.synthesizeToMono48kPcm(
-                text = mapping.spokenText,
-                voiceOrCloneId = voiceId,
-                speechRate = rate,
-                pitch = pitch,
-                voiceQuality = voiceQuality,
-                expressiveness = expressiveness,
-                sentencePauseMs = sentencePauseMs
-            ).getOrNull()
+            // One segment at a time, in order, so look-ahead never starves live playback.
+            neuralPrefetchMutex.withLock {
+                if (!hasSpeakableContent(mapping.spokenText)) return@withLock null
+                neuralEngine.synthesizeToMono48kPcm(
+                    text = mapping.spokenText,
+                    voiceOrCloneId = voiceId,
+                    speechRate = rate,
+                    pitch = pitch,
+                    voiceQuality = voiceQuality,
+                    expressiveness = expressiveness,
+                    sentencePauseMs = sentencePauseMs
+                ).getOrNull()
+            }
         }
         neuralPcmPrefetchJobs[key] = deferred
+    }
+
+    /** Keeps a rolling window of upcoming segments generated while the current one plays. */
+    private fun scheduleNeuralPrefetchWindow(chapterId: String, fromIndex: Int) {
+        if (isBilingualActive || !useNeuralOffline) return
+        val end = minOf(currentSegments.size, fromIndex + NEURAL_PREFETCH_AHEAD)
+        for (idx in fromIndex until end) {
+            prefetchNeuralPcmSegment(chapterId, idx)
+        }
     }
 
     private fun playNeuralOfflineSegment(
@@ -3909,6 +3919,8 @@ class TtsAudiobookManager(context: Context) {
         msPlaybackJob = scope.launch {
             val prefKey = neuralPrefetchKey(chapterId, segmentIndex)
             val prefDeferred = neuralPcmPrefetchJobs.remove(prefKey)
+            // Top up the rolling look-ahead window after consuming the current segment.
+            scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
             val isKokoroVoice = targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ||
                 targetVoiceId.startsWith("kokoro:")
             val prefetchedPcm = if (prefDeferred != null) {
@@ -4056,9 +4068,9 @@ class TtsAudiobookManager(context: Context) {
                     if (firstChunk) {
                         firstChunk = false
                         streamLeadTrimRef.set(leadTrimMs)
-                        // Start decoding the next segment as soon as audio begins, so it is
-                        // ready before this segment ends.
-                        prefetchNeuralPcmSegment(chapterId, segmentIndex + 1)
+                        // Start decoding upcoming segments as soon as audio begins, so they
+                        // are ready before this segment ends.
+                        scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
                     }
                     fullStreamedPcm.write(chunkBytes)
                     var offset = 0
@@ -4230,7 +4242,7 @@ class TtsAudiobookManager(context: Context) {
                 return@launch
             }
 
-            prefetchNeuralPcmSegment(chapterId, segmentIndex + 1)
+            scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
 
             val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
                 ?: withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
@@ -6649,6 +6661,7 @@ class TtsAudiobookManager(context: Context) {
 
     companion object {
         private const val TAG = "TtsAudiobookManager"
+        private const val NEURAL_PREFETCH_AHEAD = 4
         private const val NATIVE_PCM_SAMPLE_RATE = 48000
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
         private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
