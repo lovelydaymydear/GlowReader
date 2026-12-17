@@ -1130,7 +1130,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                         } else 0
 
                         val nativeRate = runCatching { tts.sampleRate() }.getOrDefault(0).takeIf { it > 0 } ?: 24_000
-                        val allFloats = ArrayList<Float>(clauses.size * nativeRate * 2)
+                        val allFloats = FloatAccumulator(clauses.size * nativeRate * 2)
                         val dynamicPauseMs = if (isParadee) {
                             (safePauseMs * 0.42f * expressiveness.silenceScaleMul).roundToInt().coerceIn(30, 520)
                         } else {
@@ -1148,9 +1148,9 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     gentleDeHarsh = !isParadee && (effectivePreset.isKokoroBacked || effectivePreset.isPiperBacked)
                                 )
                                 applySmoothEdgeFades(cleanedChunk, nativeRate, fadeMs = if (isParadee) 6 else 8)
-                                for (s in cleanedChunk) allFloats.add(s)
+                                allFloats.addAll(cleanedChunk)
                                 if (clauseIdx < clauses.lastIndex) {
-                                    repeat(pauseSamples) { allFloats.add(0f) }
+                                    allFloats.addZeros(pauseSamples)
                                 }
                             }
                         }
@@ -1208,6 +1208,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
         expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
         sentencePauseMs: Int = 160,
+        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, chunkDurationMs: Long) -> Unit)? = null,
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
         livePlaybackPriorityCount.incrementAndGet()
@@ -1233,13 +1234,20 @@ class OfflineNeuralTtsEngine(context: Context) {
                             ).getOrThrow()
                             if (single.first.isNotEmpty()) {
                                 onChunk48k(single.first, single.second)
+                                val leadShift = text.indexOf(rawText).coerceAtLeast(0)
+                                onClauseTiming?.invoke(
+                                    leadShift,
+                                    leadShift + rawText.length,
+                                    ((single.first.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                                )
                             }
                             return@withContext Result.success(Unit)
                         }
 
                         val isParadee = effectivePreset.isKokoroParadee
                         val langPrefix = effectivePreset.languageCode.substringBefore('-').lowercase()
-                        val normalizedText = prepareTextForInference(rawText, langPrefix)
+                        val inferenceMapping = prepareTextMappingForInference(text, langPrefix)
+                        val normalizedText = inferenceMapping.text
                         if (normalizedText.isEmpty()) return@withContext Result.success(Unit)
 
                         val tailMaxChars = resolveKokoroClauseMaxChars(voiceQuality, isParadee)
@@ -1250,6 +1258,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 .mapNotNull { c -> sanitizeKokoroClauseText(c).takeIf { it.isNotEmpty() } }
                         }
                         if (clauses.isEmpty()) return@withContext Result.success(Unit)
+                        val clauseRanges = locateClauseRanges(normalizedText, clauses)
 
                         val effectiveRate = computeKokoroEffectiveRate(speechRate, isParadee, expressiveness)
                         val tts = getOrCreateKokoroTts(kokoroLang = effectivePreset.kokoroLang)
@@ -1320,6 +1329,15 @@ class OfflineNeuralTtsEngine(context: Context) {
                             if (emitBytes.isNotEmpty()) {
                                 emittedAny = true
                                 onChunk48k(emitBytes, leadTrimMs)
+                                val normRange = clauseRanges.getOrNull(clauseIdx)
+                                if (onClauseTiming != null && normRange != null) {
+                                    val mapLen = inferenceMapping.text.length
+                                    val inStart = inferenceMapping.mapToOriginalStart[normRange.first.coerceIn(0, mapLen - 1)]
+                                    val inEnd = inferenceMapping.mapToOriginalEnd[normRange.last.coerceIn(0, mapLen - 1)]
+                                        .coerceAtLeast(inStart + 1)
+                                    val chunkMs = ((emitBytes.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                                    onClauseTiming.invoke(inStart, inEnd, chunkMs)
+                                }
                             }
                         }
 
@@ -1387,10 +1405,10 @@ class OfflineNeuralTtsEngine(context: Context) {
                 )
             }
             val tts = getOrCreatePhononTts(preset.phononModelLang, preset.phononVoiceName.orEmpty())
-            val collected = ArrayList<Float>(24_000 * 4)
+            val collected = FloatAccumulator(24_000 * 4)
             tts.speak(text) { pcm ->
                 if (pcm.isNotEmpty()) {
-                    for (s in pcm) collected.add(s)
+                    collected.addAll(pcm)
                 }
                 true
             }
@@ -1449,7 +1467,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         )
         if (clauses.isEmpty()) return Result.success(ByteArray(0) to 0L)
 
-        val allFloats = ArrayList<Float>(clauses.size * nativeRate * 2)
+        val allFloats = FloatAccumulator(clauses.size * nativeRate * 2)
         val genCfg = GenerationConfig(
             silenceScale = (0.20f * expressiveness.silenceScaleMul).coerceIn(0.08f, 0.42f),
             speed = speed.coerceIn(0.65f, 1.85f),
@@ -1466,9 +1484,9 @@ class OfflineNeuralTtsEngine(context: Context) {
             if (rawChunk.isNotEmpty()) {
                 val cleaned = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(rawChunk, gentleDeHarsh = false)
                 applySmoothEdgeFades(cleaned, nativeRate, fadeMs = 8)
-                for (s in cleaned) allFloats.add(s)
+                allFloats.addAll(cleaned)
                 if (idx < clauses.lastIndex) {
-                    repeat(pauseSamples) { allFloats.add(0f) }
+                    allFloats.addZeros(pauseSamples)
                 }
             }
         }
@@ -1548,23 +1566,51 @@ class OfflineNeuralTtsEngine(context: Context) {
         return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.97f, 0.97f) }
     }
 
-    private fun prepareTextForInference(rawText: String, langPrefix: String): String {
+    private fun prepareTextForInference(rawText: String, langPrefix: String): String =
+        prepareTextForInferenceMapped(rawText, langPrefix).text
+
+    internal fun prepareTextForInferenceMapped(rawText: String, langPrefix: String): MappedText {
         return when (langPrefix) {
-            "pt" -> PortuguesePhonemizer.normalizePortugueseTextForTts(rawText)
-            "en" -> MultilingualPhonemizer.normalizeEnglishTextForTts(rawText)
-            else -> rawText
-                .replace(Regex("(^|\\n)\\s*[—–-]\\s+"), "$1")
-                .replace(Regex("\\s+[—–]\\s+"), ", ")
-                .replace('—', ',')
-                .replace('–', ',')
-                .replace('“', '"')
-                .replace('”', '"')
-                .replace('’', '\'')
-                .replace('‘', '\'')
-                .replace("...", "…")
-                .replace(Regex("\\s+"), " ")
+            "pt" -> PortuguesePhonemizer.normalizePortugueseTextMapped(rawText)
+            "en" -> MultilingualPhonemizer.normalizeEnglishTextMapped(rawText)
+            else -> MappedText.identity(rawText)
+                .replace(Regex("(^|\\n)\\s*[—–-]\\s+")) { m -> m.groupValues[1] }
+                .replace(Regex("\\s+[—–]\\s+")) { ", " }
+                .replaceChar('—', ',')
+                .replaceChar('–', ',')
+                .replaceChar('“', '"')
+                .replaceChar('”', '"')
+                .replaceChar('’', '\'')
+                .replaceChar('‘', '\'')
+                .replaceLiteral("...", "…")
+                .replace(Regex("\\s+")) { " " }
                 .trim()
         }
+    }
+
+    /**
+     * Maps the normalized inference text back to the caller's original text.
+     * Word timings computed on the spoken/normalized text can be projected onto the
+     * displayed words (for example "21" spoken as "vinte e um").
+     */
+    internal fun inferenceTextMapping(rawText: String, voiceOrCloneId: String): SpokenTextMapping {
+        val mapped = prepareTextMappingForInference(rawText, resolveLanguageForVoice(voiceOrCloneId))
+        return mapped.toSpokenMapping()
+    }
+
+    private fun prepareTextMappingForInference(rawInput: String, langPrefix: String): MappedText {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return MappedText(trimmed, IntArray(0), IntArray(0))
+        val leadShift = rawInput.indexOf(trimmed).coerceAtLeast(0)
+        return prepareTextForInferenceMapped(trimmed, langPrefix).shiftOriginalOffsets(leadShift)
+    }
+
+    private fun resolveLanguageForVoice(voiceOrCloneId: String): String {
+        val clonedProfile = _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId }
+        val langCode = clonedProfile?.languageCode
+            ?: resolvePresetOrLegacyAlias(voiceOrCloneId)?.languageCode
+            ?: "pt-BR"
+        return langCode.substringBefore('-').lowercase()
     }
 
     private fun createValidatedOfflineTts(config: OfflineTtsConfig, label: String): OfflineTts {
@@ -2428,6 +2474,28 @@ class OfflineNeuralTtsEngine(context: Context) {
                 OfflineNeuralPhonemizer.splitNeuralClauses(tail, maxChars = tailMaxChars).forEach { chunk ->
                     sanitizeKokoroClauseText(chunk).takeIf { it.isNotEmpty() }?.let { out.add(it) }
                 }
+            }
+            return out
+        }
+
+        internal fun locateClauseRanges(normalizedText: String, clauses: List<String>): List<IntRange?> {
+            val out = ArrayList<IntRange?>(clauses.size)
+            var cursor = 0
+            for (clause in clauses) {
+                val probeLen = minOf(clause.length, 24)
+                var idx = if (probeLen > 0) normalizedText.indexOf(clause.substring(0, probeLen), cursor) else -1
+                if (idx < 0 && probeLen > 0) idx = normalizedText.indexOf(clause.substring(0, probeLen))
+                if (idx < 0) {
+                    val firstWord = clause.takeWhile { !it.isWhitespace() }
+                    if (firstWord.isNotEmpty()) idx = normalizedText.indexOf(firstWord, cursor)
+                }
+                if (idx < 0) {
+                    out.add(null)
+                    continue
+                }
+                val end = (idx + clause.length).coerceAtMost(normalizedText.length)
+                out.add(idx until end)
+                cursor = end
             }
             return out
         }

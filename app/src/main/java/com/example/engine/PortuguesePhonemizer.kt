@@ -6,35 +6,37 @@ package com.example.engine
  */
 internal object PortuguesePhonemizer {
 
-    fun normalizePortugueseTextForTts(raw: String): String {
-        var s = raw
-            .replace(Regex("(^|\\n)\\s*[—–-]\\s+"), "$1")
-            .replace(Regex("\\s+[—–]\\s+"), ", ")
-            .replace('—', ',')
-            .replace('–', ',')
-            .replace('•', ',')
-            .replace('▪', ',')
-            .replace('◦', ',')
-            .replace('“', '"')
-            .replace('”', '"')
-            .replace('’', '\'')
-            .replace('‘', '\'')
-            .replace("...", "…")
-            .replace(Regex("\\s*\\(([^()]{1,120})\\)\\s*"), ", $1, ")
+    fun normalizePortugueseTextForTts(raw: String): String = normalizePortugueseTextMapped(raw).text
+
+    fun normalizePortugueseTextMapped(raw: String): MappedText {
+        var s = MappedText.identity(raw)
+            .replace(Regex("(^|\\n)\\s*[—–-]\\s+")) { m -> m.groupValues[1] }
+            .replace(Regex("\\s+[—–]\\s+")) { ", " }
+            .replaceChar('—', ',')
+            .replaceChar('–', ',')
+            .replaceChar('•', ',')
+            .replaceChar('▪', ',')
+            .replaceChar('◦', ',')
+            .replaceChar('“', '"')
+            .replaceChar('”', '"')
+            .replaceChar('’', '\'')
+            .replaceChar('‘', '\'')
+            .replaceLiteral("...", "…")
+            .replace(Regex("\\s*\\(([^()]{1,120})\\)\\s*")) { m -> ", ${m.groupValues[1]}, " }
 
         // Hours / times: "14h30", "8h", "14h05", "14:30"
-        s = Regex("\\b(\\d{1,2})h(\\d{2})\\b", RegexOption.IGNORE_CASE).replace(s) { m ->
+        s = s.replace(Regex("\\b(\\d{1,2})h(\\d{2})\\b", RegexOption.IGNORE_CASE)) { m ->
             val h = m.groupValues[1].toIntOrNull() ?: return@replace m.value
             val min = m.groupValues[2].toIntOrNull() ?: return@replace m.value
             if (h !in 0..23 || min !in 0..59) return@replace m.value
             formatPortugueseTime(h, min)
         }
-        s = Regex("\\b(\\d{1,2})h\\b", RegexOption.IGNORE_CASE).replace(s) { m ->
+        s = s.replace(Regex("\\b(\\d{1,2})h\\b", RegexOption.IGNORE_CASE)) { m ->
             val h = m.groupValues[1].toIntOrNull() ?: return@replace m.value
             if (h !in 0..23) return@replace m.value
             formatPortugueseTime(h, 0)
         }
-        s = Regex("\\b(\\d{1,2}):(\\d{2})\\b").replace(s) { m ->
+        s = s.replace(Regex("\\b(\\d{1,2}):(\\d{2})\\b")) { m ->
             val h = m.groupValues[1].toIntOrNull() ?: return@replace m.value
             val min = m.groupValues[2].toIntOrNull() ?: return@replace m.value
             if (h !in 0..23 || min !in 0..59) return@replace m.value
@@ -42,41 +44,41 @@ internal object PortuguesePhonemizer {
         }
 
         // Common Portuguese titles & document abbreviations
-        s = s.replace(Regex("\\bV\\.\\s*Exa\\.", RegexOption.IGNORE_CASE), "Vossa Excelência")
-            .replace(Regex("\\bV\\.\\s*Sa\\.", RegexOption.IGNORE_CASE), "Vossa Senhoria")
-            .replace(Regex("\\bSrtas?\\."), "senhorita")
-            .replace(Regex("\\bDras?\\."), "doutora")
-            .replace(Regex("\\bDrs?\\."), "doutor")
-            .replace(Regex("\\bSras?\\."), "senhora")
-            .replace(Regex("\\bSrs?\\."), "senhor")
-            .replace(Regex("\\bProfas?\\."), "professora")
-            .replace(Regex("\\bProfs?\\."), "professor")
-            .replace(Regex("\\bEng\\."), "engenheiro")
-            .replace(Regex("\\bArq\\."), "arquiteto")
-            .replace(Regex("\\bAdv\\."), "advogado")
-            .replace(Regex("\\bCaps?\\.", RegexOption.IGNORE_CASE), "capítulo")
-            .replace(Regex("\\bPágs?\\.", RegexOption.IGNORE_CASE), "página")
-            .replace(Regex("\\bVols?\\.", RegexOption.IGNORE_CASE), "volume")
-            .replace(Regex("\\bEd\\.", RegexOption.IGNORE_CASE), "edição")
-            .replace(Regex("\\bFigs?\\.", RegexOption.IGNORE_CASE), "figura")
-            .replace(Regex("\\bTabs?\\.", RegexOption.IGNORE_CASE), "tabela")
-            .replace(Regex("\\bObs\\.", RegexOption.IGNORE_CASE), "observação")
-            .replace(Regex("\\bArt\\.", RegexOption.IGNORE_CASE), "artigo")
-            .replace(Regex("\\bPar\\.", RegexOption.IGNORE_CASE), "parágrafo")
-            .replace(Regex("\\bTel\\.", RegexOption.IGNORE_CASE), "telefone")
-            .replace(Regex("\\bAv\\."), "avenida")
-            .replace(Regex("\\b[Nn]\\.?[º°]\\s*"), "número ")
-            .replace(Regex("\\betc\\.", RegexOption.IGNORE_CASE), "etcétera")
+        s = s.replace(Regex("\\bV\\.\\s*Exa\\.", RegexOption.IGNORE_CASE)) { "Vossa Excelência" }
+            .replace(Regex("\\bV\\.\\s*Sa\\.", RegexOption.IGNORE_CASE)) { "Vossa Senhoria" }
+            .replace(Regex("\\bSrtas?\\.")) { "senhorita" }
+            .replace(Regex("\\bDras?\\.")) { "doutora" }
+            .replace(Regex("\\bDrs?\\.")) { "doutor" }
+            .replace(Regex("\\bSras?\\.")) { "senhora" }
+            .replace(Regex("\\bSrs?\\.")) { "senhor" }
+            .replace(Regex("\\bProfas?\\.")) { "professora" }
+            .replace(Regex("\\bProfs?\\.")) { "professor" }
+            .replace(Regex("\\bEng\\.")) { "engenheiro" }
+            .replace(Regex("\\bArq\\.")) { "arquiteto" }
+            .replace(Regex("\\bAdv\\.")) { "advogado" }
+            .replace(Regex("\\bCaps?\\.", RegexOption.IGNORE_CASE)) { "capítulo" }
+            .replace(Regex("\\bPágs?\\.", RegexOption.IGNORE_CASE)) { "página" }
+            .replace(Regex("\\bVols?\\.", RegexOption.IGNORE_CASE)) { "volume" }
+            .replace(Regex("\\bEd\\.", RegexOption.IGNORE_CASE)) { "edição" }
+            .replace(Regex("\\bFigs?\\.", RegexOption.IGNORE_CASE)) { "figura" }
+            .replace(Regex("\\bTabs?\\.", RegexOption.IGNORE_CASE)) { "tabela" }
+            .replace(Regex("\\bObs\\.", RegexOption.IGNORE_CASE)) { "observação" }
+            .replace(Regex("\\bArt\\.", RegexOption.IGNORE_CASE)) { "artigo" }
+            .replace(Regex("\\bPar\\.", RegexOption.IGNORE_CASE)) { "parágrafo" }
+            .replace(Regex("\\bTel\\.", RegexOption.IGNORE_CASE)) { "telefone" }
+            .replace(Regex("\\bAv\\.")) { "avenida" }
+            .replace(Regex("\\b[Nn]\\.?[º°]\\s*")) { "número " }
+            .replace(Regex("\\betc\\.", RegexOption.IGNORE_CASE)) { "etcétera" }
 
         // Slashes between short words ("e/ou", "sim/não")
-        s = s.replace(Regex("\\be/ou\\b", RegexOption.IGNORE_CASE), "e ou")
-            .replace(Regex("\\b([\\p{L}]{2,})/([\\p{L}]{2,})\\b"), "$1 ou $2")
+        s = s.replace(Regex("\\be/ou\\b", RegexOption.IGNORE_CASE)) { "e ou" }
+            .replace(Regex("\\b([\\p{L}]{2,})/([\\p{L}]{2,})\\b")) { m -> "${m.groupValues[1]} ou ${m.groupValues[2]}" }
 
         // Common acronyms / siglas in Portuguese prose
-        s = expandPortugueseAcronyms(s)
+        s = expandPortugueseAcronymsMapped(s)
 
         // Currency R$ 1.250,90 or R$ 19,90
-        s = Regex("R\\$\\s*(\\d{1,3}(?:\\.\\d{3})+|\\d{1,9})(?:,(\\d{1,2}))?").replace(s) { m ->
+        s = s.replace(Regex("R\\$\\s*(\\d{1,3}(?:\\.\\d{3})+|\\d{1,9})(?:,(\\d{1,2}))?")) { m ->
             val rawInt = m.groupValues[1].replace(".", "")
             val reais = rawInt.toLongOrNull() ?: 0L
             val centsStr = m.groupValues.getOrNull(2).orEmpty()
@@ -96,14 +98,14 @@ internal object PortuguesePhonemizer {
         }
 
         // Ordinals: 1º, 2ª, 23º, 100º
-        s = Regex("\\b(\\d{1,3})([ºª°])").replace(s) { m ->
+        s = s.replace(Regex("\\b(\\d{1,3})([ºª°])")) { m ->
             val num = m.groupValues[1].toIntOrNull()
             val fem = m.groupValues[2] == "ª"
             if (num != null && num in 1..999) ptOrdinalToWords(num, fem) else m.value
         }
 
         // Percentages: 45%, 12,5%
-        s = Regex("(\\d{1,4})(?:,(\\d{1,2}))?\\s*%").replace(s) { m ->
+        s = s.replace(Regex("(\\d{1,4})(?:,(\\d{1,2}))?\\s*%")) { m ->
             val n = m.groupValues[1].toLongOrNull() ?: return@replace m.value
             val dec = m.groupValues.getOrNull(2).orEmpty()
             if (dec.isEmpty()) {
@@ -115,25 +117,24 @@ internal object PortuguesePhonemizer {
         }
 
         // Measurement units right after numbers (e.g., "10 km", "250 ml", "50 kg")
-        s = Regex("(\\d+(?:\\.\\d{3})*(?:,\\d+)?)\\s*(km|kg|mg|cm|mm|ml|min|seg)\\b", RegexOption.IGNORE_CASE)
-            .replace(s) { m ->
-                val numToken = m.groupValues[1]
-                val unit = when (m.groupValues[2].lowercase()) {
-                    "km" -> "quilômetros"
-                    "kg" -> "quilogramas"
-                    "mg" -> "miligramas"
-                    "cm" -> "centímetros"
-                    "mm" -> "milímetros"
-                    "ml" -> "mililitros"
-                    "min" -> "minutos"
-                    "seg" -> "segundos"
-                    else -> m.groupValues[2]
-                }
-                "$numToken $unit"
+        s = s.replace(Regex("(\\d+(?:\\.\\d{3})*(?:,\\d+)?)\\s*(km|kg|mg|cm|mm|ml|min|seg)\\b", RegexOption.IGNORE_CASE)) { m ->
+            val numToken = m.groupValues[1]
+            val unit = when (m.groupValues[2].lowercase()) {
+                "km" -> "quilômetros"
+                "kg" -> "quilogramas"
+                "mg" -> "miligramas"
+                "cm" -> "centímetros"
+                "mm" -> "milímetros"
+                "ml" -> "mililitros"
+                "min" -> "minutos"
+                "seg" -> "segundos"
+                else -> m.groupValues[2]
             }
+            "$numToken $unit"
+        }
 
         // Numbers with thousands separators (e.g. 1.000, 1.250.000, 2.340,50) or plain integers/decimals
-        s = Regex("\\b(\\d{1,3}(?:\\.\\d{3})+|\\d{1,9})(?:,(\\d{1,3}))?\\b").replace(s) { m ->
+        s = s.replace(Regex("\\b(\\d{1,3}(?:\\.\\d{3})+|\\d{1,9})(?:,(\\d{1,3}))?\\b")) { m ->
             val rawInt = m.groupValues[1].replace(".", "")
             val intPart = rawInt.toLongOrNull() ?: return@replace m.value
             val decPart = m.groupValues.getOrNull(2).orEmpty()
@@ -145,8 +146,8 @@ internal object PortuguesePhonemizer {
             }
         }
 
-        return s.replace(Regex("\\s+"), " ")
-            .replace(Regex("\\s+([,;:.!?…])"), "$1")
+        return s.replace(Regex("\\s+")) { " " }
+            .replace(Regex("\\s+([,;:.!?…])")) { m -> m.groupValues[1] }
             .trim()
     }
 
@@ -166,7 +167,7 @@ internal object PortuguesePhonemizer {
         }
     }
 
-    private fun expandPortugueseAcronyms(text: String): String {
+    private fun expandPortugueseAcronymsMapped(text: MappedText): MappedText {
         val dictionary = mapOf(
             "EUA" to "Estados Unidos",
             "PDF" to "pê dê éfe",
@@ -185,7 +186,7 @@ internal object PortuguesePhonemizer {
             "OAB" to "ó a bê",
             "IA" to "inteligência artificial"
         )
-        return Regex("\\b[A-Z]{2,5}\\b").replace(text) { m ->
+        return text.replace(Regex("\\b[A-Z]{2,5}\\b")) { m ->
             dictionary[m.value] ?: m.value
         }
     }

@@ -9,24 +9,26 @@ internal object MultilingualPhonemizer {
 
     // ==================== ENGLISH (Misaki / eSpeak-NG compatible IPA) ====================
 
-    fun normalizeEnglishTextForTts(raw: String): String {
-        var s = raw
-            .replace('—', ',')
-            .replace('–', ',')
-            .replace('“', '"')
-            .replace('”', '"')
-            .replace('’', '\'')
-            .replace('‘', '\'')
-            .replace("...", "…")
-            .replace(Regex("\\bMr\\."), "mister")
-            .replace(Regex("\\bMrs\\."), "misses")
-            .replace(Regex("\\bMs\\."), "miz")
-            .replace(Regex("\\bDr\\."), "doctor")
-            .replace(Regex("\\bProf\\."), "professor")
-            .replace(Regex("\\bvs\\.", RegexOption.IGNORE_CASE), "versus")
-            .replace(Regex("\\betc\\.", RegexOption.IGNORE_CASE), "et cetera")
+    fun normalizeEnglishTextForTts(raw: String): String = normalizeEnglishTextMapped(raw).text
 
-        s = Regex("\\$\\s*(\\d{1,6})(?:\\.(\\d{1,2}))?").replace(s) { m ->
+    fun normalizeEnglishTextMapped(raw: String): MappedText {
+        var s = MappedText.identity(raw)
+            .replaceChar('—', ',')
+            .replaceChar('–', ',')
+            .replaceChar('“', '"')
+            .replaceChar('”', '"')
+            .replaceChar('’', '\'')
+            .replaceChar('‘', '\'')
+            .replaceLiteral("...", "…")
+            .replace(Regex("\\bMr\\.")) { "mister" }
+            .replace(Regex("\\bMrs\\.")) { "misses" }
+            .replace(Regex("\\bMs\\.")) { "miz" }
+            .replace(Regex("\\bDr\\.")) { "doctor" }
+            .replace(Regex("\\bProf\\.")) { "professor" }
+            .replace(Regex("\\bvs\\.", RegexOption.IGNORE_CASE)) { "versus" }
+            .replace(Regex("\\betc\\.", RegexOption.IGNORE_CASE)) { "et cetera" }
+
+        s = s.replace(Regex("\\$\\s*(\\d{1,6})(?:\\.(\\d{1,2}))?")) { m ->
             val dollars = m.groupValues[1].toIntOrNull() ?: 0
             val centsStr = m.groupValues.getOrNull(2).orEmpty()
             val dWord = if (dollars == 1) "dollar" else "dollars"
@@ -36,15 +38,15 @@ internal object MultilingualPhonemizer {
                 if (cents > 0) "$base and ${enIntToWords(cents)} ${if (cents == 1) "cent" else "cents"}" else base
             } else base
         }
-        s = Regex("(\\d{1,4})\\s*%").replace(s) { m ->
+        s = s.replace(Regex("(\\d{1,4})\\s*%")) { m ->
             val n = m.groupValues[1].toIntOrNull() ?: return@replace m.value
             "${enIntToWords(n)} percent"
         }
-        s = Regex("\\b(\\d{1,6})\\b").replace(s) { m ->
+        s = s.replace(Regex("\\b(\\d{1,6})\\b")) { m ->
             val n = m.groupValues[1].toIntOrNull() ?: return@replace m.value
             enIntToWords(n)
         }
-        return s.replace(Regex("\\s+"), " ").trim()
+        return s.replace(Regex("\\s+")) { " " }.trim()
     }
 
     private fun enIntToWords(n: Int): String {

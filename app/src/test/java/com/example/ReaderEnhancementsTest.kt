@@ -1229,6 +1229,46 @@ class ReaderEnhancementsTest {
     }
 
     @Test
+    fun buildAcousticPcmWordTimings_mapsExpandedNumbersBackToOriginalText() {
+        val original = "Capítulo 21 começa agora"
+        val mapping = com.example.engine.PortuguesePhonemizer
+            .normalizePortugueseTextMapped(original)
+            .toSpokenMapping()
+        assertTrue(
+            "Expected 21 to be spoken as 'vinte e um', got '${mapping.spokenText}'",
+            mapping.spokenText.contains("vinte e um")
+        )
+
+        val sampleRate = 48000
+        val totalMs = 1600
+        val totalSamples = (sampleRate * totalMs) / 1000
+        val pcm = ByteArray(totalSamples * 2)
+        val bb = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until totalSamples) {
+            val ms = (i * 1000) / sampleRate
+            val sample: Short = when {
+                ms in 100 until 1500 -> if ((i / 60) % 2 == 0) 9000 else -9000
+                else -> 0
+            }
+            bb.putShort(i * 2, sample)
+        }
+
+        val seg = SegmentRange(index = 0, startChar = 0, endChar = original.length, text = original)
+        val timings = TtsAudiobookManager.buildAcousticPcmWordTimings(seg, pcm, sampleRate, mapping)
+        assertTrue("Expected timings for spoken words", timings.isNotEmpty())
+
+        val numberTimings = timings.filter { it.startChar in 9..10 }
+        assertEquals("vinte, e, um must all highlight the original '21'", 3, numberTimings.size)
+        assertTrue(numberTimings.all { original.substring(it.startChar, it.endChar) == "21" })
+
+        val lastTiming = timings.last()
+        assertEquals("agora", original.substring(lastTiming.startChar, lastTiming.endChar))
+        for (i in 1 until timings.size) {
+            assertTrue("Timestamps must be monotonic", timings[i].startMs >= timings[i - 1].startMs)
+        }
+    }
+
+    @Test
     fun buildAcousticPcmWordTimings_alignsClausesAcrossPauseGaps() {
         val sampleRate = 48000
         val totalMs = 1200
