@@ -2776,6 +2776,9 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
         }
 
+        internal const val KOKORO_ORIGINAL_BASE_RATE = 1.25f
+        internal const val KOKORO_PARADEE_BASE_RATE = 1.45f
+
         internal fun buildKokoroCacheKey(kokoroLang: String): String =
             "kokoro:${kokoroLang.ifBlank { "pt-br" }.lowercase()}"
 
@@ -2790,8 +2793,10 @@ class OfflineNeuralTtsEngine(context: Context) {
                 TtsExpressiveness.EXPRESSIVE -> 1.02f
                 TtsExpressiveness.MAXIMUM -> 1.04f
             }
-            val modeFactor = if (isParadee) 1.20f else 1.0f
-            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.25f)
+            // Kokoro PT-BR speaks slowly at native speed. Give both variants a brisker
+            // base cadence; Paradee stays faster than Original.
+            val modeFactor = if (isParadee) KOKORO_PARADEE_BASE_RATE else KOKORO_ORIGINAL_BASE_RATE
+            return (speechRate * modeFactor * exprFactor).coerceIn(0.60f, 2.50f)
         }
 
         internal fun resolveKokoroClauseMaxChars(

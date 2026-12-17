@@ -2230,8 +2230,9 @@ class ReaderEnhancementsTest {
             isParadee = true,
             expressiveness = com.example.data.local.TtsExpressiveness.DEFAULT
         )
-        assertEquals(1.0f, origRate, 0.001f)
-        assertTrue("Paradee should have noticeably brisker cadence ($paradeeRate >= 1.18)", paradeeRate >= 1.18f)
+        assertEquals(1.25f, origRate, 0.001f)
+        assertEquals(1.45f, paradeeRate, 0.001f)
+        assertTrue("Paradee should have noticeably brisker cadence ($paradeeRate >= 1.40)", paradeeRate >= 1.40f)
 
         val streamClauses = com.example.engine.OfflineNeuralTtsEngine.splitParadeeStreamingClauses(
             "Naquela noite silenciosa, o vento soprava forte pelas árvores antigas do vale enquanto o viajante seguia seu caminho pela estrada estreita.",

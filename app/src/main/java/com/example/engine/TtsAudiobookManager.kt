@@ -3942,7 +3942,14 @@ class TtsAudiobookManager(context: Context) {
 
                 val writtenPcmBytes = AtomicLong(0L)
                 val streamLeadTrimRef = AtomicLong(0L)
-                val estSegDurMs = (estimateSegmentDurationMsFromWeight(segment.text, speechRate, 5.2f) / 1.20f)
+                val kokoroModeBoost = when {
+                    targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ->
+                        OfflineNeuralTtsEngine.KOKORO_PARADEE_BASE_RATE
+                    targetVoiceId.startsWith("kokoro:") ->
+                        OfflineNeuralTtsEngine.KOKORO_ORIGINAL_BASE_RATE
+                    else -> 1.0f
+                }
+                val estSegDurMs = (estimateSegmentDurationMsFromWeight(segment.text, speechRate, 5.2f) / kokoroModeBoost)
                     .toLong()
                     .coerceAtLeast(240L)
                 val actualDurationMsRef = AtomicLong(estSegDurMs)
