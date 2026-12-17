@@ -6,6 +6,8 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
+import com.example.engine.kitten.KittenTtsEngine
+import com.example.engine.kitten.KittenVoicePack
 import com.example.engine.phonon.PhononNativeSupport
 import com.example.engine.phonon.PhononTTS
 import com.k2fsa.sherpa.onnx.GenerationConfig
@@ -61,6 +63,7 @@ import kotlin.math.sqrt
 data class NeuralEngineUiState(
     val isKokoroBaseReady: Boolean = false,
     val isPocketBaseReady: Boolean = false,
+    val isKittenBaseReady: Boolean = false,
     val phononReadyLangs: Set<String> = emptySet(),
     val downloadedVoiceIds: Set<String> = emptySet(),
     val activeDownloadId: String? = null,
@@ -81,6 +84,8 @@ class OfflineNeuralTtsEngine(context: Context) {
     private val clonesDir: File get() = File(rootDir, "clones").apply { mkdirs() }
     private val phononRootDir: File get() = File(rootDir, "phonon").apply { mkdirs() }
     private val phononTtsCache = LinkedHashMap<String, PhononTTS>(2, 0.75f, true)
+    private val kittenRootDir: File get() = File(rootDir, "kitten").apply { mkdirs() }
+    private val kittenEngineCache = LinkedHashMap<String, KittenTtsEngine>(2, 0.75f, true)
 
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -121,6 +126,8 @@ class OfflineNeuralTtsEngine(context: Context) {
         unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.int8.onnx", "model.onnx", "voices.bin"))
         val kokoroReady = hasValidKokoroBase(kokoroDir)
         val pocketReady = hasValidPocketBase(pocketDir)
+        val kittenLang = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG
+        val kittenReady = KittenTtsEngine.isValidDir(kittenModelDir(kittenLang), kittenLang)
         val phononReadyLangs = listOf("en", "pt", "es", "fr", "de", "it", "ar", "hi", "ja", "ko", "nl", "pl", "sv", "no", "fi")
             .filter { hasValidPhononModel(phononModelDir(it)) }
             .toSet()
@@ -137,6 +144,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             it.copy(
                 isKokoroBaseReady = kokoroReady,
                 isPocketBaseReady = pocketReady,
+                isKittenBaseReady = kittenReady,
                 phononReadyLangs = phononReadyLangs,
                 downloadedVoiceIds = downloaded,
                 storageUsedMb = (totalBytes / (1024f * 1024f))
@@ -195,12 +203,19 @@ class OfflineNeuralTtsEngine(context: Context) {
                 val lang = preset.phononModelLang.lowercase()
                 hasValidPhononModel(phononModelDir(lang)) && phononVoiceFile(preset).let { it.exists() && it.length() > 512L }
             }
+            preset.isKittenBacked -> {
+                val lang = preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()
+                KittenTtsEngine.isValidDir(kittenModelDir(lang), lang)
+            }
             else -> false
         }
     }
 
     private fun phononModelDir(langPrefix: String): File =
         File(phononRootDir, "phonon-${langPrefix.lowercase()}")
+
+    private fun kittenModelDir(langPrefix: String): File =
+        File(kittenRootDir, "kitten-${langPrefix.lowercase()}")
 
     private fun phononVoiceFile(preset: NeuralVoicePreset): File =
         File(phononModelDir(preset.phononModelLang), "voices/${preset.phononVoiceName}.safetensors")
@@ -491,6 +506,143 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    suspend fun downloadKittenBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG): Result<Unit> = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val lang = langPrefix.lowercase()
+            val taskId = "neural:${OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID}"
+            val taskTitle = "Baixando Kitten TTS 2 Nano (${lang.uppercase()})"
+            activeDownloadJob = currentCoroutineContext()[Job]
+            try {
+                _state.update {
+                    it.copy(
+                        activeDownloadId = OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID,
+                        activeDownloadProgress = 0.02f,
+                        lastError = null
+                    )
+                }
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = taskId,
+                    title = taskTitle,
+                    detail = "Conectando ao Hugging Face...",
+                    progress = 0.02f,
+                    forceNotify = true,
+                    onCancel = { cancelActiveDownload() }
+                )
+                ensureKittenModelInstalledLocked(
+                    langPrefix = lang,
+                    progressStart = 0.02f,
+                    progressEnd = 0.99f,
+                    notifTaskId = taskId,
+                    notifTitle = taskTitle
+                )
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(
+                    context = appContext,
+                    taskId = taskId,
+                    completionTitle = "Kitten TTS 2 Nano pronto offline",
+                    completionDetail = "Vozes Kitten em português instaladas."
+                )
+                refreshLocalInventory()
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(appContext, taskId)
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Kitten model download failed ($lang)", e)
+                val msg = e.localizedMessage ?: "Falha ao baixar o Kitten TTS 2 Nano."
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
+                }
+                DownloadNotificationBridge.failTask(
+                    context = appContext,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar Kitten TTS 2 Nano",
+                    errorDetail = msg
+                )
+                Result.failure(e)
+            } finally {
+                if (activeDownloadJob == currentCoroutineContext()[Job]) {
+                    activeDownloadJob = null
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureKittenModelInstalledLocked(
+        langPrefix: String,
+        progressStart: Float,
+        progressEnd: Float,
+        notifTaskId: String? = null,
+        notifTitle: String = "Kitten TTS 2 Nano"
+    ) {
+        val lang = langPrefix.lowercase()
+        val dir = kittenModelDir(lang)
+        if (KittenTtsEngine.isValidDir(dir, lang)) return
+
+        synthesisMutex.withLock {
+            ttsMutex.withLock {
+                kittenEngineCache.remove(lang)?.let { runCatching { it.close() } }
+            }
+            if (dir.exists()) dir.deleteRecursively()
+        }
+
+        val staging = File(kittenRootDir, "kitten-$lang.staging")
+        if (staging.exists()) staging.deleteRecursively()
+        staging.mkdirs()
+
+        val files = listOf(
+            "vocab.json" to 0.01f,
+            OfflineNeuralVoiceCatalog.kittenVoicesFile(lang) to 0.10f,
+            OfflineNeuralVoiceCatalog.kittenModelFile(lang) to 0.89f
+        )
+        val span = (progressEnd - progressStart).coerceAtLeast(0.01f)
+        var cursor = progressStart
+        try {
+            for ((fileName, weight) in files) {
+                currentCoroutineContext().ensureActive()
+                val fileStart = cursor
+                val fileEnd = fileStart + span * weight
+                cursor = fileEnd
+                val dest = File(staging, fileName)
+                downloadFileTo(
+                    url = OfflineNeuralVoiceCatalog.kittenFileUrl(fileName),
+                    dest = dest,
+                    headers = emptyMap()
+                ) { frac, detail ->
+                    val p = fileStart + (fileEnd - fileStart) * frac
+                    _state.update { it.copy(activeDownloadProgress = p) }
+                    if (notifTaskId != null) {
+                        DownloadNotificationBridge.updateTask(
+                            context = appContext,
+                            taskId = notifTaskId,
+                            title = notifTitle,
+                            detail = "$fileName • $detail",
+                            progress = p
+                        )
+                    }
+                }
+            }
+            if (!KittenTtsEngine.isValidDir(staging, lang)) {
+                error("Arquivos do Kitten TTS 2 Nano vieram incompletos. Tente baixar novamente.")
+            }
+            if (dir.exists()) dir.deleteRecursively()
+            if (!staging.renameTo(dir)) {
+                staging.copyRecursively(dir, overwrite = true)
+                staging.deleteRecursively()
+            }
+            _state.update { it.copy(activeDownloadProgress = progressEnd) }
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw e
+        }
+    }
+
     suspend fun downloadVoicePack(voiceId: String): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
             val preset = resolvePresetOrLegacyAlias(voiceId)
@@ -543,6 +695,16 @@ class OfflineNeuralTtsEngine(context: Context) {
                                 )
                             }
                         }
+                    }
+                    preset.isKittenBacked -> {
+                        val lang = preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()
+                        ensureKittenModelInstalledLocked(
+                            langPrefix = lang,
+                            progressStart = 0.02f,
+                            progressEnd = 0.99f,
+                            notifTaskId = taskId,
+                            notifTitle = taskTitle
+                        )
                     }
                     preset.isKokoroBacked -> {
                         ensureKokoroBaseInstalledLocked(
@@ -826,6 +988,9 @@ class OfflineNeuralTtsEngine(context: Context) {
                 // Kokoro multi-lang shares the unified base package; removing one notifies inventory cleanly
                 // without breaking sibling Kokoro speakers unless base itself is removed.
             }
+            preset.isKittenBacked -> {
+                // Kitten voices share one per-language package; remove it via deleteKittenBaseModel().
+            }
         }
         refreshLocalInventory()
     }
@@ -866,6 +1031,17 @@ class OfflineNeuralTtsEngine(context: Context) {
                 phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
             }
             runCatching { phononModelDir(lang).deleteRecursively() }
+        }
+        refreshLocalInventory()
+    }
+
+    suspend fun deleteKittenBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG) = withContext(Dispatchers.IO) {
+        val lang = langPrefix.lowercase()
+        synthesisMutex.withLock {
+            ttsMutex.withLock {
+                kittenEngineCache.remove(lang)?.let { runCatching { it.close() } }
+            }
+            runCatching { kittenModelDir(lang).deleteRecursively() }
         }
         refreshLocalInventory()
     }
@@ -1071,6 +1247,16 @@ class OfflineNeuralTtsEngine(context: Context) {
                             return@withContext runPhononSynthesisPipeline(
                                 preset = effectivePreset,
                                 text = rawText,
+                                pitch = pitch,
+                                voiceQuality = voiceQuality
+                            )
+                        }
+
+                        if (effectivePreset.isKittenBacked) {
+                            return@withContext runKittenSynthesisPipeline(
+                                preset = effectivePreset,
+                                normalizedText = normalizedText,
+                                speechRate = speechRate,
                                 pitch = pitch,
                                 voiceQuality = voiceQuality
                             )
@@ -1477,6 +1663,73 @@ class OfflineNeuralTtsEngine(context: Context) {
             Log.e(TAG, "Phonon synthesis failed (${preset.id})", t)
             Result.failure(
                 if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha nativa no motor Phonon.", t)
+            )
+        }
+    }
+
+    private suspend fun getOrCreateKittenEngine(langPrefix: String): KittenTtsEngine = ttsMutex.withLock {
+        val lang = langPrefix.lowercase()
+        val dir = kittenModelDir(lang)
+        if (!KittenTtsEngine.isValidDir(dir, lang)) {
+            error("Modelo Kitten TTS 2 Nano ${lang.uppercase()} ainda não foi baixado nas Vozes Neurais Offline.")
+        }
+        kittenEngineCache[lang]?.let { return@withLock it }
+        while (kittenEngineCache.size >= 2) {
+            val key = kittenEngineCache.keys.firstOrNull() ?: break
+            kittenEngineCache.remove(key)?.let { runCatching { it.close() } }
+        }
+        val instance = KittenTtsEngine(dir, lang)
+        kittenEngineCache[lang] = instance
+        instance
+    }
+
+    private suspend fun runKittenSynthesisPipeline(
+        preset: NeuralVoicePreset,
+        normalizedText: String,
+        speechRate: Float,
+        pitch: Float,
+        voiceQuality: TtsVoiceQuality
+    ): Result<Pair<ByteArray, Long>> {
+        return try {
+            val lang = preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }
+            val engine = getOrCreateKittenEngine(lang)
+            val raw = engine.synthesize(
+                text = normalizedText,
+                voiceKey = preset.kittenVoiceKey.orEmpty(),
+                speed = speechRate.coerceIn(0.60f, 2.0f)
+            )
+            if (raw.isEmpty()) {
+                return Result.failure(IllegalStateException("Áudio Kitten vazio gerado (${preset.displayName})."))
+            }
+            var monoFloat = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
+                samples = raw,
+                gentleDeHarsh = false
+            )
+            val nativeRate = KittenVoicePack.SAMPLE_RATE
+            applySmoothEdgeFades(monoFloat, nativeRate, fadeMs = 8)
+            val pitchMul = pitch.coerceIn(0.72f, 1.42f)
+            if (abs(pitchMul - 1.0f) >= 0.025f) {
+                monoFloat = VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+                    pcm = monoFloat,
+                    sampleRate = nativeRate,
+                    pitchRatio = pitchMul,
+                    brightnessTilt = 0.5f
+                )
+            }
+            Result.success(
+                finalizeNativeFloatToTrimmed48kPcm(
+                    nativeFloat = monoFloat,
+                    nativeRate = nativeRate,
+                    voiceQuality = voiceQuality,
+                    isParadee = false
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "Kitten synthesis failed (${preset.id})", t)
+            Result.failure(
+                if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha no motor Kitten TTS 2 Nano.", t)
             )
         }
     }

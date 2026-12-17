@@ -1,0 +1,197 @@
+package com.example.engine.kitten
+
+import com.example.engine.OfflineNeuralPhonemizer
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipInputStream
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Pure-Kotlin helpers for Kitten TTS 2 Nano: vocabulary, phoneme chunking, style packs (.npz)
+ * and waveform post-processing. No ONNX Runtime or Android dependency so unit tests can run it.
+ */
+object KittenVoicePack {
+
+    const val SAMPLE_RATE = 24_000
+    const val MAX_PHONEMES = 350
+    const val END_TOKEN = 10L
+    const val GAP_SAMPLES = 3_600 // 0.15 s at 24 kHz
+    const val STYLE_ROWS = 510
+    const val STYLE_DIM = 256
+
+    private val FOLD = mapOf(
+        "\u032a" to "", "\u0329" to "", "\u030d" to "", "\u032f" to "",
+        "\u026d" to "l", "\u026b" to "l", "\u0275" to "\u00f8", "\u03b5" to "\u025b",
+        "\u0005" to "", "\u0006" to "", "\u0007" to "", "\u0008" to "",
+        "{" to "", "}" to "", "[" to "", "]" to "",
+        "\u00bf" to "", "\u00a1" to "", "\u202f" to " "
+    )
+
+    fun loadVocab(file: File): Map<String, Long> {
+        val root = JSONObject(file.readText())
+        val out = HashMap<String, Long>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = root.optLong(k, -1L)
+        }
+        return out
+    }
+
+    /** Loads every voice pack in voices_<lang>.npz: key -> flat float32 array of [510, 256]. */
+    fun loadVoicePacks(file: File): Map<String, FloatArray> {
+        val out = LinkedHashMap<String, FloatArray>()
+        ZipInputStream(file.inputStream().buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory || !entry.name.endsWith(".npy")) continue
+                val key = entry.name.removeSuffix(".npy").substringAfterLast('/').lowercase()
+                val bytes = zip.readBytes()
+                out[key] = parseNpy(bytes)
+            }
+        }
+        return out
+    }
+
+    /** Parses a NumPy .npy v1/v2 file holding a C-order little-endian float32 array. */
+    fun parseNpy(bytes: ByteArray): FloatArray {
+        require(bytes.size >= 12) { "NPY muito pequeno" }
+        require(bytes[0] == 0x93.toByte() && bytes[1] == 'N'.code.toByte() && bytes[2] == 'U'.code.toByte() && bytes[3] == 'M'.code.toByte() && bytes[4] == 'P'.code.toByte() && bytes[5] == 'Y'.code.toByte()) {
+            "Assinatura NPY inválida"
+        }
+        val major = bytes[6].toInt() and 0xff
+        val headerStart: Int
+        val headerLen: Int
+        if (major == 1) {
+            headerStart = 10
+            headerLen = (bytes[8].toInt() and 0xff) or ((bytes[9].toInt() and 0xff) shl 8)
+        } else {
+            headerStart = 12
+            headerLen = ByteBuffer.wrap(bytes, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        }
+        require(headerLen > 0 && headerStart + headerLen <= bytes.size) { "Cabeçalho NPY inválido" }
+        val header = String(bytes, headerStart, headerLen, Charsets.US_ASCII)
+        val descr = Regex("'descr'\\s*:\\s*'([^']+)'").find(header)?.groupValues?.get(1) ?: ""
+        require(descr == "<f4" || descr == "|f4" || descr == "=f4") { "Formato NPY não suportado: $descr" }
+        val shapeRaw = Regex("'shape'\\s*:\\s*\\(([^)]*)\\)").find(header)?.groupValues?.get(1) ?: ""
+        val dims = shapeRaw.split(',').mapNotNull { it.trim().toIntOrNull() }
+        require(dims.isNotEmpty()) { "Shape NPY inválido" }
+        val count = dims.fold(1) { acc, d -> acc * d }
+        val dataStart = headerStart + headerLen
+        require(count >= 0 && dataStart + count * 4 <= bytes.size) { "Dados NPY truncados" }
+        val bb = ByteBuffer.wrap(bytes, dataStart, count * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(count)
+        val fb = bb.asFloatBuffer()
+        fb.get(out)
+        return out
+    }
+
+    /** Converts normalized Portuguese text into Kitten's IPA symbols (eSpeak-like) with folds applied. */
+    fun phonemizePt(text: String): String {
+        var ipa = OfflineNeuralPhonemizer.textToIpa(text, "pt-BR")
+        for ((src, dst) in FOLD) {
+            if (ipa.contains(src)) ipa = ipa.replace(src, dst)
+        }
+        return ipa.trim()
+    }
+
+    /** Cuts a phoneme string into chunks of at most [maxPhonemes], preferring spaces. */
+    fun wrapPhonemes(ipa: String, maxPhonemes: Int = MAX_PHONEMES): List<String> {
+        var ps = ipa.trim()
+        val out = ArrayList<String>()
+        while (ps.length > maxPhonemes) {
+            var cut = ps.lastIndexOf(' ', maxPhonemes)
+            if (cut < 0) cut = maxPhonemes
+            out.add(ps.substring(0, cut).trim())
+            ps = ps.substring(cut).trim()
+        }
+        if (ps.isNotEmpty()) out.add(ps)
+        return out
+    }
+
+    /** Tokens = [0] + phoneme ids + [10, 0]; unknown symbols are dropped, parentheses become commas. */
+    fun buildTokens(phonemes: String, vocab: Map<String, Long>): LongArray {
+        val ids = ArrayList<Long>(phonemes.length + 4)
+        ids.add(0L)
+        var i = 0
+        while (i < phonemes.length) {
+            val cp = phonemes.codePointAt(i)
+            val sym = String(Character.toChars(cp))
+            val id = when {
+                sym in vocab -> vocab[sym]
+                sym == "(" || sym == ")" -> vocab[","]
+                else -> null
+            }
+            if (id != null && id >= 0L) ids.add(id)
+            i += Character.charCount(cp)
+        }
+        ids.add(END_TOKEN)
+        ids.add(0L)
+        return ids.toLongArray()
+    }
+
+    /** Style vector for the given token count: row index min(tokenCount - 1, 509) of the [510, 256] pack. */
+    fun styleFor(pack: FloatArray, tokenCount: Int): FloatArray {
+        val rows = if (pack.size >= STYLE_DIM) pack.size / STYLE_DIM else min(STYLE_ROWS, 1)
+        val row = min(max(tokenCount - 1, 0), max(rows - 1, 0))
+        val out = FloatArray(STYLE_DIM)
+        val start = row * STYLE_DIM
+        if (pack.size >= start + STYLE_DIM) {
+            System.arraycopy(pack, start, out, 0, STYLE_DIM)
+        } else {
+            // Fallback: take whatever is available
+            val copy = min(STYLE_DIM, max(pack.size - start, 0))
+            if (copy > 0) System.arraycopy(pack, start, out, 0, copy)
+        }
+        return out
+    }
+
+    /**
+     * Mirrors the reference post-processing: clip, cut the start pause (except on the first chunk)
+     * and the end-token frames, then 5 ms fades.
+     */
+    fun processChunk(waveform: FloatArray, durations: LongArray, keepStart: Boolean): FloatArray {
+        if (waveform.isEmpty()) return waveform
+        var w = FloatArray(waveform.size) { i -> waveform[i].let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f } }
+        val total = durations.sum().coerceAtLeast(0L).toInt()
+        val spf = max(1, (w.size.toFloat() / max(total, 1)).roundToInt())
+        val lead = if (keepStart) 0 else max(0, durationAt(durations, 0) - 1) * spf
+        val trail = max(0, durationAt(durations, durations.size - 1) - 1) * spf
+        if (lead + trail + spf < w.size && lead in 0 until w.size) {
+            val end = if (trail > 0) w.size - trail else w.size
+            if (end > lead) w = w.copyOfRange(lead, end)
+        }
+        val fade = min(120, w.size / 8)
+        if (fade > 0) {
+            val denom = (fade - 1).coerceAtLeast(1).toFloat()
+            for (i in 0 until fade) {
+                val gIn = if (fade == 1) 1f else i / denom
+                w[i] *= gIn
+                w[w.lastIndex - i] *= (1f - gIn)
+            }
+        }
+        return w
+    }
+
+    private fun durationAt(durations: LongArray, index: Int): Int =
+        if (index in durations.indices) durations[index].coerceIn(0L, 100_000L).toInt() else 0
+
+    fun joinChunks(chunks: List<FloatArray>, gapSamples: Int = GAP_SAMPLES): FloatArray {
+        if (chunks.isEmpty()) return FloatArray(0)
+        if (chunks.size == 1) return chunks[0]
+        val total = chunks.sumOf { it.size } + gapSamples * (chunks.size - 1)
+        val out = FloatArray(total)
+        var pos = 0
+        chunks.forEachIndexed { idx, c ->
+            System.arraycopy(c, 0, out, pos, c.size)
+            pos += c.size
+            if (idx < chunks.lastIndex) pos += gapSamples
+        }
+        return out
+    }
+}

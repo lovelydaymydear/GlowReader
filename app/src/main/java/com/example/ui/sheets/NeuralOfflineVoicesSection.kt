@@ -90,6 +90,8 @@ data class NeuralVoiceActions(
     val onDeletePocketBase: () -> Unit = {},
     val onDownloadPhononBase: () -> Unit = {},
     val onDeletePhononBase: () -> Unit = {},
+    val onDownloadKittenBase: () -> Unit = {},
+    val onDeleteKittenBase: () -> Unit = {},
     val onDownloadNeuralVoice: (String) -> Unit = {},
     val onDeleteNeuralVoice: (String) -> Unit = {},
     val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
@@ -121,6 +123,8 @@ fun NeuralOfflineVoicesSection(
     val phononBaseId = OfflineNeuralVoiceCatalog.phononBaseModelId(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
     val isPhononBaseDownloading = neuralState.activeDownloadId == phononBaseId
     val isPhononPtReady = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG in neuralState.phononReadyLangs
+    val isKittenBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID
+    val isKittenReady = neuralState.isKittenBaseReady
 
     // Kokoro base + Offline inventory status card
     Surface(
@@ -152,7 +156,7 @@ fun NeuralOfflineVoicesSection(
                     val readyCount = neuralState.downloadedVoiceIds.size + neuralState.clonedVoices.size
                     val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
                     Text(
-                        text = "Kokoro Original • Kokoro Paradee • Piper VITS • Pocket TTS • Phonon • $readyCount prontas ($storageLabel)",
+                        text = "Kokoro Original • Kokoro Paradee • Piper VITS • Pocket TTS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.8f)
                     )
@@ -331,6 +335,63 @@ fun NeuralOfflineVoicesSection(
             }
             Text(
                 text = "Phonon (Gradium): vozes neurais rápidas em CPU. O modelo PT é CC BY-NC 4.0 e pede token Hugging Face (PHONON_HF_TOKEN).",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.onSurface.copy(alpha = 0.7f)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isKittenReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Kitten TTS 2 Nano Português instalado",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = actions.onDeleteKittenBase,
+                        enabled = neuralState.activeDownloadId == null
+                    ) {
+                        Text("Remover")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = actions.onDownloadKittenBase,
+                        enabled = neuralState.activeDownloadId == null,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_kitten_base_btn")
+                    ) {
+                        if (isKittenBaseDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixando...")
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixar Kitten TTS 2 Nano (~21 MB)")
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "Kitten TTS 2 Nano (KittenML): modelo leve de 17M com 4 vozes em português do Brasil (Juliana, Larissa, Gustavo, Caio), offline em CPU.",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.onSurface.copy(alpha = 0.7f)
             )
@@ -678,6 +739,7 @@ private fun NeuralVoicePickerDialog(
                         "PARLER" to "Piper VITS",
                         "POCKET" to "Pocket (Kyutai)",
                         "PHONON" to "Phonon (Gradium)",
+                        "KITTEN" to "Kitten TTS 2 Nano",
                         "CLONED" to "Clonadas (${neuralState.clonedVoices.size})"
                     ).forEach { (key, label) ->
                         FilterChip(

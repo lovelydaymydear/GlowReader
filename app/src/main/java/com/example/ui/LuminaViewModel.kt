@@ -3497,6 +3497,24 @@ class LuminaViewModel(
         }
     }
 
+    fun downloadKittenBaseModel() {
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+            val res = ttsManager.neuralEngine.downloadKittenBaseModel()
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("Kitten TTS 2 Nano Português instalado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kitten TTS 2 Nano."))
+            }
+        }
+    }
+
+    fun deleteKittenBaseModel() {
+        viewModelScope.launch {
+            ttsManager.neuralEngine.deleteKittenBaseModel()
+            _events.emit(AppEvent.ShowMessage("Modelo base Kitten TTS 2 Nano removido."))
+        }
+    }
+
     fun downloadNeuralVoice(voiceId: String) {
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadVoicePack(voiceId)

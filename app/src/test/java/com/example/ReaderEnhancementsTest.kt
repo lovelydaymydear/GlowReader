@@ -1785,6 +1785,47 @@ class ReaderEnhancementsTest {
     }
 
     @Test
+    fun kittenCatalogAndVoicePackParsing_coverPortugueseVoices() {
+        val kitten = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
+            .filter { it.family == com.example.engine.NeuralTtsFamily.KITTEN }
+        assertEquals(4, kitten.size)
+        assertTrue(kitten.all { it.languageCode == "pt-BR" && it.isKittenBacked && it.kittenModelLang == "pt" })
+        assertTrue(kitten.map { it.kittenVoiceKey }.toSet().containsAll(listOf("juliana", "larissa", "gustavo", "caio")))
+        val credits = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS.joinToString(" ") { it.projectName }
+        assertTrue(credits.contains("Kitten", ignoreCase = true))
+
+        val vocab = mapOf(
+            " " to 16L, "k" to 53L, "o" to 57L, "ɾ" to 125L, "a" to 43L,
+            "ɐ" to 70L, "\u0303" to 17L, "w" to 65L, "," to 3L
+        )
+        val tokens = com.example.engine.kitten.KittenVoicePack.buildTokens("koɾaˈsɐ\u0303w", vocab)
+        assertEquals(0L, tokens.first())
+        assertEquals(10L, tokens[tokens.size - 2])
+        assertEquals(0L, tokens.last())
+        assertTrue(tokens.contains(17L) && tokens.contains(65L))
+        val parens = com.example.engine.kitten.KittenVoicePack.buildTokens("(a)", vocab)
+        assertTrue(parens.contains(3L))
+
+        val header = "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 2), }".padEnd(64, ' ')
+        val npy = ByteArray(10 + header.length + 16)
+        npy[0] = 0x93.toByte(); npy[1] = 'N'.code.toByte(); npy[2] = 'U'.code.toByte()
+        npy[3] = 'M'.code.toByte(); npy[4] = 'P'.code.toByte(); npy[5] = 'Y'.code.toByte()
+        npy[6] = 1; npy[7] = 0
+        npy[8] = (header.length and 0xff).toByte(); npy[9] = ((header.length shr 8) and 0xff).toByte()
+        header.toByteArray(Charsets.US_ASCII).copyInto(npy, 10)
+        val bb = java.nio.ByteBuffer.wrap(npy).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until 4) bb.putFloat(10 + header.length + i * 4, i + 1f)
+        val parsed = com.example.engine.kitten.KittenVoicePack.parseNpy(npy)
+        assertEquals(4, parsed.size)
+        assertEquals(3f, parsed[2], 0.001f)
+
+        val pack = FloatArray(3 * 256) { it.toFloat() }
+        val style = com.example.engine.kitten.KittenVoicePack.styleFor(pack, 10)
+        assertEquals(2 * 256f, style[0], 0.001f)
+        assertEquals(256, style.size)
+    }
+
+    @Test
     fun offlineNeuralCatalog_coversAllLanguagesCreditsAndCloneJsonRoundTrip() {
         val kokoroVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
