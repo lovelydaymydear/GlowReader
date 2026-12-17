@@ -1724,7 +1724,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             val key = kittenEngineCache.keys.firstOrNull() ?: break
             kittenEngineCache.remove(key)?.let { runCatching { it.close() } }
         }
-        val instance = KittenTtsEngine(dir, lang)
+        val instance = KittenTtsEngine(dir, lang, appContext)
         kittenEngineCache[lang] = instance
         instance
     }

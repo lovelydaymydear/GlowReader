@@ -1,5 +1,6 @@
 package com.example.engine.kitten
 
+import android.content.Context
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -25,7 +26,11 @@ data class KittenSynthesisResult(
  * Model inputs: input_ids [1, T] int64, style [1, 256] float32, speed [1] float32.
  * Model outputs: waveform [N] float32, durations [T] int64.
  */
-class KittenTtsEngine(private val modelDir: File, private val lang: String) : AutoCloseable {
+class KittenTtsEngine(
+    private val modelDir: File,
+    private val lang: String,
+    private val context: Context? = null
+) : AutoCloseable {
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
@@ -58,7 +63,14 @@ class KittenTtsEngine(private val modelDir: File, private val lang: String) : Au
     fun availableVoiceKeys(): Set<String> = voicePacks.keys
 
     fun synthesize(text: String, voiceKey: String, speed: Float = 1.0f): KittenSynthesisResult {
-        val words = KittenVoicePack.phonemizePtWords(text)
+        // Kitten TTS 2 was trained on espeak-ng phonemes for Portuguese. Prefer the real
+        // espeak-ng frontend and fall back to the built-in phonemizer only if it fails.
+        val words = if (lang.equals("pt", ignoreCase = true) && context != null) {
+            KittenVoicePack.phonemizePtWordsWithEspeak(text, context)
+                ?: KittenVoicePack.phonemizePtWords(text)
+        } else {
+            KittenVoicePack.phonemizePtWords(text)
+        }
         if (words.isEmpty()) return KittenSynthesisResult(FloatArray(0), emptyList())
         val pack = voicePacks[voiceKey.lowercase()]
             ?: voicePacks.values.firstOrNull()
