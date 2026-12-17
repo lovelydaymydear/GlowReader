@@ -25,6 +25,14 @@ android {
         ?: ""
     buildConfigField("String", "PHONON_HF_TOKEN", "\"${phononHfToken.replace("\"", "\\\"")}\"")
 
+    // Client ID web (OAuth) usado pelo login com o Google. Sem ele o APK cai no
+    // default_web_client_id do google-services.json; quando esse arquivo é o de exemplo do
+    // CI, o valor é falso e o login do Google nunca conclui.
+    val googleWebClientId = (project.findProperty("GOOGLE_WEB_CLIENT_ID") as String?)
+        ?: System.getenv("GOOGLE_WEB_CLIENT_ID")
+        ?: ""
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${googleWebClientId.replace("\"", "\\\"")}\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
