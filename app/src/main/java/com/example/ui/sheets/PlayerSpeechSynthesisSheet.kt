@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ReaderPreferences
@@ -99,6 +100,7 @@ fun PlayerSpeechSynthesisSheet(
     onTtsExpressivenessChange: (TtsExpressiveness) -> Unit = {},
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
+    onTtsPrefetchThreadsChange: (Int) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
@@ -860,12 +862,52 @@ fun PlayerSpeechSynthesisSheet(
                 HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                 PlayerSynthesisSwitchRow(
-                    title = "Pré-carregar capítulos",
-                    subtitle = "Sintetiza antecipadamente os próximos blocos e capítulos para eliminar atrasos",
+                    title = "Pré-gerar capítulos ao narrar",
+                    subtitle = "Continua gerando as próximas frases e páginas em segundo plano enquanto ouve",
                     checked = preferences.ttsPreloadChapters,
                     onCheckedChange = onTtsPreloadChaptersChange,
                     tag = "player_switch_tts_preload"
                 )
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Fluxos simultâneos (threads)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (preferences.ttsPreloadChapters) theme.onSurface else theme.onSurfaceVariant
+                    )
+                    val threadOptions = listOf(0 to "Auto", 1 to "1", 2 to "2", 4 to "4")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        threadOptions.forEach { (value, label) ->
+                            FilterChip(
+                                selected = preferences.ttsPrefetchThreads == value,
+                                enabled = preferences.ttsPreloadChapters,
+                                onClick = { onTtsPrefetchThreadsChange(value) },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("player_tts_threads_$value")
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Online usa até 4 fluxos; vozes neurais offline usam 1 (ou 2 com voz de diálogo diferente) e apps externos usam 1 fila contínua.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurfaceVariant
+                    )
+                }
 
                 PlayerSynthesisSwitchRow(
                     title = "Narrar imagens, tabelas e figuras",

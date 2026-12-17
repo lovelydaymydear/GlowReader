@@ -98,6 +98,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -224,6 +225,7 @@ fun SettingsScreen(
     onTtsExpressivenessChange: (TtsExpressiveness) -> Unit = {},
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
+    onTtsPrefetchThreadsChange: (Int) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -1539,12 +1541,52 @@ fun SettingsScreen(
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                         SettingsSwitchRow(
-                            title = "Pré-carregar capítulos",
-                            subtitle = "Pré-sintetiza trechos do capítulo para iniciar sem atraso durante a leitura",
+                            title = "Pré-gerar capítulos ao narrar",
+                            subtitle = "Continua gerando as próximas frases e páginas em segundo plano enquanto ouve",
                             checked = preferences.ttsPreloadChapters,
                             onCheckedChange = onTtsPreloadChaptersChange,
                             tag = "settings_switch_tts_preload"
                         )
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Fluxos simultâneos (threads)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (preferences.ttsPreloadChapters) theme.onSurface else theme.onSurfaceVariant
+                            )
+                            val threadOptions = listOf(0 to "Auto", 1 to "1", 2 to "2", 4 to "4")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                threadOptions.forEach { (value, label) ->
+                                    FilterChip(
+                                        selected = preferences.ttsPrefetchThreads == value,
+                                        enabled = preferences.ttsPreloadChapters,
+                                        onClick = { onTtsPrefetchThreadsChange(value) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                maxLines = 1,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_tts_threads_$value")
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Online usa até 4 fluxos; vozes neurais offline usam 1 (ou 2 com voz de diálogo diferente) e apps externos usam 1 fila contínua.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
 
                         SettingsSwitchRow(
                             title = "Narrar imagens, tabelas e figuras no TTS",

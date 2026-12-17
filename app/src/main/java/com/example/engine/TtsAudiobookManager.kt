@@ -330,6 +330,7 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT
     @Volatile private var sentencePauseMs: Int = 160
     @Volatile private var preloadChaptersEnabled: Boolean = true
+    @Volatile private var prefetchThreadsOverride: Int = 0
 
     @Volatile
     private var readFiguresAndTables: Boolean = true
@@ -352,6 +353,16 @@ class TtsAudiobookManager(context: Context) {
         scope = scope,
         spillDir = File(this.context.cacheDir, "tts_live_prefetch")
     )
+    private val recentAudioCache = RecentAudioSegmentCache(
+        cacheDir = File(this.context.cacheDir, "tts_recent_segments")
+    )
+    private data class PendingNextChapter(
+        val chapterId: String,
+        val chapterText: String,
+        val mediaRanges: List<IntRange>
+    )
+    @Volatile private var pendingNextChapter: PendingNextChapter? = null
+    private var nextChapterPreloadJob: Job? = null
     private val androidLiveSynthPriorityCount = AtomicInteger(0)
     private val enginesWithoutSynthToFileAtMs = ConcurrentHashMap<String, Long>()
     private val androidEngineRecoveryAtMs = AtomicLong(0L)
@@ -420,13 +431,88 @@ class TtsAudiobookManager(context: Context) {
     private fun pauseChapterPrefetch() {
         preloadChapterJob?.cancel()
         preloadChapterJob = null
+        nextChapterPreloadJob?.cancel()
+        nextChapterPreloadJob = null
         chapterPrefetchCoordinator.pause()
     }
 
     private fun clearNativePrefetchCache() {
         preloadChapterJob?.cancel()
         preloadChapterJob = null
+        nextChapterPreloadJob?.cancel()
+        nextChapterPreloadJob = null
         chapterPrefetchCoordinator.clearAll()
+    }
+
+    private fun pausePrefetchPreservingNextChapter(finishedChapterId: String) {
+        preloadChapterJob?.cancel()
+        preloadChapterJob = null
+        nextChapterPreloadJob?.cancel()
+        nextChapterPreloadJob = null
+        val nextId = pendingNextChapter?.chapterId
+        if (nextId != null && nextId != finishedChapterId) {
+            chapterPrefetchCoordinator.pruneExceptChapters(setOf(nextId), pauseIfNotInKeep = false)
+        } else {
+            chapterPrefetchCoordinator.clearAll()
+        }
+    }
+
+    private fun preparePrefetchForChapterSwitch(newChapterId: String) {
+        preloadChapterJob?.cancel()
+        preloadChapterJob = null
+        nextChapterPreloadJob?.cancel()
+        nextChapterPreloadJob = null
+        val currentNext = pendingNextChapter
+        if (currentNext?.chapterId == newChapterId) {
+            pendingNextChapter = null
+        }
+        val keep = buildSet {
+            add(newChapterId)
+            pendingNextChapter?.chapterId?.let { add(it) }
+        }
+        chapterPrefetchCoordinator.pruneExceptChapters(keep, pauseIfNotInKeep = true)
+    }
+
+    private fun recentSegmentCacheKey(
+        sessionTag: String,
+        chapterId: String,
+        segment: SegmentRange,
+        spokenText: String
+    ): String = "$sessionTag|$chapterId|${segment.index}|${segment.text.hashCode()}|${spokenText.hashCode()}"
+
+    private fun saveRecentAudioAsync(key: String, pcmBytes: ByteArray, leadingTrimmedMs: Long) {
+        if (pcmBytes.size < 64) return
+        val copy = pcmBytes.copyOf()
+        scope.launch(Dispatchers.IO) {
+            recentAudioCache.put(key, copy, leadingTrimmedMs)
+        }
+    }
+
+    private fun applyLivePrefetchTuning(
+        base: PrefetchEngineProfile,
+        kind: PrefetchEngineKind,
+        stopAtHorizon: Boolean,
+        maxAheadOverride: Int?
+    ): PrefetchEngineProfile {
+        var tuned = base
+        if (stopAtHorizon) {
+            val horizon = maxAheadOverride ?: base.idlePreloadSegments
+            tuned = tuned.copy(maxAheadSegments = horizon.coerceAtLeast(1))
+        } else if (!preloadChaptersEnabled) {
+            tuned = tuned.copy(maxAheadSegments = 1)
+        }
+        if (_state.value.isDownloadingAudio) {
+            tuned = when (kind) {
+                PrefetchEngineKind.ONLINE_MICROSOFT -> tuned.copy(
+                    workerConcurrency = minOf(tuned.workerConcurrency, 2),
+                    maxAheadSegments = minOf(tuned.maxAheadSegments, 6)
+                )
+                else -> tuned.copy(
+                    maxAheadSegments = minOf(tuned.maxAheadSegments, 2)
+                )
+            }
+        }
+        return tuned
     }
 
     private fun androidPrefetchSessionTag(): String =
@@ -604,22 +690,33 @@ class TtsAudiobookManager(context: Context) {
         chapterId: String,
         fromIndex: Int,
         segmentsOverride: List<SegmentRange>? = null,
-        stopAtHorizon: Boolean = false
+        stopAtHorizon: Boolean = false,
+        maxAheadOverride: Int? = null,
+        protectedChapterId: String? = null,
+        allowWhilePlayingChapterId: String? = null
     ) {
         if (!useMicrosoftOnline || isBilingualActive || !isNetworkAvailable()) return
         if (bypassOnlineForSession || onlineCooldownUntilMs > SystemClock.elapsedRealtime()) return
         val segments = segmentsOverride ?: currentSegments
-        if (segments.isEmpty() || fromIndex >= segments.size) return
+        if (segments.isEmpty()) return
+
+        val sessionTag = nativePrefetchSessionTag()
+        if (!stopAtHorizon && (fromIndex >= segments.size || (fromIndex until segments.size).all {
+                chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
+            })
+        ) {
+            if (preloadChaptersEnabled) maybeStartPendingNextChapterPrefetch(chapterId)
+            return
+        }
+        if (fromIndex >= segments.size) return
 
         // Direct Microsoft WebSocket (v2 Sec-MS-GEC token) is the primary path; Rust stays as fallback
         // and remains serialized by rustAudioSemaphore when invoked.
-        val baseProfile = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT)
-        val profile = if (stopAtHorizon) {
-            baseProfile.copy(maxAheadSegments = baseProfile.idlePreloadSegments)
-        } else {
-            baseProfile
-        }
-        val sessionTag = nativePrefetchSessionTag()
+        val baseProfile = PrefetchEngineProfiles.forEngine(
+            PrefetchEngineKind.ONLINE_MICROSOFT,
+            userThreadOverride = prefetchThreadsOverride
+        )
+        val profile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.ONLINE_MICROSOFT, stopAtHorizon, maxAheadOverride)
         val speechRate = _state.value.speechRate
         val pitch = _state.value.pitch
         val rateStr = formatRateOffset(speechRate)
@@ -634,13 +731,21 @@ class TtsAudiobookManager(context: Context) {
             profile = profile,
             sessionTag = sessionTag,
             stopAtHorizon = stopAtHorizon,
+            protectedChapterId = protectedChapterId,
+            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled) {
+                { maybeStartPendingNextChapterPrefetch(chapterId) }
+            } else null,
             keyForIndex = { idx -> "${sessionTag}_${chapterId}_$idx" },
             shouldContinue = {
                 val st = _state.value
-                val playbackAllowed = if (stopAtHorizon) {
-                    preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
-                } else {
-                    st.isPlaying && st.activeChapterId == chapterId
+                val playbackAllowed = when {
+                    allowWhilePlayingChapterId != null ->
+                        preloadChaptersEnabled && !st.isDownloadingAudio &&
+                            (!st.isPlaying || st.activeChapterId == chapterId || st.activeChapterId == allowWhilePlayingChapterId)
+                    stopAtHorizon ->
+                        preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
+                    else ->
+                        st.isPlaying && st.activeChapterId == chapterId
                 }
                 playbackAllowed &&
                     useMicrosoftOnline &&
@@ -655,6 +760,24 @@ class TtsAudiobookManager(context: Context) {
                 val spokenMapping = applyPronunciationRules(segment.text, rulesSnapshot)
                 val spokenText = sanitizeTextForOnlineTts(spokenMapping.spokenText)
                 if (!hasSpeakableContent(spokenText)) return@startOrAdvance null
+
+                val recentKey = recentSegmentCacheKey(sessionTag, chapterId, segment, spokenText)
+                val recentHit = recentAudioCache.get(recentKey)
+                if (recentHit != null) {
+                    val cachedBounds = msClient.lookupCachedWordBoundaries(spokenText, voice, speechRate, pitch)
+                    val boundsDeferred = if (cachedBounds == null) {
+                        launchParallelMsBoundariesDeferred(spokenText, voice, speechRate, pitch)
+                    } else null
+                    return@startOrAdvance SynthesizedSegment(
+                        pcmBytes = recentHit.pcmBytes,
+                        metadata = PrefetchSegmentMeta.Online(
+                            leadingTrimmedMs = recentHit.leadingTrimmedMs,
+                            wordBoundaries = cachedBounds,
+                            boundariesDeferred = boundsDeferred,
+                            spokenMapping = spokenMapping
+                        )
+                    )
+                }
 
                 val direct = synthesizeSegmentViaMicrosoftDecodedPcm(
                     spokenText = spokenText,
@@ -695,6 +818,7 @@ class TtsAudiobookManager(context: Context) {
                     }
                 }
                 prepared?.let { seg ->
+                    saveRecentAudioAsync(recentKey, seg.pcmBytes, seg.leadingTrimmedMs)
                     SynthesizedSegment(
                         pcmBytes = seg.pcmBytes,
                         metadata = PrefetchSegmentMeta.Online(
@@ -1133,6 +1257,95 @@ class TtsAudiobookManager(context: Context) {
         if (!enabled) {
             preloadChapterJob?.cancel()
             preloadChapterJob = null
+            nextChapterPreloadJob?.cancel()
+            nextChapterPreloadJob = null
+            pendingNextChapter = null
+        }
+    }
+
+    fun setPrefetchThreads(threads: Int) {
+        prefetchThreadsOverride = threads.coerceIn(0, 4)
+    }
+
+    /**
+     * Registers the chapter/page that follows the currently playing one so workers automatically
+     * start buffering its opening segments once the current chapter finishes buffering.
+     */
+    fun queueNextChapterPreload(
+        chapterId: String,
+        chapterText: String,
+        mediaRanges: List<IntRange> = emptyList()
+    ) {
+        if (!preloadChaptersEnabled || chapterText.isBlank() || isBilingualActive) {
+            pendingNextChapter = null
+            return
+        }
+        val next = PendingNextChapter(chapterId, chapterText, mediaRanges)
+        pendingNextChapter = next
+        val st = _state.value
+        if (!st.isPlaying) {
+            preloadChapterSegments(chapterId, chapterText, mediaRanges)
+        } else {
+            val activeId = st.activeChapterId
+            if (activeId != null && activeId != chapterId &&
+                currentSegments.isNotEmpty() &&
+                st.currentSegmentIndex >= currentSegments.lastIndex
+            ) {
+                maybeStartPendingNextChapterPrefetch(activeId)
+            }
+        }
+    }
+
+    private fun maybeStartPendingNextChapterPrefetch(currentChapterId: String) {
+        if (!preloadChaptersEnabled || isBilingualActive || _state.value.isDownloadingAudio) return
+        val next = pendingNextChapter ?: return
+        if (next.chapterId == currentChapterId) return
+        if (chapterPrefetchCoordinator.currentChapterId() == next.chapterId && chapterPrefetchCoordinator.isRunning()) return
+        nextChapterPreloadJob?.cancel()
+        nextChapterPreloadJob = scope.launch(Dispatchers.IO) {
+            val segments = segmentText(
+                next.chapterText,
+                if (readFiguresAndTables) emptyList() else next.mediaRanges,
+                detectDialogue = true
+            ).ifEmpty { segmentText(next.chapterText, detectDialogue = true) }
+            val st = _state.value
+            if (segments.isEmpty() || !isActive || !preloadChaptersEnabled || st.isDownloadingAudio) return@launch
+            if (st.isPlaying && st.activeChapterId != currentChapterId) return@launch
+            val nextHorizon = 6
+            when {
+                useNeuralOffline -> scheduleNeuralPrefetchWindow(
+                    chapterId = next.chapterId,
+                    fromIndex = 0,
+                    segmentsOverride = segments,
+                    stopAtHorizon = true,
+                    maxAheadOverride = nextHorizon,
+                    protectedChapterId = currentChapterId,
+                    allowWhilePlayingChapterId = currentChapterId
+                )
+                useMicrosoftOnline -> scheduleOnlinePrefetchWindow(
+                    chapterId = next.chapterId,
+                    fromIndex = 0,
+                    segmentsOverride = segments,
+                    stopAtHorizon = true,
+                    maxAheadOverride = nextHorizon,
+                    protectedChapterId = currentChapterId,
+                    allowWhilePlayingChapterId = currentChapterId
+                )
+                else -> {
+                    val eng = tts ?: return@launch
+                    scheduleAndroidPrefetchWindow(
+                        engine = eng,
+                        chapterId = next.chapterId,
+                        fromIndex = 0,
+                        networkAvailable = isNetworkAvailable(),
+                        segmentsOverride = segments,
+                        stopAtHorizon = true,
+                        maxAheadOverride = nextHorizon,
+                        protectedChapterId = currentChapterId,
+                        allowWhilePlayingChapterId = currentChapterId
+                    )
+                }
+            }
         }
     }
 
@@ -1595,7 +1808,20 @@ class TtsAudiobookManager(context: Context) {
             return !useMicrosoftOnline && !useNeuralOffline
         }
         val recorded = runCatching { sidecar.readText().trim() }.getOrNull().orEmpty()
-        return recorded == buildCurrentVoiceStamp()
+        val current = buildCurrentVoiceStamp()
+        if (recorded == current) return true
+        // Allow reusing already-downloaded online audio when switching between RUST and MICROSOFT
+        // backends as long as narration/dialogue voices and pause match.
+        if (recorded.startsWith("ONLINE|") && current.startsWith("ONLINE|")) {
+            val recParts = recorded.split('|')
+            val curParts = current.split('|')
+            if (recParts.size >= 4 && curParts.size >= 4 &&
+                recParts[2] == curParts[2] && recParts[3] == curParts[3]
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun stopPreviewAudio() {
@@ -2662,6 +2888,10 @@ class TtsAudiobookManager(context: Context) {
         return created
     }
 
+    suspend fun releaseBackgroundDownloadEngine() {
+        runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
+    }
+
     private suspend fun releaseIsolatedDownloadTts() {
         val old = downloadTts
         downloadTts = null
@@ -2787,6 +3017,11 @@ class TtsAudiobookManager(context: Context) {
         pitch: Float,
         fallbackEngine: TextToSpeech?
     ): Boolean = downloadTtsMutex.withLock {
+        val waitStartMs = SystemClock.elapsedRealtime()
+        while (androidLiveSynthPriorityCount.get() > 0 && SystemClock.elapsedRealtime() - waitStartMs < 4_000L) {
+            currentCoroutineContext().ensureActive()
+            delay(35L)
+        }
         val isolated = ensureIsolatedDownloadTts(targetPkg)
         val candidates = listOfNotNull(
             isolated?.let { it to true },
@@ -2908,7 +3143,7 @@ class TtsAudiobookManager(context: Context) {
                 detectDialogue = true
             ).ifEmpty { segmentText(chapterText, detectDialogue = true) }
             if (segments.isEmpty()) {
-                error("Nenhum segmento de texto encontrado para gerar o áudio.")
+                error("Nenhum texto encontrado neste capítulo/página. Se for PDF digitalizado, execute o OCR primeiro.")
             }
 
             val totalSegs = segments.size.coerceAtLeast(1)
@@ -2923,7 +3158,7 @@ class TtsAudiobookManager(context: Context) {
             }
 
             val synthesizedParts: List<DownloadedSegmentPart> = if (usingRustNative) {
-                val parallelSemaphore = Semaphore(4)
+                val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 4)
                 coroutineScope {
                     segments.mapIndexed { idx, segment ->
                         async(Dispatchers.IO) {
@@ -3175,7 +3410,8 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
             onProgress(1f)
-            runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
+            // Keep isolated download TTS binding warm across consecutive chapters in a batch;
+            // BatchAudioExportCoordinator calls releaseBackgroundDownloadEngine() when the queue drains.
             Result.success(finalWav.absolutePath to timingsJson)
         } catch (e: Exception) {
             runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
@@ -3332,21 +3568,33 @@ class TtsAudiobookManager(context: Context) {
         fromIndex: Int,
         networkAvailable: Boolean,
         segmentsOverride: List<SegmentRange>? = null,
-        stopAtHorizon: Boolean = false
+        stopAtHorizon: Boolean = false,
+        maxAheadOverride: Int? = null,
+        protectedChapterId: String? = null,
+        allowWhilePlayingChapterId: String? = null
     ) {
         if (isBilingualActive || useMicrosoftOnline || useNeuralOffline) return
         val activePkg = _state.value.activeEnginePackage
         if (isEngineMarkedWithoutSynthToFile(activePkg)) return
         val segments = segmentsOverride ?: currentSegments
-        if (segments.isEmpty() || fromIndex >= segments.size) return
+        if (segments.isEmpty()) return
 
-        val baseProfile = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE)
-        val profile = if (stopAtHorizon) {
-            baseProfile.copy(maxAheadSegments = baseProfile.idlePreloadSegments)
-        } else {
-            baseProfile
-        }
         val sessionTag = androidPrefetchSessionTag()
+        if (!stopAtHorizon && (fromIndex >= segments.size || (fromIndex until segments.size).all {
+                chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
+            })
+        ) {
+            if (preloadChaptersEnabled) maybeStartPendingNextChapterPrefetch(chapterId)
+            return
+        }
+        if (fromIndex >= segments.size) return
+
+        val baseProfile = PrefetchEngineProfiles.forEngine(
+            PrefetchEngineKind.ANDROID_EXTERNAL_FILE,
+            userThreadOverride = prefetchThreadsOverride
+        )
+        val profile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.ANDROID_EXTERNAL_FILE, stopAtHorizon, maxAheadOverride)
+        val rulesSnapshot = pronunciationRules
 
         chapterPrefetchCoordinator.startOrAdvance(
             chapterId = chapterId,
@@ -3355,13 +3603,21 @@ class TtsAudiobookManager(context: Context) {
             profile = profile,
             sessionTag = sessionTag,
             stopAtHorizon = stopAtHorizon,
+            protectedChapterId = protectedChapterId,
+            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled) {
+                { maybeStartPendingNextChapterPrefetch(chapterId) }
+            } else null,
             keyForIndex = { idx -> "${sessionTag}_${chapterId}_$idx" },
             shouldContinue = {
                 val st = _state.value
-                val playbackAllowed = if (stopAtHorizon) {
-                    preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
-                } else {
-                    st.isPlaying && st.activeChapterId == chapterId
+                val playbackAllowed = when {
+                    allowWhilePlayingChapterId != null ->
+                        preloadChaptersEnabled && !st.isDownloadingAudio &&
+                            (!st.isPlaying || st.activeChapterId == chapterId || st.activeChapterId == allowWhilePlayingChapterId)
+                    stopAtHorizon ->
+                        preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
+                    else ->
+                        st.isPlaying && st.activeChapterId == chapterId
                 }
                 playbackAllowed &&
                     tts === engine &&
@@ -3372,12 +3628,18 @@ class TtsAudiobookManager(context: Context) {
             },
             synthesize = { idx ->
                 val segment = segments.getOrNull(idx) ?: return@startOrAdvance null
+                val spoken = applyPronunciationRules(segment.text, rulesSnapshot).spokenText
+                val recentKey = recentSegmentCacheKey(sessionTag, chapterId, segment, spoken)
+                recentAudioCache.get(recentKey)?.let { cached ->
+                    return@startOrAdvance SynthesizedSegment(cached.pcmBytes, PrefetchSegmentMeta.PcmOnly(cached.leadingTrimmedMs))
+                }
                 val res = synthesizeAndroidSegmentTo48kPcm(
                     engine = engine,
                     segment = segment,
                     networkAvailable = networkAvailable || isNetworkAvailable(),
                     isPrefetch = true
                 ) ?: return@startOrAdvance null
+                saveRecentAudioAsync(recentKey, res.first, res.second)
                 SynthesizedSegment(res.first, PrefetchSegmentMeta.PcmOnly(res.second))
             }
         )
@@ -3393,7 +3655,7 @@ class TtsAudiobookManager(context: Context) {
             currentText = text
             currentExcludedMediaRanges = mediaRanges
             segmentMeasuredDurationsMs.clear()
-            clearNativePrefetchCache()
+            preparePrefetchForChapterSwitch(chapterId)
             prefetchedMsSegments.clear()
             currentSegments = segmentText(
                 text,
@@ -3726,18 +3988,24 @@ class TtsAudiobookManager(context: Context) {
 
         msPlaybackJob = scope.launch {
             val prefKey = androidPrefetchKey(chapterId, segmentIndex)
+            val recentKey = recentSegmentCacheKey(androidPrefetchSessionTag(), chapterId, segment, mapping.spokenText)
             val prefEntry = withContext(Dispatchers.IO) {
                 runCatching { chapterPrefetchCoordinator.takeOrAwait(prefKey) }.getOrNull()
             }
+            val recentHit = if (prefEntry == null) {
+                withContext(Dispatchers.IO) { recentAudioCache.get(recentKey) }
+            } else null
             val pcmResult = prefEntry?.let { entry ->
                 val lead = (entry.metadata as? PrefetchSegmentMeta.PcmOnly)?.leadingTrimmedMs ?: 0L
                 entry.pcmBytes to lead
-            } ?: synthesizeAndroidSegmentTo48kPcm(engine, segment, networkAvailable, isPrefetch = false)
+            } ?: recentHit?.let { it.pcmBytes to it.leadingTrimmedMs }
+                ?: synthesizeAndroidSegmentTo48kPcm(engine, segment, networkAvailable, isPrefetch = false)
 
             if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
 
             if (pcmResult != null && pcmResult.first.size >= 64) {
                 val (pcmBytes, leadTrimMs) = pcmResult
+                if (recentHit == null) saveRecentAudioAsync(recentKey, pcmBytes, leadTrimMs)
                 scheduleAndroidPrefetchWindow(engine, chapterId, segmentIndex + 1, networkAvailable)
 
                 val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
@@ -3824,7 +4092,7 @@ class TtsAudiobookManager(context: Context) {
                     }
                 } else {
                     stopNativeAudioTrackAndSession()
-                    clearNativePrefetchCache()
+                    pausePrefetchPreservingNextChapter(chapterId)
                     val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
                     _state.update {
                         it.copy(
@@ -3870,24 +4138,33 @@ class TtsAudiobookManager(context: Context) {
         chapterId: String,
         fromIndex: Int,
         segmentsOverride: List<SegmentRange>? = null,
-        stopAtHorizon: Boolean = false
+        stopAtHorizon: Boolean = false,
+        maxAheadOverride: Int? = null,
+        protectedChapterId: String? = null,
+        allowWhilePlayingChapterId: String? = null
     ) {
         if (isBilingualActive || !useNeuralOffline) return
         val segments = segmentsOverride ?: currentSegments
-        if (segments.isEmpty() || fromIndex >= segments.size) return
+        if (segments.isEmpty()) return
+
+        val sessionTag = neuralPrefetchSessionTag()
+        if (!stopAtHorizon && (fromIndex >= segments.size || (fromIndex until segments.size).all {
+                chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
+            })
+        ) {
+            if (preloadChaptersEnabled) maybeStartPendingNextChapterPrefetch(chapterId)
+            return
+        }
+        if (fromIndex >= segments.size) return
 
         val hasDistinctDialogue = dialogueVoiceEnabled &&
             neuralEngine.hasDistinctSynthesisLock(neuralNarrationVoiceId, neuralDialogueVoiceId)
         val baseProfile = PrefetchEngineProfiles.forEngine(
             PrefetchEngineKind.NEURAL_OFFLINE,
-            hasDistinctDialogueModel = hasDistinctDialogue
+            hasDistinctDialogueModel = hasDistinctDialogue,
+            userThreadOverride = prefetchThreadsOverride
         )
-        val profile = if (stopAtHorizon) {
-            baseProfile.copy(maxAheadSegments = baseProfile.idlePreloadSegments)
-        } else {
-            baseProfile
-        }
-        val sessionTag = neuralPrefetchSessionTag()
+        val profile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.NEURAL_OFFLINE, stopAtHorizon, maxAheadOverride)
         val rate = _state.value.speechRate
         val pitch = _state.value.pitch
         val qualitySnapshot = voiceQuality
@@ -3902,13 +4179,21 @@ class TtsAudiobookManager(context: Context) {
             profile = profile,
             sessionTag = sessionTag,
             stopAtHorizon = stopAtHorizon,
+            protectedChapterId = protectedChapterId,
+            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled) {
+                { maybeStartPendingNextChapterPrefetch(chapterId) }
+            } else null,
             keyForIndex = { idx -> "${sessionTag}_${chapterId}_$idx" },
             shouldContinue = {
                 val st = _state.value
-                val playbackAllowed = if (stopAtHorizon) {
-                    preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
-                } else {
-                    st.isPlaying && st.activeChapterId == chapterId
+                val playbackAllowed = when {
+                    allowWhilePlayingChapterId != null ->
+                        preloadChaptersEnabled && !st.isDownloadingAudio &&
+                            (!st.isPlaying || st.activeChapterId == chapterId || st.activeChapterId == allowWhilePlayingChapterId)
+                    stopAtHorizon ->
+                        preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
+                    else ->
+                        st.isPlaying && st.activeChapterId == chapterId
                 }
                 playbackAllowed && useNeuralOffline && !isBilingualActive
             },
@@ -3918,6 +4203,10 @@ class TtsAudiobookManager(context: Context) {
                 if (!neuralEngine.isVoiceReadyForSynthesis(voiceId)) return@startOrAdvance null
                 val mapping = applyPronunciationRules(segment.text, rulesSnapshot)
                 if (!hasSpeakableContent(mapping.spokenText)) return@startOrAdvance null
+                val recentKey = recentSegmentCacheKey(sessionTag, chapterId, segment, mapping.spokenText)
+                recentAudioCache.get(recentKey)?.let { cached ->
+                    return@startOrAdvance SynthesizedSegment(cached.pcmBytes, PrefetchSegmentMeta.PcmOnly(cached.leadingTrimmedMs))
+                }
                 val res = neuralEngine.synthesizeToMono48kPcm(
                     text = mapping.spokenText,
                     voiceOrCloneId = voiceId,
@@ -3929,6 +4218,7 @@ class TtsAudiobookManager(context: Context) {
                     isBackgroundDownload = false,
                     isPrefetch = true
                 ).getOrNull() ?: return@startOrAdvance null
+                saveRecentAudioAsync(recentKey, res.first, res.second)
                 SynthesizedSegment(res.first, PrefetchSegmentMeta.PcmOnly(res.second))
             }
         )
@@ -4041,6 +4331,7 @@ class TtsAudiobookManager(context: Context) {
 
         msPlaybackJob = scope.launch {
             val prefKey = neuralPrefetchKey(chapterId, segmentIndex)
+            val recentKey = recentSegmentCacheKey(neuralPrefetchSessionTag(), chapterId, segment, mapping.spokenText)
             val isKokoroVoice = targetVoiceId.startsWith(OfflineNeuralVoiceCatalog.KOKORO_PARADEE_PREFIX) ||
                 targetVoiceId.startsWith("kokoro:")
             // For Kokoro, do not block on a partial full-segment prefetch; start clause streaming right away.
@@ -4049,12 +4340,16 @@ class TtsAudiobookManager(context: Context) {
                     chapterPrefetchCoordinator.takeOrAwait(prefKey, cancelIfInFlight = isKokoroVoice)
                 }.getOrNull()
             }
+            val recentHit = if (prefEntry == null) {
+                withContext(Dispatchers.IO) { recentAudioCache.get(recentKey) }
+            } else null
             val prefetchedPcm = prefEntry?.let { entry ->
                 val lead = (entry.metadata as? PrefetchSegmentMeta.PcmOnly)?.leadingTrimmedMs ?: 0L
                 entry.pcmBytes to lead
-            }
+            } ?: recentHit?.let { it.pcmBytes to it.leadingTrimmedMs }
             if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
             if (prefetchedPcm != null) {
+                if (recentHit == null) saveRecentAudioAsync(recentKey, prefetchedPcm.first, prefetchedPcm.second)
                 // Keep the continuous look-ahead workers advancing right away on a buffer hit.
                 scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
             }
@@ -4252,6 +4547,7 @@ class TtsAudiobookManager(context: Context) {
                     return@launch
                 }
 
+                saveRecentAudioAsync(recentKey, streamedBytes, streamLeadTrimRef.get())
                 // Synthesis mutex is now free while AudioTrack finishes draining this segment: keep workers running!
                 scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
 
@@ -4292,7 +4588,7 @@ class TtsAudiobookManager(context: Context) {
                     }
                 } else {
                     stopNativeAudioTrackAndSession()
-                    clearNativePrefetchCache()
+                    pausePrefetchPreservingNextChapter(chapterId)
                     val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
                     _state.update {
                         it.copy(
@@ -4364,6 +4660,7 @@ class TtsAudiobookManager(context: Context) {
                 return@launch
             }
 
+            if (prefetchedPcm == null) saveRecentAudioAsync(recentKey, pcmBytes, leadTrimMs)
             scheduleNeuralPrefetchWindow(chapterId, segmentIndex + 1)
 
             val track = reuseTrack?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
@@ -4475,7 +4772,7 @@ class TtsAudiobookManager(context: Context) {
                 }
             } else {
                 stopNativeAudioTrackAndSession()
-                clearNativePrefetchCache()
+                pausePrefetchPreservingNextChapter(chapterId)
                 val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
                 _state.update {
                     it.copy(
@@ -4640,7 +4937,7 @@ class TtsAudiobookManager(context: Context) {
                 )
             } else {
                 stopNativeAudioTrackAndSession()
-                clearNativePrefetchCache()
+                pausePrefetchPreservingNextChapter(chapterId)
                 val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
                 _state.update {
                     it.copy(
@@ -4700,9 +4997,11 @@ class TtsAudiobookManager(context: Context) {
 
         msPlaybackJob = scope.launch {
             val prefKey = nativePrefetchKey(chapterId, segmentIndex)
+            val recentKey = recentSegmentCacheKey(nativePrefetchSessionTag(), chapterId, segment, sanitizedOnlineText)
             val prefEntry = withContext(Dispatchers.IO) {
                 runCatching { chapterPrefetchCoordinator.takeOrAwait(prefKey) }.getOrNull()
             }
+            var fromRecentCache = false
             var preparedSeg: PreparedOnlineSegment? = prefEntry?.let { entry ->
                 val meta = entry.metadata as? PrefetchSegmentMeta.Online
                 PreparedOnlineSegment(
@@ -4713,8 +5012,25 @@ class TtsAudiobookManager(context: Context) {
                     spokenMapping = meta?.spokenMapping
                 )
             }
+            if (preparedSeg == null) {
+                val recentHit = withContext(Dispatchers.IO) { recentAudioCache.get(recentKey) }
+                if (recentHit != null) {
+                    fromRecentCache = true
+                    val cachedBounds = msClient.lookupCachedWordBoundaries(sanitizedOnlineText, voice, speechRate, pitch)
+                    val boundsDeferred = if (cachedBounds == null) {
+                        launchParallelMsBoundariesDeferred(sanitizedOnlineText, voice, speechRate, pitch)
+                    } else null
+                    preparedSeg = PreparedOnlineSegment(
+                        pcmBytes = recentHit.pcmBytes,
+                        leadingTrimmedMs = recentHit.leadingTrimmedMs,
+                        wordBoundaries = cachedBounds,
+                        boundariesDeferred = boundsDeferred,
+                        spokenMapping = mapping
+                    )
+                }
+            }
             if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
-            // Keep 4 online workers generating upcoming segments right away, even during a cold-start miss.
+            // Keep online workers generating upcoming segments right away, even during a cold-start miss.
             scheduleOnlinePrefetchWindow(chapterId, segmentIndex + 1)
 
             if (preparedSeg == null && useDirectMs) {
@@ -4727,6 +5043,9 @@ class TtsAudiobookManager(context: Context) {
                         isLive = true,
                         spokenMapping = mapping
                     )
+                }
+                if (preparedSeg != null && !fromRecentCache) {
+                    saveRecentAudioAsync(recentKey, preparedSeg.pcmBytes, preparedSeg.leadingTrimmedMs)
                 }
                 if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
                 if (preparedSeg == null && !preferDirectMsForSession && ttsOnlineBackend != "MICROSOFT") {
@@ -4765,6 +5084,8 @@ class TtsAudiobookManager(context: Context) {
                     stopNativeAudioTrackAndSession()
                     fallbackFromNativeRust(chapterId, segmentIndex, NATIVE_LIBRARY_UNAVAILABLE_MSG)
                     return@launch
+                } else {
+                    saveRecentAudioAsync(recentKey, preparedSeg.pcmBytes, preparedSeg.leadingTrimmedMs)
                 }
             }
 
@@ -5105,6 +5426,7 @@ class TtsAudiobookManager(context: Context) {
                         updateObservedMsPace(segment.text, completedMs, speechRate)
                         if (completedBytes.isNotEmpty()) {
                             fullStreamedRef.set(completedBytes)
+                            saveRecentAudioAsync(recentKey, completedBytes, streamingLeadTrimMsRef.get())
                         }
 
                         val segEndFrames = effectiveTrackBaseFrames + (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
@@ -5163,7 +5485,7 @@ class TtsAudiobookManager(context: Context) {
                 }
             } else {
                 stopNativeAudioTrackAndSession()
-                clearNativePrefetchCache()
+                pausePrefetchPreservingNextChapter(chapterId)
                 val (_, finTot, _) = computePlaybackClockSec(segmentIndex, finalSegDurMs, finalSegDurMs, _state.value.speechRate)
                 _state.update {
                     it.copy(

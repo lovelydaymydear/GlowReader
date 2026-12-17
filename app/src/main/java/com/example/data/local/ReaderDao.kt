@@ -82,7 +82,10 @@ interface ReaderDao {
         "SELECT COUNT(*) * 1000003 + " +
             "COALESCE(SUM(LENGTH(contentText)), 0) + " +
             "COALESCE(SUM(LENGTH(COALESCE(translatedText, ''))), 0) + " +
-            "COALESCE(SUM(LENGTH(COALESCE(pdfWordBoxesJson, ''))), 0) " +
+            "COALESCE(SUM(LENGTH(COALESCE(pdfWordBoxesJson, ''))), 0) + " +
+            "COALESCE(SUM(LENGTH(COALESCE(audioFilePath, ''))), 0) * 31 + " +
+            "COALESCE(SUM(LENGTH(COALESCE(wordTimingsJson, ''))), 0) * 7 + " +
+            "COALESCE(SUM(CASE WHEN audioFilePath IS NOT NULL AND audioFilePath != '' THEN 997 ELSE 0 END), 0) " +
             "FROM chapters WHERE bookId = :bookId"
     )
     fun observeChapterChangeToken(bookId: String): Flow<Long>
@@ -145,6 +148,9 @@ interface ReaderDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChapter(chapter: ChapterEntity)
+
+    @Query("UPDATE chapters SET audioFilePath = :audioPath, wordTimingsJson = :timingsJson WHERE id = :chapterId")
+    suspend fun updateChapterAudio(chapterId: String, audioPath: String?, timingsJson: String?)
 
     @Query("DELETE FROM chapters WHERE bookId = :bookId")
     suspend fun deleteChaptersForBook(bookId: String)

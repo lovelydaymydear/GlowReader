@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
@@ -97,6 +98,7 @@ import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferences
+import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.NotesAudioUiState
 import com.example.engine.SleepTimerMode
@@ -110,6 +112,7 @@ import com.example.ui.theme.safeProgressFraction
 import com.example.ui.theme.safeProgressPercent
 import com.example.ui.theme.safeRoundToInt
 import com.example.ui.theme.scaledIconSize
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -160,6 +163,21 @@ private fun formatPlayerDuration(seconds: Int): String {
     val m = (safe % 3600) / 60
     val s = safe % 60
     return if (h > 0) String.format("%dh %02dm", h, m) else String.format("%d:%02d", m, s)
+}
+
+private fun countWordsFastLocal(text: String): Int {
+    var count = 0
+    var inWord = false
+    for (i in text.indices) {
+        val ws = text[i].isWhitespace()
+        if (!ws && !inWord) {
+            count++
+            inWord = true
+        } else if (ws) {
+            inWord = false
+        }
+    }
+    return count
 }
 
 @Composable
@@ -240,10 +258,50 @@ fun AudiobookPlayerScreen(
             (estimatedTotalSec * progressFraction).safeRoundToInt(0).coerceIn(0, estimatedTotalSec)
         }
     }
+    val hasOfflineAudio = remember(chapter.id, chapter.audioFilePath) {
+        !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
+    }
+    val isOfflineReady = hasOfflineAudio || (isThisChapterActive && audioState.isOfflineAudioMode)
+    val safeSpeechRate = preferences.ttsSpeechRate.safeFiniteCoerced(1.0f, 0.5f, 3.0f)
     val estimatedRemainingSec = if (isThisChapterActive && audioState.remainingDurationSec > 0) {
         audioState.remainingDurationSec
     } else {
         (estimatedTotalSec - estimatedElapsedSec).coerceAtLeast(0)
+    }
+    val bookClockTiming = remember(allChapters, chapter.chapterIndex, safeSpeechRate) {
+        if (allChapters.size <= 1) {
+            0 to 0
+        } else {
+            var pastWords = 0L
+            var totalWords = 0L
+            for (ch in allChapters) {
+                val w = countWordsFastLocal(ch.contentText).coerceAtLeast(1).toLong()
+                totalWords += w
+                if (ch.chapterIndex < chapter.chapterIndex) {
+                    pastWords += w
+                }
+            }
+            val wps = (2.583f * safeSpeechRate).coerceAtLeast(0.5f)
+            val beforeSec = (pastWords / wps).safeRoundToInt(0).coerceAtLeast(0)
+            val totalSec = (totalWords / wps).safeRoundToInt(0).coerceAtLeast(beforeSec)
+            beforeSec to totalSec
+        }
+    }
+    val useContinuousBookClock = allChapters.size > 1 && bookClockTiming.second > 0
+    val displayTotalSec = if (useContinuousBookClock) {
+        bookClockTiming.second.coerceAtLeast(bookClockTiming.first + estimatedTotalSec)
+    } else {
+        estimatedTotalSec
+    }
+    val displayElapsedSec = if (useContinuousBookClock) {
+        (bookClockTiming.first + estimatedElapsedSec).coerceIn(0, displayTotalSec)
+    } else {
+        estimatedElapsedSec
+    }
+    val displayRemainingSec = if (useContinuousBookClock) {
+        (displayTotalSec - displayElapsedSec).coerceAtLeast(0)
+    } else {
+        estimatedRemainingSec
     }
 
     val scrollContainerState = rememberScrollState()
@@ -336,8 +394,8 @@ fun AudiobookPlayerScreen(
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Baixar áudio MP3 ou M4A",
+                            imageVector = if (isOfflineReady) Icons.Rounded.CloudDone else Icons.Rounded.Download,
+                            contentDescription = if (isOfflineReady) "Áudio offline pronto" else "Baixar áudio MP3 ou M4A",
                             tint = theme.primary
                         )
                     }
@@ -420,14 +478,14 @@ fun AudiobookPlayerScreen(
                 modifier = Modifier.testTag("audiobook_voice_synthesis_chip")
             )
 
-            if (audioState.isPlaying || audioState.isOfflineAudioMode) {
+            if (audioState.isPlaying || audioState.isOfflineAudioMode || hasOfflineAudio) {
                 FilterChip(
-                    selected = false,
-                    onClick = {},
+                    selected = isOfflineReady,
+                    onClick = onOpenDownloadSheet,
                     leadingIcon = {
                         Icon(
-                            imageVector = if (audioState.isOfflineAudioMode) {
-                                Icons.Rounded.Download
+                            imageVector = if (isOfflineReady) {
+                                Icons.Rounded.CloudDone
                             } else {
                                 Icons.Rounded.GraphicEq
                             },
@@ -438,7 +496,7 @@ fun AudiobookPlayerScreen(
                     },
                     label = {
                         Text(
-                            if (audioState.isOfflineAudioMode) "Baixado" else "Síntese ao vivo",
+                            if (isOfflineReady) "Offline pronto" else "Síntese ao vivo",
                             maxLines = 1
                         )
                     },
@@ -490,9 +548,9 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
-                    elapsedSec = estimatedElapsedSec,
-                    totalSec = estimatedTotalSec,
-                    remainingSec = estimatedRemainingSec,
+                    elapsedSec = displayElapsedSec,
+                    totalSec = displayTotalSec,
+                    remainingSec = displayRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
                     hasNextChapter = hasNextChapter,
@@ -519,9 +577,9 @@ fun AudiobookPlayerScreen(
                     showText = showText,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
-                    elapsedSec = estimatedElapsedSec,
-                    totalSec = estimatedTotalSec,
-                    remainingSec = estimatedRemainingSec,
+                    elapsedSec = displayElapsedSec,
+                    totalSec = displayTotalSec,
+                    remainingSec = displayRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
                     hasNextChapter = hasNextChapter,
@@ -545,9 +603,9 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
-                    elapsedSec = estimatedElapsedSec,
-                    totalSec = estimatedTotalSec,
-                    remainingSec = estimatedRemainingSec,
+                    elapsedSec = displayElapsedSec,
+                    totalSec = displayTotalSec,
+                    remainingSec = displayRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
                     hasNextChapter = hasNextChapter,
@@ -568,9 +626,9 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
-                    elapsedSec = estimatedElapsedSec,
-                    totalSec = estimatedTotalSec,
-                    remainingSec = estimatedRemainingSec,
+                    elapsedSec = displayElapsedSec,
+                    totalSec = displayTotalSec,
+                    remainingSec = displayRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
                     hasNextChapter = hasNextChapter,
@@ -591,9 +649,9 @@ fun AudiobookPlayerScreen(
                     totalChapters = allChapters.size,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
-                    elapsedSec = estimatedElapsedSec,
-                    totalSec = estimatedTotalSec,
-                    remainingSec = estimatedRemainingSec,
+                    elapsedSec = displayElapsedSec,
+                    totalSec = displayTotalSec,
+                    remainingSec = displayRemainingSec,
                     speechRate = preferences.ttsSpeechRate,
                     hasPrevChapter = hasPrevChapter,
                     hasNextChapter = hasNextChapter,

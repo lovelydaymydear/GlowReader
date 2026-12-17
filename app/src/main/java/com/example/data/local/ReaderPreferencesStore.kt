@@ -312,6 +312,7 @@ data class ReaderPreferences(
     val ttsExpressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
     val ttsSentencePauseMs: Int = 160,
     val ttsPreloadChapters: Boolean = true,
+    val ttsPrefetchThreads: Int = 0,
     val ttsReadFiguresAndTables: Boolean = true,
     val translationTargetLang: String = "Português",
     val pronunciationRules: List<PronunciationRule> = emptyList(),
@@ -393,6 +394,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val TTS_EXPRESSIVENESS = stringPreferencesKey("tts_expressiveness")
         val TTS_SENTENCE_PAUSE_MS = intPreferencesKey("tts_sentence_pause_ms")
         val TTS_PRELOAD_CHAPTERS = booleanPreferencesKey("tts_preload_chapters")
+        val TTS_PREFETCH_THREADS = intPreferencesKey("tts_prefetch_threads")
         val TTS_READ_FIGURES_TABLES = booleanPreferencesKey("tts_read_figures_tables")
         val TRANSLATION_LANG = stringPreferencesKey("translation_lang")
         val PRONUNCIATION_RULES = stringPreferencesKey("pronunciation_rules_json")
@@ -553,6 +555,7 @@ class ReaderPreferencesStore(private val context: Context) {
             } ?: TtsExpressiveness.DEFAULT,
             ttsSentencePauseMs = (prefs[Keys.TTS_SENTENCE_PAUSE_MS] ?: 160).coerceIn(50, 800),
             ttsPreloadChapters = prefs[Keys.TTS_PRELOAD_CHAPTERS] ?: true,
+            ttsPrefetchThreads = (prefs[Keys.TTS_PREFETCH_THREADS] ?: 0).coerceIn(0, 4),
             ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
             translationTargetLang = prefs[Keys.TRANSLATION_LANG] ?: "Português",
             pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
@@ -904,6 +907,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsPreloadChapters(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.TTS_PRELOAD_CHAPTERS] = enabled }
+    }
+
+    suspend fun setTtsPrefetchThreads(threads: Int) {
+        context.readerDataStore.edit { it[Keys.TTS_PREFETCH_THREADS] = threads.coerceIn(0, 4) }
     }
 
     suspend fun setTranslationLanguage(language: String) {

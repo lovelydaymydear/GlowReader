@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Timer
@@ -321,6 +322,8 @@ fun ModernAudiobookDock(
     bookProgressFraction: Float,
     remainingChapterSec: Int,
     remainingBookSec: Int,
+    elapsedBeforeChapterSec: Int? = null,
+    bookTotalSec: Int? = null,
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState,
     batchDownloadState: BatchDownloadState,
@@ -346,8 +349,11 @@ fun ModernAudiobookDock(
         rawStyle
     }
 
-    val hasOfflineAudio = !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
+    val hasOfflineAudio = remember(chapter.id, chapter.audioFilePath) {
+        !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
+    }
     val isThisChapterAudio = audioState.activeChapterId == chapter.id
+    val isOfflineReady = hasOfflineAudio || (isThisChapterAudio && audioState.isOfflineAudioMode)
     val isPlaying = audioState.isPlaying && isThisChapterAudio
     val displayProgress = safeProgressFraction(
         if (isThisChapterAudio && (audioState.isPlaying || audioState.totalSegments > 0)) {
@@ -382,13 +388,63 @@ fun ModernAudiobookDock(
     } else {
         (chapterTotalSec * displayProgress).roundToInt().coerceIn(0, chapterTotalSec)
     }
-    val musicClockLabel = "${TtsAudiobookManager.formatMusicClockDuration(chapterElapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(chapterTotalSec)}"
-    val positionLabel = if (isThisChapterAudio && audioState.totalSegments > 0) {
-        "Cap. ${chapterIndex + 1}/$totalChapters • Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments}"
+    val useContinuousBookClock = totalChapters > 1 && elapsedBeforeChapterSec != null && bookTotalSec != null && bookTotalSec > 0
+    val effectiveTotalSec = if (useContinuousBookClock) {
+        bookTotalSec.coerceAtLeast(elapsedBeforeChapterSec + chapterTotalSec)
     } else {
-        "Cap. ${chapterIndex + 1}/$totalChapters • $bookPct%"
+        chapterTotalSec
     }
-    val etaLabel = "$musicClockLabel • Livro: ${formatDockDurationHm(remainingBookSec)}"
+    val effectiveElapsedSec = if (useContinuousBookClock) {
+        (elapsedBeforeChapterSec + chapterElapsedSec).coerceIn(0, effectiveTotalSec)
+    } else {
+        chapterElapsedSec
+    }
+    val isPerPageChapter = chapter.pdfPageIndex >= 0 || chapter.title.startsWith("Página ", ignoreCase = true)
+    val unitPrefix = if (isPerPageChapter) "Pág." else "Cap."
+    val musicClockLabel = "${TtsAudiobookManager.formatMusicClockDuration(effectiveElapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(effectiveTotalSec)}"
+    val positionLabel = if (isThisChapterAudio && audioState.totalSegments > 0) {
+        "$unitPrefix ${chapterIndex + 1}/$totalChapters • Seg. ${audioState.currentSegmentIndex + 1}/${audioState.totalSegments}"
+    } else {
+        "$unitPrefix ${chapterIndex + 1}/$totalChapters • $bookPct%"
+    }
+    val etaLabel = if (useContinuousBookClock) {
+        musicClockLabel
+    } else {
+        "$musicClockLabel • Livro: ${formatDockDurationHm(remainingBookSec)}"
+    }
+
+    @Composable
+    fun OfflineReadyBadge(
+        bg: Color = theme.primary.copy(alpha = 0.16f),
+        fg: Color = theme.primary
+    ) {
+        if (isOfflineReady && !batchDownloadState.isDownloading && !audioState.isDownloadingAudio) {
+            Surface(
+                color = bg,
+                shape = RoundedCornerShape(7.dp),
+                modifier = Modifier.testTag("dock_offline_ready_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDone,
+                        contentDescription = "Áudio offline pronto",
+                        tint = fg,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "Offline",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = fg,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 
     @Composable
     fun ModeAndRateChips(
@@ -472,9 +528,9 @@ fun ModernAudiobookDock(
                     )
                 } else {
                     Icon(
-                        imageVector = if (hasOfflineAudio) playerIcons.downloadReady else playerIcons.downloadIdle,
-                        contentDescription = "Baixar ou exportar áudio",
-                        tint = if (hasOfflineAudio) theme.primary else tintColor,
+                        imageVector = if (isOfflineReady) Icons.Rounded.CloudDone else playerIcons.downloadIdle,
+                        contentDescription = if (isOfflineReady) "Áudio offline pronto" else "Baixar ou exportar áudio",
+                        tint = if (isOfflineReady) theme.primary else tintColor,
                         modifier = Modifier.size(17.dp)
                     )
                 }
@@ -556,7 +612,7 @@ fun ModernAudiobookDock(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -570,7 +626,8 @@ fun ModernAudiobookDock(
                                     text = etaLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = theme.onSurfaceVariant,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Row(
@@ -611,7 +668,7 @@ fun ModernAudiobookDock(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -632,6 +689,7 @@ fun ModernAudiobookDock(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            OfflineReadyBadge()
                             Text(
                                 text = etaLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -677,7 +735,7 @@ fun ModernAudiobookDock(
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -688,6 +746,7 @@ fun ModernAudiobookDock(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            OfflineReadyBadge()
                             Text(
                                 text = etaLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -744,7 +803,7 @@ fun ModernAudiobookDock(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -765,6 +824,7 @@ fun ModernAudiobookDock(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            OfflineReadyBadge(bg = Color.White.copy(alpha = 0.14f), fg = theme.glowPrimary)
                             Text(
                                 text = etaLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -819,7 +879,7 @@ fun ModernAudiobookDock(
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -830,6 +890,7 @@ fun ModernAudiobookDock(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            OfflineReadyBadge()
                             Surface(
                                 color = theme.primaryContainer.copy(alpha = 0.65f),
                                 shape = RoundedCornerShape(8.dp)
@@ -925,7 +986,8 @@ fun ModernAudiobookDock(
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = positionLabel,
@@ -935,6 +997,7 @@ fun ModernAudiobookDock(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    OfflineReadyBadge()
                                     Text(
                                         text = etaLabel,
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -991,12 +1054,12 @@ fun ModernAudiobookDock(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Cap. ${chapterIndex + 1}/$totalChapters • $musicClockLabel",
+                                    text = "$unitPrefix ${chapterIndex + 1}/$totalChapters • $musicClockLabel",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.Medium,
                                         fontFeatureSettings = "tnum"
@@ -1080,7 +1143,7 @@ fun ModernAudiobookDock(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1116,6 +1179,7 @@ fun ModernAudiobookDock(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            OfflineReadyBadge()
                             Text(
                                 text = etaLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -1169,9 +1233,10 @@ fun ModernAudiobookDock(
                         modifier = Modifier.weight(1f)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
-                                Row(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = positionLabel,
@@ -1181,6 +1246,7 @@ fun ModernAudiobookDock(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                OfflineReadyBadge()
                                 Text(
                                     text = musicClockLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -1243,9 +1309,9 @@ fun ModernAudiobookDock(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.28f))
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                                Row(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -1256,9 +1322,10 @@ fun ModernAudiobookDock(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                OfflineReadyBadge()
                                 Text(
                                     text = etaLabel,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = theme.onSurfaceVariant,
                                     maxLines = 1
                                 )

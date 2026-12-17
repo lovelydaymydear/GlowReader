@@ -2756,6 +2756,171 @@ class ReaderEnhancementsTest {
             }
         }
     }
+
+    @Test
+    fun recentAudioCache_putGetAndLruEvictionAndCorruptHandling() {
+        val dir = java.nio.file.Files.createTempDirectory("recent_audio_cache_test").toFile()
+        try {
+            // Each 500-byte PCM entry uses 12 header + 500 payload = 512 bytes.
+            val cache = com.example.engine.RecentAudioSegmentCache(dir, maxBytes = 1100L)
+            val pcmA = ByteArray(500) { 1 }
+            val pcmB = ByteArray(500) { 2 }
+            val pcmC = ByteArray(500) { 3 }
+
+            assertTrue(cache.put("kA", pcmA, 42L))
+            assertTrue(cache.put("kB", pcmB, 84L))
+            assertEquals(2, cache.entryCount())
+            assertEquals(1024L, cache.totalBytes())
+
+            // Touch kA so kB becomes least-recently used.
+            val hitA = cache.get("kA")
+            assertTrue(hitA != null)
+            assertEquals(42L, hitA!!.leadingTrimmedMs)
+            assertEquals(500, hitA.pcmBytes.size)
+            assertEquals(1.toByte(), hitA.pcmBytes.first())
+
+            // Inserting kC should evict kB and keep kA + kC.
+            assertTrue(cache.put("kC", pcmC, 126L))
+            assertTrue(cache.contains("kA"))
+            assertFalse(cache.contains("kB"))
+            assertTrue(cache.contains("kC"))
+            assertEquals(2, cache.entryCount())
+            assertEquals(1024L, cache.totalBytes())
+
+            // Corrupt the file backing kC and confirm get returns null and deletes it.
+            val files = dir.listFiles()?.filter { it.name.endsWith(".rpcm") }.orEmpty()
+            assertEquals(2, files.size)
+            val kAFile = files.first { it.readBytes().last() == 1.toByte() }
+            val kCFile = files.first { it != kAFile }
+            kCFile.writeBytes(byteArrayOf(0, 1, 2, 3, 4, 5))
+            assertNull(cache.get("kC"))
+            assertFalse(kCFile.exists())
+            assertEquals(1, cache.entryCount())
+            assertTrue(cache.contains("kA"))
+
+            cache.clear()
+            assertEquals(0, cache.entryCount())
+            assertEquals(0L, cache.totalBytes())
+            assertTrue(dir.listFiles().isNullOrEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun chapterPrefetch_userThreadOverrideRespectsEngineLimits() {
+        assertEquals(4, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT, userThreadOverride = 0).workerConcurrency)
+        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT, userThreadOverride = 1).workerConcurrency)
+        assertEquals(2, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT, userThreadOverride = 2).workerConcurrency)
+        assertEquals(4, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT, userThreadOverride = 4).workerConcurrency)
+        assertEquals(4, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT, userThreadOverride = 8).workerConcurrency)
+
+        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.NEURAL_OFFLINE, hasDistinctDialogueModel = false, userThreadOverride = 4).workerConcurrency)
+        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.NEURAL_OFFLINE, hasDistinctDialogueModel = true, userThreadOverride = 1).workerConcurrency)
+        assertEquals(2, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.NEURAL_OFFLINE, hasDistinctDialogueModel = true, userThreadOverride = 4).workerConcurrency)
+
+        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_RUST, userThreadOverride = 4).workerConcurrency)
+        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE, userThreadOverride = 4).workerConcurrency)
+        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK, userThreadOverride = 4).workerConcurrency)
+    }
+
+    @Test
+    fun chapterPrefetch_onChapterBufferedAndPruneExceptChapters() {
+        val dir = java.nio.file.Files.createTempDirectory("prefetch_buffered_test").toFile()
+        kotlinx.coroutines.runBlocking {
+            val workerScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+            )
+            try {
+                val coord = OrderedChapterPrefetchCoordinator<Int>(workerScope, dir, kotlinx.coroutines.Dispatchers.Default)
+                val profile = PrefetchEngineProfile(1, 10, 1024L * 1024L, 1024L * 1024L, 2)
+                val bufferedCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val bufferedDeferred = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+                coord.startOrAdvance(
+                    chapterId = "ch1",
+                    nextIndex = 0,
+                    totalSegments = 2,
+                    profile = profile,
+                    sessionTag = "tb",
+                    stopAtHorizon = false,
+                    onChapterBuffered = {
+                        bufferedCount.incrementAndGet()
+                        bufferedDeferred.complete(Unit)
+                    },
+                    keyForIndex = { "tb_ch1_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx -> SynthesizedSegment(ByteArray(128) { idx.toByte() }, idx) }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { bufferedDeferred.await() }
+                kotlinx.coroutines.delay(40L)
+                assertEquals(1, bufferedCount.get())
+                assertTrue(coord.hasBuffered("tb_ch1_0"))
+                assertTrue(coord.hasBuffered("tb_ch1_1"))
+
+                // Preload ch2 while protecting ch1 (before pruning ch1), then prune everything except ch2.
+                val ch2Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                coord.startOrAdvance(
+                    chapterId = "ch2",
+                    nextIndex = 0,
+                    totalSegments = 1,
+                    profile = profile,
+                    sessionTag = "tb",
+                    stopAtHorizon = false,
+                    protectedChapterId = "ch1",
+                    onChapterBuffered = { ch2Done.complete(Unit) },
+                    keyForIndex = { "tb_ch2_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx -> SynthesizedSegment(ByteArray(128) { (idx + 10).toByte() }, idx) }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { ch2Done.await() }
+                assertTrue(coord.hasBuffered("tb_ch1_0"))
+                assertTrue(coord.hasBuffered("tb_ch1_1"))
+                assertTrue(coord.hasBuffered("tb_ch2_0"))
+
+                coord.pruneExceptChapters(setOf("ch2"))
+                assertFalse(coord.hasBuffered("tb_ch1_0"))
+                assertFalse(coord.hasBuffered("tb_ch1_1"))
+                assertTrue(coord.hasBuffered("tb_ch2_0"))
+
+                // Calling startOrAdvance again on already-notified ch2 does not double-fire.
+                val duplicateCount = java.util.concurrent.atomic.AtomicInteger(0)
+                coord.startOrAdvance(
+                    chapterId = "ch2",
+                    nextIndex = 1,
+                    totalSegments = 1,
+                    profile = profile,
+                    sessionTag = "tb",
+                    stopAtHorizon = false,
+                    onChapterBuffered = { duplicateCount.incrementAndGet() },
+                    keyForIndex = { "tb_ch2_$it" },
+                    shouldContinue = { true },
+                    synthesize = { null }
+                )
+                assertEquals(0, duplicateCount.get())
+
+                // Fresh chapter at safeNext >= safeTotal (e.g. last segment already playing) fires immediately once.
+                val immediateCount = java.util.concurrent.atomic.AtomicInteger(0)
+                coord.startOrAdvance(
+                    chapterId = "ch3",
+                    nextIndex = 1,
+                    totalSegments = 1,
+                    profile = profile,
+                    sessionTag = "tb",
+                    stopAtHorizon = false,
+                    onChapterBuffered = { immediateCount.incrementAndGet() },
+                    keyForIndex = { "tb_ch3_$it" },
+                    shouldContinue = { true },
+                    synthesize = { null }
+                )
+                assertEquals(1, immediateCount.get())
+                coord.clearAll()
+            } finally {
+                workerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                dir.deleteRecursively()
+            }
+        }
+    }
 }
 
 

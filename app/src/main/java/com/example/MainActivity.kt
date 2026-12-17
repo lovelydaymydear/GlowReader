@@ -1918,6 +1918,7 @@ private fun ReaderTabHost(
         onTtsExpressivenessChange = { expr -> viewModel.setTtsExpressiveness(expr) },
         onTtsSentencePauseMsChange = { pauseMs -> viewModel.setTtsSentencePauseMs(pauseMs) },
         onTtsPreloadChaptersChange = { enabled -> viewModel.setTtsPreloadChapters(enabled) },
+        onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
         },
@@ -2112,6 +2113,7 @@ private fun SettingsTabHost(
         onTtsExpressivenessChange = { expr -> viewModel.setTtsExpressiveness(expr) },
         onTtsSentencePauseMsChange = { pauseMs -> viewModel.setTtsSentencePauseMs(pauseMs) },
         onTtsPreloadChaptersChange = { enabled -> viewModel.setTtsPreloadChapters(enabled) },
+        onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
         },

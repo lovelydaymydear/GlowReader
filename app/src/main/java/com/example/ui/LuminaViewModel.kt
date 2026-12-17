@@ -68,6 +68,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -77,6 +79,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -136,7 +139,9 @@ data class BatchDownloadState(
     val totalCount: Int = 0,
     val currentChapterTitle: String = "",
     val downloadingBookId: String? = null,
-    val downloadingBookTitle: String = ""
+    val downloadingBookTitle: String = "",
+    val downloadingChapterId: String? = null,
+    val queuedCount: Int = 0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -162,7 +167,10 @@ class LuminaViewModel(
     private val isCloudSyncEnabled: Boolean
         get() = !currentUserId.isNullOrBlank()
 
-    private val _events = MutableSharedFlow<AppEvent>()
+    private val _events = MutableSharedFlow<AppEvent>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val events: SharedFlow<AppEvent> = _events.asSharedFlow()
 
     private val highlightCoordinator by lazy {
@@ -183,7 +191,10 @@ class LuminaViewModel(
             dao = dao,
             ttsManager = ttsManager,
             audioExportEngine = audioExportEngine,
-            emitMessage = { msg -> _events.emit(AppEvent.ShowMessage(msg)) }
+            emitMessage = { msg -> _events.tryEmit(AppEvent.ShowMessage(msg)) },
+            onChapterAudioUpdated = { chapterId, audioPath, timingsJson ->
+                chapterAudioOverlay.update { it + (chapterId to (audioPath to timingsJson)) }
+            }
         )
     }
 
@@ -242,53 +253,80 @@ class LuminaViewModel(
     @Volatile
     private var preloadedBookChapters: Pair<String, List<ChapterEntity>>? = null
 
+    private val chapterAudioOverlay = MutableStateFlow<Map<String, Pair<String, String>>>(emptyMap())
+
     private val _isLoadingChapters = MutableStateFlow(false)
     val isLoadingChapters: StateFlow<Boolean> = _isLoadingChapters.asStateFlow()
 
-    val activeChapters: StateFlow<List<ChapterEntity>> = _activeBookId
-        .flatMapLatest { id ->
-            if (id == null) {
-                _isLoadingChapters.value = false
-                flowOf(emptyList())
-            } else {
-                flow {
-                    val cached = preloadedBookChapters?.takeIf { it.first == id }?.second
-                    if (!cached.isNullOrEmpty()) {
-                        emit(cached)
-                        _isLoadingChapters.value = false
-                    } else {
-                        _isLoadingChapters.value = true
-                    }
-                    var skipFirstDbReload = !cached.isNullOrEmpty()
-                    dao.observeChapterChangeToken(id)
-                        .distinctUntilChanged()
-                        .collect {
-                            if (skipFirstDbReload) {
-                                skipFirstDbReload = false
-                                return@collect
-                            }
-                            val loaded = try {
-                                dao.getChaptersForBookSafe(id)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (t: Throwable) {
-                                Log.e(TAG, "Failed to load chapters for book $id", t)
-                                emptyList()
-                            }
-                            preloadedBookChapters = id to loaded
+    val activeChapters: StateFlow<List<ChapterEntity>> = combine(
+        _activeBookId
+            .flatMapLatest { id ->
+                if (id == null) {
+                    _isLoadingChapters.value = false
+                    flowOf(emptyList())
+                } else {
+                    flow {
+                        val cached = preloadedBookChapters?.takeIf { it.first == id }?.second
+                        if (!cached.isNullOrEmpty()) {
+                            emit(cached)
                             _isLoadingChapters.value = false
-                            emit(loaded)
+                        } else {
+                            _isLoadingChapters.value = true
                         }
-                }.flowOn(Dispatchers.IO)
+                        var skipFirstDbReload = !cached.isNullOrEmpty()
+                        dao.observeChapterChangeToken(id)
+                            .distinctUntilChanged()
+                            .conflate()
+                            .collect {
+                                if (skipFirstDbReload) {
+                                    skipFirstDbReload = false
+                                    return@collect
+                                }
+                                val loaded = try {
+                                    dao.getChaptersForBookSafe(id)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    Log.e(TAG, "Failed to load chapters for book $id", t)
+                                    emptyList()
+                                }
+                                preloadedBookChapters = id to loaded
+                                _isLoadingChapters.value = false
+                                emit(loaded)
+                                if (loaded.isNotEmpty() && chapterAudioOverlay.value.isNotEmpty()) {
+                                    val persistedById = loaded.associateBy({ it.id }, { it.audioFilePath })
+                                    chapterAudioOverlay.update { current ->
+                                        current.filterNot { (chId, pair) -> persistedById[chId] == pair.first }
+                                    }
+                                }
+                                if (loaded.size > 60) {
+                                    delay(600L)
+                                }
+                            }
+                    }.flowOn(Dispatchers.IO)
+                }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.e(TAG, "Active chapters flow error", err)
+                _isLoadingChapters.value = false
+                emit(emptyList())
+            },
+        chapterAudioOverlay
+    ) { chapters, overlay ->
+        if (overlay.isEmpty() || chapters.isEmpty()) {
+            chapters
+        } else {
+            chapters.map { ch ->
+                val updated = overlay[ch.id]
+                if (updated != null && (ch.audioFilePath != updated.first || ch.wordTimingsJson != updated.second)) {
+                    ch.copy(audioFilePath = updated.first, wordTimingsJson = updated.second)
+                } else {
+                    ch
+                }
             }
         }
-        .catch { err ->
-            if (err is CancellationException) throw err
-            Log.e(TAG, "Active chapters flow error", err)
-            _isLoadingChapters.value = false
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeBookBookmarks: StateFlow<List<BookmarkEntity>> = _activeBookId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else dao.observeBookBookmarks(id) }
@@ -513,6 +551,9 @@ class LuminaViewModel(
         }
         if (previous == null || previous.ttsPreloadChapters != prefs.ttsPreloadChapters) {
             ttsManager.setPreloadChaptersEnabled(prefs.ttsPreloadChapters)
+        }
+        if (previous == null || previous.ttsPrefetchThreads != prefs.ttsPrefetchThreads) {
+            ttsManager.setPrefetchThreads(prefs.ttsPrefetchThreads)
         }
         if (initAndroidIfNeeded) {
             if (!prefs.ttsEnginePackage.isNullOrBlank()) {
@@ -2818,7 +2859,20 @@ class LuminaViewModel(
                 onChapterCompleted = onChapterDone
             )
             val nextChapter = activeChapters.value.firstOrNull { it.chapterIndex == chapter.chapterIndex + 1 }
-            triggerPreloadForChapter(nextChapter ?: chapter)
+            if (
+                nextChapter != null &&
+                preferences.value.ttsPreloadChapters &&
+                !_showTranslatedChapter.value &&
+                nextChapter.contentText.isNotBlank()
+            ) {
+                val nextMediaRanges = parseChapterMediaBlocksJson(nextChapter.mediaBlocksJson)
+                    .map { it.anchorCharStart..it.anchorCharEnd }
+                ttsManager.queueNextChapterPreload(
+                    chapterId = nextChapter.id,
+                    chapterText = nextChapter.contentText,
+                    mediaRanges = nextMediaRanges
+                )
+            }
             return
         }
 
@@ -2907,6 +2961,8 @@ class LuminaViewModel(
         _showTranslatedChapter.value = false
         _smartInsightState.value = AiTaskState.Idle
         _translationState.value = AiTaskState.Idle
+        // Start next chapter playback immediately so page/chapter transitions don't stall on disk or cloud sync.
+        togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = nextIdx, forceStart = true)
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 dao.updateProgress(book.id, nextIdx, 0, progress, now)
@@ -2916,7 +2972,6 @@ class LuminaViewModel(
                     cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress)
                 }
             }
-            togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = nextIdx)
         }
     }
 
@@ -3036,9 +3091,9 @@ class LuminaViewModel(
         ttsManager.speakPreviewText(sampleText)
     }
 
-    fun downloadCurrentChapterAudio() {
-        val book = activeBook.value ?: return
-        downloadChaptersAudio(listOf(book.currentChapterIndex))
+    fun downloadCurrentChapterAudio(chapterIndexOverride: Int? = null) {
+        val targetIdx = chapterIndexOverride ?: activeBook.value?.currentChapterIndex ?: return
+        downloadChaptersAudio(listOf(targetIdx))
     }
 
     fun downloadEntireBookAudio() {
@@ -3404,6 +3459,14 @@ class LuminaViewModel(
                 val currentCh = activeChapters.value.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
                 triggerPreloadForChapter(currentCh)
             }
+        }
+    }
+
+    fun setTtsPrefetchThreads(threads: Int) {
+        viewModelScope.launch {
+            val safe = threads.coerceIn(0, 4)
+            prefsStore.setTtsPrefetchThreads(safe)
+            ttsManager.setPrefetchThreads(safe)
         }
     }
 

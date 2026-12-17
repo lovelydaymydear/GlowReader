@@ -40,45 +40,62 @@ internal data class PrefetchEngineProfile(
 internal object PrefetchEngineProfiles {
     const val MB: Long = 1024L * 1024L
 
-    fun forEngine(
+    fun maxAllowedConcurrency(
         kind: PrefetchEngineKind,
         hasDistinctDialogueModel: Boolean = false
-    ): PrefetchEngineProfile = when (kind) {
-        PrefetchEngineKind.ONLINE_MICROSOFT -> PrefetchEngineProfile(
-            workerConcurrency = 4,
-            maxAheadSegments = 64,
-            maxRamBytes = 16L * MB,
-            maxDiskBytes = 128L * MB,
-            idlePreloadSegments = 4
-        )
-        PrefetchEngineKind.ONLINE_RUST -> PrefetchEngineProfile(
-            workerConcurrency = 1,
-            maxAheadSegments = 48,
-            maxRamBytes = 16L * MB,
-            maxDiskBytes = 128L * MB,
-            idlePreloadSegments = 2
-        )
-        PrefetchEngineKind.NEURAL_OFFLINE -> PrefetchEngineProfile(
-            workerConcurrency = if (hasDistinctDialogueModel) 2 else 1,
-            maxAheadSegments = 64,
-            maxRamBytes = 12L * MB,
-            maxDiskBytes = 128L * MB,
-            idlePreloadSegments = 3
-        )
-        PrefetchEngineKind.ANDROID_EXTERNAL_FILE -> PrefetchEngineProfile(
-            workerConcurrency = 1,
-            maxAheadSegments = 64,
-            maxRamBytes = 12L * MB,
-            maxDiskBytes = 128L * MB,
-            idlePreloadSegments = 2
-        )
-        PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK -> PrefetchEngineProfile(
-            workerConcurrency = 1,
-            maxAheadSegments = 5,
-            maxRamBytes = 0L,
-            maxDiskBytes = 0L,
-            idlePreloadSegments = 0
-        )
+    ): Int = when (kind) {
+        PrefetchEngineKind.ONLINE_MICROSOFT -> 4
+        PrefetchEngineKind.NEURAL_OFFLINE -> if (hasDistinctDialogueModel) 2 else 1
+        PrefetchEngineKind.ONLINE_RUST,
+        PrefetchEngineKind.ANDROID_EXTERNAL_FILE,
+        PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK -> 1
+    }
+
+    fun forEngine(
+        kind: PrefetchEngineKind,
+        hasDistinctDialogueModel: Boolean = false,
+        userThreadOverride: Int = 0
+    ): PrefetchEngineProfile {
+        val base = when (kind) {
+            PrefetchEngineKind.ONLINE_MICROSOFT -> PrefetchEngineProfile(
+                workerConcurrency = 4,
+                maxAheadSegments = 64,
+                maxRamBytes = 16L * MB,
+                maxDiskBytes = 128L * MB,
+                idlePreloadSegments = 4
+            )
+            PrefetchEngineKind.ONLINE_RUST -> PrefetchEngineProfile(
+                workerConcurrency = 1,
+                maxAheadSegments = 48,
+                maxRamBytes = 16L * MB,
+                maxDiskBytes = 128L * MB,
+                idlePreloadSegments = 2
+            )
+            PrefetchEngineKind.NEURAL_OFFLINE -> PrefetchEngineProfile(
+                workerConcurrency = if (hasDistinctDialogueModel) 2 else 1,
+                maxAheadSegments = 64,
+                maxRamBytes = 12L * MB,
+                maxDiskBytes = 128L * MB,
+                idlePreloadSegments = 3
+            )
+            PrefetchEngineKind.ANDROID_EXTERNAL_FILE -> PrefetchEngineProfile(
+                workerConcurrency = 1,
+                maxAheadSegments = 64,
+                maxRamBytes = 12L * MB,
+                maxDiskBytes = 128L * MB,
+                idlePreloadSegments = 2
+            )
+            PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK -> PrefetchEngineProfile(
+                workerConcurrency = 1,
+                maxAheadSegments = 5,
+                maxRamBytes = 0L,
+                maxDiskBytes = 0L,
+                idlePreloadSegments = 0
+            )
+        }
+        if (userThreadOverride <= 0) return base
+        val maxAllowed = maxAllowedConcurrency(kind, hasDistinctDialogueModel)
+        return base.copy(workerConcurrency = userThreadOverride.coerceIn(1, maxAllowed))
     }
 }
 
@@ -132,7 +149,8 @@ internal class SpillableSegmentCache<M>(
         segmentIndex: Int,
         pcmBytes: ByteArray,
         metadata: M,
-        activeChapterId: String? = chapterId
+        activeChapterId: String? = chapterId,
+        protectedChapterId: String? = null
     ) {
         ensureOrphansCleaned()
         synchronized(lock) {
@@ -148,7 +166,7 @@ internal class SpillableSegmentCache<M>(
             )
             entries[key] = entry
             ramBytes += pcmBytes.size
-            spillOrEvictLocked(activeChapterId)
+            spillOrEvictLocked(activeChapterId, protectedChapterId)
         }
     }
 
@@ -184,6 +202,15 @@ internal class SpillableSegmentCache<M>(
         synchronized(lock) {
             val toRemove = entries.values
                 .filter { it.chapterId == chapterId && (it.segmentIndex < minKeepIndex || it.segmentIndex > maxKeepIndex) }
+                .map { it.key }
+            toRemove.forEach { removeLocked(it) }
+        }
+    }
+
+    fun pruneExceptChapters(keepChapterIds: Set<String>) {
+        synchronized(lock) {
+            val toRemove = entries.values
+                .filter { it.chapterId !in keepChapterIds }
                 .map { it.key }
             toRemove.forEach { removeLocked(it) }
         }
@@ -225,7 +252,7 @@ internal class SpillableSegmentCache<M>(
         }
     }
 
-    private fun spillOrEvictLocked(activeChapterId: String?) {
+    private fun spillOrEvictLocked(activeChapterId: String?, protectedChapterId: String? = null) {
         while (ramBytes > maxRamBytes) {
             var ramCount = 0
             var farthest: Entry<M>? = null
@@ -233,7 +260,7 @@ internal class SpillableSegmentCache<M>(
                 if (entry.pcmBytes == null) continue
                 ramCount++
                 val cur = farthest
-                if (cur == null || isFarther(entry, cur, activeChapterId)) {
+                if (cur == null || isFarther(entry, cur, activeChapterId, protectedChapterId)) {
                     farthest = entry
                 }
             }
@@ -265,7 +292,7 @@ internal class SpillableSegmentCache<M>(
             for (entry in entries.values) {
                 if (entry.diskFile == null) continue
                 val cur = farthestDisk
-                if (cur == null || isFarther(entry, cur, activeChapterId)) {
+                if (cur == null || isFarther(entry, cur, activeChapterId, protectedChapterId)) {
                     farthestDisk = entry
                 }
             }
@@ -274,10 +301,22 @@ internal class SpillableSegmentCache<M>(
         }
     }
 
-    private fun isFarther(a: Entry<M>, b: Entry<M>, activeChapterId: String?): Boolean {
-        val aOther = if (activeChapterId != null && a.chapterId != activeChapterId) 1 else 0
-        val bOther = if (activeChapterId != null && b.chapterId != activeChapterId) 1 else 0
-        if (aOther != bOther) return aOther > bOther
+    private fun chapterPriorityRank(chapterId: String, activeChapterId: String?, protectedChapterId: String?): Int =
+        when {
+            protectedChapterId != null && chapterId == protectedChapterId -> 0
+            activeChapterId != null && chapterId == activeChapterId -> 1
+            else -> 2
+        }
+
+    private fun isFarther(
+        a: Entry<M>,
+        b: Entry<M>,
+        activeChapterId: String?,
+        protectedChapterId: String?
+    ): Boolean {
+        val aRank = chapterPriorityRank(a.chapterId, activeChapterId, protectedChapterId)
+        val bRank = chapterPriorityRank(b.chapterId, activeChapterId, protectedChapterId)
+        if (aRank != bRank) return aRank > bRank
         return a.segmentIndex > b.segmentIndex
     }
 
@@ -340,17 +379,20 @@ internal class OrderedChapterPrefetchCoordinator<M>(
 
     private var sessionId: Long = 0L
     private var activeChapterId: String? = null
+    private var protectedChapterId: String? = null
     private var activeSessionTag: String? = null
     private var activeProfile: PrefetchEngineProfile =
         PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE)
     private var totalSegments: Int = 0
     private var minIndex: Int = 0
     private var stopAtHorizon: Boolean = false
+    private var chapterBufferedNotified: Boolean = false
     private var poolJob: Job? = null
 
     private var keyForIndex: (Int) -> String = { it.toString() }
     private var shouldContinue: () -> Boolean = { true }
     private var synthesize: suspend (Int) -> SynthesizedSegment<M>? = { null }
+    private var onChapterBuffered: (() -> Unit)? = null
 
     fun startOrAdvance(
         chapterId: String,
@@ -359,6 +401,8 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         profile: PrefetchEngineProfile,
         sessionTag: String,
         stopAtHorizon: Boolean = false,
+        protectedChapterId: String? = null,
+        onChapterBuffered: (() -> Unit)? = null,
         keyForIndex: (Int) -> String,
         shouldContinue: () -> Boolean,
         synthesize: suspend (Int) -> SynthesizedSegment<M>?
@@ -367,6 +411,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         val safeTotal = totalSegments.coerceAtLeast(0)
         var launchSessionId: Long? = null
         var workerCount = 0
+        var immediateBufferedCallback: (() -> Unit)? = null
 
         synchronized(lock) {
             val tagChanged = activeSessionTag != null && activeSessionTag != sessionTag
@@ -374,8 +419,10 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             if (tagChanged) {
                 cache.clearAll()
                 skippedKeys.clear()
+                chapterBufferedNotified = false
             } else if (chapterChanged) {
                 skippedKeys.clear()
+                chapterBufferedNotified = false
             }
 
             cache.updateLimits(profile.maxRamBytes, profile.maxDiskBytes)
@@ -395,10 +442,12 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             this.keyForIndex = keyForIndex
             this.shouldContinue = shouldContinue
             this.synthesize = synthesize
+            this.onChapterBuffered = onChapterBuffered
             this.totalSegments = safeTotal
             this.minIndex = safeNext
             this.stopAtHorizon = stopAtHorizon
             this.activeSessionTag = sessionTag
+            this.protectedChapterId = protectedChapterId
 
             val canReusePool = poolJob?.isActive == true &&
                 activeChapterId == chapterId &&
@@ -412,12 +461,21 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 if (!canReusePool) {
                     cancelPoolLocked()
                 }
+                if (safeNext >= safeTotal && !stopAtHorizon && !chapterBufferedNotified && onChapterBuffered != null) {
+                    chapterBufferedNotified = true
+                    immediateBufferedCallback = onChapterBuffered
+                }
             } else if (!canReusePool) {
                 cancelPoolLocked()
                 sessionId++
                 launchSessionId = sessionId
                 workerCount = profile.workerConcurrency
             }
+        }
+
+        if (immediateBufferedCallback != null) {
+            runCatching { immediateBufferedCallback?.invoke() }
+            return
         }
 
         val sid = launchSessionId
@@ -459,6 +517,43 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         wakeSignal.trySend(Unit)
     }
 
+    /**
+     * Keeps buffered segments (and optionally active workers) for [keepChapterIds] while
+     * dropping all other chapters. Used for seamless transitions into an already pre-generated
+     * next chapter.
+     */
+    fun pruneExceptChapters(keepChapterIds: Set<String>, pauseIfNotInKeep: Boolean = true) {
+        synchronized(lock) {
+            val active = activeChapterId
+            if (pauseIfNotInKeep && active != null && active !in keepChapterIds) {
+                sessionId++
+                cancelPoolLocked()
+                inFlight.values.forEach { entry ->
+                    entry.segJob.cancel()
+                    entry.done.complete(Unit)
+                }
+                inFlight.clear()
+                skippedKeys.clear()
+                activeChapterId = null
+            } else if (active != null && active in keepChapterIds) {
+                val stale = inFlight.entries
+                    .filter { (_, entry) -> entry.chapterId !in keepChapterIds }
+                    .map { it.key }
+                stale.forEach { k ->
+                    inFlight.remove(k)?.let { entry ->
+                        entry.segJob.cancel()
+                        entry.done.complete(Unit)
+                    }
+                }
+            }
+            if (protectedChapterId != null && protectedChapterId !in keepChapterIds) {
+                protectedChapterId = null
+            }
+            cache.pruneExceptChapters(keepChapterIds)
+        }
+        wakeSignal.trySend(Unit)
+    }
+
     /** Stops workers, cancels in-flight requests, and wipes both RAM and spilled disk buffers. */
     fun clearAll() {
         synchronized(lock) {
@@ -471,7 +566,10 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             inFlight.clear()
             skippedKeys.clear()
             activeChapterId = null
+            protectedChapterId = null
             activeSessionTag = null
+            onChapterBuffered = null
+            chapterBufferedNotified = false
             totalSegments = 0
             minIndex = 0
             cache.clearAll()
@@ -526,6 +624,8 @@ internal class OrderedChapterPrefetchCoordinator<M>(
     }
 
     fun hasBuffered(key: String): Boolean = cache.contains(key)
+    fun currentChapterId(): String? = synchronized(lock) { activeChapterId }
+    fun isRunning(): Boolean = synchronized(lock) { poolJob?.isActive == true }
     fun bufferedCount(): Int = cache.size()
     fun bufferedRamBytes(): Long = cache.ramBytes()
     fun bufferedDiskBytes(): Long = cache.diskBytes()
@@ -541,7 +641,25 @@ internal class OrderedChapterPrefetchCoordinator<M>(
 
             val claim = claimNextIndex(expectedSessionId, chapterId, workerJob)
             if (claim == null) {
-                val keepWaiting = hasRemainingWork(expectedSessionId, chapterId)
+                var keepWaiting = false
+                var bufferedCallback: (() -> Unit)? = null
+                synchronized(lock) {
+                    keepWaiting = hasRemainingWorkLocked(expectedSessionId, chapterId)
+                    if (!keepWaiting &&
+                        sessionId == expectedSessionId &&
+                        activeChapterId == chapterId &&
+                        !stopAtHorizon &&
+                        !chapterBufferedNotified &&
+                        inFlight.isEmpty() &&
+                        onChapterBuffered != null
+                    ) {
+                        chapterBufferedNotified = true
+                        bufferedCallback = onChapterBuffered
+                    }
+                }
+                if (bufferedCallback != null) {
+                    runCatching { bufferedCallback?.invoke() }
+                }
                 if (!keepWaiting) break
                 withTimeoutOrNull(350L) { wakeSignal.receive() }
                 continue
@@ -621,7 +739,8 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                         segmentIndex = claim.index,
                         pcmBytes = result.pcmBytes,
                         metadata = result.metadata,
-                        activeChapterId = activeChapterId
+                        activeChapterId = activeChapterId,
+                        protectedChapterId = protectedChapterId
                     )
                 } else {
                     skippedKeys.add(claim.key)
@@ -632,7 +751,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         }
     }
 
-    private fun hasRemainingWork(expectedSessionId: Long, chapterId: String): Boolean = synchronized(lock) {
+    private fun hasRemainingWorkLocked(expectedSessionId: Long, chapterId: String): Boolean {
         if (sessionId != expectedSessionId || activeChapterId != chapterId) return false
         val start = minIndex
         val total = totalSegments
@@ -647,7 +766,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 return true
             }
         }
-        false
+        return false
     }
 
     private fun cancelPoolLocked() {

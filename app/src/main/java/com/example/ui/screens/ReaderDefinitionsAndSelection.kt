@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,6 +97,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,6 +144,7 @@ import com.example.ui.theme.deriveBookCoverPalette
 import com.example.ui.theme.safeProgressFraction
 import com.example.ui.theme.safeProgressPercent
 import com.example.ui.theme.safeRoundToInt
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -1438,8 +1442,20 @@ fun BatchAudioDownloadSheet(
     onCancelDownload: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedIndices by remember(chapters) {
+    var selectedIndices by remember(bookTitle, chapters.size) {
         mutableStateOf(setOf(currentChapterIndex))
+    }
+    val scope = rememberCoroutineScope()
+    val initialListIndex = remember(bookTitle, chapters.size) {
+        chapters.indexOfFirst { it.chapterIndex == currentChapterIndex }.coerceAtLeast(0)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
+    val isPerPage = remember(chapters) {
+        chapters.isNotEmpty() &&
+            chapters.count { it.pdfPageIndex >= 0 || it.title.startsWith("Página ", ignoreCase = true) } >= chapters.size / 2
+    }
+    val downloadedCount = remember(chapters) {
+        chapters.count { !it.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(it.audioFilePath)) }
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1451,42 +1467,64 @@ fun BatchAudioDownloadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.88f)
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Baixar Audiolivro Offline", style = MaterialTheme.typography.headlineSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Baixar Audiolivro Offline",
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (downloadedCount > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("batch_downloaded_count_pill")
+                    ) {
+                        Text(
+                            text = "$downloadedCount/${chapters.size} offline",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
             Text(
-                text = "Baixe apenas o capítulo atual, escolha múltiplos capítulos ou o livro inteiro \"$bookTitle\". Exportações em MP3/M4A preservam o título de cada capítulo.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "Os arquivos WAV ficam no armazenamento privado do app (pasta audiobooks) para a reprodução offline. Para copiá-los para uma pasta acessível, como Downloads ou Google Drive, use os botões de exportação em MP3 ou M4A abaixo.",
+                text = "\"$bookTitle\" • Offline com destaque fica salvo no app; use MP3/M4A para exportar para Downloads.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
 
             if (batchDownloadState.isDownloading || audioState.isDownloadingAudio) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val activeBookLabel = batchDownloadState.downloadingBookTitle
                             .takeIf { it.isNotBlank() && it != bookTitle }
                             ?.let { " ($it)" }
                             .orEmpty()
-                        val headerText = if (batchDownloadState.isDownloading && batchDownloadState.totalCount >= 1) {
-                            val currentNum = (batchDownloadState.completedCount + 1).coerceAtMost(batchDownloadState.totalCount)
-                            "Baixando$activeBookLabel capítulo $currentNum de ${batchDownloadState.totalCount}: ${batchDownloadState.currentChapterTitle}"
-                        } else {
-                            "Sintetizando áudio ${safeProgressPercent(audioState.downloadProgress)}%..."
-                        }
+                        val queuedSuffix = if (batchDownloadState.queuedCount > 0) {
+                            " • +${batchDownloadState.queuedCount} na fila"
+                        } else ""
                         val displayedProgress = if (batchDownloadState.isDownloading && batchDownloadState.totalCount > 1) {
                             safeProgressFraction(
                                 (batchDownloadState.completedCount + safeProgressFraction(audioState.downloadProgress)) /
@@ -1495,23 +1533,48 @@ fun BatchAudioDownloadSheet(
                         } else {
                             safeProgressFraction(audioState.downloadProgress)
                         }
-                        Text(headerText, style = MaterialTheme.typography.labelLarge)
+                        val pct = safeProgressPercent(displayedProgress)
+                        val unitLabel = if (isPerPage) "pág." else "cap."
+                        val headerText = if (batchDownloadState.isDownloading && batchDownloadState.totalCount >= 1) {
+                            val currentNum = (batchDownloadState.completedCount + 1).coerceAtMost(batchDownloadState.totalCount)
+                            "Baixando$activeBookLabel $unitLabel $currentNum/${batchDownloadState.totalCount} ($pct%)$queuedSuffix: ${batchDownloadState.currentChapterTitle}"
+                        } else {
+                            "Sintetizando áudio ($pct%)..."
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = headerText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = onCancelDownload,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("batch_cancel_download_btn")
+                            ) {
+                                Text("Cancelar", maxLines = 1)
+                            }
+                        }
                         LinearProgressIndicator(
                             progress = { displayedProgress },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedButton(
-                            onClick = onCancelDownload,
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("Cancelar Download")
-                        }
                     }
                 }
             }
 
-            val compactBtnPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+            val compactBtnPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
             val compactBtnStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
+            val isBusy = batchDownloadState.isDownloading
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1519,12 +1582,14 @@ fun BatchAudioDownloadSheet(
             ) {
                 OutlinedButton(
                     onClick = onDownloadCurrentChapter,
-                    enabled = !batchDownloadState.isDownloading,
                     contentPadding = compactBtnPadding,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("download_current_chapter_button")
                 ) {
                     Text(
-                        text = "Capítulo Atual",
+                        text = if (isPerPage) "Página Atual" else "Capítulo Atual",
                         style = compactBtnStyle,
                         softWrap = false,
                         maxLines = 1,
@@ -1533,10 +1598,10 @@ fun BatchAudioDownloadSheet(
                 }
                 Button(
                     onClick = onDownloadEntireBook,
-                    enabled = !batchDownloadState.isDownloading,
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("download_entire_book_button")
                 ) {
                     Text(
@@ -1549,22 +1614,50 @@ fun BatchAudioDownloadSheet(
                 }
             }
 
-            Text("Ou selecione capítulos específicos:", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isPerPage) "Selecionar páginas:" else "Selecionar capítulos:",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        selectedIndices = setOf(currentChapterIndex)
+                        val idx = chapters.indexOfFirst { it.chapterIndex == currentChapterIndex }.coerceAtLeast(0)
+                        scope.launch { runCatching { listState.animateScrollToItem(idx) } }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("batch_jump_current_btn")
+                ) {
+                    Text("Ir para atual", maxLines = 1)
+                }
+            }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(min = 72.dp, max = 230.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .weight(1f)
+                    .heightIn(min = 160.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 items(chapters, key = { it.chapterIndex }) { ch ->
-                    val alreadyDownloaded = !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
+                    val isDownloadingThis = batchDownloadState.isDownloading &&
+                        batchDownloadState.downloadingChapterId == ch.id
+                    val alreadyDownloaded = remember(ch.id, ch.audioFilePath) {
+                        !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
+                    }
                     val isChecked = ch.chapterIndex in selectedIndices
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 selectedIndices = if (isChecked) {
                                     selectedIndices - ch.chapterIndex
@@ -1572,7 +1665,7 @@ fun BatchAudioDownloadSheet(
                                     selectedIndices + ch.chapterIndex
                                 }
                             }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
@@ -1586,19 +1679,41 @@ fun BatchAudioDownloadSheet(
                             }
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(ch.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = if (alreadyDownloaded) "Já baixado offline" else "Disponível para sintetizar",
+                                text = ch.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (ch.chapterIndex == currentChapterIndex) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    isDownloadingThis -> "Baixando agora..."
+                                    alreadyDownloaded -> "Offline pronto (com destaque)"
+                                    else -> "Não baixado"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (alreadyDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    isDownloadingThis || alreadyDownloaded -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
-                        if (alreadyDownloaded) {
+                        if (isDownloadingThis) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else if (alreadyDownloaded) {
                             Icon(
                                 Icons.Rounded.CheckCircle,
                                 contentDescription = "Offline disponível",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(18.dp)
                             )
                         }
                     }
@@ -1607,21 +1722,25 @@ fun BatchAudioDownloadSheet(
 
             Button(
                 onClick = { onDownloadSelectedChapters(selectedIndices.toList()) },
-                enabled = selectedIndices.isNotEmpty() && !batchDownloadState.isDownloading,
+                enabled = selectedIndices.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("download_selected_chapters_button")
             ) {
-                Text("Baixar Offline com Destaque (${selectedIndices.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = if (isBusy) {
+                        "Enfileirar Offline (${selectedIndices.size})"
+                    } else {
+                        "Baixar Offline com Destaque (${selectedIndices.size})"
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             val exportTargets = selectedIndices.ifEmpty { setOf(currentChapterIndex) }.toList()
             if (exportTargets.size > 1) {
-                Text(
-                    text = "Exportar 1 arquivo por capítulo (com título no nome):",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1631,10 +1750,10 @@ fun BatchAudioDownloadSheet(
                             onDismiss()
                             onExportMp3PerChapterFolder(exportTargets)
                         },
-                        enabled = !batchDownloadState.isDownloading,
                         contentPadding = compactBtnPadding,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("batch_export_mp3_folder_btn")
                     ) {
                         Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -1652,10 +1771,10 @@ fun BatchAudioDownloadSheet(
                             onDismiss()
                             onExportM4aPerChapterFolder(exportTargets)
                         },
-                        enabled = !batchDownloadState.isDownloading,
                         contentPadding = compactBtnPadding,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("batch_export_m4a_folder_btn")
                     ) {
                         Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -1680,10 +1799,10 @@ fun BatchAudioDownloadSheet(
                         onDismiss()
                         onExportM4a(exportTargets)
                     },
-                    enabled = !batchDownloadState.isDownloading,
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("batch_export_m4a_btn")
                 ) {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -1701,10 +1820,10 @@ fun BatchAudioDownloadSheet(
                         onDismiss()
                         onExportMp3(exportTargets)
                     },
-                    enabled = !batchDownloadState.isDownloading,
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("batch_export_mp3_btn")
                 ) {
                     Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -1718,8 +1837,6 @@ fun BatchAudioDownloadSheet(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

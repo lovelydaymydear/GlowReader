@@ -510,6 +510,7 @@ fun ReaderScreen(
     onTtsExpressivenessChange: (TtsExpressiveness) -> Unit = {},
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
+    onTtsPrefetchThreadsChange: (Int) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -1196,6 +1197,29 @@ fun ReaderScreen(
             .filter { it.chapterIndex > displayChapter.chapterIndex }
             .sumOf { chapterWordsMap[it.chapterIndex] ?: 0 }
         remainingChapterSec + (futureWords / (2.583f * safeSpeechRate)).roundToInt()
+    }
+    val elapsedBeforeChapterTtsSec = remember(
+        displayChapter.chapterIndex,
+        chapters,
+        chapterWordsMap,
+        safeSpeechRate
+    ) {
+        val pastWords = chapters
+            .filter { it.chapterIndex < displayChapter.chapterIndex }
+            .sumOf { chapterWordsMap[it.chapterIndex] ?: 0 }
+        (pastWords / (2.583f * safeSpeechRate)).roundToInt().coerceAtLeast(0)
+    }
+    val totalBookTtsSec = remember(
+        chapterWordsMap,
+        safeSpeechRate,
+        remainingBookTtsSec,
+        elapsedBeforeChapterTtsSec
+    ) {
+        val allWords = chapterWordsMap.values.sum()
+        (allWords / (2.583f * safeSpeechRate))
+            .roundToInt()
+            .coerceAtLeast(remainingBookTtsSec)
+            .coerceAtLeast(elapsedBeforeChapterTtsSec)
     }
 
     var rootPositionInWindow by remember { mutableStateOf(Offset.Zero) }
@@ -2624,6 +2648,8 @@ fun ReaderScreen(
                                 bookProgressFraction = bookProgressFraction,
                                 remainingChapterSec = remainingChapterSec,
                                 remainingBookSec = remainingBookTtsSec,
+                                elapsedBeforeChapterSec = elapsedBeforeChapterTtsSec,
+                                bookTotalSec = totalBookTtsSec,
                                 layoutStyle = layoutStyle,
                                 audioState = audioState,
                                 sleepTimerState = sleepTimerState,
@@ -2924,13 +2950,19 @@ fun ReaderScreen(
         )
     }
     if (showBatchDownloadSheet) {
+        val activeDownloadChapterIdx = if (isPdfNormalMode) {
+            chapters.firstOrNull { it.pdfPageIndex == pdfCurrentPageIdx }?.chapterIndex
+                ?: displayChapter.chapterIndex
+        } else {
+            displayChapter.chapterIndex
+        }
         BatchAudioDownloadSheet(
             bookTitle = book.title,
             chapters = chapters,
-            currentChapterIndex = displayChapter.chapterIndex,
+            currentChapterIndex = activeDownloadChapterIdx,
             batchDownloadState = batchDownloadState,
             audioState = audioState,
-            onDownloadCurrentChapter = onDownloadCurrentChapterAudio,
+            onDownloadCurrentChapter = { onDownloadChaptersAudio(listOf(activeDownloadChapterIdx)) },
             onDownloadSelectedChapters = onDownloadChaptersAudio,
             onDownloadEntireBook = onDownloadEntireBookAudio,
             onExportM4a = { indices -> onExportChaptersAudio(indices, AudioExportFormat.M4A) },
@@ -2949,6 +2981,7 @@ fun ReaderScreen(
             smartIndexState = smartIndexState,
             isCheckingUpdates = isCheckingUpdates,
             speechRate = preferences.ttsSpeechRate,
+            downloadingChapterId = if (batchDownloadState.isDownloading) batchDownloadState.downloadingChapterId else null,
             onJumpToLocation = { targetIdx, targetCharOffset ->
                 suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
                 activeInnerTab = ReaderInnerTab.READ
@@ -3045,6 +3078,7 @@ fun ReaderScreen(
             onTtsExpressivenessChange = onTtsExpressivenessChange,
             onTtsSentencePauseMsChange = onTtsSentencePauseMsChange,
             onTtsPreloadChaptersChange = onTtsPreloadChaptersChange,
+            onTtsPrefetchThreadsChange = onTtsPrefetchThreadsChange,
             onDismiss = { showVoiceSynthesisSheet = false }
         )
     }
@@ -4721,6 +4755,8 @@ private fun AudiobookAndProgressDock(
     bookProgressFraction: Float,
     remainingChapterSec: Int,
     remainingBookSec: Int,
+    elapsedBeforeChapterSec: Int,
+    bookTotalSec: Int,
     layoutStyle: ReaderLayoutStyle,
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState,
@@ -4744,6 +4780,8 @@ private fun AudiobookAndProgressDock(
         bookProgressFraction = bookProgressFraction,
         remainingChapterSec = remainingChapterSec,
         remainingBookSec = remainingBookSec,
+        elapsedBeforeChapterSec = elapsedBeforeChapterSec,
+        bookTotalSec = bookTotalSec,
         audioState = audioState,
         sleepTimerState = sleepTimerState,
         batchDownloadState = batchDownloadState,

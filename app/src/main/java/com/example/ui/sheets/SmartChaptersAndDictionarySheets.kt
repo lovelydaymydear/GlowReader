@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -811,28 +812,28 @@ fun ExportBookSheet(
                         onDismiss()
                         onExportM4a()
                     },
-                    enabled = !isAudioExporting,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("export_m4a_button")
                 ) {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Áudio M4A", maxLines = 1)
+                    Text(if (isAudioExporting) "M4A (fila)" else "Áudio M4A", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = {
                         onDismiss()
                         onExportMp3()
                     },
-                    enabled = !isAudioExporting,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("export_mp3_button")
                 ) {
                     Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Áudio MP3", maxLines = 1)
+                    Text(if (isAudioExporting) "MP3 (fila)" else "Áudio MP3", maxLines = 1)
                 }
             }
 
@@ -1334,6 +1335,7 @@ fun SmartIndexAndChaptersSheet(
     smartIndexState: AiTaskState<List<SmartIndexEntry>>,
     isCheckingUpdates: Boolean,
     speechRate: Float = 1.0f,
+    downloadingChapterId: String? = null,
     onJumpToLocation: (chapterIndex: Int, charOffset: Int) -> Unit,
     onGenerateSmartIndex: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -1341,6 +1343,9 @@ fun SmartIndexAndChaptersSheet(
 ) {
     val theme = LocalReaderTheme.current
     var activeTab by remember { mutableIntStateOf(0) }
+    val downloadedCount = remember(chapters) {
+        chapters.count { !it.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(it.audioFilePath)) }
+    }
     val chapterDurationsSec = remember(chapters, speechRate) {
         chapters.associate { ch ->
             ch.chapterIndex to estimateChapterTtsSeconds(ch.contentText, speechRate)
@@ -1411,7 +1416,18 @@ fun SmartIndexAndChaptersSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Índice & Capítulos (${chapters.size})", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "${book.title} • TTS total (${String.format("%.2gx", speechRate)}): ${formatTtsDurationPt(totalBookTtsSec)}",
+                        text = buildString {
+                            append(book.title)
+                            append(" • TTS total (")
+                            append(String.format("%.2gx", speechRate))
+                            append("): ")
+                            append(formatTtsDurationPt(totalBookTtsSec))
+                            if (downloadedCount > 0) {
+                                append(" • ")
+                                append(downloadedCount)
+                                append(" offline")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant,
                         maxLines = 2,
@@ -1481,7 +1497,14 @@ fun SmartIndexAndChaptersSheet(
                     }
                 }
 
+                val initialChapterListIdx = remember(book.id, showChaptersOnly) {
+                    displayedChapters.indexOfFirst { it.chapterIndex >= currentChapterIndex }
+                        .takeIf { it >= 0 }
+                        ?: (displayedChapters.size - 1).coerceAtLeast(0)
+                }
+                val chaptersListState = rememberLazyListState(initialFirstVisibleItemIndex = initialChapterListIdx)
                 LazyColumn(
+                    state = chaptersListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -1549,12 +1572,38 @@ fun SmartIndexAndChaptersSheet(
                                                 )
                                             }
                                         }
-                                        if (!ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))) {
-                                            Icon(
-                                                Icons.Rounded.CloudDone,
-                                                contentDescription = "Áudio offline disponível",
-                                                modifier = Modifier.size(18.dp)
+                                        val isDownloadingThis = downloadingChapterId != null && downloadingChapterId == ch.id
+                                        val isDownloaded = remember(ch.id, ch.audioFilePath) {
+                                            !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
+                                        }
+                                        if (isDownloadingThis) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
                                             )
+                                        } else if (isDownloaded) {
+                                            Surface(
+                                                color = if (isCurrent) theme.primary.copy(alpha = 0.24f) else theme.primary.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.CloudDone,
+                                                        contentDescription = "Áudio offline disponível",
+                                                        tint = if (isCurrent) theme.onPrimaryContainer else theme.primary,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Offline",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = if (isCurrent) theme.onPrimaryContainer else theme.primary
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
