@@ -84,26 +84,11 @@ class MicrosoftTtsClient(private val context: Context) {
                 .header("User-Agent", EDGE_USER_AGENT)
                 .header("Origin", EDGE_ORIGIN)
                 .header("Cookie", "muid=$currentMuid;")
-                .head()
+                .get()
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (updateClockSkewFromResponse(resp)) {
                     hasSyncedServerClock = true
-                }
-            }
-        }.onFailure {
-            runCatching {
-                val getReq = Request.Builder()
-                    .url(VOICES_LIST_URL)
-                    .header("User-Agent", EDGE_USER_AGENT)
-                    .header("Origin", EDGE_ORIGIN)
-                    .header("Cookie", "muid=$currentMuid;")
-                    .get()
-                    .build()
-                client.newCall(getReq).execute().use { resp ->
-                    if (updateClockSkewFromResponse(resp)) {
-                        hasSyncedServerClock = true
-                    }
                 }
             }
         }
@@ -425,11 +410,11 @@ class MicrosoftTtsClient(private val context: Context) {
 
     companion object {
         private const val TAG = "MicrosoftTtsClient"
-        const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-        private const val SEC_MS_GEC_VERSION = "1-144.0.3719.82"
-        private const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmghianbfold"
+        const val TRUSTED_CLIENT_TOKEN = SecMsGecToken.TRUSTED_CLIENT_TOKEN
+        private const val SEC_MS_GEC_VERSION = "2-143.0.3650.75"
+        private const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold"
         private const val EDGE_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 Edg/144.0.0.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
         private const val VOICES_LIST_URL =
             "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=$TRUSTED_CLIENT_TOKEN"
         private const val WSS_BASE =
@@ -461,14 +446,8 @@ class MicrosoftTtsClient(private val context: Context) {
             return true
         }
 
-        fun computeSecMsGecToken(unixSeconds: Long = (System.currentTimeMillis() / 1000L) + clockSkewSeconds): String {
-            val winEpochOffset = 11_644_473_600L
-            val roundedSec = ((unixSeconds + winEpochOffset) / 300L) * 300L
-            val ticks = roundedSec * 10_000_000L
-            val payload = "$ticks$TRUSTED_CLIENT_TOKEN"
-            val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.US_ASCII))
-            return digest.joinToString("") { "%02X".format(it) }
-        }
+        fun computeSecMsGecToken(unixSeconds: Long = (System.currentTimeMillis() / 1000L) + clockSkewSeconds): String =
+            SecMsGecToken.generate(unixSeconds.toDouble())
 
         private fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

@@ -29,8 +29,112 @@ object KittenVoicePack {
         "\u026d" to "l", "\u026b" to "l", "\u0275" to "\u00f8", "\u03b5" to "\u025b",
         "\u0005" to "", "\u0006" to "", "\u0007" to "", "\u0008" to "",
         "{" to "", "}" to "", "[" to "", "]" to "",
-        "\u00bf" to "", "\u00a1" to "", "\u202f" to " "
+        "\u00bf" to "", "\u00a1" to "", "\u202f" to " ",
+        // Kitten's vocab has no precomposed nasal vowels; it uses base vowel + combining tilde.
+        "\u00e3" to "\u0250\u0303", "\u1ebd" to "e\u0303", "\u0129" to "i\u0303",
+        "\u00f5" to "o\u0303", "\u0169" to "u\u0303",
+        "\u00c3" to "\u0250\u0303", "\u1ebc" to "e\u0303", "\u0128" to "i\u0303",
+        "\u00d5" to "o\u0303", "\u0168" to "u\u0303"
     )
+
+    private val TOKEN_FALLBACK = mapOf(
+        "\u026b" to "l", "\u0280" to "\u0281", "\u0279" to "\u027e",
+        "\u0278" to "f", "\u03b2" to "b", "\u03b8" to "s", "\u00f0" to "d",
+        "\u0263" to "g", "\u03c7" to "\u0281", "\u0294" to ""
+    )
+
+    data class WordIpa(val textRange: IntRange, val ipa: String)
+
+    data class TokenizedChunk(
+        val tokens: LongArray,
+        val wordTokenRanges: List<IntRange>
+    )
+
+    data class ProcessedChunk(
+        val samples: FloatArray,
+        val leadTrimSamples: Int,
+        val samplesPerFrame: Int
+    )
+
+    fun foldIpa(ipa: String): String {
+        var out = ipa
+        for ((src, dst) in FOLD) {
+            if (out.contains(src)) out = out.replace(src, dst)
+        }
+        return out.trim()
+    }
+
+    /** Phonemizes each whitespace-separated word of already-normalized Portuguese text. */
+    fun phonemizePtWords(normalizedText: String): List<WordIpa> {
+        val out = ArrayList<WordIpa>()
+        val regex = Regex("\\S+")
+        for (m in regex.findAll(normalizedText)) {
+            val token = m.value
+            val rawIpa = OfflineNeuralPhonemizer.textToIpa(token, "pt-BR")
+            out.add(WordIpa(m.range, foldIpa(rawIpa)))
+        }
+        return out
+    }
+
+    /** Groups whole words into chunks that fit Kitten's maximum phoneme length. */
+    fun chunkWords(words: List<WordIpa>, maxPhonemes: Int = MAX_PHONEMES): List<List<WordIpa>> {
+        if (words.isEmpty()) return emptyList()
+        val chunks = ArrayList<List<WordIpa>>()
+        val current = ArrayList<WordIpa>()
+        var currentLen = 0
+        for (w in words) {
+            val len = w.ipa.length.coerceAtLeast(1)
+            val needed = if (current.isEmpty()) len else currentLen + 1 + len
+            if (current.isNotEmpty() && needed > maxPhonemes) {
+                chunks.add(current.toList())
+                current.clear()
+                currentLen = 0
+            }
+            if (current.isNotEmpty()) currentLen += 1
+            current.add(w)
+            currentLen += len
+        }
+        if (current.isNotEmpty()) chunks.add(current.toList())
+        return chunks
+    }
+
+    private fun symbolTokenId(sym: String, vocab: Map<String, Long>): Long? {
+        val direct = vocab[sym]
+        if (direct != null && direct >= 0L) return direct
+        val mapped = TOKEN_FALLBACK[sym]
+        if (!mapped.isNullOrEmpty()) {
+            val id = vocab[mapped]
+            if (id != null && id >= 0L) return id
+        }
+        if (sym == "(" || sym == ")") {
+            val id = vocab[","]
+            if (id != null && id >= 0L) return id
+        }
+        return null
+    }
+
+    /** Builds tokens for whole words and records each word's phoneme-token index range. */
+    fun buildWordTokens(words: List<WordIpa>, vocab: Map<String, Long>): TokenizedChunk {
+        val ids = ArrayList<Long>(words.sumOf { it.ipa.length } + words.size + 3)
+        ids.add(0L)
+        val ranges = ArrayList<IntRange>(words.size)
+        val spaceId = vocab[" "]
+        for ((wi, word) in words.withIndex()) {
+            if (wi > 0 && spaceId != null && spaceId >= 0L) ids.add(spaceId)
+            val start = ids.size
+            var i = 0
+            while (i < word.ipa.length) {
+                val cp = word.ipa.codePointAt(i)
+                val sym = String(Character.toChars(cp))
+                symbolTokenId(sym, vocab)?.let { ids.add(it) }
+                i += Character.charCount(cp)
+            }
+            ranges.add(start until ids.size)
+        }
+        ids.add(END_TOKEN)
+        ids.add(0L)
+        return TokenizedChunk(ids.toLongArray(), ranges)
+    }
 
     fun loadVocab(file: File): Map<String, Long> {
         val root = JSONObject(file.readText())
@@ -92,13 +196,7 @@ object KittenVoicePack {
     }
 
     /** Converts normalized Portuguese text into Kitten's IPA symbols (eSpeak-like) with folds applied. */
-    fun phonemizePt(text: String): String {
-        var ipa = OfflineNeuralPhonemizer.textToIpa(text, "pt-BR")
-        for ((src, dst) in FOLD) {
-            if (ipa.contains(src)) ipa = ipa.replace(src, dst)
-        }
-        return ipa.trim()
-    }
+    fun phonemizePt(text: String): String = foldIpa(OfflineNeuralPhonemizer.textToIpa(text, "pt-BR"))
 
     /** Cuts a phoneme string into chunks of at most [maxPhonemes], preferring spaces. */
     fun wrapPhonemes(ipa: String, maxPhonemes: Int = MAX_PHONEMES): List<String> {
@@ -122,11 +220,7 @@ object KittenVoicePack {
         while (i < phonemes.length) {
             val cp = phonemes.codePointAt(i)
             val sym = String(Character.toChars(cp))
-            val id = when {
-                sym in vocab -> vocab[sym]
-                sym == "(" || sym == ")" -> vocab[","]
-                else -> null
-            }
+            val id = symbolTokenId(sym, vocab)
             if (id != null && id >= 0L) ids.add(id)
             i += Character.charCount(cp)
         }
@@ -155,16 +249,23 @@ object KittenVoicePack {
      * Mirrors the reference post-processing: clip, cut the start pause (except on the first chunk)
      * and the end-token frames, then 5 ms fades.
      */
-    fun processChunk(waveform: FloatArray, durations: LongArray, keepStart: Boolean): FloatArray {
-        if (waveform.isEmpty()) return waveform
+    fun processChunk(waveform: FloatArray, durations: LongArray, keepStart: Boolean): FloatArray =
+        processChunkWithMeta(waveform, durations, keepStart).samples
+
+    fun processChunkWithMeta(waveform: FloatArray, durations: LongArray, keepStart: Boolean): ProcessedChunk {
+        if (waveform.isEmpty()) return ProcessedChunk(waveform, 0, 1)
         var w = FloatArray(waveform.size) { i -> waveform[i].let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f } }
         val total = durations.sum().coerceAtLeast(0L).toInt()
         val spf = max(1, (w.size.toFloat() / max(total, 1)).roundToInt())
         val lead = if (keepStart) 0 else max(0, durationAt(durations, 0) - 1) * spf
         val trail = max(0, durationAt(durations, durations.size - 1) - 1) * spf
+        var actualLeadTrim = 0
         if (lead + trail + spf < w.size && lead in 0 until w.size) {
             val end = if (trail > 0) w.size - trail else w.size
-            if (end > lead) w = w.copyOfRange(lead, end)
+            if (end > lead) {
+                w = w.copyOfRange(lead, end)
+                actualLeadTrim = lead
+            }
         }
         val fade = min(120, w.size / 8)
         if (fade > 0) {
@@ -175,7 +276,7 @@ object KittenVoicePack {
                 w[w.lastIndex - i] *= (1f - gIn)
             }
         }
-        return w
+        return ProcessedChunk(w, actualLeadTrim, spf)
     }
 
     private fun durationAt(durations: LongArray, index: Int): Int =

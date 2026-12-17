@@ -262,10 +262,17 @@ class AudioExportEncoderTest {
     fun microsoftTtsClient_generatesValidSecMsGecTokenAndEscapedSsml() {
         val token1 = MicrosoftTtsClient.computeSecMsGecToken(1_700_000_000L)
         val token2 = MicrosoftTtsClient.computeSecMsGecToken(1_700_000_010L)
-        assertEquals(64, token1.length)
-        assertTrue(token1.all { it in '0'..'9' || it in 'A'..'F' })
+        // v2 token format: <16 hex CS64>-<64 hex SHA256>
+        assertEquals(81, token1.length)
+        assertTrue(Regex("[0-9A-F]{16}-[0-9A-F]{64}").matches(token1))
+        assertEquals(
+            "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2",
+            token1
+        )
         // Within same 5-minute (300s) window, token stays identical
         assertEquals(token1, token2)
+        // Next 5-minute window must produce a different token
+        assertTrue(token1 != MicrosoftTtsClient.computeSecMsGecToken(1_700_000_300L))
 
         val ssml = MicrosoftTtsClient.buildSsml(
             text = "João & Maria <capítulo 1>",

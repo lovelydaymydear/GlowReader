@@ -6,6 +6,19 @@ import ai.onnxruntime.OrtSession
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import kotlin.math.roundToInt
+
+data class KittenWordTiming(
+    val startChar: Int,
+    val endChar: Int,
+    val startMs: Long,
+    val endMs: Long
+)
+
+data class KittenSynthesisResult(
+    val samples: FloatArray,
+    val wordTimings: List<KittenWordTiming>
+)
 
 /**
  * On-device Kitten TTS 2 Nano inference through ONNX Runtime (24 kHz mono float output).
@@ -44,23 +57,63 @@ class KittenTtsEngine(private val modelDir: File, private val lang: String) : Au
 
     fun availableVoiceKeys(): Set<String> = voicePacks.keys
 
-    fun synthesize(text: String, voiceKey: String, speed: Float = 1.0f): FloatArray {
-        val ipa = KittenVoicePack.phonemizePt(text)
-        if (ipa.isBlank()) return FloatArray(0)
+    fun synthesize(text: String, voiceKey: String, speed: Float = 1.0f): KittenSynthesisResult {
+        val words = KittenVoicePack.phonemizePtWords(text)
+        if (words.isEmpty()) return KittenSynthesisResult(FloatArray(0), emptyList())
         val pack = voicePacks[voiceKey.lowercase()]
             ?: voicePacks.values.firstOrNull()
             ?: error("Pacote de vozes Kitten vazio.")
-        val chunks = KittenVoicePack.wrapPhonemes(ipa)
-        val out = ArrayList<FloatArray>(chunks.size)
+        val chunks = KittenVoicePack.chunkWords(words)
+        val outChunks = ArrayList<FloatArray>(chunks.size)
+        val timings = ArrayList<KittenWordTiming>(words.size)
+        var timelineSamples = 0L
+        var emittedAny = false
         for (chunk in chunks) {
-            val tokens = KittenVoicePack.buildTokens(chunk, vocab)
-            if (tokens.size <= 3) continue
-            val style = KittenVoicePack.styleFor(pack, tokens.size)
-            val (waveform, durations) = runModel(tokens, style, speed.coerceIn(0.5f, 2.0f))
+            val tokenized = KittenVoicePack.buildWordTokens(chunk, vocab)
+            if (tokenized.tokens.size <= 3) continue
+            val style = KittenVoicePack.styleFor(pack, tokenized.tokens.size)
+            val (waveform, durations) = runModel(tokenized.tokens, style, speed.coerceIn(0.5f, 2.0f))
             if (waveform.isEmpty()) continue
-            out.add(KittenVoicePack.processChunk(waveform, durations, keepStart = out.isEmpty()))
+            if (emittedAny) timelineSamples += KittenVoicePack.GAP_SAMPLES
+            val processed = KittenVoicePack.processChunkWithMeta(
+                waveform = waveform,
+                durations = durations,
+                keepStart = outChunks.isEmpty()
+            )
+            if (processed.samples.isEmpty()) continue
+            val prefixFrames = LongArray(tokenized.tokens.size + 1)
+            for (i in tokenized.tokens.indices) {
+                val d = if (i < durations.size) durations[i].coerceIn(0L, 100_000L) else 0L
+                prefixFrames[i + 1] = prefixFrames[i] + d
+            }
+            val spf = processed.samplesPerFrame.coerceAtLeast(1)
+            val maxSample = processed.samples.size.toLong()
+            for ((wi, word) in chunk.withIndex()) {
+                val range = tokenized.wordTokenRanges.getOrNull(wi) ?: continue
+                val a = range.first.coerceIn(0, tokenized.tokens.size)
+                val b = (range.last + 1).coerceIn(a, tokenized.tokens.size)
+                val startSample = (prefixFrames[a] * spf - processed.leadTrimSamples).coerceIn(0L, maxSample)
+                val endSample = (prefixFrames[b] * spf - processed.leadTrimSamples).coerceIn(startSample, maxSample)
+                val startMs = ((timelineSamples + startSample) * 1000L) / KittenVoicePack.SAMPLE_RATE
+                val endMs = ((timelineSamples + endSample) * 1000L) / KittenVoicePack.SAMPLE_RATE
+                timings.add(
+                    KittenWordTiming(
+                        startChar = word.textRange.first,
+                        endChar = word.textRange.last + 1,
+                        startMs = startMs,
+                        endMs = maxOf(endMs, startMs + 15L)
+                    )
+                )
+            }
+            outChunks.add(processed.samples)
+            timelineSamples += processed.samples.size
+            emittedAny = true
         }
-        return KittenVoicePack.joinChunks(out)
+        if (outChunks.isEmpty()) return KittenSynthesisResult(FloatArray(0), emptyList())
+        return KittenSynthesisResult(
+            samples = KittenVoicePack.joinChunks(outChunks),
+            wordTimings = timings.sortedBy { it.startMs }
+        )
     }
 
     private fun runModel(tokens: LongArray, style: FloatArray, speed: Float): Pair<FloatArray, LongArray> {

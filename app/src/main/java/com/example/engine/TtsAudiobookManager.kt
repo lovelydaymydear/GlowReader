@@ -577,9 +577,8 @@ class TtsAudiobookManager(context: Context) {
     private fun prefetchNativePcmSegment(chapterId: String, segmentIndex: Int) {
         if (!useMicrosoftOnline || isBilingualActive || !isNetworkAvailable()) return
         if (bypassOnlineForSession || onlineCooldownUntilMs > SystemClock.elapsedRealtime()) return
-        val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
-            preferDirectMsForSession ||
-            !EdgeTtsNative.canUseNativeNonBlocking()
+        // Direct Microsoft WebSocket (v2 Sec-MS-GEC token) is the primary path; Rust stays as fallback.
+        val useDirectMs = true
         val segment = currentSegments.getOrNull(segmentIndex) ?: return
         val key = nativePrefetchKey(chapterId, segmentIndex)
         if (nativePrefetchJobs.containsKey(key)) return
@@ -1719,9 +1718,7 @@ class TtsAudiobookManager(context: Context) {
                 val rateStr = formatRateOffset(speechRate)
                 val pitchStr = formatPitchOffset(pitch)
                 val prepared = withContext(Dispatchers.IO) {
-                    val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
-                        preferDirectMsForSession ||
-                        !EdgeTtsNative.canUseNativeNonBlocking()
+                    val useDirectMs = true
                     var outSeg: PreparedOnlineSegment? = null
                     if (useDirectMs) {
                         outSeg = synthesizeSegmentViaMicrosoftDecodedPcm(
@@ -2560,7 +2557,8 @@ class TtsAudiobookManager(context: Context) {
         val spokenMapping: SpokenTextMapping,
         val exactBoundaries: List<MsWordBoundary>?,
         val leadingTrimmedMs: Long,
-        val acousticMapping: SpokenTextMapping? = null
+        val acousticMapping: SpokenTextMapping? = null,
+        val kittenTimings: List<com.example.engine.kitten.KittenWordTiming>? = null
     )
 
     private suspend fun ensureIsolatedDownloadTts(targetPkg: String?): TextToSpeech? {
@@ -2974,6 +2972,10 @@ class TtsAudiobookManager(context: Context) {
                     tempFiles.add(partFile)
                     val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
                     var leadingTrimmedMsForSegment = 0L
+                    var kittenTimingsForSegment: List<com.example.engine.kitten.KittenWordTiming>? = null
+                    val neuralTimingMappingForSegment = if (usingNeuralOffline) {
+                        neuralTimingMapping(spokenMapping, resolveNeuralVoiceForSegment(segment))
+                    } else null
 
                     if (usingNeuralOffline) {
                         val voiceId = resolveNeuralVoiceForSegment(segment)
@@ -2994,6 +2996,14 @@ class TtsAudiobookManager(context: Context) {
                             if (neuralPair != null && neuralPair.first.size >= 64) {
                                 writePcm16MonoWavFile(neuralPair.first, NATIVE_PCM_SAMPLE_RATE, partFile)
                                 leadingTrimmedMsForSegment = neuralPair.second
+                                if (voiceId.startsWith("kitten:") && neuralTimingMappingForSegment != null) {
+                                    kittenTimingsForSegment = neuralEngine.takeKittenWordTimings(
+                                        neuralTimingMappingForSegment.spokenText,
+                                        voiceId,
+                                        activeRate,
+                                        activePitch
+                                    )
+                                }
                             } else {
                                 error(neuralRes.exceptionOrNull()?.localizedMessage ?: "Falha na síntese neural offline.")
                             }
@@ -3023,9 +3033,8 @@ class TtsAudiobookManager(context: Context) {
                         spokenMapping = spokenMapping,
                         exactBoundaries = null,
                         leadingTrimmedMs = leadingTrimmedMsForSegment,
-                        acousticMapping = if (usingNeuralOffline) {
-                            neuralTimingMapping(spokenMapping, resolveNeuralVoiceForSegment(segment))
-                        } else null
+                        acousticMapping = neuralTimingMappingForSegment,
+                        kittenTimings = kittenTimingsForSegment
                     )
                 }
             }
@@ -3044,6 +3053,26 @@ class TtsAudiobookManager(context: Context) {
                         spokenMapping = part.spokenMapping
                     ).map {
                         it.copy(startMs = cumulativeMs + it.startMs, endMs = cumulativeMs + it.endMs)
+                    }
+                } else if (!part.kittenTimings.isNullOrEmpty() && part.acousticMapping != null) {
+                    val mapping = part.acousticMapping
+                    val mapLen = mapping.spokenText.length
+                    part.kittenTimings.mapNotNull { t ->
+                        if (mapLen <= 0) return@mapNotNull null
+                        val s = t.startChar.coerceIn(0, mapLen - 1)
+                        val e = (t.endChar - 1).coerceIn(s, mapLen - 1)
+                        val origStart = mapping.mapToOriginalStart.getOrElse(s) { 0 }
+                        val origEnd = mapping.mapToOriginalEnd.getOrElse(e) { origStart + 1 }
+                            .coerceAtLeast(origStart + 1)
+                        WordTiming(
+                            startChar = (part.segment.startChar + origStart).coerceAtMost(part.segment.endChar),
+                            endChar = (part.segment.startChar + origEnd)
+                                .coerceIn(part.segment.startChar + origStart + 1, part.segment.endChar),
+                            segmentStartChar = part.segment.startChar,
+                            segmentEndChar = part.segment.endChar,
+                            startMs = cumulativeMs + t.startMs,
+                            endMs = cumulativeMs + maxOf(t.endMs, t.startMs + 15L)
+                        )
                     }
                 } else {
                     val wavBytes = runCatching { part.partFile.readBytes() }.getOrNull()
@@ -4207,7 +4236,30 @@ class TtsAudiobookManager(context: Context) {
             val writtenPcmBytes = AtomicLong(0L)
             val totalMs = ((pcmBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
             val actualDurationMsRef = AtomicLong(totalMs)
-            val timings = buildAcousticPcmWordTimings(segment, pcmBytes, NATIVE_PCM_SAMPLE_RATE, timingMapping)
+            val kittenWordTimings = if (targetVoiceId.startsWith("kitten:")) {
+                neuralEngine.takeKittenWordTimings(timingMapping.spokenText, targetVoiceId, speechRate, pitch)
+            } else emptyList()
+            val timings = if (kittenWordTimings.isNotEmpty()) {
+                val mapLen = timingMapping.spokenText.length
+                kittenWordTimings.mapNotNull { t ->
+                    if (mapLen <= 0) return@mapNotNull null
+                    val s = t.startChar.coerceIn(0, mapLen - 1)
+                    val e = (t.endChar - 1).coerceIn(s, mapLen - 1)
+                    val origStart = timingMapping.mapToOriginalStart.getOrElse(s) { 0 }
+                    val origEnd = timingMapping.mapToOriginalEnd.getOrElse(e) { origStart + 1 }
+                        .coerceAtLeast(origStart + 1)
+                    WordTiming(
+                        startChar = (segment.startChar + origStart).coerceAtMost(segment.endChar),
+                        endChar = (segment.startChar + origEnd).coerceIn(segment.startChar + origStart + 1, segment.endChar),
+                        segmentStartChar = segment.startChar,
+                        segmentEndChar = segment.endChar,
+                        startMs = t.startMs,
+                        endMs = maxOf(t.endMs, t.startMs + 15L)
+                    )
+                }
+            } else {
+                buildAcousticPcmWordTimings(segment, pcmBytes, NATIVE_PCM_SAMPLE_RATE, timingMapping)
+            }
             val hasNextSegment = segmentIndex + 1 < currentSegments.size
 
             startNativePcmWordTicker(
@@ -4475,9 +4527,7 @@ class TtsAudiobookManager(context: Context) {
             syncNotificationState()
         }
 
-        val useDirectMs = ttsOnlineBackend == "MICROSOFT" ||
-            preferDirectMsForSession ||
-            !EdgeTtsNative.canUseNativeNonBlocking()
+        val useDirectMs = true
         val requestId = "glowtts_${gen}_${segmentIndex}_${UUID.randomUUID()}"
         activeNativeRequestId = requestId
         val voice = resolveMsVoiceForSegment(segment)

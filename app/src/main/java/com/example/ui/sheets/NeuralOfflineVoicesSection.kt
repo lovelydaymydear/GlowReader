@@ -210,7 +210,7 @@ fun NeuralOfflineVoicesSection(
                     } else {
                         Button(
                             onClick = actions.onDownloadKokoroBase,
-                            enabled = neuralState.activeDownloadId == null,
+                            enabled = !isKokoroBaseDownloading,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -262,7 +262,7 @@ fun NeuralOfflineVoicesSection(
                 } else {
                     OutlinedButton(
                         onClick = actions.onDownloadPocketBase,
-                        enabled = neuralState.activeDownloadId == null,
+                        enabled = !isPocketBaseDownloading,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -314,7 +314,7 @@ fun NeuralOfflineVoicesSection(
                 } else {
                     OutlinedButton(
                         onClick = actions.onDownloadPhononBase,
-                        enabled = neuralState.activeDownloadId == null,
+                        enabled = !isPhononBaseDownloading,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -371,7 +371,7 @@ fun NeuralOfflineVoicesSection(
                 } else {
                     OutlinedButton(
                         onClick = actions.onDownloadKittenBase,
-                        enabled = neuralState.activeDownloadId == null,
+                        enabled = !isKittenBaseDownloading,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -876,7 +876,7 @@ private fun NeuralPresetVoiceRow(
     val theme = LocalReaderTheme.current
     val selectOrDownloadIfMissing = {
         onSelect()
-        if (!isDownloaded && !anyDownloading) {
+        if (!isDownloaded && !isDownloadingThis) {
             onDownload()
         }
     }
@@ -974,7 +974,7 @@ private fun NeuralPresetVoiceRow(
                 } else {
                     OutlinedButton(
                         onClick = onDownload,
-                        enabled = !anyDownloading,
+                        enabled = !isDownloadingThis,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
