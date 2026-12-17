@@ -876,13 +876,15 @@ class OfflineNeuralTtsEngine(context: Context) {
         sourceUri: Uri,
         referenceText: String = ""
     ): Result<ClonedVoiceProfile> = withContext(Dispatchers.IO) {
+        val effectiveLang = languageCode.ifBlank { "pt-BR" }
+        validateCloneRequest(effectiveLang)?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val decoded = VoiceCloningAnalyzer.decodeAudioUriToMono24k(appContext, sourceUri)
             ?: return@withContext Result.failure(
                 IllegalArgumentException("Não foi possível decodificar o áudio selecionado. Tente WAV, MP3 ou M4A.")
             )
         createClonedProfileFromSamples(
             voiceName = voiceName,
-            languageCode = languageCode,
+            languageCode = effectiveLang,
             samples24k = decoded.first,
             referenceText = referenceText
         )
@@ -894,16 +896,33 @@ class OfflineNeuralTtsEngine(context: Context) {
         samples24k: FloatArray,
         referenceText: String = ""
     ): Result<ClonedVoiceProfile> = withContext(Dispatchers.IO) {
+        val effectiveLang = languageCode.ifBlank { "pt-BR" }
+        validateCloneRequest(effectiveLang)?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val cleaned = VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(
             samples = samples24k,
             srcRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE
         )
         createClonedProfileFromSamples(
             voiceName = voiceName,
-            languageCode = languageCode,
+            languageCode = effectiveLang,
             samples24k = cleaned,
             referenceText = referenceText
         )
+    }
+
+    /**
+     * Cloning always runs on Pocket TTS, so the Pocket base model for the target language must exist.
+     * Without this check the clone is saved but every synthesis fails later.
+     */
+    private fun validateCloneRequest(languageCode: String): String? {
+        val langPrefix = languageCode.substringBefore('-').lowercase()
+        if (!OfflineNeuralVoiceCatalog.isPocketLanguageSupported(langPrefix)) {
+            return "Pocket TTS não suporta clonagem em '$languageCode'. Use português, inglês, espanhol, francês, alemão, italiano ou holandês."
+        }
+        if (!hasValidPocketBase(pocketDirForLang(langPrefix))) {
+            return "Baixe o pacote Kyutai Pocket TTS nas Vozes Neurais Offline antes de clonar uma voz."
+        }
+        return null
     }
 
     private fun createClonedProfileFromSamples(
@@ -1211,8 +1230,45 @@ class OfflineNeuralTtsEngine(context: Context) {
         onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, chunkDurationMs: Long) -> Unit)? = null,
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
-        livePlaybackPriorityCount.incrementAndGet()
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
+        // Non-Kokoro voices (Pocket, cloned, Piper, Phonon) synthesize the full segment at once.
+        // Run that fallback before taking synthesisMutex: synthesizeToMono48kPcm locks the same
+        // non-reentrant mutex, which would otherwise deadlock forever.
+        val streamingPreset = resolvePresetOrLegacyAlias(voiceOrCloneId)
+        if (streamingPreset == null || !streamingPreset.isKokoroBacked) {
+            return try {
+                val rawText = text.trim()
+                if (rawText.isEmpty()) return Result.success(Unit)
+                val single = synthesizeToMono48kPcm(
+                    text = rawText,
+                    voiceOrCloneId = voiceOrCloneId,
+                    speechRate = speechRate,
+                    pitch = pitch,
+                    voiceQuality = voiceQuality,
+                    expressiveness = expressiveness,
+                    sentencePauseMs = sentencePauseMs,
+                    isBackgroundDownload = false
+                ).getOrThrow()
+                if (single.first.isNotEmpty()) {
+                    onChunk48k(single.first, single.second)
+                    val leadShift = text.indexOf(rawText).coerceAtLeast(0)
+                    onClauseTiming?.invoke(
+                        leadShift,
+                        leadShift + rawText.length,
+                        ((single.first.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                    )
+                }
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "Streaming offline neural synthesis failed ($voiceOrCloneId)", t)
+                Result.failure(
+                    if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha nativa no motor neural offline.", t)
+                )
+            }
+        }
+        livePlaybackPriorityCount.incrementAndGet()
         return try {
             synthesisMutex.withLock {
                 withContext(Dispatchers.IO) {
@@ -1220,30 +1276,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                         val rawText = text.trim()
                         if (rawText.isEmpty()) return@withContext Result.success(Unit)
 
-                        val effectivePreset = resolvePresetOrLegacyAlias(voiceOrCloneId)
-                        if (effectivePreset == null || !effectivePreset.isKokoroBacked) {
-                            val single = synthesizeToMono48kPcm(
-                                text = rawText,
-                                voiceOrCloneId = voiceOrCloneId,
-                                speechRate = speechRate,
-                                pitch = pitch,
-                                voiceQuality = voiceQuality,
-                                expressiveness = expressiveness,
-                                sentencePauseMs = sentencePauseMs,
-                                isBackgroundDownload = false
-                            ).getOrThrow()
-                            if (single.first.isNotEmpty()) {
-                                onChunk48k(single.first, single.second)
-                                val leadShift = text.indexOf(rawText).coerceAtLeast(0)
-                                onClauseTiming?.invoke(
-                                    leadShift,
-                                    leadShift + rawText.length,
-                                    ((single.first.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
-                                )
-                            }
-                            return@withContext Result.success(Unit)
-                        }
-
+                        val effectivePreset = streamingPreset
                         val isParadee = effectivePreset.isKokoroParadee
                         val langPrefix = effectivePreset.languageCode.substringBefore('-').lowercase()
                         val inferenceMapping = prepareTextMappingForInference(text, langPrefix)
