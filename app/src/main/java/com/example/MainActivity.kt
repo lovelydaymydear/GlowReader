@@ -424,6 +424,8 @@ private fun LuminaMainShell(
             onDeleteKokoroBase = { viewModel.deleteKokoroBaseModel() },
             onDownloadPocketBase = { viewModel.downloadPocketBaseModel() },
             onDeletePocketBase = { viewModel.deletePocketBaseModel() },
+            onDownloadPhononBase = { viewModel.downloadPhononBaseModel() },
+            onDeletePhononBase = { viewModel.deletePhononBaseModel() },
             onDownloadNeuralVoice = { viewModel.downloadNeuralVoice(it) },
             onDeleteNeuralVoice = { viewModel.deleteNeuralVoice(it) },
             onPreviewNeuralVoice = { id, name -> viewModel.previewNeuralVoice(id, name) },

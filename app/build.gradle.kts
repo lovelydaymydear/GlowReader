@@ -19,6 +19,12 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    // Optional Hugging Face token for gated Phonon 40m models (CC BY-NC 4.0).
+    val phononHfToken = (project.findProperty("PHONON_HF_TOKEN") as String?)
+        ?: System.getenv("PHONON_HF_TOKEN")
+        ?: ""
+    buildConfigField("String", "PHONON_HF_TOKEN", "\"${phononHfToken.replace("\"", "\\\"")}\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -119,6 +125,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
+  implementation("net.java.dev.jna:jna:5.17.0@aar")
   implementation(libs.okhttp)
   implementation(libs.jsoup)
   implementation(libs.commons.compress)

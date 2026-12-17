@@ -30,6 +30,12 @@ enum class NeuralTtsFamily(
         labelPt = "Pocket TTS (Kyutai Zero-Shot)",
         shortLabel = "Pocket",
         descriptionPt = "Clonagem neural zero-shot da Kyutai Labs em CPU com áudio de referência 24 kHz"
+    ),
+    PHONON(
+        id = "PHONON",
+        labelPt = "Phonon (Gradium On-Device)",
+        shortLabel = "Phonon",
+        descriptionPt = "Vozes neurais Phonon da Gradium rodando no aparelho em CPU (rápido e offline)"
     )
 }
 
@@ -50,12 +56,16 @@ data class NeuralVoicePreset(
     val estimatedMb: Int = 1,
     val supportsZeroShotClone: Boolean = false,
     val prosodyWarmth: Float = 0f,
-    val prosodyPitchMul: Float = 1.0f
+    val prosodyPitchMul: Float = 1.0f,
+    val phononVoiceName: String? = null,
+    val phononVoiceFile: String? = null,
+    val phononModelLang: String = ""
 ) {
     val isKokoroBacked: Boolean get() = (family == NeuralTtsFamily.KOKORO || family == NeuralTtsFamily.KOKORO_PARADEE) && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
     val isKokoroParadee: Boolean get() = family == NeuralTtsFamily.KOKORO_PARADEE
     val isPiperBacked: Boolean get() = !piperArchiveName.isNullOrBlank()
     val isPocketBacked: Boolean get() = family == NeuralTtsFamily.POCKET && !pocketPromptPath.isNullOrBlank()
+    val isPhononBacked: Boolean get() = family == NeuralTtsFamily.PHONON && !phononVoiceName.isNullOrBlank() && !phononVoiceFile.isNullOrBlank() && phononModelLang.isNotBlank()
 }
 
 data class ClonedVoiceProfile(
@@ -88,6 +98,27 @@ object OfflineNeuralVoiceCatalog {
     const val KOKORO_BASE_MODEL_ID = "__kokoro_base_82m__"
     const val POCKET_BASE_MODEL_ID = "__pocket_kyutai_base__"
     const val KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
+    const val PHONON_DEFAULT_LANG = "pt"
+    const val PHONON_VOICES_BASE = "https://huggingface.co/gradium/phonon-voices/resolve/main/"
+
+    fun phononBaseModelId(langPrefix: String): String = "__phonon_base_${langPrefix.lowercase()}__"
+
+    /** Phonon 31m English is public (Apache 2.0); the other languages use Phonon 40m (CC BY-NC 4.0, gated). */
+    fun phononModelRepo(langPrefix: String): String {
+        val lang = langPrefix.lowercase()
+        return if (lang == "en") "gradium/phonon-31m-en" else "gradium/phonon-40m-$lang"
+    }
+
+    fun phononRepoUrl(langPrefix: String): String =
+        "https://huggingface.co/${phononModelRepo(langPrefix)}"
+
+    fun phononModelFileUrl(langPrefix: String, fileName: String): String =
+        "${phononRepoUrl(langPrefix)}/resolve/main/$fileName"
+
+    fun phononVoiceUrl(preset: NeuralVoicePreset): String =
+        "$PHONON_VOICES_BASE${preset.phononVoiceFile.orEmpty().trimStart('/')}"
+
+    fun phononRequiresToken(langPrefix: String): Boolean = langPrefix.lowercase() != "en"
 
     const val SHERPA_RELEASES_BASE =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
@@ -175,6 +206,14 @@ object OfflineNeuralVoiceCatalog {
             license = "Apache 2.0 / GPL-3.0",
             sourceRepo = "github.com/k2-fsa/sherpa-onnx • github.com/espeak-ng/espeak-ng",
             rolePt = "Motor C++ nativo com frontend G2P eSpeak-NG oficial, dicionários Misaki e ONNX Runtime."
+        ),
+        NeuralModelCreatorCredit(
+            id = "phonon_tts",
+            projectName = "Phonon On-Device TTS (Gradium)",
+            authors = "Gradium AI & Colaboradores (runtime xn-ptts)",
+            license = "Código MIT/Apache-2.0 • Modelo EN Apache-2.0 • Modelos 40m CC BY-NC 4.0",
+            sourceRepo = "github.com/gradium-ai/xn-ptts • huggingface.co/gradium/phonon-voices",
+            rolePt = "Motor neural leve e rápido em CPU com 153 vozes oficiais em 15 idiomas (Phonon 31m EN e Phonon 40m por idioma)."
         ),
         NeuralModelCreatorCredit(
             id = "onnx_runtime",
@@ -300,6 +339,163 @@ object OfflineNeuralVoiceCatalog {
         NeuralVoicePreset("pocket:juergen", "Pocket Juergen (Kyutai DE)", NeuralTtsFamily.POCKET, "de-DE", "Alemão", "Masculina", "Voz alemã oficial Juergen da Kyutai Labs", pocketPromptPath = "juergen.wav", estimatedMb = 1, supportsZeroShotClone = true)
     )
 
+    // ==================== PHONON (Gradium on-device, catálogo gradium/phonon-voices) ====================
+    private val PHONON_VOICES: List<NeuralVoicePreset> = listOf(
+        NeuralVoicePreset("phonon:en_zoey", "Zoey (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Zoey", phononVoiceFile = "voices/NbpkqMVS3CJeq2j8.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_juniper", "Juniper (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Juniper", phononVoiceFile = "voices/NIWIOv5vTi5eRMj8.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_everly", "Everly (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Everly", phononVoiceFile = "voices/vjFyp2BcCyTlUmYb.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_harper", "Harper (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Harper", phononVoiceFile = "voices/4SZHfMpw-p46Ywgs.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_hadley", "Hadley (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Hadley", phononVoiceFile = "voices/bXwrkHhURL1VFJdG.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_delia", "Delia (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Delia", phononVoiceFile = "voices/nGzMHMPAWGaJFHOo.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_easton", "Easton (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Easton", phononVoiceFile = "voices/LMDIYE0Oa377Qh6Z.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_micah", "Micah (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Micah", phononVoiceFile = "voices/40QrMVgAxFiUnP9f.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_trevor", "Trevor (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Trevor", phononVoiceFile = "voices/0zLApsZfVLLNaEGl.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_russell", "Russell (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Russell", phononVoiceFile = "voices/_6Aslh2DxfmnRLmP.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_preston", "Preston (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Preston", phononVoiceFile = "voices/qIxlZ7Ei8KvWlyQH.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_miles", "Miles (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Miles", phononVoiceFile = "voices/d9XCyhjo4JhkHF1d.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_sterling", "Sterling (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Masculina", "Voz neural Phonon (EN-US) • masculina", phononVoiceName = "Sterling", phononVoiceFile = "voices/6MFfc37kq0sBjBjy.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_marlowe", "Marlowe (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Marlowe", phononVoiceFile = "voices/Bla6SbVMczYnOhfK.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_brooklyn", "Brooklyn (Phonon EN-US)", NeuralTtsFamily.PHONON, "en-us", "Inglês", "Feminina", "Voz neural Phonon (EN-US) • feminina", phononVoiceName = "Brooklyn", phononVoiceFile = "voices/D6COLz20Hw7uh3UK.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_maeve", "Maeve (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Maeve", phononVoiceFile = "voices/6PWnV0Nq4wu7RVBT.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_freya", "Freya (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Freya", phononVoiceFile = "voices/GgfEkEJtxZR7gnpy.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_pippa", "Pippa (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Pippa", phononVoiceFile = "voices/uem82D50GRv2Dwma.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_elodie_rose", "Elodie-Rose (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Elodie-Rose", phononVoiceFile = "voices/y9bQqIDnyxwqK01t.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_imogen", "Imogen (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Imogen", phononVoiceFile = "voices/gDT1nz7Ie36ZhL-C.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_lottie", "Lottie (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Lottie", phononVoiceFile = "voices/m9MxpY6IUGXtWp76.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_alfie", "Alfie (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Alfie", phononVoiceFile = "voices/X6NceqF285Gr04gb.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_hugh", "Hugh (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Hugh", phononVoiceFile = "voices/YyKcxPG7iIgS3jsK.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_edwin", "Edwin (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Edwin", phononVoiceFile = "voices/zUCxzrOrugTSis03.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_spencer", "Spencer (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Spencer", phononVoiceFile = "voices/JOW0vchyswkQUMDS.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_toby", "Toby (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Toby", phononVoiceFile = "voices/dME3IWyZBvmh1n1q.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_teddy", "Teddy (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Teddy", phononVoiceFile = "voices/Zn7g6NxLqXlJb7Qi.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:es_noa", "Noa (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Noa", phononVoiceFile = "voices/b6FvJAiokjdqIti4.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_lucia_sol", "Lucía-Sol (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Lucía-Sol", phononVoiceFile = "voices/3p0eIGbkmny71GlA.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_candela", "Candela (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Candela", phononVoiceFile = "voices/c9wqBDmQiBie5q6Y.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_celia", "Celia (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Celia", phononVoiceFile = "voices/rmLBOdHrfkFym9MM.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_alba", "Alba (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Alba", phononVoiceFile = "voices/u2UscyAnHilpiwmf.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_alicia", "Alicia (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Alicia", phononVoiceFile = "voices/4701YgRXjkBcg6sL.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_marcos", "Marcos (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Masculina", "Voz neural Phonon (ES-ES) • masculina", phononVoiceName = "Marcos", phononVoiceFile = "voices/jvPx8j8zLGQ3utZz.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_borja", "Borja (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Masculina", "Voz neural Phonon (ES-ES) • masculina", phononVoiceName = "Borja", phononVoiceFile = "voices/tIjCgP8v3RY8UpgM.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_iker", "Iker (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Masculina", "Voz neural Phonon (ES-ES) • masculina", phononVoiceName = "Iker", phononVoiceFile = "voices/t-_TS1e-0GzDAX02.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_nuno", "Nuno (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Masculina", "Voz neural Phonon (ES-ES) • masculina", phononVoiceName = "Nuno", phononVoiceFile = "voices/fghJGlv90qu8OJ36.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_izan", "Izan (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Masculina", "Voz neural Phonon (ES-ES) • masculina", phononVoiceName = "Izan", phononVoiceFile = "voices/Ejb29qHnSOK0cIHY.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_guillermo", "Guillermo (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Masculina", "Voz neural Phonon (ES-ES) • masculina", phononVoiceName = "Guillermo", phononVoiceFile = "voices/FaLVVqpFQcDOtq45.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_rebeca", "Rebeca (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Feminina", "Voz neural Phonon (ES-MX) • feminina", phononVoiceName = "Rebeca", phononVoiceFile = "voices/Sx8m6WdXBG06zwZT.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_regina", "Regina (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Feminina", "Voz neural Phonon (ES-MX) • feminina", phononVoiceName = "Regina", phononVoiceFile = "voices/s58clrg2fe0MO7Y-.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_danae", "Danae (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Feminina", "Voz neural Phonon (ES-MX) • feminina", phononVoiceName = "Danae", phononVoiceFile = "voices/evfxKSxpDIhmsNoq.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_azucena", "Azucena (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Feminina", "Voz neural Phonon (ES-MX) • feminina", phononVoiceName = "Azucena", phononVoiceFile = "voices/KJpIQlbYrZPA4aLq.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_jimena", "Jimena (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Feminina", "Voz neural Phonon (ES-MX) • feminina", phononVoiceName = "Jimena", phononVoiceFile = "voices/qG5BXOJYrKEnXLIX.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_ximena", "Ximena (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Feminina", "Voz neural Phonon (ES-MX) • feminina", phononVoiceName = "Ximena", phononVoiceFile = "voices/VDwnGxAo68C8U8vC.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_lalo", "Lalo (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Masculina", "Voz neural Phonon (ES-MX) • masculina", phononVoiceName = "Lalo", phononVoiceFile = "voices/F05gqkzX7WhKVpSL.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_aldo", "Aldo (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Masculina", "Voz neural Phonon (ES-MX) • masculina", phononVoiceName = "Aldo", phononVoiceFile = "voices/ax7dW1XB0eiMfHgO.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_yael", "Yael (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Masculina", "Voz neural Phonon (ES-MX) • masculina", phononVoiceName = "Yael", phononVoiceFile = "voices/ALczEazoF4n6PmGl.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_ulises", "Ulises (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Masculina", "Voz neural Phonon (ES-MX) • masculina", phononVoiceName = "Ulises", phononVoiceFile = "voices/G5HLUsQd659UtRe7.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_leonel", "Leonel (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Masculina", "Voz neural Phonon (ES-MX) • masculina", phononVoiceName = "Leonel", phononVoiceFile = "voices/BkuASiOJRrJEB5qA.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_nico", "Nico (Phonon ES-MX)", NeuralTtsFamily.PHONON, "es-mx", "Espanhol", "Masculina", "Voz neural Phonon (ES-MX) • masculina", phononVoiceName = "Nico", phononVoiceFile = "voices/PwgPEaweQILZdGc4.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_nele", "Nele (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Nele", phononVoiceFile = "voices/2A2fFf8SkDEJ8nzx.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_jette", "Jette (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Jette", phononVoiceFile = "voices/4Mn9VfG2wsLLEzi5.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_annika", "Annika (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Annika", phononVoiceFile = "voices/p6Uutkyi3j2iNAUu.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_jule", "Jule (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Jule", phononVoiceFile = "voices/MxhgvuHuUER7qjmL.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_lotta", "Lotta (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Lotta", phononVoiceFile = "voices/MOrDPn052KUlnKXk.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_josefine", "Josefine (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Josefine", phononVoiceFile = "voices/yadpmqsHVrYC0NJp.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_anton", "Anton (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Masculina", "Voz neural Phonon (DE-DE) • masculina", phononVoiceName = "Anton", phononVoiceFile = "voices/3ZKKapPOvuWFcw9f.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_mirko", "Mirko (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Masculina", "Voz neural Phonon (DE-DE) • masculina", phononVoiceName = "Mirko", phononVoiceFile = "voices/Xn9xDzqSSr4xGTNg.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_mats", "Mats (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Masculina", "Voz neural Phonon (DE-DE) • masculina", phononVoiceName = "Mats", phononVoiceFile = "voices/Kf5m22mROozoMWj3.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_henrik", "Henrik (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Masculina", "Voz neural Phonon (DE-DE) • masculina", phononVoiceName = "Henrik", phononVoiceFile = "voices/yyS1KYWs6mXoEw7D.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_leon", "Leon (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Masculina", "Voz neural Phonon (DE-DE) • masculina", phononVoiceName = "Leon", phononVoiceFile = "voices/20zdyYrQPzKlCwkk.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_mika", "Mika (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Masculina", "Voz neural Phonon (DE-DE) • masculina", phononVoiceName = "Mika", phononVoiceFile = "voices/R3uU1GTAZJotUhUs.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_noemie", "Noémie (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Noémie", phononVoiceFile = "voices/FXxJ9mANRq6BCTX5.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_coralie", "Coralie (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Coralie", phononVoiceFile = "voices/ZeSg853xFACESHHI.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_tiphaine", "Tiphaine (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Tiphaine", phononVoiceFile = "voices/0fvH6XAKvA748v2v.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_maelys", "Maëlys (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Maëlys", phononVoiceFile = "voices/s048cR1l2Jmu4k3B.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_orianne", "Orianne (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Orianne", phononVoiceFile = "voices/TUk4X11S6UytB3G6.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_solene", "Solène (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Solène", phononVoiceFile = "voices/YhIHaAfQ0cQPDV9R.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_augustin", "Augustin (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Masculina", "Voz neural Phonon (FR-FR) • masculina", phononVoiceName = "Augustin", phononVoiceFile = "voices/Tek4tJXiX6_yvXq7.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_arnaud", "Arnaud (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Masculina", "Voz neural Phonon (FR-FR) • masculina", phononVoiceName = "Arnaud", phononVoiceFile = "voices/aXMVwiUhITMrwPzd.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_jules", "Jules (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Masculina", "Voz neural Phonon (FR-FR) • masculina", phononVoiceName = "Jules", phononVoiceFile = "voices/YKeBw3OV1RgpdhLh.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_baptiste", "Baptiste (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Masculina", "Voz neural Phonon (FR-FR) • masculina", phononVoiceName = "Baptiste", phononVoiceFile = "voices/rqqeErpASHVQXHDd.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_lucien", "Lucien (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Masculina", "Voz neural Phonon (FR-FR) • masculina", phononVoiceName = "Lucien", phononVoiceFile = "voices/LIv4NaG8ay4Mhqtd.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_marius", "Marius (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Masculina", "Voz neural Phonon (FR-FR) • masculina", phononVoiceName = "Marius", phononVoiceFile = "voices/biuhvu17TxVKOcyy.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_manuela_lu", "Manuela-Lu (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Feminina", "Voz neural Phonon (PT-BR) • feminina", phononVoiceName = "Manuela-Lu", phononVoiceFile = "voices/KgC2Nqnjj48NUiyV.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_isadora", "Isadora (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Feminina", "Voz neural Phonon (PT-BR) • feminina", phononVoiceName = "Isadora", phononVoiceFile = "voices/CtNvKUUMrx1h56ih.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_debora", "Débora (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Feminina", "Voz neural Phonon (PT-BR) • feminina", phononVoiceName = "Débora", phononVoiceFile = "voices/K8mj96kYHMy8q3Hb.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_rafaela", "Rafaela (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Feminina", "Voz neural Phonon (PT-BR) • feminina", phononVoiceName = "Rafaela", phononVoiceFile = "voices/6k6cRt7QJfm5ChrH.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_clarice", "Clarice (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Feminina", "Voz neural Phonon (PT-BR) • feminina", phononVoiceName = "Clarice", phononVoiceFile = "voices/sGCMzFIA53ppIngM.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_flavia", "Flávia (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Feminina", "Voz neural Phonon (PT-BR) • feminina", phononVoiceName = "Flávia", phononVoiceFile = "voices/gOc90Rjmv5CobHCj.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_davi", "Davi (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Masculina", "Voz neural Phonon (PT-BR) • masculina", phononVoiceName = "Davi", phononVoiceFile = "voices/NuUr_x5V90hSHzCJ.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_igor", "Igor (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Masculina", "Voz neural Phonon (PT-BR) • masculina", phononVoiceName = "Igor", phononVoiceFile = "voices/l7520SIXi14iEamd.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_kaua", "Kauã (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Masculina", "Voz neural Phonon (PT-BR) • masculina", phononVoiceName = "Kauã", phononVoiceFile = "voices/6HftnVU1XqVBJS8t.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_vitor", "Vitor (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Masculina", "Voz neural Phonon (PT-BR) • masculina", phononVoiceName = "Vitor", phononVoiceFile = "voices/mWgyMRkFED70QxQv.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_otavio", "Otávio (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Masculina", "Voz neural Phonon (PT-BR) • masculina", phononVoiceName = "Otávio", phononVoiceFile = "voices/JYtmeaysoaR0Wybf.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pt_marcelo", "Marcelo (Phonon PT-BR)", NeuralTtsFamily.PHONON, "pt-br", "Português (Brasil)", "Masculina", "Voz neural Phonon (PT-BR) • masculina", phononVoiceName = "Marcelo", phononVoiceFile = "voices/qDeAnE4L4bk0BRz1.safetensors", phononModelLang = "pt", estimatedMb = 75),
+        NeuralVoicePreset("phonon:en_bryony", "Bryony (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Bryony", phononVoiceFile = "voices/gfP44RlHwr2kEwk7.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_reuben", "Reuben (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Masculina", "Voz neural Phonon (EN-GB) • masculina", phononVoiceName = "Reuben", phononVoiceFile = "voices/CF0NgaMwHMMrHZn0.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:en_tilly", "Tilly (Phonon EN-GB)", NeuralTtsFamily.PHONON, "en-gb", "Inglês", "Feminina", "Voz neural Phonon (EN-GB) • feminina", phononVoiceName = "Tilly", phononVoiceFile = "voices/4rdlkbxRv4m3UQTW.safetensors", phononModelLang = "en", estimatedMb = 65),
+        NeuralVoicePreset("phonon:fr_ninon", "Ninon (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Ninon", phononVoiceFile = "voices/qtPlUYAZ4EJDuWMm.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:es_nerea", "Nerea (Phonon ES-ES)", NeuralTtsFamily.PHONON, "es-es", "Espanhol", "Feminina", "Voz neural Phonon (ES-ES) • feminina", phononVoiceName = "Nerea", phononVoiceFile = "voices/EQcQFGkYfMn5YJgx.safetensors", phononModelLang = "es", estimatedMb = 75),
+        NeuralVoicePreset("phonon:de_svea", "Svea (Phonon DE-DE)", NeuralTtsFamily.PHONON, "de-de", "Alemão", "Feminina", "Voz neural Phonon (DE-DE) • feminina", phononVoiceName = "Svea", phononVoiceFile = "voices/Adoh4wA9tp5QXJi9.safetensors", phononModelLang = "de", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_lilou", "Lilou (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Lilou", phononVoiceFile = "voices/4iKxBtHBRzr1YOph.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fr_helene", "Hélène (Phonon FR-FR)", NeuralTtsFamily.PHONON, "fr-fr", "Francês", "Feminina", "Voz neural Phonon (FR-FR) • feminina", phononVoiceName = "Hélène", phononVoiceFile = "voices/Vvakv7iWZCUrBooR.safetensors", phononModelLang = "fr", estimatedMb = 75),
+        NeuralVoicePreset("phonon:it_giulia", "Giulia (Phonon IT-IT)", NeuralTtsFamily.PHONON, "it-it", "Italiano", "Feminina", "Voz neural Phonon (IT-IT) • feminina", phononVoiceName = "Giulia", phononVoiceFile = "voices/63hMklyfBFgOe0Im.safetensors", phononModelLang = "it", estimatedMb = 75),
+        NeuralVoicePreset("phonon:it_martina", "Martina (Phonon IT-IT)", NeuralTtsFamily.PHONON, "it-it", "Italiano", "Feminina", "Voz neural Phonon (IT-IT) • feminina", phononVoiceName = "Martina", phononVoiceFile = "voices/WBWFrHMTL955tQO7.safetensors", phononModelLang = "it", estimatedMb = 75),
+        NeuralVoicePreset("phonon:it_francesca", "Francesca (Phonon IT-IT)", NeuralTtsFamily.PHONON, "it-it", "Italiano", "Feminina", "Voz neural Phonon (IT-IT) • feminina", phononVoiceName = "Francesca", phononVoiceFile = "voices/1QupXFbRKqU8ni74.safetensors", phononModelLang = "it", estimatedMb = 75),
+        NeuralVoicePreset("phonon:it_luca", "Luca (Phonon IT-IT)", NeuralTtsFamily.PHONON, "it-it", "Italiano", "Masculina", "Voz neural Phonon (IT-IT) • masculina", phononVoiceName = "Luca", phononVoiceFile = "voices/BxI28qurKTzagdm8.safetensors", phononModelLang = "it", estimatedMb = 75),
+        NeuralVoicePreset("phonon:it_matteo", "Matteo (Phonon IT-IT)", NeuralTtsFamily.PHONON, "it-it", "Italiano", "Masculina", "Voz neural Phonon (IT-IT) • masculina", phononVoiceName = "Matteo", phononVoiceFile = "voices/7P5WbpIP4WLo1Py8.safetensors", phononModelLang = "it", estimatedMb = 75),
+        NeuralVoicePreset("phonon:it_corrado", "Corrado (Phonon IT-IT)", NeuralTtsFamily.PHONON, "it-it", "Italiano", "Masculina", "Voz neural Phonon (IT-IT) • masculina", phononVoiceName = "Corrado", phononVoiceFile = "voices/G6wDuPnpBxf1NQIz.safetensors", phononModelLang = "it", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ar_asma", "Asma (Phonon AR)", NeuralTtsFamily.PHONON, "ar", "Árabe", "Feminina", "Voz neural Phonon (AR) • feminina", phononVoiceName = "Asma", phononVoiceFile = "voices/RX79B6PN2qWr6sGA.safetensors", phononModelLang = "ar", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ar_zainab", "Zainab (Phonon AR)", NeuralTtsFamily.PHONON, "ar", "Árabe", "Feminina", "Voz neural Phonon (AR) • feminina", phononVoiceName = "Zainab", phononVoiceFile = "voices/PUoFLcuDs7uLLVcB.safetensors", phononModelLang = "ar", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ar_tala", "Tala (Phonon AR)", NeuralTtsFamily.PHONON, "ar", "Árabe", "Feminina", "Voz neural Phonon (AR) • feminina", phononVoiceName = "Tala", phononVoiceFile = "voices/ZNlfF1JSkEzvVvzA.safetensors", phononModelLang = "ar", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ar_ammar", "Ammar (Phonon AR)", NeuralTtsFamily.PHONON, "ar", "Árabe", "Masculina", "Voz neural Phonon (AR) • masculina", phononVoiceName = "Ammar", phononVoiceFile = "voices/tXOcU3EZ6Iigoooy.safetensors", phononModelLang = "ar", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ar_bilal", "Bilal (Phonon AR)", NeuralTtsFamily.PHONON, "ar", "Árabe", "Masculina", "Voz neural Phonon (AR) • masculina", phononVoiceName = "Bilal", phononVoiceFile = "voices/mEJ34ERFCMzvH7hM.safetensors", phononModelLang = "ar", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ar_suhaib", "Suhaib (Phonon AR)", NeuralTtsFamily.PHONON, "ar", "Árabe", "Masculina", "Voz neural Phonon (AR) • masculina", phononVoiceName = "Suhaib", phononVoiceFile = "voices/wqZDmYnNtlsuBaDn.safetensors", phononModelLang = "ar", estimatedMb = 75),
+        NeuralVoicePreset("phonon:hi_neha", "Neha (Phonon HI-IN)", NeuralTtsFamily.PHONON, "hi-in", "Hindi", "Feminina", "Voz neural Phonon (HI-IN) • feminina", phononVoiceName = "Neha", phononVoiceFile = "voices/SQgpIzX5a9SGAWKG.safetensors", phononModelLang = "hi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:hi_priya", "Priya (Phonon HI-IN)", NeuralTtsFamily.PHONON, "hi-in", "Hindi", "Feminina", "Voz neural Phonon (HI-IN) • feminina", phononVoiceName = "Priya", phononVoiceFile = "voices/jFWJL3QSYTW93PXP.safetensors", phononModelLang = "hi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:hi_shreya", "Shreya (Phonon HI-IN)", NeuralTtsFamily.PHONON, "hi-in", "Hindi", "Feminina", "Voz neural Phonon (HI-IN) • feminina", phononVoiceName = "Shreya", phononVoiceFile = "voices/kZLaGesrIKfpKwyV.safetensors", phononModelLang = "hi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:hi_siddharth", "Siddharth (Phonon HI-IN)", NeuralTtsFamily.PHONON, "hi-in", "Hindi", "Masculina", "Voz neural Phonon (HI-IN) • masculina", phononVoiceName = "Siddharth", phononVoiceFile = "voices/Rvx7upiOiOQ1q1mC.safetensors", phononModelLang = "hi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:hi_aditya", "Aditya (Phonon HI-IN)", NeuralTtsFamily.PHONON, "hi-in", "Hindi", "Masculina", "Voz neural Phonon (HI-IN) • masculina", phononVoiceName = "Aditya", phononVoiceFile = "voices/jVVCNYgum8HHwQ3e.safetensors", phononModelLang = "hi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:hi_rahul", "Rahul (Phonon HI-IN)", NeuralTtsFamily.PHONON, "hi-in", "Hindi", "Masculina", "Voz neural Phonon (HI-IN) • masculina", phononVoiceName = "Rahul", phononVoiceFile = "voices/PvPzJDkSRwW4LuQK.safetensors", phononModelLang = "hi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:sv_mattias", "Mattias (Phonon SV-SE)", NeuralTtsFamily.PHONON, "sv-se", "Sueco", "Masculina", "Voz neural Phonon (SV-SE) • masculina", phononVoiceName = "Mattias", phononVoiceFile = "voices/PiP1wSh70Cudzh8r.safetensors", phononModelLang = "sv", estimatedMb = 75),
+        NeuralVoicePreset("phonon:sv_gustav", "Gustav (Phonon SV-SE)", NeuralTtsFamily.PHONON, "sv-se", "Sueco", "Masculina", "Voz neural Phonon (SV-SE) • masculina", phononVoiceName = "Gustav", phononVoiceFile = "voices/Ziz51z9s7PXM52FN.safetensors", phononModelLang = "sv", estimatedMb = 75),
+        NeuralVoicePreset("phonon:sv_fredrik", "Fredrik (Phonon SV-SE)", NeuralTtsFamily.PHONON, "sv-se", "Sueco", "Masculina", "Voz neural Phonon (SV-SE) • masculina", phononVoiceName = "Fredrik", phononVoiceFile = "voices/h3eV32E3eQhK6fq7.safetensors", phononModelLang = "sv", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ko_yerin", "Yerin (Phonon KO-KR)", NeuralTtsFamily.PHONON, "ko-kr", "Coreano", "Feminina", "Voz neural Phonon (KO-KR) • feminina", phononVoiceName = "Yerin", phononVoiceFile = "voices/m53CDWnTOObw46D8.safetensors", phononModelLang = "ko", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ko_mijin", "Mijin (Phonon KO-KR)", NeuralTtsFamily.PHONON, "ko-kr", "Coreano", "Feminina", "Voz neural Phonon (KO-KR) • feminina", phononVoiceName = "Mijin", phononVoiceFile = "voices/H0WjBRkRqKpzxPh5.safetensors", phononModelLang = "ko", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ko_hyesun", "Hyesun (Phonon KO-KR)", NeuralTtsFamily.PHONON, "ko-kr", "Coreano", "Feminina", "Voz neural Phonon (KO-KR) • feminina", phononVoiceName = "Hyesun", phononVoiceFile = "voices/HCTEsoihszkrGi2w.safetensors", phononModelLang = "ko", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ko_hyunwoo", "Hyunwoo (Phonon KO-KR)", NeuralTtsFamily.PHONON, "ko-kr", "Coreano", "Masculina", "Voz neural Phonon (KO-KR) • masculina", phononVoiceName = "Hyunwoo", phononVoiceFile = "voices/6IV9sp4Tw1mEQxLL.safetensors", phononModelLang = "ko", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ko_jinwoo", "Jinwoo (Phonon KO-KR)", NeuralTtsFamily.PHONON, "ko-kr", "Coreano", "Masculina", "Voz neural Phonon (KO-KR) • masculina", phononVoiceName = "Jinwoo", phononVoiceFile = "voices/aQtjZAz2UFAnBlsT.safetensors", phononModelLang = "ko", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ko_kyungmin", "Kyungmin (Phonon KO-KR)", NeuralTtsFamily.PHONON, "ko-kr", "Coreano", "Masculina", "Voz neural Phonon (KO-KR) • masculina", phononVoiceName = "Kyungmin", phononVoiceFile = "voices/QXVwBfAKlTCQJyrp.safetensors", phononModelLang = "ko", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pl_karolina", "Karolina (Phonon PL-PL)", NeuralTtsFamily.PHONON, "pl-pl", "Polonês", "Feminina", "Voz neural Phonon (PL-PL) • feminina", phononVoiceName = "Karolina", phononVoiceFile = "voices/AdkkAibS2NuBXIoo.safetensors", phononModelLang = "pl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pl_marta", "Marta (Phonon PL-PL)", NeuralTtsFamily.PHONON, "pl-pl", "Polonês", "Feminina", "Voz neural Phonon (PL-PL) • feminina", phononVoiceName = "Marta", phononVoiceFile = "voices/wzz1LszeW9kOSsYy.safetensors", phononModelLang = "pl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pl_natalia", "Natalia (Phonon PL-PL)", NeuralTtsFamily.PHONON, "pl-pl", "Polonês", "Feminina", "Voz neural Phonon (PL-PL) • feminina", phononVoiceName = "Natalia", phononVoiceFile = "voices/3cGDqxECSIwbbKst.safetensors", phononModelLang = "pl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pl_pawe", "Paweł (Phonon PL-PL)", NeuralTtsFamily.PHONON, "pl-pl", "Polonês", "Masculina", "Voz neural Phonon (PL-PL) • masculina", phononVoiceName = "Paweł", phononVoiceFile = "voices/HRhovt10DHZWtLT9.safetensors", phononModelLang = "pl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pl_ukasz", "Łukasz (Phonon PL-PL)", NeuralTtsFamily.PHONON, "pl-pl", "Polonês", "Masculina", "Voz neural Phonon (PL-PL) • masculina", phononVoiceName = "Łukasz", phononVoiceFile = "voices/0Pak5sD3E4uyVSpb.safetensors", phononModelLang = "pl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:pl_micha", "Michał (Phonon PL-PL)", NeuralTtsFamily.PHONON, "pl-pl", "Polonês", "Masculina", "Voz neural Phonon (PL-PL) • masculina", phononVoiceName = "Michał", phononVoiceFile = "voices/1JsurIoznDCTSXrT.safetensors", phononModelLang = "pl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:nl_ingrid", "Ingrid (Phonon NL-NL)", NeuralTtsFamily.PHONON, "nl-nl", "Holandês", "Feminina", "Voz neural Phonon (NL-NL) • feminina", phononVoiceName = "Ingrid", phononVoiceFile = "voices/TMGTBijOEMQhDd6x.safetensors", phononModelLang = "nl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:nl_eva", "Eva (Phonon NL-NL)", NeuralTtsFamily.PHONON, "nl-nl", "Holandês", "Feminina", "Voz neural Phonon (NL-NL) • feminina", phononVoiceName = "Eva", phononVoiceFile = "voices/xHb5UQPRvbzBPuhX.safetensors", phononModelLang = "nl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:nl_annemiek", "Annemiek (Phonon NL-NL)", NeuralTtsFamily.PHONON, "nl-nl", "Holandês", "Feminina", "Voz neural Phonon (NL-NL) • feminina", phononVoiceName = "Annemiek", phononVoiceFile = "voices/lrAO0rYsFwoBIdpH.safetensors", phononModelLang = "nl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:nl_thijs", "Thijs (Phonon NL-NL)", NeuralTtsFamily.PHONON, "nl-nl", "Holandês", "Masculina", "Voz neural Phonon (NL-NL) • masculina", phononVoiceName = "Thijs", phononVoiceFile = "voices/VsPYagmioRP34WvJ.safetensors", phononModelLang = "nl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:nl_rutger", "Rutger (Phonon NL-NL)", NeuralTtsFamily.PHONON, "nl-nl", "Holandês", "Masculina", "Voz neural Phonon (NL-NL) • masculina", phononVoiceName = "Rutger", phononVoiceFile = "voices/7PHhi7FbtTtc6KqE.safetensors", phononModelLang = "nl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:nl_maarten", "Maarten (Phonon NL-NL)", NeuralTtsFamily.PHONON, "nl-nl", "Holandês", "Masculina", "Voz neural Phonon (NL-NL) • masculina", phononVoiceName = "Maarten", phononVoiceFile = "voices/bdMubAaVnuVJ9YoF.safetensors", phononModelLang = "nl", estimatedMb = 75),
+        NeuralVoicePreset("phonon:sv_lovisa", "Lovisa (Phonon SV-SE)", NeuralTtsFamily.PHONON, "sv-se", "Sueco", "Feminina", "Voz neural Phonon (SV-SE) • feminina", phononVoiceName = "Lovisa", phononVoiceFile = "voices/P8ikEI8UDKhWxyEN.safetensors", phononModelLang = "sv", estimatedMb = 75),
+        NeuralVoicePreset("phonon:sv_maja", "Maja (Phonon SV-SE)", NeuralTtsFamily.PHONON, "sv-se", "Sueco", "Feminina", "Voz neural Phonon (SV-SE) • feminina", phononVoiceName = "Maja", phononVoiceFile = "voices/q7ZenNgV6r3XSqGz.safetensors", phononModelLang = "sv", estimatedMb = 75),
+        NeuralVoicePreset("phonon:sv_saga", "Saga (Phonon SV-SE)", NeuralTtsFamily.PHONON, "sv-se", "Sueco", "Feminina", "Voz neural Phonon (SV-SE) • feminina", phononVoiceName = "Saga", phononVoiceFile = "voices/FYQOG9zCxVD3xpaD.safetensors", phononModelLang = "sv", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fi_emmi", "Emmi (Phonon FI-FI)", NeuralTtsFamily.PHONON, "fi-fi", "Finlandês", "Feminina", "Voz neural Phonon (FI-FI) • feminina", phononVoiceName = "Emmi", phononVoiceFile = "voices/gfk9VOQEKFfIIUez.safetensors", phononModelLang = "fi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fi_aino", "Aino (Phonon FI-FI)", NeuralTtsFamily.PHONON, "fi-fi", "Finlandês", "Feminina", "Voz neural Phonon (FI-FI) • feminina", phononVoiceName = "Aino", phononVoiceFile = "voices/GaFJ6DaiBtM9Q0ur.safetensors", phononModelLang = "fi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fi_sami", "Sami (Phonon FI-FI)", NeuralTtsFamily.PHONON, "fi-fi", "Finlandês", "Masculina", "Voz neural Phonon (FI-FI) • masculina", phononVoiceName = "Sami", phononVoiceFile = "voices/NdveHDEwQSnuPmlA.safetensors", phononModelLang = "fi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fi_petri", "Petri (Phonon FI-FI)", NeuralTtsFamily.PHONON, "fi-fi", "Finlandês", "Masculina", "Voz neural Phonon (FI-FI) • masculina", phononVoiceName = "Petri", phononVoiceFile = "voices/FNNORZdLMmuYp91E.safetensors", phononModelLang = "fi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:fi_juha", "Juha (Phonon FI-FI)", NeuralTtsFamily.PHONON, "fi-fi", "Finlandês", "Masculina", "Voz neural Phonon (FI-FI) • masculina", phononVoiceName = "Juha", phononVoiceFile = "voices/CcbGTEi5TjGqfxy8.safetensors", phononModelLang = "fi", estimatedMb = 75),
+        NeuralVoicePreset("phonon:no_hanne", "Hanne (Phonon NO-NO)", NeuralTtsFamily.PHONON, "no-no", "Norueguês", "Feminina", "Voz neural Phonon (NO-NO) • feminina", phononVoiceName = "Hanne", phononVoiceFile = "voices/TpKpxbBelOMORwqI.safetensors", phononModelLang = "no", estimatedMb = 75),
+        NeuralVoicePreset("phonon:no_marte", "Marte (Phonon NO-NO)", NeuralTtsFamily.PHONON, "no-no", "Norueguês", "Feminina", "Voz neural Phonon (NO-NO) • feminina", phononVoiceName = "Marte", phononVoiceFile = "voices/SiKWGHafDxoBjXeT.safetensors", phononModelLang = "no", estimatedMb = 75),
+        NeuralVoicePreset("phonon:no_eirik", "Eirik (Phonon NO-NO)", NeuralTtsFamily.PHONON, "no-no", "Norueguês", "Masculina", "Voz neural Phonon (NO-NO) • masculina", phononVoiceName = "Eirik", phononVoiceFile = "voices/6xtZodQeUOVgDiC9.safetensors", phononModelLang = "no", estimatedMb = 75),
+        NeuralVoicePreset("phonon:no_morten", "Morten (Phonon NO-NO)", NeuralTtsFamily.PHONON, "no-no", "Norueguês", "Masculina", "Voz neural Phonon (NO-NO) • masculina", phononVoiceName = "Morten", phononVoiceFile = "voices/Zmp54cW7BVIYDY3P.safetensors", phononModelLang = "no", estimatedMb = 75),
+        NeuralVoicePreset("phonon:no_kjetil", "Kjetil (Phonon NO-NO)", NeuralTtsFamily.PHONON, "no-no", "Norueguês", "Masculina", "Voz neural Phonon (NO-NO) • masculina", phononVoiceName = "Kjetil", phononVoiceFile = "voices/43ZbaUGrnA3H4fWf.safetensors", phononModelLang = "no", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ja_yui", "Yui (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Feminina", "Voz neural Phonon (JA-JP) • feminina", phononVoiceName = "Yui", phononVoiceFile = "voices/hbEXKABK1hUi4NQZ.safetensors", phononModelLang = "ja", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ja_rina", "Rina (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Feminina", "Voz neural Phonon (JA-JP) • feminina", phononVoiceName = "Rina", phononVoiceFile = "voices/NzvUwgIwDOX0yHRH.safetensors", phononModelLang = "ja", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ja_haruka", "Haruka (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Feminina", "Voz neural Phonon (JA-JP) • feminina", phononVoiceName = "Haruka", phononVoiceFile = "voices/DKEh7gWf5QisCWB8.safetensors", phononModelLang = "ja", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ja_kenji", "Kenji (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Masculina", "Voz neural Phonon (JA-JP) • masculina", phononVoiceName = "Kenji", phononVoiceFile = "voices/P9Jm4SxNHyfNo00n.safetensors", phononModelLang = "ja", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ja_takumi", "Takumi (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Masculina", "Voz neural Phonon (JA-JP) • masculina", phononVoiceName = "Takumi", phononVoiceFile = "voices/X4bPnlXBXoWuBrEY.safetensors", phononModelLang = "ja", estimatedMb = 75),
+        NeuralVoicePreset("phonon:ja_haruto", "Haruto (Phonon JA-JP)", NeuralTtsFamily.PHONON, "ja-jp", "Japonês", "Masculina", "Voz neural Phonon (JA-JP) • masculina", phononVoiceName = "Haruto", phononVoiceFile = "voices/oTELpIPLXz0V1T0X.safetensors", phononModelLang = "ja", estimatedMb = 75),
+    )
+
     private val KOKORO_PARADEE_VOICES: List<NeuralVoicePreset> = KOKORO_ORIGINAL_VOICES
         .filter { it.family == NeuralTtsFamily.KOKORO }
         .map { orig ->
@@ -320,6 +516,7 @@ object OfflineNeuralVoiceCatalog {
         addAll(KOKORO_ORIGINAL_VOICES.filter { it.family == NeuralTtsFamily.KOKORO })
         addAll(KOKORO_PARADEE_VOICES)
         addAll(KOKORO_ORIGINAL_VOICES.filter { it.family != NeuralTtsFamily.KOKORO })
+        addAll(PHONON_VOICES)
     }
 
     fun findVoice(id: String?): NeuralVoicePreset? {
@@ -356,6 +553,7 @@ object OfflineNeuralVoiceCatalog {
                 "ro" -> "Romeno"
                 "el" -> "Grego"
                 "ca" -> "Catalão"
+                "ko" -> "Coreano"
                 "hu" -> "Húngaro"
                 "fa" -> "Persa"
                 "sw" -> "Suaíli"

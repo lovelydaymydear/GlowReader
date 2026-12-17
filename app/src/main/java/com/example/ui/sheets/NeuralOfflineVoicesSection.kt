@@ -88,6 +88,8 @@ data class NeuralVoiceActions(
     val onDeleteKokoroBase: () -> Unit = {},
     val onDownloadPocketBase: () -> Unit = {},
     val onDeletePocketBase: () -> Unit = {},
+    val onDownloadPhononBase: () -> Unit = {},
+    val onDeletePhononBase: () -> Unit = {},
     val onDownloadNeuralVoice: (String) -> Unit = {},
     val onDeleteNeuralVoice: (String) -> Unit = {},
     val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
@@ -116,6 +118,9 @@ fun NeuralOfflineVoicesSection(
 
     val isKokoroBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
     val isPocketBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
+    val phononBaseId = OfflineNeuralVoiceCatalog.phononBaseModelId(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
+    val isPhononBaseDownloading = neuralState.activeDownloadId == phononBaseId
+    val isPhononPtReady = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG in neuralState.phononReadyLangs
 
     // Kokoro base + Offline inventory status card
     Surface(
@@ -147,7 +152,7 @@ fun NeuralOfflineVoicesSection(
                     val readyCount = neuralState.downloadedVoiceIds.size + neuralState.clonedVoices.size
                     val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
                     Text(
-                        text = "Kokoro Original • Kokoro Paradee • Piper VITS • Pocket TTS • $readyCount prontas ($storageLabel)",
+                        text = "Kokoro Original • Kokoro Paradee • Piper VITS • Pocket TTS • Phonon • $readyCount prontas ($storageLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.8f)
                     )
@@ -272,6 +277,63 @@ fun NeuralOfflineVoicesSection(
                     }
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isPhononPtReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Phonon Português instalado",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = actions.onDeletePhononBase,
+                        enabled = neuralState.activeDownloadId == null
+                    ) {
+                        Text("Remover")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = actions.onDownloadPhononBase,
+                        enabled = neuralState.activeDownloadId == null,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_phonon_base_btn")
+                    ) {
+                        if (isPhononBaseDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixando...")
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixar Phonon PT (~75 MB)")
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "Phonon (Gradium): vozes neurais rápidas em CPU. O modelo PT é CC BY-NC 4.0 e pede token Hugging Face (PHONON_HF_TOKEN).",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.onSurface.copy(alpha = 0.7f)
+            )
 
             if (!neuralState.lastError.isNullOrBlank()) {
                 Text(
@@ -615,6 +677,7 @@ private fun NeuralVoicePickerDialog(
                         "KOKORO_PARADEE" to "Kokoro Paradee",
                         "PARLER" to "Piper VITS",
                         "POCKET" to "Pocket (Kyutai)",
+                        "PHONON" to "Phonon (Gradium)",
                         "CLONED" to "Clonadas (${neuralState.clonedVoices.size})"
                     ).forEach { (key, label) ->
                         FilterChip(
@@ -864,6 +927,7 @@ private fun NeuralPresetVoiceRow(
                                 voice.isKokoroParadee -> "Baixar Kokoro Paradee"
                                 voice.isKokoroBacked -> "Baixar Kokoro Original"
                                 voice.isPocketBacked -> "Baixar Prompt + Pocket"
+                                voice.isPhononBacked -> "Baixar Phonon (modelo + voz)"
                                 else -> "Baixar (~${voice.estimatedMb} MB)"
                             },
                             maxLines = 1,

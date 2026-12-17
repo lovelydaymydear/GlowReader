@@ -3,8 +3,11 @@ package com.example.engine
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
+import com.example.engine.phonon.PhononNativeSupport
+import com.example.engine.phonon.PhononTTS
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
@@ -58,6 +61,7 @@ import kotlin.math.sqrt
 data class NeuralEngineUiState(
     val isKokoroBaseReady: Boolean = false,
     val isPocketBaseReady: Boolean = false,
+    val phononReadyLangs: Set<String> = emptySet(),
     val downloadedVoiceIds: Set<String> = emptySet(),
     val activeDownloadId: String? = null,
     val activeDownloadProgress: Float = 0f,
@@ -75,6 +79,8 @@ class OfflineNeuralTtsEngine(context: Context) {
     private val pocketPromptsDir: File get() = File(rootDir, "pocket_prompts").apply { mkdirs() }
     private val piperDir: File get() = File(rootDir, "piper_v1").apply { mkdirs() }
     private val clonesDir: File get() = File(rootDir, "clones").apply { mkdirs() }
+    private val phononRootDir: File get() = File(rootDir, "phonon").apply { mkdirs() }
+    private val phononTtsCache = LinkedHashMap<String, PhononTTS>(2, 0.75f, true)
 
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -115,6 +121,9 @@ class OfflineNeuralTtsEngine(context: Context) {
         unwrapNestedModelRootIfNeeded(kokoroDir, listOf("model.int8.onnx", "model.onnx", "voices.bin"))
         val kokoroReady = hasValidKokoroBase(kokoroDir)
         val pocketReady = hasValidPocketBase(pocketDir)
+        val phononReadyLangs = listOf("en", "pt", "es", "fr", "de", "it", "ar", "hi", "ja", "ko", "nl", "pl", "sv", "no", "fi")
+            .filter { hasValidPhononModel(phononModelDir(it)) }
+            .toSet()
 
         val downloaded = buildSet {
             OfflineNeuralVoiceCatalog.ALL_VOICES.forEach { preset ->
@@ -128,6 +137,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             it.copy(
                 isKokoroBaseReady = kokoroReady,
                 isPocketBaseReady = pocketReady,
+                phononReadyLangs = phononReadyLangs,
                 downloadedVoiceIds = downloaded,
                 storageUsedMb = (totalBytes / (1024f * 1024f))
             )
@@ -181,8 +191,42 @@ class OfflineNeuralTtsEngine(context: Context) {
                 val langPocketReady = pocketReady || hasValidPocketBase(pocketDirForLang(langPrefix))
                 langPocketReady && promptFile.exists() && promptFile.length() > 4096L
             }
+            preset.isPhononBacked -> {
+                val lang = preset.phononModelLang.lowercase()
+                hasValidPhononModel(phononModelDir(lang)) && phononVoiceFile(preset).let { it.exists() && it.length() > 512L }
+            }
             else -> false
         }
+    }
+
+    private fun phononModelDir(langPrefix: String): File =
+        File(phononRootDir, "phonon-${langPrefix.lowercase()}")
+
+    private fun phononVoiceFile(preset: NeuralVoicePreset): File =
+        File(phononModelDir(preset.phononModelLang), "voices/${preset.phononVoiceName}.safetensors")
+
+    private fun hasValidPhononModel(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        val config = File(dir, "config.json")
+        val tokenizer = File(dir, "tokenizer.json")
+        val weights = File(dir, "model.q8.gguf").takeIf { it.isFile } ?: return false
+        val defaultVoice = File(dir, "default-voice.safetensors")
+        return config.isFile && config.length() > 100L &&
+            tokenizer.isFile && tokenizer.length() > 10_000L &&
+            weights.isFile && weights.length() > 40_000_000L &&
+            defaultVoice.isFile && defaultVoice.length() > 10_000L
+    }
+
+    private fun phononAuthHeaders(langPrefix: String): Map<String, String> {
+        val token = runCatching { BuildConfig.PHONON_HF_TOKEN }.getOrDefault("").trim()
+        return if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
+    }
+
+    private fun phononAuthHint(langPrefix: String): String {
+        val lang = langPrefix.lowercase()
+        if (!OfflineNeuralVoiceCatalog.phononRequiresToken(lang)) return ""
+        if (phononAuthHeaders(lang).isNotEmpty()) return " Confira se o token tem acesso ao modelo ${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}."
+        return " O modelo Phonon ${lang.uppercase()} (${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}) é restrito no Hugging Face (CC BY-NC 4.0): aceite os termos em huggingface.co/gradium/phonon-40m-$lang e configure PHONON_HF_TOKEN no build."
     }
 
     private fun hasValidKokoroBase(dir: File): Boolean = isValidKokoroBaseDirectory(dir)
@@ -379,6 +423,74 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    suspend fun downloadPhononBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG): Result<Unit> = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val lang = langPrefix.lowercase()
+            val taskId = "neural:${OfflineNeuralVoiceCatalog.phononBaseModelId(lang)}"
+            val taskTitle = "Baixando modelo Phonon ${lang.uppercase()}"
+            activeDownloadJob = currentCoroutineContext()[Job]
+            try {
+                _state.update {
+                    it.copy(
+                        activeDownloadId = OfflineNeuralVoiceCatalog.phononBaseModelId(lang),
+                        activeDownloadProgress = 0.02f,
+                        lastError = null
+                    )
+                }
+                DownloadNotificationBridge.updateTask(
+                    context = appContext,
+                    taskId = taskId,
+                    title = taskTitle,
+                    detail = "Conectando ao Hugging Face...",
+                    progress = 0.02f,
+                    forceNotify = true,
+                    onCancel = { cancelActiveDownload() }
+                )
+                ensurePhononModelInstalledLocked(
+                    langPrefix = lang,
+                    progressStart = 0.02f,
+                    progressEnd = 0.99f,
+                    notifTaskId = taskId,
+                    notifTitle = taskTitle
+                )
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(
+                    context = appContext,
+                    taskId = taskId,
+                    completionTitle = "Phonon ${lang.uppercase()} pronto offline",
+                    completionDetail = "Modelo Phonon da Gradium instalado."
+                )
+                refreshLocalInventory()
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+                }
+                DownloadNotificationBridge.completeTask(appContext, taskId)
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Phonon model download failed ($lang)", e)
+                val msg = e.localizedMessage ?: "Falha ao baixar o modelo Phonon ${lang.uppercase()}."
+                _state.update {
+                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
+                }
+                DownloadNotificationBridge.failTask(
+                    context = appContext,
+                    taskId = taskId,
+                    errorTitle = "Erro ao baixar Phonon ${lang.uppercase()}",
+                    errorDetail = msg
+                )
+                Result.failure(e)
+            } finally {
+                if (activeDownloadJob == currentCoroutineContext()[Job]) {
+                    activeDownloadJob = null
+                }
+            }
+        }
+    }
+
     suspend fun downloadVoicePack(voiceId: String): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
             val preset = resolvePresetOrLegacyAlias(voiceId)
@@ -404,6 +516,34 @@ class OfflineNeuralTtsEngine(context: Context) {
                     onCancel = { cancelActiveDownload() }
                 )
                 when {
+                    preset.isPhononBacked -> {
+                        val lang = preset.phononModelLang.lowercase()
+                        ensurePhononModelInstalledLocked(
+                            langPrefix = lang,
+                            progressStart = 0.02f,
+                            progressEnd = 0.86f,
+                            notifTaskId = taskId,
+                            notifTitle = taskTitle
+                        )
+                        val dest = phononVoiceFile(preset)
+                        if (!dest.exists() || dest.length() <= 512L) {
+                            downloadFileTo(
+                                url = OfflineNeuralVoiceCatalog.phononVoiceUrl(preset),
+                                dest = dest,
+                                headers = emptyMap()
+                            ) { frac, detail ->
+                                val totalProg = 0.86f + frac * 0.13f
+                                _state.update { it.copy(activeDownloadProgress = totalProg) }
+                                DownloadNotificationBridge.updateTask(
+                                    context = appContext,
+                                    taskId = taskId,
+                                    title = taskTitle,
+                                    detail = detail,
+                                    progress = totalProg
+                                )
+                            }
+                        }
+                    }
                     preset.isKokoroBacked -> {
                         ensureKokoroBaseInstalledLocked(
                             progressStart = 0.02f,
@@ -575,9 +715,101 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    private suspend fun ensurePhononModelInstalledLocked(
+        langPrefix: String,
+        progressStart: Float,
+        progressEnd: Float,
+        notifTaskId: String? = null,
+        notifTitle: String = "Phonon"
+    ) {
+        val lang = langPrefix.lowercase()
+        val dir = phononModelDir(lang)
+        unwrapNestedModelRootIfNeeded(dir, listOf("config.json", "tokenizer.json", "model.q8.gguf"))
+        if (hasValidPhononModel(dir)) return
+
+        synthesisMutex.withLock {
+            ttsMutex.withLock {
+                phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
+            }
+            if (dir.exists()) dir.deleteRecursively()
+        }
+
+        val staging = File(phononRootDir, "phonon-$lang.staging")
+        if (staging.exists()) staging.deleteRecursively()
+        staging.mkdirs()
+
+        val headers = phononAuthHeaders(lang)
+        val files = listOf(
+            "config.json" to 0.02f,
+            "tokenizer.json" to 0.06f,
+            "model.q8.gguf" to 0.90f,
+            "default-voice.safetensors" to 0.02f
+        )
+        val span = (progressEnd - progressStart).coerceAtLeast(0.01f)
+        var cursor = progressStart
+        try {
+            for ((fileName, weight) in files) {
+                currentCoroutineContext().ensureActive()
+                val fileStart = cursor
+                val fileEnd = fileStart + span * weight
+                cursor = fileEnd
+                val dest = File(staging, fileName)
+                try {
+                    downloadFileTo(
+                        url = OfflineNeuralVoiceCatalog.phononModelFileUrl(lang, fileName),
+                        dest = dest,
+                        headers = headers
+                    ) { frac, detail ->
+                        val p = fileStart + (fileEnd - fileStart) * frac
+                        _state.update { it.copy(activeDownloadProgress = p) }
+                        if (notifTaskId != null) {
+                            DownloadNotificationBridge.updateTask(
+                                context = appContext,
+                                taskId = notifTaskId,
+                                title = notifTitle,
+                                detail = "$fileName • $detail",
+                                progress = p
+                            )
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    val message = e.localizedMessage.orEmpty()
+                    if (message.contains("401") || message.contains("403")) {
+                        error("Acesso negado (${message}) ao baixar $fileName do Phonon.${phononAuthHint(lang)}")
+                    }
+                    throw e
+                }
+            }
+            if (!hasValidPhononModel(staging)) {
+                error("Arquivos do modelo Phonon ${lang.uppercase()} vieram incompletos. Tente baixar novamente.")
+            }
+            val existingVoices = File(dir, "voices")
+            val preservedVoices = File(staging, "voices").apply { mkdirs() }
+            if (existingVoices.isDirectory) {
+                existingVoices.listFiles()?.forEach { f ->
+                    runCatching { f.copyTo(File(preservedVoices, f.name), overwrite = true) }
+                }
+            }
+            if (dir.exists()) dir.deleteRecursively()
+            if (!staging.renameTo(dir)) {
+                staging.copyRecursively(dir, overwrite = true)
+                staging.deleteRecursively()
+            }
+            _state.update { it.copy(activeDownloadProgress = progressEnd) }
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw e
+        }
+    }
+
     suspend fun deleteVoicePack(voiceId: String) = withContext(Dispatchers.IO) {
         val preset = resolvePresetOrLegacyAlias(voiceId) ?: return@withContext
         when {
+            preset.isPhononBacked -> {
+                runCatching { phononVoiceFile(preset).delete() }
+            }
             preset.isPiperBacked -> {
                 synthesisMutex.withLock {
                     ttsMutex.withLock {
@@ -623,6 +855,17 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
             pocketDir.mkdirs()
             pocketPromptsDir.mkdirs()
+        }
+        refreshLocalInventory()
+    }
+
+    suspend fun deletePhononBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG) = withContext(Dispatchers.IO) {
+        val lang = langPrefix.lowercase()
+        synthesisMutex.withLock {
+            ttsMutex.withLock {
+                phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
+            }
+            runCatching { phononModelDir(lang).deleteRecursively() }
         }
         refreshLocalInventory()
     }
@@ -804,6 +1047,15 @@ class OfflineNeuralTtsEngine(context: Context) {
                             ?: return@withContext Result.failure(
                                 IllegalStateException("Voz neural não encontrada: $voiceOrCloneId")
                             )
+
+                        if (effectivePreset.isPhononBacked) {
+                            return@withContext runPhononSynthesisPipeline(
+                                preset = effectivePreset,
+                                text = rawText,
+                                pitch = pitch,
+                                voiceQuality = voiceQuality
+                            )
+                        }
 
                         val isParadee = effectivePreset.isKokoroParadee
                         val maxChars = if (effectivePreset.isKokoroBacked) {
@@ -1087,6 +1339,94 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
         } finally {
             livePlaybackPriorityCount.decrementAndGet()
+        }
+    }
+
+    private suspend fun getOrCreatePhononTts(langPrefix: String, voiceName: String): PhononTTS = ttsMutex.withLock {
+        val lang = langPrefix.lowercase()
+        val dir = phononModelDir(lang)
+        if (!hasValidPhononModel(dir)) {
+            error("Modelo Phonon ${lang.uppercase()} ainda não foi baixado nas Vozes Neurais Offline.")
+        }
+        phononTtsCache[lang]?.let { existing ->
+            if (runCatching { existing.setVoice(voiceName) }.isSuccess) {
+                return@withLock existing
+            }
+            phononTtsCache.remove(lang)
+            runCatching { existing.close() }
+        }
+        while (phononTtsCache.size >= 1) {
+            val key = phononTtsCache.keys.firstOrNull() ?: break
+            phononTtsCache.remove(key)?.let { runCatching { it.close() } }
+        }
+        runCatching { android.system.Os.setenv("RAYON_NUM_THREADS", "2", true) }
+        val instance = PhononTTS(dir.absolutePath, lang)
+        try {
+            instance.setVoice(voiceName)
+        } catch (t: Throwable) {
+            runCatching { instance.close() }
+            throw IllegalStateException(
+                "Voz '$voiceName' não está disponível no modelo Phonon ${lang.uppercase()}. Reinstale a voz.",
+                t
+            )
+        }
+        phononTtsCache[lang] = instance
+        instance
+    }
+
+    private suspend fun runPhononSynthesisPipeline(
+        preset: NeuralVoicePreset,
+        text: String,
+        pitch: Float,
+        voiceQuality: TtsVoiceQuality
+    ): Result<Pair<ByteArray, Long>> {
+        return try {
+            if (!PhononNativeSupport.isAbiSupported()) {
+                return Result.failure(
+                    IllegalStateException("Phonon requer Android ARM64 (arm64-v8a) ou emulador x86_64. Este aparelho não é compatível.")
+                )
+            }
+            val tts = getOrCreatePhononTts(preset.phononModelLang, preset.phononVoiceName.orEmpty())
+            val collected = ArrayList<Float>(24_000 * 4)
+            tts.speak(text) { pcm ->
+                if (pcm.isNotEmpty()) {
+                    for (s in pcm) collected.add(s)
+                }
+                true
+            }
+            if (collected.isEmpty()) {
+                return Result.failure(IllegalStateException("Áudio Phonon vazio gerado (${preset.displayName})."))
+            }
+            var monoFloat = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
+                samples = collected.toFloatArray(),
+                gentleDeHarsh = false
+            )
+            val nativeRate = 24_000
+            applySmoothEdgeFades(monoFloat, nativeRate, fadeMs = 8)
+            val pitchMul = pitch.coerceIn(0.72f, 1.42f)
+            if (abs(pitchMul - 1.0f) >= 0.025f) {
+                monoFloat = VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+                    pcm = monoFloat,
+                    sampleRate = nativeRate,
+                    pitchRatio = pitchMul,
+                    brightnessTilt = 0.5f
+                )
+            }
+            Result.success(
+                finalizeNativeFloatToTrimmed48kPcm(
+                    nativeFloat = monoFloat,
+                    nativeRate = nativeRate,
+                    voiceQuality = voiceQuality,
+                    isParadee = false
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "Phonon synthesis failed (${preset.id})", t)
+            Result.failure(
+                if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha nativa no motor Phonon.", t)
+            )
         }
     }
 
@@ -1663,12 +2003,19 @@ class OfflineNeuralTtsEngine(context: Context) {
         url: String,
         dest: File,
         onProgress: (Float, String) -> Unit
+    ) = downloadFileTo(url, dest, emptyMap(), onProgress)
+
+    private suspend fun downloadFileTo(
+        url: String,
+        dest: File,
+        headers: Map<String, String>,
+        onProgress: (Float, String) -> Unit
     ) {
         dest.parentFile?.mkdirs()
         val partFile = File(dest.parentFile, "${dest.name}.part")
         runCatching { if (partFile.exists()) partFile.delete() }
 
-        val probe = probeDownloadRangeSupport(url)
+        val probe = probeDownloadRangeSupport(url, headers)
         val totalLen = probe.contentLength
         val canParallel = probe.acceptsRanges && totalLen >= 2_000_000L
 
@@ -1676,7 +2023,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             var parallelOk = false
             if (canParallel) {
                 parallelOk = runCatching {
-                    downloadParallelRanges(probe.resolvedUrl, partFile, totalLen, onProgress)
+                    downloadParallelRanges(probe.resolvedUrl, partFile, totalLen, headers, onProgress)
                     partFile.exists() && partFile.length() == totalLen
                 }.getOrElse { ce ->
                     if (ce is CancellationException) throw ce
@@ -1688,7 +2035,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 }
             }
             if (!parallelOk) {
-                downloadSingleStreamFast(probe.resolvedUrl, partFile, totalLen, onProgress)
+                downloadSingleStreamFast(probe.resolvedUrl, partFile, totalLen, headers, onProgress)
                 if (totalLen > 0L && partFile.length() != totalLen) {
                     error("Download incompleto (${partFile.length()} de $totalLen bytes).")
                 }
@@ -1706,14 +2053,28 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    /** Only sends auth headers to Hugging Face itself, never to the signed CDN redirect URL. */
+    private fun Request.Builder.applyDownloadHeaders(url: String, headers: Map<String, String>) {
+        if (headers.isEmpty()) return
+        val host = runCatching { java.net.URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host == "huggingface.co" || host.endsWith(".huggingface.co")) {
+            headers.forEach { (k, v) -> header(k, v) }
+        }
+    }
+
     private data class RangeProbeResult(
         val resolvedUrl: String,
         val contentLength: Long,
         val acceptsRanges: Boolean
     )
 
-    private fun probeDownloadRangeSupport(url: String): RangeProbeResult {
-        val headReq = Request.Builder().url(url).head().build()
+    private fun probeDownloadRangeSupport(
+        url: String,
+        headers: Map<String, String> = emptyMap()
+    ): RangeProbeResult {
+        val headReq = Request.Builder().url(url).apply {
+            applyDownloadHeaders(url, headers)
+        }.head().build()
         runCatching {
             httpClient.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -1726,7 +2087,10 @@ class OfflineNeuralTtsEngine(context: Context) {
                 }
             }
         }
-        val rangeProbe = Request.Builder().url(url).header("Range", "bytes=0-0").build()
+        val rangeProbe = Request.Builder().url(url).apply {
+            applyDownloadHeaders(url, headers)
+            header("Range", "bytes=0-0")
+        }.build()
         return runCatching {
             httpClient.newCall(rangeProbe).execute().use { resp ->
                 val finalUrl = resp.request.url.toString()
@@ -1747,6 +2111,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         url: String,
         partFile: File,
         totalLen: Long,
+        headers: Map<String, String>,
         onProgress: (Float, String) -> Unit
     ) = coroutineScope {
         RandomAccessFile(partFile, "rw").use { raf ->
@@ -1769,6 +2134,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             else async(Dispatchers.IO) {
                 val req = Request.Builder()
                     .url(url)
+                    .apply { applyDownloadHeaders(url, headers) }
                     .header("Range", "bytes=$start-$end")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -1826,10 +2192,13 @@ class OfflineNeuralTtsEngine(context: Context) {
         url: String,
         partFile: File,
         knownTotalLen: Long,
+        headers: Map<String, String>,
         onProgress: (Float, String) -> Unit
     ) {
         val startedAtMs = SystemClock.elapsedRealtime()
-        val req = Request.Builder().url(url).build()
+        val req = Request.Builder().url(url).apply {
+            applyDownloadHeaders(url, headers)
+        }.build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 error("Download HTTP ${resp.code} para ${partFile.name}")

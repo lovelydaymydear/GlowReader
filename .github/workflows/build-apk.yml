@@ -74,6 +74,25 @@ jobs:
             -o "$ROOT_DIR/$JNILIBS_DIR" \
             build --release
 
+      - name: Compilar biblioteca nativa Phonon (libptts_ffi.so)
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -n "$NDK_DIR" ]; then
+            export ANDROID_NDK_HOME="$NDK_DIR"
+            export ANDROID_NDK_ROOT="$NDK_DIR"
+          fi
+
+          RUST_DIR=$(find . -maxdepth 4 -path "*/Cargo.toml" -exec grep -l 'name = "glowtts_native"' {} + | head -n 1 | xargs -r dirname)
+          APP_DIR=$(cd "$RUST_DIR/../.." && pwd)/app
+          mkdir -p "$APP_DIR/src/main/jniLibs"
+
+          git clone --depth 1 --branch v0.9.0 https://github.com/gradium-ai/xn-ptts.git /tmp/xn-ptts
+          cd /tmp/xn-ptts
+          bash android/build.sh
+          cp -r android/jniLibs/* "$APP_DIR/src/main/jniLibs/"
+          ls -la "$APP_DIR/src/main/jniLibs/arm64-v8a" "$APP_DIR/src/main/jniLibs/x86_64"
+
       - name: Configurar Gradle no ambiente
         uses: gradle/actions/setup-gradle@v5
         with:
@@ -143,6 +162,8 @@ jobs:
           fi
 
       - name: Localizar pasta do projeto e gerar APK
+        env:
+          PHONON_HF_TOKEN: ${{ secrets.PHONON_HF_TOKEN }}
         run: |
           PROJECT_DIR=$(find . -maxdepth 3 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -printf "%h\n" | head -n 1)
           if [ -z "$PROJECT_DIR" ]; then
