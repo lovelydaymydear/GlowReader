@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.local.TtsExpressiveness
@@ -9,7 +10,9 @@ import com.example.data.local.TtsVoiceQuality
 import com.example.engine.kitten.KittenTtsEngine
 import com.example.engine.kitten.KittenVoicePack
 import com.example.engine.kitten.KittenWordTiming
+import com.example.engine.phonon.PhononModelImportHelper
 import com.example.engine.phonon.PhononNativeSupport
+import com.example.engine.phonon.PhononPickedFileKind
 import com.example.engine.phonon.PhononTTS
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
@@ -50,6 +53,7 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -68,6 +72,7 @@ data class NeuralEngineUiState(
     val pocketReadyLangs: Set<String> = emptySet(),
     val isKittenBaseReady: Boolean = false,
     val phononReadyLangs: Set<String> = emptySet(),
+    val isPhononMultilingualReady: Boolean = false,
     val downloadedVoiceIds: Set<String> = emptySet(),
     val activeDownloadId: String? = null,
     val activeDownloadProgress: Float = 0f,
@@ -140,9 +145,15 @@ class OfflineNeuralTtsEngine(context: Context) {
         }.toSet()
         val kittenLang = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG
         val kittenReady = KittenTtsEngine.isValidDir(kittenModelDir(kittenLang), kittenLang)
-        val phononReadyLangs = listOf("en", "pt", "es", "fr", "de", "it", "ar", "hi", "ja", "ko", "nl", "pl", "sv", "no", "fi")
-            .filter { hasValidPhononModel(phononModelDir(it)) }
-            .toSet()
+        val phononMultiDir = phononMultilingualDir()
+        val phononMultiReady = hasValidPhononModel(phononMultiDir)
+        val phononMultiLangs = if (phononMultiReady) installedPhononLanguages(phononMultiDir) else emptySet()
+        val phononReadyLangs = buildSet {
+            addAll(phononMultiLangs)
+            OfflineNeuralVoiceCatalog.PHONON_SUPPORTED_LANGS
+                .filter { hasValidPhononModel(phononModelDir(it)) }
+                .forEach { add(it) }
+        }
 
         val downloaded = buildSet {
             OfflineNeuralVoiceCatalog.ALL_VOICES.forEach { preset ->
@@ -159,6 +170,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 pocketReadyLangs = pocketReadyLangs,
                 isKittenBaseReady = kittenReady,
                 phononReadyLangs = phononReadyLangs,
+                isPhononMultilingualReady = phononMultiReady,
                 hasPhononHfToken = phononHfToken().isNotBlank(),
                 downloadedVoiceIds = downloaded,
                 storageUsedMb = (totalBytes / (1024f * 1024f))
@@ -227,7 +239,8 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
             preset.isPhononBacked -> {
                 val lang = preset.phononModelLang.lowercase()
-                hasValidPhononModel(phononModelDir(lang)) && phononVoiceFile(preset).let { it.exists() && it.length() > 512L }
+                val modelDir = resolveInstalledPhononModelDir(lang) ?: return false
+                phononVoiceFileIn(modelDir, preset).let { it.exists() && it.length() > 512L }
             }
             preset.isKittenBacked -> {
                 val lang = preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()
@@ -240,23 +253,44 @@ class OfflineNeuralTtsEngine(context: Context) {
     private fun phononModelDir(langPrefix: String): File =
         File(phononRootDir, "phonon-${langPrefix.lowercase()}")
 
+    private fun phononMultilingualDir(): File =
+        phononModelDir(OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_KEY)
+
+    private fun installedPhononLanguages(dir: File): Set<String> {
+        val parsed = PhononModelImportHelper.readConfigLanguages(File(dir, "config.json"))
+        return if (parsed.isNotEmpty()) parsed
+        else if (dir.name == phononMultilingualDir().name) PhononModelImportHelper.MULTILINGUAL_DEFAULT_LANGS
+        else emptySet()
+    }
+
+    /** Prefers a dedicated per-language Phonon checkpoint, then falls back to the shared multilingual one. */
+    private fun resolveInstalledPhononModelDir(langPrefix: String): File? {
+        val lang = langPrefix.lowercase()
+        val dedicated = phononModelDir(lang)
+        if (hasValidPhononModel(dedicated)) return dedicated
+        if (lang != OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_KEY) {
+            val multi = phononMultilingualDir()
+            if (hasValidPhononModel(multi) && lang in installedPhononLanguages(multi)) {
+                return multi
+            }
+        }
+        return null
+    }
+
     private fun kittenModelDir(langPrefix: String): File =
         File(kittenRootDir, "kitten-${langPrefix.lowercase()}")
 
-    private fun phononVoiceFile(preset: NeuralVoicePreset): File =
-        File(phononModelDir(preset.phononModelLang), "voices/${preset.phononVoiceName}.safetensors")
+    private fun phononVoiceFileIn(modelDir: File, preset: NeuralVoicePreset): File =
+        File(modelDir, "voices/${preset.phononVoiceName}.safetensors")
 
-    private fun hasValidPhononModel(dir: File): Boolean {
-        if (!dir.isDirectory) return false
-        val config = File(dir, "config.json")
-        val tokenizer = File(dir, "tokenizer.json")
-        val weights = File(dir, "model.q8.gguf").takeIf { it.isFile } ?: return false
-        val defaultVoice = File(dir, "default-voice.safetensors")
-        return config.isFile && config.length() > 100L &&
-            tokenizer.isFile && tokenizer.length() > 10_000L &&
-            weights.isFile && weights.length() > 40_000_000L &&
-            defaultVoice.isFile && defaultVoice.length() > 10_000L
+    private fun phononVoiceFile(preset: NeuralVoicePreset): File {
+        val dir = resolveInstalledPhononModelDir(preset.phononModelLang)
+            ?: phononModelDir(preset.phononModelLang)
+        return phononVoiceFileIn(dir, preset)
     }
+
+    private fun hasValidPhononModel(dir: File): Boolean =
+        PhononModelImportHelper.isValidCheckpointDir(dir)
 
     /** Token saved in the app takes precedence over the optional build-time PHONON_HF_TOKEN. */
     fun phononHfToken(): String {
@@ -282,8 +316,10 @@ class OfflineNeuralTtsEngine(context: Context) {
     private fun phononAuthHint(langPrefix: String): String {
         val lang = langPrefix.lowercase()
         if (!OfflineNeuralVoiceCatalog.phononRequiresToken(lang)) return ""
-        if (phononAuthHeaders(lang).isNotEmpty()) return " Confira se o token tem acesso ao modelo ${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}."
-        return " O modelo Phonon ${lang.uppercase()} (${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}) é restrito no Hugging Face (CC BY-NC 4.0): abra a seção Phonon, toque em 'Termos e token do Hugging Face', aceite os termos em huggingface.co/gradium/phonon-40m-$lang e salve seu token de leitura no app."
+        if (phononAuthHeaders(lang).isNotEmpty()) {
+            return " Confira se o token tem acesso ao modelo ${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}, ou importe model.q8.gguf baixado no navegador (sem token)."
+        }
+        return " O modelo Phonon ${lang.uppercase()} (${OfflineNeuralVoiceCatalog.phononModelRepo(lang)}) é restrito no Hugging Face (CC BY-NC 4.0). Sem token: baixe model.q8.gguf no navegador em ${OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_FILES_URL} e toque em 'Importar arquivos' na seção Phonon. Ou salve um token de leitura do Hugging Face."
     }
 
     private fun hasValidKokoroBase(dir: File): Boolean = isValidKokoroBaseDirectory(dir)
@@ -568,8 +604,12 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     suspend fun downloadPhononBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG): Result<Unit> {
         val lang = langPrefix.lowercase()
+        if (resolveInstalledPhononModelDir(lang) != null) {
+            refreshLocalInventory()
+            return Result.success(Unit)
+        }
         if (OfflineNeuralVoiceCatalog.phononRequiresToken(lang) && phononHfToken().isBlank()) {
-            val msg = "O modelo Phonon ${lang.uppercase()} é restrito no Hugging Face. Abra 'Termos e token do Hugging Face' na seção Phonon, aceite os termos em ${OfflineNeuralVoiceCatalog.phononRepoUrl(lang)} e salve seu token de leitura no app."
+            val msg = "Os pesos do Phonon ${lang.uppercase()} (~75 MB) são restritos no Hugging Face. Sem token: toque em 'Importar' na seção Phonon para baixar model.q8.gguf no navegador e selecioná-lo (config e tokenizador multilíngue já estão integrados), ou salve um token de leitura."
             _state.update { it.copy(lastError = msg) }
             return Result.failure(IllegalStateException(msg))
         }
@@ -1012,6 +1052,294 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    /**
+     * Imports Phonon checkpoint files downloaded by the user via their browser (no HF token needed).
+     * Pairs `model.q8.gguf` / `model.safetensors` from `gradium/phonon-40m-multilingual` with the
+     * bundled config/tokenizer assets, or accepts a matching `(config.json, tokenizer.json, weights)`
+     * triple from any official Phonon repo, as well as standalone `.safetensors` voice files.
+     */
+    suspend fun importPhononModelFiles(uris: List<Uri>): Result<String> {
+        if (uris.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Nenhum arquivo selecionado."))
+        }
+        return downloadMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val staging = File(phononRootDir, "phonon-import-${System.currentTimeMillis()}.staging")
+                try {
+                    _state.update {
+                        it.copy(
+                            activeDownloadId = OfflineNeuralVoiceCatalog.PHONON_IMPORT_ACTION_ID,
+                            activeDownloadProgress = 0.05f,
+                            lastError = null
+                        )
+                    }
+                    staging.mkdirs()
+
+                    data class PickedEntry(val uri: Uri, val displayName: String, val sizeBytes: Long, val kind: PhononPickedFileKind)
+                    val picked = uris.map { uri ->
+                        val (name, size) = queryPickedFileMeta(uri)
+                        PickedEntry(uri, name, size, PhononModelImportHelper.classifyPickedFile(name, size))
+                    }
+
+                    if (picked.any { it.kind == PhononPickedFileKind.WEIGHTS_Q4_UNSUPPORTED }) {
+                        error("O arquivo model.q4k.gguf não é suportado no motor Android CPU. Baixe model.q8.gguf (~75 MB) ou model.safetensors (~122 MB).")
+                    }
+
+                    val weightsEntry = picked.firstOrNull { it.kind == PhononPickedFileKind.WEIGHTS_Q8 }
+                        ?: picked.firstOrNull { it.kind == PhononPickedFileKind.WEIGHTS_SAFETENSORS }
+                    val configEntry = picked.firstOrNull { it.kind == PhononPickedFileKind.CONFIG }
+                    val tokenizerEntry = picked.firstOrNull { it.kind == PhononPickedFileKind.TOKENIZER }
+                    val defaultVoiceEntry = picked.firstOrNull { it.kind == PhononPickedFileKind.DEFAULT_VOICE }
+                    val voiceEntries = picked.filter { it.kind == PhononPickedFileKind.VOICE_FILE }
+
+                    if (weightsEntry == null) {
+                        if (voiceEntries.isNotEmpty() || defaultVoiceEntry != null) {
+                            val targetDir = resolveInstalledPhononModelDir(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
+                                ?: OfflineNeuralVoiceCatalog.PHONON_SUPPORTED_LANGS.firstNotNullOfOrNull { resolveInstalledPhononModelDir(it) }
+                                ?: error("Instale primeiro o modelo base Phonon (model.q8.gguf, ~75 MB) antes de importar arquivos de voz.")
+                            val voicesDir = File(targetDir, "voices").apply { mkdirs() }
+                            var count = 0
+                            defaultVoiceEntry?.let { entry ->
+                                val tmp = File(staging, "default-voice.safetensors")
+                                copyUriToFileWithSha256(entry.uri, tmp)
+                                if (!PhononModelImportHelper.hasValidSafetensorsHeader(tmp)) {
+                                    error("Arquivo ${entry.displayName} inválido.")
+                                }
+                                tmp.copyTo(File(targetDir, "default-voice.safetensors"), overwrite = true)
+                                count++
+                            }
+                            voiceEntries.forEach { entry ->
+                                val normalized = PhononModelImportHelper.normalizeFileName(entry.displayName)
+                                val matched = OfflineNeuralVoiceCatalog.findPhononVoiceByFileName(normalized)
+                                val voiceName = matched?.phononVoiceName
+                                    ?: entry.displayName.substringAfterLast('/').removeSuffix(".safetensors").trim().ifBlank { "voz_$count" }
+                                val tmp = File(staging, "$voiceName.safetensors")
+                                copyUriToFileWithSha256(entry.uri, tmp)
+                                if (!PhononModelImportHelper.hasValidSafetensorsHeader(tmp)) {
+                                    error("Arquivo de voz ${entry.displayName} inválido.")
+                                }
+                                tmp.copyTo(File(voicesDir, "$voiceName.safetensors"), overwrite = true)
+                                count++
+                            }
+                            _state.update { it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null) }
+                            refreshLocalInventory()
+                            return@withContext Result.success(
+                                if (count == 1) "1 voz Phonon importada com sucesso!"
+                                else "$count vozes Phonon importadas com sucesso!"
+                            )
+                        }
+                        if (configEntry != null || tokenizerEntry != null || picked.any { it.kind == PhononPickedFileKind.IGNORED_METADATA }) {
+                            error("Falta o arquivo de pesos neurais (model.q8.gguf, ~75 MB). Os arquivos JSON sozinhos não contêm as vozes. Baixe model.q8.gguf em ${OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_FILES_URL} e selecione-o aqui.")
+                        }
+                        error("Nenhum arquivo Phonon reconhecido. Selecione model.q8.gguf (~75 MB) ou model.safetensors (~122 MB).")
+                    }
+
+                    val weightsFileName = if (weightsEntry.kind == PhononPickedFileKind.WEIGHTS_Q8) "model.q8.gguf" else "model.safetensors"
+                    val stagedWeights = File(staging, weightsFileName)
+                    val (copiedBytes, sha256Hex) = copyUriToFileWithSha256(weightsEntry.uri, stagedWeights) { copied ->
+                        val total = weightsEntry.sizeBytes.takeIf { it > 0L } ?: 75_000_000L
+                        val frac = (0.10f + 0.72f * (copied.toFloat() / total)).coerceIn(0.10f, 0.82f)
+                        _state.update { it.copy(activeDownloadProgress = frac) }
+                    }
+
+                    if (weightsEntry.kind == PhononPickedFileKind.WEIGHTS_Q8) {
+                        if (copiedBytes < 40_000_000L) {
+                            error("Arquivo ${weightsEntry.displayName} incompleto (${PhononModelImportHelper.formatMb(copiedBytes)}). O model.q8.gguf completo tem ~74,5 MB.")
+                        }
+                        if (!PhononModelImportHelper.hasValidGgufHeader(stagedWeights)) {
+                            error("O arquivo ${weightsEntry.displayName} não é um GGUF válido. Baixe novamente model.q8.gguf direto do Hugging Face.")
+                        }
+                    } else {
+                        if (copiedBytes < 60_000_000L) {
+                            error("Arquivo ${weightsEntry.displayName} incompleto (${PhononModelImportHelper.formatMb(copiedBytes)}). O model.safetensors completo tem ~121,7 MB.")
+                        }
+                        if (!PhononModelImportHelper.hasValidSafetensorsHeader(stagedWeights)) {
+                            error("O arquivo ${weightsEntry.displayName} não é um safetensors válido.")
+                        }
+                    }
+
+                    var suppliedLangs: Set<String>? = null
+                    val stagedConfig = File(staging, "config.json")
+                    if (configEntry != null) {
+                        copyUriToFileWithSha256(configEntry.uri, stagedConfig)
+                        if (!PhononModelImportHelper.isValidConfigJson(stagedConfig)) {
+                            error("O arquivo ${configEntry.displayName} não é um config.json válido do Phonon.")
+                        }
+                        suppliedLangs = PhononModelImportHelper.readConfigLanguages(stagedConfig)
+                    }
+                    val stagedTokenizer = File(staging, "tokenizer.json")
+                    if (tokenizerEntry != null) {
+                        copyUriToFileWithSha256(tokenizerEntry.uri, stagedTokenizer)
+                        if (!PhononModelImportHelper.isValidTokenizerJson(stagedTokenizer)) {
+                            error("O arquivo ${tokenizerEntry.displayName} não é um tokenizer.json válido do Phonon.")
+                        }
+                    }
+
+                    val weightsLfsOid = PhononModelImportHelper.computeGitLfsPointerOid(sha256Hex, copiedBytes)
+                    val plan = PhononModelImportHelper.resolveImportPlan(
+                        weightsLfsOid = weightsLfsOid,
+                        suppliedConfigLanguages = suppliedLangs,
+                        hasSuppliedTokenizer = tokenizerEntry != null,
+                        multilingualKey = OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_KEY
+                    ).getOrElse { throw it }
+
+                    _state.update { it.copy(activeDownloadProgress = 0.88f) }
+                    if (plan.useBundledMultilingualMetadata) {
+                        copyBundledPhononMultilingualAsset("config.json", stagedConfig)
+                        copyBundledPhononMultilingualAsset("tokenizer.json", stagedTokenizer)
+                    }
+
+                    defaultVoiceEntry?.let { entry ->
+                        val stagedDefault = File(staging, "default-voice.safetensors")
+                        copyUriToFileWithSha256(entry.uri, stagedDefault)
+                        if (!PhononModelImportHelper.hasValidSafetensorsHeader(stagedDefault)) {
+                            runCatching { stagedDefault.delete() }
+                        }
+                    }
+
+                    val stagedVoicesDir = File(staging, "voices").apply { mkdirs() }
+                    val targetDir = phononModelDir(plan.targetKey)
+                    // Preserve any already-downloaded voices in targetDir (and migrate pt voices if installing multilingual).
+                    val preserveDirs = buildList {
+                        add(File(targetDir, "voices"))
+                        if (plan.targetKey == OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_KEY) {
+                            plan.languages.forEach { lang -> add(File(phononModelDir(lang), "voices")) }
+                        }
+                    }
+                    preserveDirs.filter { it.isDirectory }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            if (f.isFile && f.name.endsWith(".safetensors")) {
+                                val out = File(stagedVoicesDir, f.name)
+                                if (!out.exists()) runCatching { f.copyTo(out, overwrite = false) }
+                            }
+                        }
+                    }
+
+                    voiceEntries.forEachIndexed { idx, entry ->
+                        val normalized = PhononModelImportHelper.normalizeFileName(entry.displayName)
+                        val matched = OfflineNeuralVoiceCatalog.findPhononVoiceByFileName(normalized)
+                        val voiceName = matched?.phononVoiceName
+                            ?: entry.displayName.substringAfterLast('/').removeSuffix(".safetensors").trim().ifBlank { "voz_$idx" }
+                        val out = File(stagedVoicesDir, "$voiceName.safetensors")
+                        copyUriToFileWithSha256(entry.uri, out)
+                        if (!PhononModelImportHelper.hasValidSafetensorsHeader(out)) {
+                            runCatching { out.delete() }
+                        }
+                    }
+
+                    if (!hasValidPhononModel(staging)) {
+                        error("Os arquivos importados do Phonon estão incompletos.")
+                    }
+
+                    val lock = synthesisLocks.computeIfAbsent("phonon") { Mutex() }
+                    lock.withLock {
+                        ttsMutex.withLock {
+                            phononTtsCache.remove(targetDir.name)?.let { runCatching { it.close() } }
+                            phononTtsCache.remove(plan.targetKey)?.let { runCatching { it.close() } }
+                        }
+                        if (targetDir.exists()) targetDir.deleteRecursively()
+                        if (!staging.renameTo(targetDir)) {
+                            staging.copyRecursively(targetDir, overwrite = true)
+                            staging.deleteRecursively()
+                        }
+                    }
+
+                    _state.update { it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null) }
+                    refreshLocalInventory()
+                    val langsLabel = plan.languages.sorted().joinToString("/") { it.uppercase(Locale.US) }
+                    val summary = if (plan.targetKey == OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_KEY) {
+                        "Phonon Multilíngue ($langsLabel) instalado! Agora baixe qualquer voz direto no app sem token."
+                    } else {
+                        "Phonon $langsLabel instalado! Agora baixe as vozes desse idioma direto no app sem token."
+                    }
+                    Result.success(summary)
+                } catch (ce: CancellationException) {
+                    runCatching { staging.deleteRecursively() }
+                    _state.update { it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null) }
+                    throw ce
+                } catch (e: Exception) {
+                    runCatching { staging.deleteRecursively() }
+                    Log.e(TAG, "Phonon local import failed", e)
+                    val msg = e.localizedMessage ?: "Falha ao importar arquivos do Phonon."
+                    _state.update { it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg) }
+                    Result.failure(e)
+                }
+            }
+        }
+    }
+
+    private fun copyBundledPhononMultilingualAsset(fileName: String, dest: File) {
+        dest.parentFile?.mkdirs()
+        val assetPath = "${PhononModelImportHelper.BUNDLED_MULTILINGUAL_ASSET_DIR}/$fileName"
+        appContext.assets.open(assetPath).use { input ->
+            FileOutputStream(dest).use { output ->
+                input.copyTo(output, bufferSize = 65_536)
+            }
+        }
+    }
+
+    private fun queryPickedFileMeta(uri: Uri): Pair<String, Long> {
+        var name = uri.lastPathSegment.orEmpty().substringAfterLast('/').substringAfterLast(':')
+        var size = -1L
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        return name to size
+    }
+
+    private suspend fun copyUriToFileWithSha256(
+        uri: Uri,
+        dest: File,
+        onBytesCopied: ((Long) -> Unit)? = null
+    ): Pair<Long, String> {
+        dest.parentFile?.mkdirs()
+        val md = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        var lastReportMs = 0L
+        val input = appContext.contentResolver.openInputStream(uri)
+            ?: error("Não foi possível ler o arquivo selecionado.")
+        input.use { stream ->
+            FileOutputStream(dest).use { out ->
+                val buf = ByteArray(131_072)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    md.update(buf, 0, n)
+                    total += n
+                    if (onBytesCopied != null) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastReportMs >= 200L) {
+                            lastReportMs = now
+                            onBytesCopied(total)
+                        }
+                    }
+                }
+                out.flush()
+            }
+        }
+        val hex = md.digest().joinToString("") { "%02x".format(it) }
+        return total to hex
+    }
+
     private suspend fun ensurePhononModelInstalledLocked(
         langPrefix: String,
         progressStart: Float,
@@ -1021,15 +1349,8 @@ class OfflineNeuralTtsEngine(context: Context) {
     ) {
         val lang = langPrefix.lowercase()
         val dir = phononModelDir(lang)
-        unwrapNestedModelRootIfNeeded(dir, listOf("config.json", "tokenizer.json", "model.q8.gguf"))
-        if (hasValidPhononModel(dir)) return
-
-        synthesisMutex.withLock {
-            ttsMutex.withLock {
-                phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
-            }
-            if (dir.exists()) dir.deleteRecursively()
-        }
+        unwrapNestedModelRootIfNeeded(dir, listOf("config.json", "tokenizer.json", "model.q8.gguf", "model.safetensors"))
+        if (resolveInstalledPhononModelDir(lang) != null) return
 
         val staging = File(phononRootDir, "phonon-$lang.staging")
         if (staging.exists()) staging.deleteRecursively()
@@ -1089,10 +1410,17 @@ class OfflineNeuralTtsEngine(context: Context) {
                     runCatching { f.copyTo(File(preservedVoices, f.name), overwrite = true) }
                 }
             }
-            if (dir.exists()) dir.deleteRecursively()
-            if (!staging.renameTo(dir)) {
-                staging.copyRecursively(dir, overwrite = true)
-                staging.deleteRecursively()
+            val phononLock = synthesisLocks.computeIfAbsent("phonon") { Mutex() }
+            phononLock.withLock {
+                ttsMutex.withLock {
+                    phononTtsCache.remove(dir.name)?.let { runCatching { it.close() } }
+                    phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
+                }
+                if (dir.exists()) dir.deleteRecursively()
+                if (!staging.renameTo(dir)) {
+                    staging.copyRecursively(dir, overwrite = true)
+                    staging.deleteRecursively()
+                }
             }
             _state.update { it.copy(activeDownloadProgress = progressEnd) }
         } catch (e: Exception) {
@@ -1106,6 +1434,8 @@ class OfflineNeuralTtsEngine(context: Context) {
         when {
             preset.isPhononBacked -> {
                 runCatching { phononVoiceFile(preset).delete() }
+                runCatching { File(phononModelDir(preset.phononModelLang), "voices/${preset.phononVoiceName}.safetensors").delete() }
+                runCatching { File(phononMultilingualDir(), "voices/${preset.phononVoiceName}.safetensors").delete() }
             }
             preset.isPiperBacked -> {
                 synthesisMutex.withLock {
@@ -1161,11 +1491,23 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     suspend fun deletePhononBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG) = withContext(Dispatchers.IO) {
         val lang = langPrefix.lowercase()
-        synthesisMutex.withLock {
+        val langDir = phononModelDir(lang)
+        val multiDir = phononMultilingualDir()
+        val deleteMulti = lang == OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_KEY ||
+            (!hasValidPhononModel(langDir) && lang in installedPhononLanguages(multiDir))
+        val phononLock = synthesisLocks.computeIfAbsent("phonon") { Mutex() }
+        phononLock.withLock {
             ttsMutex.withLock {
+                phononTtsCache.remove(langDir.name)?.let { runCatching { it.close() } }
                 phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
+                if (deleteMulti) {
+                    phononTtsCache.remove(multiDir.name)?.let { runCatching { it.close() } }
+                }
             }
-            runCatching { phononModelDir(lang).deleteRecursively() }
+            runCatching { langDir.deleteRecursively() }
+            if (deleteMulti) {
+                runCatching { multiDir.deleteRecursively() }
+            }
         }
         refreshLocalInventory()
     }
@@ -1730,17 +2072,34 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
+    private fun ensurePhononVoiceLoaded(instance: PhononTTS, dir: File, voiceName: String, lang: String) {
+        if (voiceName.isBlank()) return
+        if (voiceName !in instance.voices) {
+            val voiceFile = File(dir, "voices/$voiceName.safetensors")
+            if (voiceFile.isFile && voiceFile.length() > 512L) {
+                instance.addVoice(voiceName, voiceFile.absolutePath)
+            }
+        }
+        if (voiceName !in instance.voices) {
+            throw IllegalStateException(
+                "Voz '$voiceName' não está disponível no modelo Phonon ${lang.uppercase()}. Baixe ou reinstale a voz."
+            )
+        }
+        instance.setVoice(voiceName)
+    }
+
     private suspend fun getOrCreatePhononTts(langPrefix: String, voiceName: String): PhononTTS = ttsMutex.withLock {
         val lang = langPrefix.lowercase()
-        val dir = phononModelDir(lang)
-        if (!hasValidPhononModel(dir)) {
-            error("Modelo Phonon ${lang.uppercase()} ainda não foi baixado nas Vozes Neurais Offline.")
-        }
-        phononTtsCache[lang]?.let { existing ->
-            if (runCatching { existing.setVoice(voiceName) }.isSuccess) {
-                return@withLock existing
-            }
-            phononTtsCache.remove(lang)
+        val dir = resolveInstalledPhononModelDir(lang)
+            ?: error("Modelo Phonon ${lang.uppercase()} ainda não foi instalado nas Vozes Neurais Offline.")
+        val cacheKey = dir.name
+        phononTtsCache[cacheKey]?.let { existing ->
+            val ok = runCatching {
+                existing.setLanguage(lang)
+                ensurePhononVoiceLoaded(existing, dir, voiceName, lang)
+            }.isSuccess
+            if (ok) return@withLock existing
+            phononTtsCache.remove(cacheKey)
             runCatching { existing.close() }
         }
         while (phononTtsCache.size >= 1) {
@@ -1750,15 +2109,12 @@ class OfflineNeuralTtsEngine(context: Context) {
         runCatching { android.system.Os.setenv("RAYON_NUM_THREADS", "2", true) }
         val instance = PhononTTS(dir.absolutePath, lang)
         try {
-            instance.setVoice(voiceName)
+            ensurePhononVoiceLoaded(instance, dir, voiceName, lang)
         } catch (t: Throwable) {
             runCatching { instance.close() }
-            throw IllegalStateException(
-                "Voz '$voiceName' não está disponível no modelo Phonon ${lang.uppercase()}. Reinstale a voz.",
-                t
-            )
+            throw t
         }
-        phononTtsCache[lang] = instance
+        phononTtsCache[cacheKey] = instance
         instance
     }
 
@@ -1812,9 +2168,15 @@ class OfflineNeuralTtsEngine(context: Context) {
             throw ce
         } catch (t: Throwable) {
             Log.e(TAG, "Phonon synthesis failed (${preset.id})", t)
-            Result.failure(
-                if (t is Exception) t else IllegalStateException(t.localizedMessage ?: "Falha nativa no motor Phonon.", t)
-            )
+            val err = when (t) {
+                is UnsatisfiedLinkError -> IllegalStateException(
+                    "Biblioteca nativa do Phonon (libptts_ffi.so) não está presente neste APK.",
+                    t
+                )
+                is Exception -> t
+                else -> IllegalStateException(t.localizedMessage ?: "Falha nativa no motor Phonon.", t)
+            }
+            Result.failure(err)
         }
     }
 
@@ -2070,7 +2432,7 @@ class OfflineNeuralTtsEngine(context: Context) {
             voiceOrCloneId.startsWith("clone:") -> "pocket:clone"
             preset == null -> "voice:$voiceOrCloneId"
             preset.isKittenBacked -> "kitten:${preset.kittenModelLang.ifBlank { OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG }.lowercase()}"
-            preset.isPhononBacked -> "phonon:${preset.phononModelLang.lowercase()}"
+            preset.isPhononBacked -> "phonon"
             preset.isKokoroBacked -> "kokoro:${preset.kokoroLang}"
             preset.isPocketBacked -> "pocket:${preset.languageCode.substringBefore('-').lowercase()}"
             preset.isPiperBacked -> "piper:${preset.id}"

@@ -2379,6 +2379,161 @@ class ReaderEnhancementsTest {
         assertFalse(doraOrig.isKokoroParadee)
         assertTrue(doraParadee.isKokoroParadee)
     }
+
+    @Test
+    fun phononImportHelper_classifiesFilesAndComputesLfsOid() {
+        val helper = com.example.engine.phonon.PhononModelImportHelper
+        assertEquals("model.q8.gguf", helper.normalizeFileName("model.q8 (1).gguf"))
+        assertEquals("config.json", helper.normalizeFileName("Config (2).JSON"))
+
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.WEIGHTS_Q8,
+            helper.classifyPickedFile("model.q8 (1).gguf", 74_553_568L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.WEIGHTS_Q4_UNSUPPORTED,
+            helper.classifyPickedFile("model.q4k.gguf", 60_397_792L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.WEIGHTS_SAFETENSORS,
+            helper.classifyPickedFile("model.safetensors", 121_713_400L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.CONFIG,
+            helper.classifyPickedFile("config_e312ab69.json", 4_674L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.TOKENIZER,
+            helper.classifyPickedFile("tokenizer_a5e8c606.json", 277_749L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.IGNORED_METADATA,
+            helper.classifyPickedFile("tokenizer.5.0.0_76dfb165.json", 296_928L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.IGNORED_METADATA,
+            helper.classifyPickedFile("tokenizer_config_17d12cf8.json", 575L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.IGNORED_METADATA,
+            helper.classifyPickedFile("generation_config_ffb086e8.json", 220L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.IGNORED_METADATA,
+            helper.classifyPickedFile("processor_config_1ba08d75.json", 747L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.DEFAULT_VOICE,
+            helper.classifyPickedFile("default-voice.safetensors", 256_136L)
+        )
+        assertEquals(
+            com.example.engine.phonon.PhononPickedFileKind.VOICE_FILE,
+            helper.classifyPickedFile("KgC2Nqnjj48NUiyV.safetensors", 256_136L)
+        )
+
+        // Verified against official gradium/phonon-31m-en model.q8.gguf & default-voice.safetensors
+        assertEquals(
+            "51b338f2e40bfa4cc491daca6d26a47128fca919",
+            helper.computeGitLfsPointerOid(
+                "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+                64_512_352L
+            )
+        )
+        assertEquals(
+            "18530f8b2ed9b5252490ba0df8ee67304af86718",
+            helper.computeGitLfsPointerOid(
+                "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a",
+                256_136L
+            )
+        )
+
+        val manuela = com.example.engine.OfflineNeuralVoiceCatalog.findPhononVoiceByFileName("KgC2Nqnjj48NUiyV.safetensors")
+        assertEquals("Manuela-Lu", manuela?.phononVoiceName)
+        assertEquals(
+            "gradium/phonon-40m-multilingual",
+            com.example.engine.OfflineNeuralVoiceCatalog.phononModelRepo("multilingual")
+        )
+    }
+
+    @Test
+    fun phononImportHelper_resolvesImportPlansAndRejectsMismatches() {
+        val helper = com.example.engine.phonon.PhononModelImportHelper
+        val multiQ8Oid = "a1ba95bd7fac66d3b22b3320e9a618669ae35c3a"
+        val ptQ8Oid = "b0098ec184f0b79d4046ea894c581f029d79f892"
+        val unknownOid = "0000000000000000000000000000000000000000"
+
+        // Multilingual weights alone -> pairs with bundled metadata
+        val multiPlan = helper.resolveImportPlan(multiQ8Oid, null, false, "multilingual").getOrThrow()
+        assertEquals("multilingual", multiPlan.targetKey)
+        assertTrue(multiPlan.useBundledMultilingualMetadata)
+        assertTrue("pt" in multiPlan.languages && "en" in multiPlan.languages)
+
+        // Monolingual PT weights alone -> rejected (must not pair with multilingual tokenizer)
+        val ptAlone = helper.resolveImportPlan(ptQ8Oid, null, false, "multilingual")
+        assertTrue(ptAlone.isFailure)
+        assertTrue(ptAlone.exceptionOrNull()?.message.orEmpty().contains("phonon-40m-pt"))
+
+        // Monolingual PT weights + matching PT config/tokenizer -> accepted as "pt"
+        val ptPaired = helper.resolveImportPlan(ptQ8Oid, setOf("pt"), true, "multilingual").getOrThrow()
+        assertEquals("pt", ptPaired.targetKey)
+        assertFalse(ptPaired.useBundledMultilingualMetadata)
+
+        // Cross-mismatched config -> rejected
+        assertTrue(helper.resolveImportPlan(ptQ8Oid, setOf("en", "fr", "de", "pt", "es"), true, "multilingual").isFailure)
+        assertTrue(helper.resolveImportPlan(multiQ8Oid, setOf("pt"), true, "multilingual").isFailure)
+
+        // Only config without tokenizer -> rejected
+        assertTrue(helper.resolveImportPlan(multiQ8Oid, setOf("en", "fr", "de", "pt", "es"), false, "multilingual").isFailure)
+
+        // Unknown weights alone -> rejected; with explicit config+tokenizer -> accepted
+        assertTrue(helper.resolveImportPlan(unknownOid, null, false, "multilingual").isFailure)
+        val custom = helper.resolveImportPlan(unknownOid, setOf("it"), true, "multilingual").getOrThrow()
+        assertEquals("it", custom.targetKey)
+        assertFalse(custom.useBundledMultilingualMetadata)
+    }
+
+    @Test
+    fun phononImportHelper_validatesBundledAssetsAndBinaryHeaders() {
+        val helper = com.example.engine.phonon.PhononModelImportHelper
+        val assetsDir = listOf(
+            java.io.File("src/main/assets/phonon/multilingual"),
+            java.io.File("app/src/main/assets/phonon/multilingual")
+        ).firstOrNull { it.isDirectory }
+        assertTrue("Bundled phonon/multilingual asset dir must exist", assetsDir != null)
+        val configFile = java.io.File(assetsDir!!, "config.json")
+        val tokenizerFile = java.io.File(assetsDir, "tokenizer.json")
+        assertTrue(configFile.isFile)
+        assertTrue(tokenizerFile.isFile)
+        assertTrue(helper.isValidTokenizerJson(tokenizerFile))
+        assertEquals(4674L, configFile.length())
+        assertEquals(277749L, tokenizerFile.length())
+
+        val tmp = java.nio.file.Files.createTempDirectory("phonon_hdr_test").toFile()
+        try {
+            val gguf = java.io.File(tmp, "model.q8.gguf").apply { writeBytes("GGUF\u0003\u0000\u0000\u0000".toByteArray()) }
+            val badGguf = java.io.File(tmp, "bad.gguf").apply { writeBytes("<html>401</html>".toByteArray()) }
+            assertTrue(helper.hasValidGgufHeader(gguf))
+            assertFalse(helper.hasValidGgufHeader(badGguf))
+
+            val configText = configFile.readText()
+            assertTrue("\"flow_lm\"" in configText && "\"mimi\"" in configText && "\"languages\"" in configText)
+            assertTrue("\"pt\"" in configText && "\"en\"" in configText && "\"es\"" in configText)
+
+            val headerJson = """{"speaker_wavs":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}""".toByteArray()
+            val stBytes = java.nio.ByteBuffer.allocate(8 + headerJson.size + 4)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putLong(headerJson.size.toLong())
+                .put(headerJson)
+                .putInt(0)
+                .array()
+            val st = java.io.File(tmp, "voice.safetensors").apply { writeBytes(stBytes) }
+            val badSt = java.io.File(tmp, "bad.safetensors").apply { writeBytes("not a safetensors file".toByteArray()) }
+            assertTrue(helper.hasValidSafetensorsHeader(st))
+            assertFalse(helper.hasValidSafetensorsHeader(badSt))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
 }
 
 

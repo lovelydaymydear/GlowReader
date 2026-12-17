@@ -428,6 +428,7 @@ private fun LuminaMainShell(
             onDownloadPhononBase = { viewModel.downloadPhononBaseModel() },
             onDeletePhononBase = { viewModel.deletePhononBaseModel() },
             onSavePhononHfToken = { viewModel.savePhononHfToken(it) },
+            onImportPhononFiles = { viewModel.importPhononModelFiles(it) },
             onDownloadKittenBase = { viewModel.downloadKittenBaseModel() },
             onDeleteKittenBase = { viewModel.deleteKittenBaseModel() },
             onDownloadNeuralVoice = { viewModel.downloadNeuralVoice(it) },

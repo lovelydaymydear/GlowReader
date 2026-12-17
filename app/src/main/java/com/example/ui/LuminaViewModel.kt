@@ -3498,6 +3498,19 @@ class LuminaViewModel(
         }
     }
 
+    fun importPhononModelFiles(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+            _events.emit(AppEvent.ShowMessage("Importando arquivos do Phonon..."))
+            val res = ttsManager.neuralEngine.importPhononModelFiles(uris)
+            res.onSuccess { msg ->
+                _events.emit(AppEvent.ShowMessage(msg))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao importar arquivos do Phonon."))
+            }
+        }
+    }
+
     fun downloadPhononBaseModel() {
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadPhononBaseModel()

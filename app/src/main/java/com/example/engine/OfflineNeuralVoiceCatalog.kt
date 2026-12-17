@@ -129,7 +129,15 @@ object OfflineNeuralVoiceCatalog {
     }
     const val KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
     const val PHONON_DEFAULT_LANG = "pt"
+    const val PHONON_MULTILINGUAL_KEY = "multilingual"
+    const val PHONON_MULTILINGUAL_REPO = "gradium/phonon-40m-multilingual"
+    const val PHONON_MULTILINGUAL_REPO_URL = "https://huggingface.co/$PHONON_MULTILINGUAL_REPO"
+    const val PHONON_MULTILINGUAL_FILES_URL = "https://huggingface.co/$PHONON_MULTILINGUAL_REPO/tree/main"
+    const val PHONON_IMPORT_ACTION_ID = "__phonon_import__"
     const val PHONON_VOICES_BASE = "https://huggingface.co/gradium/phonon-voices/resolve/main/"
+    val PHONON_SUPPORTED_LANGS: List<String> = listOf(
+        "en", "pt", "es", "fr", "de", "it", "ar", "hi", "ja", "ko", "nl", "pl", "sv", "no", "fi"
+    )
     const val KITTEN_DEFAULT_LANG = "pt"
     const val KITTEN_BASE_MODEL_ID = "__kitten_base_pt__"
     const val KITTEN_REPO_BASE = "https://huggingface.co/KittenML/kitten-tts-2-nano/resolve/main/"
@@ -145,9 +153,10 @@ object OfflineNeuralVoiceCatalog {
     fun phononBaseModelId(langPrefix: String): String = "__phonon_base_${langPrefix.lowercase()}__"
 
     /** Phonon 31m English is public (Apache 2.0); the other languages use Phonon 40m (CC BY-NC 4.0, gated). */
-    fun phononModelRepo(langPrefix: String): String {
-        val lang = langPrefix.lowercase()
-        return if (lang == "en") "gradium/phonon-31m-en" else "gradium/phonon-40m-$lang"
+    fun phononModelRepo(langPrefix: String): String = when (val lang = langPrefix.lowercase()) {
+        "en" -> "gradium/phonon-31m-en"
+        PHONON_MULTILINGUAL_KEY -> PHONON_MULTILINGUAL_REPO
+        else -> "gradium/phonon-40m-$lang"
     }
 
     fun phononRepoUrl(langPrefix: String): String =
@@ -253,8 +262,8 @@ object OfflineNeuralVoiceCatalog {
             projectName = "Phonon On-Device TTS (Gradium)",
             authors = "Gradium AI & Colaboradores (runtime xn-ptts)",
             license = "Código MIT/Apache-2.0 • Modelo EN Apache-2.0 • Modelos 40m CC BY-NC 4.0",
-            sourceRepo = "github.com/gradium-ai/xn-ptts • huggingface.co/gradium/phonon-voices",
-            rolePt = "Motor neural leve e rápido em CPU com 153 vozes oficiais em 15 idiomas (Phonon 31m EN e Phonon 40m por idioma)."
+            sourceRepo = "github.com/gradium-ai/xn-ptts • huggingface.co/gradium/phonon-40m-multilingual • huggingface.co/gradium/phonon-voices",
+            rolePt = "Motor neural leve e rápido em CPU com vozes oficiais em 15 idiomas (Phonon 31m EN, Phonon 40m por idioma e config/tokenizador Phonon 40m Multilíngue)."
         ),
         NeuralModelCreatorCredit(
             id = "kitten_tts",
@@ -580,6 +589,16 @@ object OfflineNeuralVoiceCatalog {
     fun findVoice(id: String?): NeuralVoicePreset? {
         if (id.isNullOrBlank()) return null
         return ALL_VOICES.firstOrNull { it.id == id }
+    }
+
+    fun findPhononVoiceByFileName(normalizedBaseName: String): NeuralVoicePreset? {
+        val clean = normalizedBaseName.substringAfterLast('/').lowercase()
+        if (!clean.endsWith(".safetensors")) return null
+        val stem = clean.removeSuffix(".safetensors")
+        return PHONON_VOICES.firstOrNull { preset ->
+            val fileBase = preset.phononVoiceFile.orEmpty().substringAfterLast('/').lowercase()
+            fileBase == clean || preset.phononVoiceName.orEmpty().lowercase() == stem
+        }
     }
 
     fun availableLanguageFilters(): List<Pair<String, String>> {

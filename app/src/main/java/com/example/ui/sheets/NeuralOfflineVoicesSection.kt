@@ -95,6 +95,7 @@ data class NeuralVoiceActions(
     val onDownloadPhononBase: () -> Unit = {},
     val onDeletePhononBase: () -> Unit = {},
     val onSavePhononHfToken: (String) -> Unit = {},
+    val onImportPhononFiles: (List<Uri>) -> Unit = {},
     val onDownloadKittenBase: () -> Unit = {},
     val onDeleteKittenBase: () -> Unit = {},
     val onDownloadNeuralVoice: (String) -> Unit = {},
@@ -128,7 +129,17 @@ fun NeuralOfflineVoicesSection(
     val isPocketBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
     val phononBaseId = OfflineNeuralVoiceCatalog.phononBaseModelId(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
     val isPhononBaseDownloading = neuralState.activeDownloadId == phononBaseId
+    val isPhononImporting = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PHONON_IMPORT_ACTION_ID
+    val isPhononBusy = isPhononBaseDownloading || isPhononImporting
     val isPhononPtReady = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG in neuralState.phononReadyLangs
+    val isPhononMultilingual = neuralState.isPhononMultilingualReady
+    val phononFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            actions.onImportPhononFiles(uris)
+        }
+    }
     val isKittenBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID
     val isKittenReady = neuralState.isKittenBaseReady
 
@@ -341,43 +352,82 @@ fun NeuralOfflineVoicesSection(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Phonon Português instalado",
+                            text = if (isPhononMultilingual) {
+                                "Phonon Multilíngue instalado (PT/EN/ES/FR/DE)"
+                            } else {
+                                "Phonon Português instalado"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = theme.onSurface
                         )
                     }
                     TextButton(
                         onClick = actions.onDeletePhononBase,
-                        enabled = neuralState.activeDownloadId == null
+                        enabled = neuralState.activeDownloadId == null,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_phonon_base_btn")
                     ) {
                         Text("Remover")
                     }
                 } else {
                     OutlinedButton(
-                        onClick = actions.onDownloadPhononBase,
-                        enabled = !isPhononBaseDownloading,
+                        onClick = {
+                            if (neuralState.hasPhononHfToken) {
+                                actions.onDownloadPhononBase()
+                            } else {
+                                showPhononAuthDialog = true
+                            }
+                        },
+                        enabled = !isPhononBusy && neuralState.activeDownloadId == null,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("download_phonon_base_btn")
                     ) {
-                        if (isPhononBaseDownloading) {
+                        if (isPhononBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixando...")
+                            Text(if (isPhononImporting) "Importando..." else "Baixando...")
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Phonon PT (~75 MB)")
+                            Text(
+                                text = if (neuralState.hasPhononHfToken) "Baixar Phonon PT (~75 MB)" else "Instalar Phonon (~75 MB)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+                    OutlinedButton(
+                        onClick = { phononFilePicker.launch(arrayOf("*/*")) },
+                        enabled = !isPhononBusy && neuralState.activeDownloadId == null,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("import_phonon_files_btn")
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = "Importar arquivos do Phonon", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Importar")
                     }
                 }
             }
+            if (isPhononImporting) {
+                LinearProgressIndicator(
+                    progress = { neuralState.activeDownloadProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Text(
-                text = "Phonon (Gradium): vozes neurais rápidas em CPU. O modelo PT é CC BY-NC 4.0 e exige aceitar os termos e usar um token de leitura do Hugging Face.",
+                text = if (isPhononPtReady) {
+                    "Phonon (Gradium): modelo base pronto offline. As vozes individuais baixam direto no app sem token."
+                } else {
+                    "Phonon (Gradium): config e tokenizador multilíngue (PT/EN/ES/FR/DE) já integrados. Os pesos (model.q8.gguf, ~75 MB) são restritos no Hugging Face (CC BY-NC 4.0): baixe no navegador e toque em Importar (sem token), ou salve um token. As vozes individuais baixam direto sem token."
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = theme.onSurface.copy(alpha = 0.7f)
+                color = theme.onSurface.copy(alpha = 0.72f)
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -386,11 +436,16 @@ fun NeuralOfflineVoicesSection(
             ) {
                 TextButton(
                     onClick = { showPhononAuthDialog = true },
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("phonon_setup_dialog_btn")
                 ) {
                     Text(
-                        if (neuralState.hasPhononHfToken) "Token do Hugging Face salvo • alterar"
-                        else "Termos e token do Hugging Face"
+                        when {
+                            neuralState.hasPhononHfToken -> "Token salvo • alterar ou importar sem token"
+                            isPhononPtReady -> "Importar outro arquivo ou configurar token"
+                            else -> "Como baixar sem token / usar token"
+                        }
                     )
                 }
             }
@@ -701,6 +756,10 @@ fun NeuralOfflineVoicesSection(
     if (showPhononAuthDialog) {
         PhononHuggingFaceDialog(
             hasSavedToken = neuralState.hasPhononHfToken,
+            onImportFiles = {
+                showPhononAuthDialog = false
+                phononFilePicker.launch(arrayOf("*/*"))
+            },
             onSaveToken = { token ->
                 actions.onSavePhononHfToken(token)
                 showPhononAuthDialog = false
@@ -713,73 +772,154 @@ fun NeuralOfflineVoicesSection(
 @Composable
 private fun PhononHuggingFaceDialog(
     hasSavedToken: Boolean,
+    onImportFiles: () -> Unit,
     onSaveToken: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val theme = LocalReaderTheme.current
     var tokenInput by remember { mutableStateOf("") }
-    val repoUrl = OfflineNeuralVoiceCatalog.phononRepoUrl(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
+    val ptRepoUrl = OfflineNeuralVoiceCatalog.phononRepoUrl(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
+    val multiFilesUrl = OfflineNeuralVoiceCatalog.PHONON_MULTILINGUAL_FILES_URL
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = theme.surface,
         title = {
             Text(
-                text = "Phonon Português no Hugging Face",
+                text = "Instalar Phonon (sem token ou com token)",
                 style = MaterialTheme.typography.titleMedium,
                 color = theme.onSurface
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "O modelo Phonon PT fica em um repositório restrito (CC BY-NC 4.0). Faça assim:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = theme.onSurface
-                )
-                Text(
-                    text = "1. Toque em 'Abrir página de termos' e faça login no Hugging Face.\n2. Aceite os termos de acesso ao modelo.\n3. Crie ou copie um token de leitura em huggingface.co/settings/tokens.\n4. Cole o token abaixo e toque em 'Salvar token'.\n5. Volte e toque em 'Baixar Phonon PT'.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = theme.onSurface.copy(alpha = 0.85f)
-                )
-                if (hasSavedToken) {
-                    Text(
-                        text = "Já existe um token salvo no app. Informe outro para substituir.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.primary
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl)))
-                        }
-                    },
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Surface(
+                    color = theme.primaryContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Abrir página de termos")
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Opção 1: Sem token (recomendado)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = theme.onSurface
+                        )
+                        Text(
+                            text = "O config.json e o tokenizer.json do Phonon 40m Multilíngue (PT, EN, ES, FR e DE) já estão integrados no app. Só falta o arquivo de pesos neurais (~75 MB), que o Hugging Face exige baixar logado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurface.copy(alpha = 0.88f)
+                        )
+                        Text(
+                            text = "1. Toque em 'Abrir arquivos no navegador', entre na sua conta do Hugging Face e aceite os termos (se ainda não aceitou).\n2. Baixe apenas o arquivo model.q8.gguf (~75 MB) ou model.safetensors (~122 MB). Não use model.q4k.gguf.\n3. Volte e toque em 'Selecionar arquivo baixado'. Depois disso, todas as vozes individuais baixam direto no app sem token.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurface.copy(alpha = 0.82f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(multiFilesUrl)))
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_phonon_multilingual_btn")
+                        ) {
+                            Text("Abrir arquivos no navegador")
+                        }
+                        Button(
+                            onClick = onImportFiles,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("dialog_import_phonon_btn")
+                        ) {
+                            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Selecionar arquivo baixado")
+                        }
+                        Text(
+                            text = "Se baixou o modelo só de português (phonon-40m-pt), selecione config.json, tokenizer.json e model.q8.gguf juntos.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurface.copy(alpha = 0.68f)
+                        )
+                    }
                 }
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = { Text("Token do Hugging Face (hf_...)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                HorizontalDivider(color = theme.onSurface.copy(alpha = 0.12f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Opção 2: Download automático com token",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = theme.onSurface
+                    )
+                    Text(
+                        text = "1. Aceite os termos do modelo PT no Hugging Face.\n2. Crie um token de leitura em huggingface.co/settings/tokens.\n3. Cole abaixo, salve e toque em 'Baixar Phonon PT'.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurface.copy(alpha = 0.82f)
+                    )
+                    if (hasSavedToken) {
+                        Text(
+                            text = "Já existe um token salvo no app. Informe outro para substituir.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ptRepoUrl)))
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_phonon_pt_terms_btn")
+                    ) {
+                        Text("Abrir página de termos (PT)")
+                    }
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("Token do Hugging Face (hf_...)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("phonon_hf_token_input")
+                    )
+                    Text(
+                        text = "Vozes em inglês (Phonon 31m EN) já são públicas e baixam direto sem token.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurface.copy(alpha = 0.65f)
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onSaveToken(tokenInput.trim()) },
-                enabled = tokenInput.isNotBlank()
+                enabled = tokenInput.isNotBlank(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_phonon_token_btn")
             ) {
                 Text("Salvar token")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Fechar")
             }
         }
@@ -991,6 +1131,8 @@ private fun NeuralVoicePickerDialog(
                             voice = voice,
                             isSelected = voice.id == currentVoiceId,
                             isDownloaded = voice.id in neuralState.downloadedVoiceIds,
+                            isPhononBaseReady = voice.isPhononBacked &&
+                                voice.phononModelLang.lowercase() in neuralState.phononReadyLangs,
                             isDownloadingThis = neuralState.activeDownloadId == voice.id,
                             downloadProgress = neuralState.activeDownloadProgress,
                             anyDownloading = neuralState.activeDownloadId != null,
@@ -1011,6 +1153,7 @@ private fun NeuralPresetVoiceRow(
     voice: NeuralVoicePreset,
     isSelected: Boolean,
     isDownloaded: Boolean,
+    isPhononBaseReady: Boolean = false,
     isDownloadingThis: Boolean,
     downloadProgress: Float,
     anyDownloading: Boolean,
@@ -1061,7 +1204,11 @@ private fun NeuralPresetVoiceRow(
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
-                        text = if (isDownloaded) "Offline" else "~${voice.estimatedMb} MB",
+                        text = when {
+                            isDownloaded -> "Offline"
+                            voice.isPhononBacked && isPhononBaseReady -> "~0,3 MB"
+                            else -> "~${voice.estimatedMb} MB"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isDownloaded) theme.primary else theme.onSurface.copy(alpha = 0.72f),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1135,6 +1282,8 @@ private fun NeuralPresetVoiceRow(
                                 voice.isKokoroParadee -> "Baixar Kokoro Paradee"
                                 voice.isKokoroBacked -> "Baixar Kokoro Original"
                                 voice.isPocketBacked -> "Baixar Prompt + Pocket"
+                                voice.isPhononBacked && isPhononBaseReady -> "Baixar voz (sem token)"
+                                voice.isPhononBacked && voice.phononModelLang.lowercase() == "en" -> "Baixar Phonon EN (sem token)"
                                 voice.isPhononBacked -> "Baixar Phonon (modelo + voz)"
                                 else -> "Baixar (~${voice.estimatedMb} MB)"
                             },
