@@ -3479,6 +3479,24 @@ class LuminaViewModel(
         }
     }
 
+    fun downloadPhononBaseModel() {
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+            val res = ttsManager.neuralEngine.downloadPhononBaseModel()
+            res.onSuccess {
+                _events.emit(AppEvent.ShowMessage("Modelo Phonon Português instalado com sucesso!"))
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Phonon."))
+            }
+        }
+    }
+
+    fun deletePhononBaseModel() {
+        viewModelScope.launch {
+            ttsManager.neuralEngine.deletePhononBaseModel()
+            _events.emit(AppEvent.ShowMessage("Modelo base Phonon removido."))
+        }
+    }
+
     fun downloadNeuralVoice(voiceId: String) {
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadVoicePack(voiceId)
