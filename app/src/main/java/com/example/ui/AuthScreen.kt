@@ -67,6 +67,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -87,21 +88,52 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private const val AUTH_TAG = "Auth"
+
+/**
+ * Mensagem única para quando o APK não tem um client ID web utilizável. Antes o login só
+ * ficava "sem fazer nada"; agora o motivo aparece na tela.
+ */
+internal const val AUTH_MISSING_CLIENT_ID_MESSAGE =
+    "Este APK foi compilado sem a configuração do Google (client ID web válido). " +
+        "A sincronização na nuvem fica desligada até o app ser compilado com o " +
+        "google-services.json real do projeto Firebase."
+
+// Marcadores do google-services.json de exemplo gerado pelo CI (build-apk.yml) quando o
+// repositório não traz o arquivo real.
+private val PLACEHOLDER_CLIENT_ID_MARKERS = listOf("placeholder", "000000000000")
+
+/**
+ * Um client ID web só serve para login se for de fato um client ID de OAuth do Google.
+ * O valor de exemplo do CI passa pelo formato mas é recusado pelo Google — e o seletor de
+ * contas do aparelho abre do mesmo jeito, o que faz o login parecer "travado".
+ */
+internal fun isUsableWebClientId(candidate: String?): Boolean {
+    val value = candidate?.trim().orEmpty()
+    if (value.isBlank()) return false
+    if (!value.endsWith(".apps.googleusercontent.com", ignoreCase = true)) return false
+    return PLACEHOLDER_CLIENT_ID_MARKERS.none { value.contains(it, ignoreCase = true) }
+}
+
 private fun resolveWebClientId(context: Context): String? {
-    val direct = runCatching {
-        context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotBlank() }
-    }.getOrNull()
-    if (direct != null) return direct
-    return try {
+    val candidates = mutableListOf<String>()
+    runCatching { BuildConfig.GOOGLE_WEB_CLIENT_ID }.getOrNull()?.let { candidates.add(it) }
+    runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()?.let { candidates.add(it) }
+    runCatching {
         val resId = context.resources.getIdentifier(
             "default_web_client_id",
             "string",
             context.packageName
         )
-        if (resId != 0) context.getString(resId).trim().takeIf { it.isNotBlank() } else null
-    } catch (_: Exception) {
-        null
+        if (resId != 0) context.getString(resId) else null
+    }.getOrNull()?.let { candidates.add(it) }
+
+    val usable = candidates.map { it.trim() }.firstOrNull { isUsableWebClientId(it) }
+    if (usable == null) {
+        val resumo = candidates.joinToString { if (isUsableWebClientId(it)) "ok" else "inválido" }
+        Log.w(AUTH_TAG, "Nenhum client ID web utilizável (valores encontrados: $resumo)")
     }
+    return usable
 }
 
 fun attemptAutoSignIn(
@@ -126,6 +158,7 @@ fun attemptAutoSignIn(
     }
     val clientId = resolveWebClientId(context)
     if (clientId == null) {
+        Log.w(AUTH_TAG, "Auto sign-in ignorado: sem client ID web utilizável.")
         onUnauthenticated()
         return
     }
@@ -179,7 +212,7 @@ fun onGoogleSignInClicked(
     }
     val clientId = resolveWebClientId(context)
     if (clientId == null) {
-        onAuthError("Configuração Google Sign-In ausente (default_web_client_id).")
+        onAuthError(AUTH_MISSING_CLIENT_ID_MESSAGE)
         return
     }
     val activityContext = context.findActivity() ?: run {
@@ -197,20 +230,20 @@ fun onGoogleSignInClicked(
             val cred = try {
                 credentialManager.getCredential(activityContext, primaryRequest).credential
             } catch (primaryEx: Throwable) {
+                // Cancelamento do usuário encerra o fluxo; qualquer outra falha (opção não
+                // suportada, client ID inválido, SHA-1 não cadastrado) cai no seletor de
+                // contas clássico em vez de morrer em silêncio.
                 if (primaryEx is GetCredentialCancellationException) throw primaryEx
-                if (primaryEx is NoCredentialException || primaryEx is GetCredentialUnsupportedException) {
-                    val fallbackOption = GetGoogleIdOption.Builder()
-                        .setServerClientId(clientId)
-                        .setFilterByAuthorizedAccounts(false)
-                        .setAutoSelectEnabled(false)
-                        .build()
-                    val fallbackRequest = GetCredentialRequest.Builder()
-                        .addCredentialOption(fallbackOption)
-                        .build()
-                    credentialManager.getCredential(activityContext, fallbackRequest).credential
-                } else {
-                    throw primaryEx
-                }
+                Log.w(AUTH_TAG, "GetSignInWithGoogleOption falhou; tentando GetGoogleIdOption", primaryEx)
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setServerClientId(clientId)
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activityContext, fallbackRequest).credential
             }
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -220,16 +253,24 @@ fun onGoogleSignInClicked(
                 onAuthError("Tipo de credencial inesperado.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
+            // O Credential Manager também reporta "cancelado" quando o Google recusa a
+            // requisição (client ID inválido ou SHA-1 do APK não cadastrado). Antes isso
+            // apenas parava o spinner, sem mensagem — o "clico e não acontece nada".
+            Log.w(AUTH_TAG, "Google Sign-In cancelado ou recusado pelo Google: ${e.message}", e)
             onAuthCancelled()
+            onAuthError(
+                "O login não foi concluído. Se você chegou a escolher a conta, o Google " +
+                    "recusou a credencial deste APK — tente de novo com internet, ou continue " +
+                    "no Modo Offline."
+            )
         } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google credentials found on device: ${e.message}", e)
+            Log.w(AUTH_TAG, "No Google credentials found on device: ${e.message}", e)
             onAuthError("Nenhuma conta Google encontrada neste aparelho. Adicione uma conta Google nas Configurações do Android ou continue no Modo Offline.")
         } catch (e: GetCredentialUnsupportedException) {
-            Log.w("Auth", "Credential Manager unsupported: ${e.message}", e)
+            Log.w(AUTH_TAG, "Credential Manager unsupported: ${e.message}", e)
             onAuthError("Serviço Google Play Services indisponível para login neste dispositivo. Você pode continuar no Modo Offline.")
         } catch (e: Throwable) {
-            Log.e("Auth", "Google Sign-In failed", e)
+            Log.e(AUTH_TAG, "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Falha ao entrar com o Google.")
         }
     }

@@ -99,6 +99,8 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Preparar debug.keystore, .env e google-services.json para o build
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ ! -f "./debug.keystore" ] && [ -f "./debug.keystore.base64" ]; then
             base64 -d ./debug.keystore.base64 > ./debug.keystore || true
@@ -122,6 +124,12 @@ jobs:
           fi
 
           mkdir -p ./app
+          # Se o repositório tiver o google-services.json real (secret GOOGLE_SERVICES_JSON),
+          # ele é usado. O arquivo de exemplo abaixo só existe para o build compilar: ele NÃO
+          # serve para login com o Google nem para sincronização na nuvem.
+          if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f "./app/google-services.json" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > ./app/google-services.json
+          fi
           if [ ! -f "./app/google-services.json" ]; then
             cat << 'EOF' > ./app/google-services.json
           {
@@ -164,6 +172,7 @@ jobs:
       - name: Localizar pasta do projeto e gerar APK
         env:
           PHONON_HF_TOKEN: ${{ secrets.PHONON_HF_TOKEN }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
           PROJECT_DIR=$(find . -maxdepth 3 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -printf "%h\n" | head -n 1)
           if [ -z "$PROJECT_DIR" ]; then
