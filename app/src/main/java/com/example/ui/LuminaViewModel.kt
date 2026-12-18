@@ -2708,6 +2708,7 @@ class LuminaViewModel(
             ?: return
         val mode = preferences.value.audioNarrationMode
         val targetLang = preferences.value.translationTargetLang
+        ttsManager.updateNotificationMetadata(book.title, chapter.title)
 
         val onChapterDone: () -> Unit = {
             val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
@@ -2757,7 +2758,9 @@ class LuminaViewModel(
             }
 
             if (needsPdfOcrForSpeech) {
+                ttsManager.setPendingChapterTransition(true)
                 viewModelScope.launch {
+                    try {
                     val pageIdx = if (chapter.pdfPageIndex >= 0) chapter.pdfPageIndex else chapter.chapterIndex
                     val ocrLang = preferences.value.ocrLanguage
                     _isImporting.value = true
@@ -2831,6 +2834,9 @@ class LuminaViewModel(
                         forceStart = true,
                         onChapterCompleted = onChapterDone
                     )
+                    } finally {
+                        ttsManager.setPendingChapterTransition(false)
+                    }
                 }
                 return
             }
@@ -2860,23 +2866,33 @@ class LuminaViewModel(
             )
             val nextChapter = activeChapters.value.firstOrNull { it.chapterIndex == chapter.chapterIndex + 1 }
             if (
+                ttsManager.state.value.isPlaying &&
                 nextChapter != null &&
                 preferences.value.ttsPreloadChapters &&
                 !_showTranslatedChapter.value &&
-                nextChapter.contentText.isNotBlank()
+                nextChapter.contentText.isNotBlank() &&
+                !ttsManager.isOfflineAudioMatchingCurrentVoice(nextChapter.audioFilePath)
             ) {
                 val nextMediaRanges = parseChapterMediaBlocksJson(nextChapter.mediaBlocksJson)
                     .map { it.anchorCharStart..it.anchorCharEnd }
                 ttsManager.queueNextChapterPreload(
                     chapterId = nextChapter.id,
                     chapterText = nextChapter.contentText,
-                    mediaRanges = nextMediaRanges
+                    mediaRanges = nextMediaRanges,
+                    chapterTitle = nextChapter.title
                 )
             }
             return
         }
 
+        val isStoppingActiveTranslated = !forceStart &&
+            ttsManager.state.value.isPlaying &&
+            ttsManager.state.value.activeChapterId == chapter.id
+        if (!isStoppingActiveTranslated) {
+            ttsManager.setPendingChapterTransition(true)
+        }
         viewModelScope.launch {
+            try {
             var translated = chapter.translatedText
             if (translated.isNullOrBlank()) {
                 _translationState.value = AiTaskState.Loading
@@ -2948,6 +2964,11 @@ class LuminaViewModel(
                     mediaRanges = mediaRanges,
                     onChapterCompleted = onChapterDone
                 )
+            }
+            } finally {
+                if (!isStoppingActiveTranslated) {
+                    ttsManager.setPendingChapterTransition(false)
+                }
             }
         }
     }
@@ -3289,6 +3310,14 @@ class LuminaViewModel(
         viewModelScope.launch { prefsStore.setAutoHideTabsOnRead(enabled) }
     }
 
+    fun setAppNavBarCollapsed(collapsed: Boolean) {
+        viewModelScope.launch { prefsStore.setAppNavBarCollapsed(collapsed) }
+    }
+
+    fun refreshNotificationsAfterPermissionGranted() {
+        ttsManager.refreshNotifications()
+    }
+
     fun setShowPageFrame(show: Boolean) {
         viewModelScope.launch { prefsStore.setShowPageFrame(show) }
     }
@@ -3456,8 +3485,34 @@ class LuminaViewModel(
             ttsManager.setPreloadChaptersEnabled(enabled)
             if (enabled) {
                 val book = activeBook.value
-                val currentCh = activeChapters.value.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
-                triggerPreloadForChapter(currentCh)
+                val chapters = activeChapters.value
+                val playingChId = audioState.value.activeChapterId
+                val currentCh = if (audioState.value.isPlaying && !playingChId.isNullOrBlank()) {
+                    chapters.firstOrNull { it.id == playingChId }
+                        ?: chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
+                } else {
+                    chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
+                }
+                if (audioState.value.isPlaying && currentCh != null) {
+                    ttsManager.resumeActiveChapterPreload(currentCh.title)
+                    val nextCh = chapters.firstOrNull { it.chapterIndex == currentCh.chapterIndex + 1 }
+                    if (nextCh != null &&
+                        !_showTranslatedChapter.value &&
+                        nextCh.contentText.isNotBlank() &&
+                        !ttsManager.isOfflineAudioMatchingCurrentVoice(nextCh.audioFilePath)
+                    ) {
+                        val nextMediaRanges = parseChapterMediaBlocksJson(nextCh.mediaBlocksJson)
+                            .map { it.anchorCharStart..it.anchorCharEnd }
+                        ttsManager.queueNextChapterPreload(
+                            chapterId = nextCh.id,
+                            chapterText = nextCh.contentText,
+                            mediaRanges = nextMediaRanges,
+                            chapterTitle = nextCh.title
+                        )
+                    }
+                } else {
+                    triggerPreloadForChapter(currentCh, ignorePrefCheck = true, fromUserToggle = true)
+                }
             }
         }
     }
@@ -3470,8 +3525,15 @@ class LuminaViewModel(
         }
     }
 
-    private fun triggerPreloadForChapter(chapter: ChapterEntity?) {
-        if (chapter == null || !preferences.value.ttsPreloadChapters) return
+    private fun triggerPreloadForChapter(
+        chapter: ChapterEntity?,
+        ignorePrefCheck: Boolean = false,
+        fromUserToggle: Boolean = false
+    ) {
+        if (chapter == null || (!ignorePrefCheck && !preferences.value.ttsPreloadChapters)) return
+        if (!_showTranslatedChapter.value && ttsManager.isOfflineAudioMatchingCurrentVoice(chapter.audioFilePath)) {
+            return
+        }
         val mediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
             .map { it.anchorCharStart..it.anchorCharEnd }
         val text = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
@@ -3483,7 +3545,9 @@ class LuminaViewModel(
             ttsManager.preloadChapterSegments(
                 chapterId = chapter.id,
                 chapterText = text,
-                mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges
+                mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
+                chapterTitle = chapter.title,
+                fromUserToggle = fromUserToggle
             )
         }
     }

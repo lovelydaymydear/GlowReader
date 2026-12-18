@@ -359,9 +359,14 @@ class TtsAudiobookManager(context: Context) {
     private data class PendingNextChapter(
         val chapterId: String,
         val chapterText: String,
-        val mediaRanges: List<IntRange>
+        val mediaRanges: List<IntRange>,
+        val chapterTitle: String = ""
     )
     @Volatile private var pendingNextChapter: PendingNextChapter? = null
+    @Volatile private var cancelledPreloadChapterId: String? = null
+    @Volatile private var isTransitioningChapter: Boolean = false
+    @Volatile private var isExternalPlaybackPending: Boolean = false
+    @Volatile private var lastPlaybackWakeLockAcquireMs: Long = 0L
     private var nextChapterPreloadJob: Job? = null
     private val androidLiveSynthPriorityCount = AtomicInteger(0)
     private val enginesWithoutSynthToFileAtMs = ConcurrentHashMap<String, Long>()
@@ -434,6 +439,7 @@ class TtsAudiobookManager(context: Context) {
         nextChapterPreloadJob?.cancel()
         nextChapterPreloadJob = null
         chapterPrefetchCoordinator.pause()
+        DownloadNotificationBridge.finishPreloadProgress(context)
     }
 
     private fun clearNativePrefetchCache() {
@@ -442,6 +448,7 @@ class TtsAudiobookManager(context: Context) {
         nextChapterPreloadJob?.cancel()
         nextChapterPreloadJob = null
         chapterPrefetchCoordinator.clearAll()
+        DownloadNotificationBridge.finishPreloadProgress(context)
     }
 
     private fun pausePrefetchPreservingNextChapter(finishedChapterId: String) {
@@ -462,6 +469,9 @@ class TtsAudiobookManager(context: Context) {
         preloadChapterJob = null
         nextChapterPreloadJob?.cancel()
         nextChapterPreloadJob = null
+        if (cancelledPreloadChapterId != null && cancelledPreloadChapterId != newChapterId) {
+            cancelledPreloadChapterId = null
+        }
         val currentNext = pendingNextChapter
         if (currentNext?.chapterId == newChapterId) {
             pendingNextChapter = null
@@ -470,7 +480,80 @@ class TtsAudiobookManager(context: Context) {
             add(newChapterId)
             pendingNextChapter?.chapterId?.let { add(it) }
         }
+        val prevCoordChapter = chapterPrefetchCoordinator.currentChapterId()
         chapterPrefetchCoordinator.pruneExceptChapters(keep, pauseIfNotInKeep = true)
+        if (prevCoordChapter != null && prevCoordChapter !in keep) {
+            DownloadNotificationBridge.finishPreloadProgress(context)
+        }
+    }
+
+    private fun resolvePreloadDisplayTitle(chapterId: String, chapterTitle: String): String {
+        val clean = chapterTitle.trim()
+        if (clean.isNotBlank()) return clean
+        val pending = pendingNextChapter
+        if (pending?.chapterId == chapterId && pending.chapterTitle.isNotBlank()) {
+            return pending.chapterTitle.trim()
+        }
+        if (_state.value.activeChapterId == chapterId && currentChapterTitle.isNotBlank()) {
+            return currentChapterTitle.trim()
+        }
+        return "Capítulo atual"
+    }
+
+    private fun buildPreloadProgressCallbacks(
+        chapterId: String,
+        chapterTitle: String,
+        isNextChapter: Boolean,
+        trackNotification: Boolean
+    ): Pair<((Int, Int) -> Unit)?, ((Int, Int, Boolean) -> Unit)?> {
+        if (!trackNotification) return null to null
+        val resolvedTitle = resolvePreloadDisplayTitle(chapterId, chapterTitle)
+        val onProgress: (Int, Int) -> Unit = { done, total ->
+            DownloadNotificationBridge.updatePreloadProgress(
+                context = context,
+                chapterTitle = resolvedTitle,
+                completed = done,
+                total = total,
+                isNextChapter = isNextChapter,
+                forceNotify = (done == 0 || done >= total),
+                onCancel = { cancelActivePreload(chapterId) }
+            )
+        }
+        val onStopped: (Int, Int, Boolean) -> Unit = { done, total, finished ->
+            val activeCoordChapter = chapterPrefetchCoordinator.currentChapterId()
+            val switchedToAnotherRunning = activeCoordChapter != null &&
+                activeCoordChapter != chapterId &&
+                chapterPrefetchCoordinator.isRunning()
+            if (!switchedToAnotherRunning) {
+                DownloadNotificationBridge.finishPreloadProgress(
+                    context = context,
+                    chapterTitle = resolvedTitle,
+                    completed = done,
+                    total = total,
+                    showCompletedNotice = (finished && total > 0),
+                    isNextChapter = isNextChapter
+                )
+            }
+        }
+        return onProgress to onStopped
+    }
+
+    fun cancelActivePreload(chapterId: String? = null) {
+        val targetId = chapterId ?: chapterPrefetchCoordinator.currentChapterId()
+        if (!targetId.isNullOrBlank()) {
+            cancelledPreloadChapterId = targetId
+        }
+        preloadChapterJob?.cancel()
+        preloadChapterJob = null
+        nextChapterPreloadJob?.cancel()
+        nextChapterPreloadJob = null
+        if (pendingNextChapter?.chapterId == targetId) {
+            pendingNextChapter = null
+        }
+        if (targetId == null || chapterPrefetchCoordinator.currentChapterId() == targetId || !_state.value.isPlaying) {
+            chapterPrefetchCoordinator.pause()
+        }
+        DownloadNotificationBridge.finishPreloadProgress(context)
     }
 
     private fun recentSegmentCacheKey(
@@ -693,10 +776,14 @@ class TtsAudiobookManager(context: Context) {
         stopAtHorizon: Boolean = false,
         maxAheadOverride: Int? = null,
         protectedChapterId: String? = null,
-        allowWhilePlayingChapterId: String? = null
+        allowWhilePlayingChapterId: String? = null,
+        chapterTitle: String = "",
+        isNextChapter: Boolean = false
     ) {
         if (!useMicrosoftOnline || isBilingualActive || !isNetworkAvailable()) return
         if (bypassOnlineForSession || onlineCooldownUntilMs > SystemClock.elapsedRealtime()) return
+        val isPreloadCancelled = cancelledPreloadChapterId == chapterId
+        if (stopAtHorizon && isPreloadCancelled) return
         val segments = segmentsOverride ?: currentSegments
         if (segments.isEmpty()) return
 
@@ -705,7 +792,7 @@ class TtsAudiobookManager(context: Context) {
                 chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
             })
         ) {
-            if (preloadChaptersEnabled) maybeStartPendingNextChapterPrefetch(chapterId)
+            if (preloadChaptersEnabled && !isPreloadCancelled) maybeStartPendingNextChapterPrefetch(chapterId)
             return
         }
         if (fromIndex >= segments.size) return
@@ -716,7 +803,18 @@ class TtsAudiobookManager(context: Context) {
             PrefetchEngineKind.ONLINE_MICROSOFT,
             userThreadOverride = prefetchThreadsOverride
         )
-        val profile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.ONLINE_MICROSOFT, stopAtHorizon, maxAheadOverride)
+        val rawProfile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.ONLINE_MICROSOFT, stopAtHorizon, maxAheadOverride)
+        val profile = if (!stopAtHorizon && isPreloadCancelled) {
+            rawProfile.copy(maxAheadSegments = 1)
+        } else {
+            rawProfile
+        }
+        val (onProgressCb, onStoppedCb) = buildPreloadProgressCallbacks(
+            chapterId = chapterId,
+            chapterTitle = chapterTitle,
+            isNextChapter = isNextChapter,
+            trackNotification = preloadChaptersEnabled && !isPreloadCancelled
+        )
         val speechRate = _state.value.speechRate
         val pitch = _state.value.pitch
         val rateStr = formatRateOffset(speechRate)
@@ -732,18 +830,21 @@ class TtsAudiobookManager(context: Context) {
             sessionTag = sessionTag,
             stopAtHorizon = stopAtHorizon,
             protectedChapterId = protectedChapterId,
-            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled) {
+            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled && !isPreloadCancelled) {
                 { maybeStartPendingNextChapterPrefetch(chapterId) }
             } else null,
+            onProgress = onProgressCb,
+            onStopped = onStoppedCb,
             keyForIndex = { idx -> "${sessionTag}_${chapterId}_$idx" },
             shouldContinue = {
                 val st = _state.value
                 val playbackAllowed = when {
                     allowWhilePlayingChapterId != null ->
-                        preloadChaptersEnabled && !st.isDownloadingAudio &&
+                        preloadChaptersEnabled && cancelledPreloadChapterId != chapterId && !st.isDownloadingAudio &&
                             (!st.isPlaying || st.activeChapterId == chapterId || st.activeChapterId == allowWhilePlayingChapterId)
                     stopAtHorizon ->
-                        preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
+                        preloadChaptersEnabled && cancelledPreloadChapterId != chapterId &&
+                            (!st.isPlaying || st.activeChapterId == chapterId)
                     else ->
                         st.isPlaying && st.activeChapterId == chapterId
                 }
@@ -1027,13 +1128,16 @@ class TtsAudiobookManager(context: Context) {
                 setReferenceCounted(false)
                 playbackWakeLock = this
             }
-            if (!wl.isHeld) {
+            val now = SystemClock.elapsedRealtime()
+            if (!wl.isHeld || now - lastPlaybackWakeLockAcquireMs >= 60L * 60L * 1000L) {
                 wl.acquire(4L * 60L * 60L * 1000L)
+                lastPlaybackWakeLockAcquireMs = now
             }
         }
     }
 
     private fun releasePlaybackWakeLock() {
+        lastPlaybackWakeLockAcquireMs = 0L
         runCatching {
             playbackWakeLock?.let { wl ->
                 if (wl.isHeld) wl.release()
@@ -1254,17 +1358,60 @@ class TtsAudiobookManager(context: Context) {
 
     fun setPreloadChaptersEnabled(enabled: Boolean) {
         preloadChaptersEnabled = enabled
-        if (!enabled) {
+        if (enabled) {
+            cancelledPreloadChapterId = null
+        } else {
             preloadChapterJob?.cancel()
             preloadChapterJob = null
             nextChapterPreloadJob?.cancel()
             nextChapterPreloadJob = null
             pendingNextChapter = null
+            chapterPrefetchCoordinator.pause()
+            DownloadNotificationBridge.finishPreloadProgress(context)
         }
     }
 
     fun setPrefetchThreads(threads: Int) {
         prefetchThreadsOverride = threads.coerceIn(0, 4)
+    }
+
+    fun resumeActiveChapterPreload(chapterTitle: String = "") {
+        val st = _state.value
+        val activeId = st.activeChapterId ?: return
+        if (!preloadChaptersEnabled || !st.isPlaying || st.isOfflineAudioMode || isBilingualActive) return
+        if (cancelledPreloadChapterId == activeId) {
+            cancelledPreloadChapterId = null
+        }
+        if (chapterTitle.isNotBlank()) {
+            currentChapterTitle = chapterTitle
+        }
+        val nextIdx = (st.currentSegmentIndex + 1).coerceAtLeast(0)
+        if (currentSegments.isEmpty() || nextIdx >= currentSegments.size) {
+            maybeStartPendingNextChapterPrefetch(activeId)
+            return
+        }
+        when {
+            useNeuralOffline -> scheduleNeuralPrefetchWindow(
+                chapterId = activeId,
+                fromIndex = nextIdx,
+                chapterTitle = chapterTitle
+            )
+            useMicrosoftOnline -> scheduleOnlinePrefetchWindow(
+                chapterId = activeId,
+                fromIndex = nextIdx,
+                chapterTitle = chapterTitle
+            )
+            else -> {
+                val eng = tts ?: return
+                scheduleAndroidPrefetchWindow(
+                    engine = eng,
+                    chapterId = activeId,
+                    fromIndex = nextIdx,
+                    networkAvailable = isNetworkAvailable(),
+                    chapterTitle = chapterTitle
+                )
+            }
+        }
     }
 
     /**
@@ -1274,18 +1421,17 @@ class TtsAudiobookManager(context: Context) {
     fun queueNextChapterPreload(
         chapterId: String,
         chapterText: String,
-        mediaRanges: List<IntRange> = emptyList()
+        mediaRanges: List<IntRange> = emptyList(),
+        chapterTitle: String = ""
     ) {
         if (!preloadChaptersEnabled || chapterText.isBlank() || isBilingualActive) {
             pendingNextChapter = null
             return
         }
-        val next = PendingNextChapter(chapterId, chapterText, mediaRanges)
+        val next = PendingNextChapter(chapterId, chapterText, mediaRanges, chapterTitle)
         pendingNextChapter = next
         val st = _state.value
-        if (!st.isPlaying) {
-            preloadChapterSegments(chapterId, chapterText, mediaRanges)
-        } else {
+        if (st.isPlaying) {
             val activeId = st.activeChapterId
             if (activeId != null && activeId != chapterId &&
                 currentSegments.isNotEmpty() &&
@@ -1299,7 +1445,7 @@ class TtsAudiobookManager(context: Context) {
     private fun maybeStartPendingNextChapterPrefetch(currentChapterId: String) {
         if (!preloadChaptersEnabled || isBilingualActive || _state.value.isDownloadingAudio) return
         val next = pendingNextChapter ?: return
-        if (next.chapterId == currentChapterId) return
+        if (next.chapterId == currentChapterId || cancelledPreloadChapterId == next.chapterId) return
         if (chapterPrefetchCoordinator.currentChapterId() == next.chapterId && chapterPrefetchCoordinator.isRunning()) return
         nextChapterPreloadJob?.cancel()
         nextChapterPreloadJob = scope.launch(Dispatchers.IO) {
@@ -1310,6 +1456,7 @@ class TtsAudiobookManager(context: Context) {
             ).ifEmpty { segmentText(next.chapterText, detectDialogue = true) }
             val st = _state.value
             if (segments.isEmpty() || !isActive || !preloadChaptersEnabled || st.isDownloadingAudio) return@launch
+            if (cancelledPreloadChapterId == next.chapterId) return@launch
             if (st.isPlaying && st.activeChapterId != currentChapterId) return@launch
             val nextHorizon = 6
             when {
@@ -1320,7 +1467,9 @@ class TtsAudiobookManager(context: Context) {
                     stopAtHorizon = true,
                     maxAheadOverride = nextHorizon,
                     protectedChapterId = currentChapterId,
-                    allowWhilePlayingChapterId = currentChapterId
+                    allowWhilePlayingChapterId = currentChapterId,
+                    chapterTitle = next.chapterTitle,
+                    isNextChapter = true
                 )
                 useMicrosoftOnline -> scheduleOnlinePrefetchWindow(
                     chapterId = next.chapterId,
@@ -1329,7 +1478,9 @@ class TtsAudiobookManager(context: Context) {
                     stopAtHorizon = true,
                     maxAheadOverride = nextHorizon,
                     protectedChapterId = currentChapterId,
-                    allowWhilePlayingChapterId = currentChapterId
+                    allowWhilePlayingChapterId = currentChapterId,
+                    chapterTitle = next.chapterTitle,
+                    isNextChapter = true
                 )
                 else -> {
                     val eng = tts ?: return@launch
@@ -1342,7 +1493,9 @@ class TtsAudiobookManager(context: Context) {
                         stopAtHorizon = true,
                         maxAheadOverride = nextHorizon,
                         protectedChapterId = currentChapterId,
-                        allowWhilePlayingChapterId = currentChapterId
+                        allowWhilePlayingChapterId = currentChapterId,
+                        chapterTitle = next.chapterTitle,
+                        isNextChapter = true
                     )
                 }
             }
@@ -1352,11 +1505,22 @@ class TtsAudiobookManager(context: Context) {
     fun preloadChapterSegments(
         chapterId: String,
         chapterText: String,
-        mediaRanges: List<IntRange> = emptyList()
+        mediaRanges: List<IntRange> = emptyList(),
+        chapterTitle: String = "",
+        fromUserToggle: Boolean = false
     ) {
         if (!preloadChaptersEnabled || chapterText.isBlank() || isBilingualActive) return
-        // Do not disturb the active chapter's continuous generation while playback is running.
-        if (_state.value.isPlaying) return
+        if (cancelledPreloadChapterId == chapterId) {
+            cancelledPreloadChapterId = null
+        }
+        // Do not disturb the active chapter's continuous generation while playback is running;
+        // if triggered by toggling preload ON, kick off continuous prefetch for the active chapter.
+        if (_state.value.isPlaying) {
+            if (fromUserToggle) {
+                resumeActiveChapterPreload(chapterTitle)
+            }
+            return
+        }
         preloadChapterJob?.cancel()
         preloadChapterJob = scope.launch(Dispatchers.IO) {
             val segments = segmentText(
@@ -1365,18 +1529,62 @@ class TtsAudiobookManager(context: Context) {
                 detectDialogue = true
             ).ifEmpty { segmentText(chapterText, detectDialogue = true) }
             if (segments.isEmpty() || !isActive || _state.value.isPlaying || !preloadChaptersEnabled) return@launch
+            val maxAhead = if (fromUserToggle) minOf(segments.size, 16) else null
+            if (fromUserToggle) {
+                val (sessionTag, targetCount) = when {
+                    useNeuralOffline -> {
+                        val base = PrefetchEngineProfiles.forEngine(
+                            PrefetchEngineKind.NEURAL_OFFLINE,
+                            userThreadOverride = prefetchThreadsOverride
+                        )
+                        neuralPrefetchSessionTag() to minOf(segments.size, maxAhead ?: base.idlePreloadSegments)
+                    }
+                    useMicrosoftOnline -> {
+                        val base = PrefetchEngineProfiles.forEngine(
+                            PrefetchEngineKind.ONLINE_MICROSOFT,
+                            userThreadOverride = prefetchThreadsOverride
+                        )
+                        nativePrefetchSessionTag() to minOf(segments.size, maxAhead ?: base.idlePreloadSegments)
+                    }
+                    else -> {
+                        val base = PrefetchEngineProfiles.forEngine(
+                            PrefetchEngineKind.ANDROID_EXTERNAL_FILE,
+                            userThreadOverride = prefetchThreadsOverride
+                        )
+                        androidPrefetchSessionTag() to minOf(segments.size, maxAhead ?: base.idlePreloadSegments)
+                    }
+                }
+                if (targetCount > 0 && (0 until targetCount).all {
+                        chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
+                    }
+                ) {
+                    DownloadNotificationBridge.finishPreloadProgress(
+                        context = context,
+                        chapterTitle = resolvePreloadDisplayTitle(chapterId, chapterTitle),
+                        completed = targetCount,
+                        total = targetCount,
+                        showCompletedNotice = true,
+                        isNextChapter = false
+                    )
+                    return@launch
+                }
+            }
             when {
                 useNeuralOffline -> scheduleNeuralPrefetchWindow(
                     chapterId = chapterId,
                     fromIndex = 0,
                     segmentsOverride = segments,
-                    stopAtHorizon = true
+                    stopAtHorizon = true,
+                    maxAheadOverride = maxAhead,
+                    chapterTitle = chapterTitle
                 )
                 useMicrosoftOnline -> scheduleOnlinePrefetchWindow(
                     chapterId = chapterId,
                     fromIndex = 0,
                     segmentsOverride = segments,
-                    stopAtHorizon = true
+                    stopAtHorizon = true,
+                    maxAheadOverride = maxAhead,
+                    chapterTitle = chapterTitle
                 )
                 else -> {
                     val eng = tts ?: return@launch
@@ -1386,7 +1594,9 @@ class TtsAudiobookManager(context: Context) {
                         fromIndex = 0,
                         networkAvailable = isNetworkAvailable(),
                         segmentsOverride = segments,
-                        stopAtHorizon = true
+                        stopAtHorizon = true,
+                        maxAheadOverride = maxAhead,
+                        chapterTitle = chapterTitle
                     )
                 }
             }
@@ -1637,17 +1847,26 @@ class TtsAudiobookManager(context: Context) {
 
     fun setNotificationConfig(enabled: Boolean) {
         notificationEnabled = enabled
-        if (!enabled) {
-            TtsNotificationBridge.dismiss(context)
-        } else {
-            syncNotificationState()
-        }
+        // Keep the foreground service alive while actively playing; TtsPlaybackService will use a
+        // minimal notification during playback and stop once paused if the user disabled controls.
+        syncNotificationState(forceNotify = true)
+    }
+
+    fun setPendingChapterTransition(pending: Boolean) {
+        if (isExternalPlaybackPending == pending) return
+        isExternalPlaybackPending = pending
+        syncNotificationState(forceNotify = true)
+    }
+
+    fun refreshNotifications() {
+        syncNotificationState(forceNotify = true)
+        DownloadNotificationBridge.refreshPreloadNotificationIfActive(context)
     }
 
     fun updateNotificationMetadata(bookTitle: String, chapterTitle: String) {
         if (bookTitle.isNotBlank()) currentBookTitle = bookTitle
         if (chapterTitle.isNotBlank()) currentChapterTitle = chapterTitle
-        if (_state.value.isPlaying) {
+        if (_state.value.isPlaying || isExternalPlaybackPending) {
             syncNotificationState()
         }
     }
@@ -1664,7 +1883,20 @@ class TtsAudiobookManager(context: Context) {
         TtsNotificationBridge.onStop = onStop
     }
 
-    private fun syncNotificationState() {
+    private fun notifyChapterCompletedAndSync() {
+        isTransitioningChapter = true
+        try {
+            onChapterFinishedCallback?.invoke()
+        } finally {
+            isTransitioningChapter = false
+        }
+        syncNotificationState(forceNotify = true)
+        if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying && !isExternalPlaybackPending) {
+            abandonAudioFocus()
+        }
+    }
+
+    private fun syncNotificationState(forceNotify: Boolean = false) {
         val st = _state.value
         val noteSt = _notesAudioState.value
         val playing = st.isPlaying || noteSt.isPlaying
@@ -1700,7 +1932,9 @@ class TtsAudiobookManager(context: Context) {
             extra = extra,
             elapsedMs = elapsedMs,
             totalMs = totalMs,
-            speed = st.speechRate
+            speed = st.speechRate,
+            keepForeground = isTransitioningChapter || isExternalPlaybackPending,
+            forceNotify = forceNotify
         )
     }
 
@@ -3576,11 +3810,15 @@ class TtsAudiobookManager(context: Context) {
         stopAtHorizon: Boolean = false,
         maxAheadOverride: Int? = null,
         protectedChapterId: String? = null,
-        allowWhilePlayingChapterId: String? = null
+        allowWhilePlayingChapterId: String? = null,
+        chapterTitle: String = "",
+        isNextChapter: Boolean = false
     ) {
         if (isBilingualActive || useMicrosoftOnline || useNeuralOffline) return
         val activePkg = _state.value.activeEnginePackage
         if (isEngineMarkedWithoutSynthToFile(activePkg)) return
+        val isPreloadCancelled = cancelledPreloadChapterId == chapterId
+        if (stopAtHorizon && isPreloadCancelled) return
         val segments = segmentsOverride ?: currentSegments
         if (segments.isEmpty()) return
 
@@ -3589,7 +3827,7 @@ class TtsAudiobookManager(context: Context) {
                 chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
             })
         ) {
-            if (preloadChaptersEnabled) maybeStartPendingNextChapterPrefetch(chapterId)
+            if (preloadChaptersEnabled && !isPreloadCancelled) maybeStartPendingNextChapterPrefetch(chapterId)
             return
         }
         if (fromIndex >= segments.size) return
@@ -3598,7 +3836,18 @@ class TtsAudiobookManager(context: Context) {
             PrefetchEngineKind.ANDROID_EXTERNAL_FILE,
             userThreadOverride = prefetchThreadsOverride
         )
-        val profile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.ANDROID_EXTERNAL_FILE, stopAtHorizon, maxAheadOverride)
+        val rawProfile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.ANDROID_EXTERNAL_FILE, stopAtHorizon, maxAheadOverride)
+        val profile = if (!stopAtHorizon && isPreloadCancelled) {
+            rawProfile.copy(maxAheadSegments = 1)
+        } else {
+            rawProfile
+        }
+        val (onProgressCb, onStoppedCb) = buildPreloadProgressCallbacks(
+            chapterId = chapterId,
+            chapterTitle = chapterTitle,
+            isNextChapter = isNextChapter,
+            trackNotification = preloadChaptersEnabled && !isPreloadCancelled
+        )
         val rulesSnapshot = pronunciationRules
 
         chapterPrefetchCoordinator.startOrAdvance(
@@ -3609,18 +3858,21 @@ class TtsAudiobookManager(context: Context) {
             sessionTag = sessionTag,
             stopAtHorizon = stopAtHorizon,
             protectedChapterId = protectedChapterId,
-            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled) {
+            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled && !isPreloadCancelled) {
                 { maybeStartPendingNextChapterPrefetch(chapterId) }
             } else null,
+            onProgress = onProgressCb,
+            onStopped = onStoppedCb,
             keyForIndex = { idx -> "${sessionTag}_${chapterId}_$idx" },
             shouldContinue = {
                 val st = _state.value
                 val playbackAllowed = when {
                     allowWhilePlayingChapterId != null ->
-                        preloadChaptersEnabled && !st.isDownloadingAudio &&
+                        preloadChaptersEnabled && cancelledPreloadChapterId != chapterId && !st.isDownloadingAudio &&
                             (!st.isPlaying || st.activeChapterId == chapterId || st.activeChapterId == allowWhilePlayingChapterId)
                     stopAtHorizon ->
-                        preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
+                        preloadChaptersEnabled && cancelledPreloadChapterId != chapterId &&
+                            (!st.isPlaying || st.activeChapterId == chapterId)
                     else ->
                         st.isPlaying && st.activeChapterId == chapterId
                 }
@@ -3952,9 +4204,7 @@ class TtsAudiobookManager(context: Context) {
                         activeWordRange = null
                     )
                 }
-                syncNotificationState()
-                onChapterFinishedCallback?.invoke()
-                if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) abandonAudioFocus()
+                notifyChapterCompletedAndSync()
             }
             return
         }
@@ -4110,9 +4360,7 @@ class TtsAudiobookManager(context: Context) {
                             activeWordRange = null
                         )
                     }
-                    syncNotificationState()
-                    onChapterFinishedCallback?.invoke()
-                    if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) abandonAudioFocus()
+                    notifyChapterCompletedAndSync()
                 }
             } else {
                 pauseChapterPrefetch()
@@ -4146,9 +4394,13 @@ class TtsAudiobookManager(context: Context) {
         stopAtHorizon: Boolean = false,
         maxAheadOverride: Int? = null,
         protectedChapterId: String? = null,
-        allowWhilePlayingChapterId: String? = null
+        allowWhilePlayingChapterId: String? = null,
+        chapterTitle: String = "",
+        isNextChapter: Boolean = false
     ) {
         if (isBilingualActive || !useNeuralOffline) return
+        val isPreloadCancelled = cancelledPreloadChapterId == chapterId
+        if (stopAtHorizon && isPreloadCancelled) return
         val segments = segmentsOverride ?: currentSegments
         if (segments.isEmpty()) return
 
@@ -4157,7 +4409,7 @@ class TtsAudiobookManager(context: Context) {
                 chapterPrefetchCoordinator.hasBuffered("${sessionTag}_${chapterId}_$it")
             })
         ) {
-            if (preloadChaptersEnabled) maybeStartPendingNextChapterPrefetch(chapterId)
+            if (preloadChaptersEnabled && !isPreloadCancelled) maybeStartPendingNextChapterPrefetch(chapterId)
             return
         }
         if (fromIndex >= segments.size) return
@@ -4169,7 +4421,18 @@ class TtsAudiobookManager(context: Context) {
             hasDistinctDialogueModel = hasDistinctDialogue,
             userThreadOverride = prefetchThreadsOverride
         )
-        val profile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.NEURAL_OFFLINE, stopAtHorizon, maxAheadOverride)
+        val rawProfile = applyLivePrefetchTuning(baseProfile, PrefetchEngineKind.NEURAL_OFFLINE, stopAtHorizon, maxAheadOverride)
+        val profile = if (!stopAtHorizon && isPreloadCancelled) {
+            rawProfile.copy(maxAheadSegments = 1)
+        } else {
+            rawProfile
+        }
+        val (onProgressCb, onStoppedCb) = buildPreloadProgressCallbacks(
+            chapterId = chapterId,
+            chapterTitle = chapterTitle,
+            isNextChapter = isNextChapter,
+            trackNotification = preloadChaptersEnabled && !isPreloadCancelled
+        )
         val rate = _state.value.speechRate
         val pitch = _state.value.pitch
         val qualitySnapshot = voiceQuality
@@ -4185,18 +4448,21 @@ class TtsAudiobookManager(context: Context) {
             sessionTag = sessionTag,
             stopAtHorizon = stopAtHorizon,
             protectedChapterId = protectedChapterId,
-            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled) {
+            onChapterBuffered = if (!stopAtHorizon && preloadChaptersEnabled && !isPreloadCancelled) {
                 { maybeStartPendingNextChapterPrefetch(chapterId) }
             } else null,
+            onProgress = onProgressCb,
+            onStopped = onStoppedCb,
             keyForIndex = { idx -> "${sessionTag}_${chapterId}_$idx" },
             shouldContinue = {
                 val st = _state.value
                 val playbackAllowed = when {
                     allowWhilePlayingChapterId != null ->
-                        preloadChaptersEnabled && !st.isDownloadingAudio &&
+                        preloadChaptersEnabled && cancelledPreloadChapterId != chapterId && !st.isDownloadingAudio &&
                             (!st.isPlaying || st.activeChapterId == chapterId || st.activeChapterId == allowWhilePlayingChapterId)
                     stopAtHorizon ->
-                        preloadChaptersEnabled && (!st.isPlaying || st.activeChapterId == chapterId)
+                        preloadChaptersEnabled && cancelledPreloadChapterId != chapterId &&
+                            (!st.isPlaying || st.activeChapterId == chapterId)
                     else ->
                         st.isPlaying && st.activeChapterId == chapterId
                 }
@@ -4300,9 +4566,7 @@ class TtsAudiobookManager(context: Context) {
                         activeWordRange = null
                     )
                 }
-                syncNotificationState()
-                onChapterFinishedCallback?.invoke()
-                if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) abandonAudioFocus()
+                notifyChapterCompletedAndSync()
             }
             return
         }
@@ -4541,8 +4805,7 @@ class TtsAudiobookManager(context: Context) {
                                 activeWordRange = null
                             )
                         }
-                        syncNotificationState()
-                        onChapterFinishedCallback?.invoke()
+                        notifyChapterCompletedAndSync()
                     }
                     return@launch
                 }
@@ -4601,9 +4864,7 @@ class TtsAudiobookManager(context: Context) {
                             activeWordRange = null
                         )
                     }
-                    syncNotificationState()
-                    onChapterFinishedCallback?.invoke()
-                    if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) abandonAudioFocus()
+                    notifyChapterCompletedAndSync()
                 }
                 return@launch
             }
@@ -4654,8 +4915,7 @@ class TtsAudiobookManager(context: Context) {
                             activeWordRange = null
                         )
                     }
-                    syncNotificationState()
-                    onChapterFinishedCallback?.invoke()
+                    notifyChapterCompletedAndSync()
                 }
                 return@launch
             }
@@ -4785,9 +5045,7 @@ class TtsAudiobookManager(context: Context) {
                         activeWordRange = null
                     )
                 }
-                syncNotificationState()
-                onChapterFinishedCallback?.invoke()
-                if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) abandonAudioFocus()
+                notifyChapterCompletedAndSync()
             }
         }
     }
@@ -4950,11 +5208,7 @@ class TtsAudiobookManager(context: Context) {
                         activeWordRange = null
                     )
                 }
-                syncNotificationState()
-                onChapterFinishedCallback?.invoke()
-                if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
-                    abandonAudioFocus()
-                }
+                notifyChapterCompletedAndSync()
             }
             return
         }
@@ -5498,11 +5752,7 @@ class TtsAudiobookManager(context: Context) {
                         activeWordRange = null
                     )
                 }
-                syncNotificationState()
-                onChapterFinishedCallback?.invoke()
-                if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
-                    abandonAudioFocus()
-                }
+                notifyChapterCompletedAndSync()
             }
         }
     }
@@ -5905,8 +6155,7 @@ class TtsAudiobookManager(context: Context) {
                     activeSegmentRange = null
                 )
             }
-            syncNotificationState()
-            onChapterFinishedCallback?.invoke()
+            notifyChapterCompletedAndSync()
         }
 
         val startedOk = runCatching { mp.start(); true }.getOrDefault(false)
@@ -6368,11 +6617,7 @@ class TtsAudiobookManager(context: Context) {
                                             activeWordRange = null
                                         )
                                     }
-                                    syncNotificationState()
-                                    onChapterFinishedCallback?.invoke()
-                                    if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
-                                        abandonAudioFocus()
-                                    }
+                                    notifyChapterCompletedAndSync()
                                 }
                             }
                         }
@@ -6582,11 +6827,7 @@ class TtsAudiobookManager(context: Context) {
                 activeWordRange = null
             )
         }
-        syncNotificationState()
-        onChapterFinishedCallback?.invoke()
-        if (!_state.value.isPlaying && !_notesAudioState.value.isPlaying) {
-            abandonAudioFocus()
-        }
+        notifyChapterCompletedAndSync()
     }
 
     private fun startFallbackWordHighlighter(
@@ -7114,7 +7355,10 @@ class TtsAudiobookManager(context: Context) {
 
     fun release() {
         sleepTimerJob?.cancel()
+        isTransitioningChapter = false
+        isExternalPlaybackPending = false
         stopAllPlayback()
+        DownloadNotificationBridge.finishPreloadProgress(context)
         tts?.shutdown()
         tts = null
         downloadTts?.shutdown()

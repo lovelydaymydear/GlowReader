@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -116,6 +117,7 @@ import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.BookExportEngine
 import com.example.engine.DocumentConversionEngine
+import com.example.engine.DownloadNotificationBridge
 import com.example.engine.NotesExportFormat
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.AppEvent
@@ -181,9 +183,10 @@ class MainActivity : ComponentActivity() {
             val prefsStore = remember(applicationContext) {
                 runCatching { ReaderPreferencesStore(applicationContext) }.getOrNull()
             }
-            val prefs by (prefsStore?.preferences?.collectAsStateWithLifecycle(
-                initialValue = ReaderPreferences()
-            ) ?: remember { mutableStateOf(ReaderPreferences()) })
+            val loadedPrefs by (prefsStore?.preferences?.collectAsStateWithLifecycle(
+                initialValue = null
+            ) ?: remember { mutableStateOf<ReaderPreferences?>(null) })
+            val prefs = loadedPrefs ?: ReaderPreferences()
             var activeBookCoverHex by remember { mutableStateOf<String?>(null) }
 
             LuminaLeitorTheme(
@@ -201,6 +204,7 @@ class MainActivity : ComponentActivity() {
                 if (prefsStore != null) {
                     AppContent(
                         prefsStore = prefsStore,
+                        persistedNavBarCollapsed = loadedPrefs?.appNavBarCollapsed,
                         pendingExternalUri = pendingExternalUri,
                         pendingSharedUrl = pendingSharedUrl,
                         onActiveBookCoverHexChange = { activeBookCoverHex = it },
@@ -277,6 +281,7 @@ private fun StartupErrorFallback(message: String) {
 @Composable
 private fun AppContent(
     prefsStore: ReaderPreferencesStore,
+    persistedNavBarCollapsed: Boolean?,
     pendingExternalUri: Uri?,
     pendingSharedUrl: String?,
     onActiveBookCoverHexChange: (String?) -> Unit,
@@ -369,6 +374,7 @@ private fun AppContent(
     LuminaMainShell(
         isSignedIn = currentUser != null,
         userEmail = currentUser?.email,
+        persistedNavBarCollapsed = persistedNavBarCollapsed,
         onRequestSignIn = { showOptionalSignInSheet = true },
         viewModel = vm,
         pendingExternalUri = pendingExternalUri,
@@ -389,6 +395,7 @@ private fun AppContent(
 private fun LuminaMainShell(
     isSignedIn: Boolean,
     userEmail: String?,
+    persistedNavBarCollapsed: Boolean?,
     onRequestSignIn: () -> Unit,
     viewModel: LuminaViewModel,
     pendingExternalUri: Uri?,
@@ -470,12 +477,29 @@ private fun LuminaMainShell(
         onActiveBookCoverHexChange(resolvedCoverHex)
     }
 
+    val preloadProgress by DownloadNotificationBridge.preloadProgress.collectAsStateWithLifecycle()
     var hasRequestedNotifPermission by remember { mutableStateOf(false) }
     val ttsNotifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            viewModel.setTtsNotificationEnabled(true)
+            viewModel.refreshNotificationsAfterPermissionGranted()
+        }
+    }
+    val requestNotifPermissionIfNeeded: (Boolean) -> Unit = { forcePrompt ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (forcePrompt || !hasRequestedNotifPermission)
+        ) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                hasRequestedNotifPermission = true
+                runCatching {
+                    ttsNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
         }
     }
     LaunchedEffect(
@@ -484,25 +508,17 @@ private fun LuminaMainShell(
         preferences.ttsNotificationEnabled,
         neuralEngineState.activeDownloadId,
         batchDownloadState.isDownloading,
-        isImporting
+        isImporting,
+        preloadProgress != null
     ) {
         val isAnyPlaying = audioState.isPlaying || notesAudioState.isPlaying
         val isAnyDownload = neuralEngineState.activeDownloadId != null ||
             batchDownloadState.isDownloading ||
-            isImporting
+            isImporting ||
+            preloadProgress != null
         val needsNotif = (isAnyPlaying && preferences.ttsNotificationEnabled) || isAnyDownload
-        if (needsNotif &&
-            !hasRequestedNotifPermission &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        ) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                hasRequestedNotifPermission = true
-                ttsNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+        if (needsNotif) {
+            requestNotifPermissionIfNeeded(false)
         }
     }
 
@@ -769,7 +785,24 @@ private fun LuminaMainShell(
     }
 
     var isAudiobookFullscreen by remember { mutableStateOf(false) }
-    var isAppNavBarCollapsed by rememberSaveable { mutableStateOf(false) }
+    val areNavPrefsLoaded = persistedNavBarCollapsed != null
+    var pendingNavBarCollapsed by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(persistedNavBarCollapsed) {
+        if (pendingNavBarCollapsed != null && pendingNavBarCollapsed == persistedNavBarCollapsed) {
+            pendingNavBarCollapsed = null
+        }
+    }
+    val isAppNavBarCollapsed = pendingNavBarCollapsed ?: (persistedNavBarCollapsed ?: preferences.appNavBarCollapsed)
+    val setAppNavBarCollapsed: (Boolean) -> Unit = { collapsed ->
+        pendingNavBarCollapsed = collapsed
+        viewModel.setAppNavBarCollapsed(collapsed)
+    }
+    var allowNavEnterAnimation by remember { mutableStateOf(false) }
+    LaunchedEffect(areNavPrefsLoaded) {
+        if (areNavPrefsLoaded) {
+            allowNavEnterAnimation = true
+        }
+    }
 
     val hasActiveNotesMini = notesAudioState.isActive && !audioState.isPlaying
     val hasActiveBookMini = !hasActiveNotesMini && (
@@ -805,7 +838,8 @@ private fun LuminaMainShell(
         val isAudiobookFullActive = currentTab == AppTab.READER &&
             preferences.audiobookPlayerMode &&
             isAudiobookFullscreen
-        val hideOuterNav = isAppNavBarCollapsed ||
+        val hideOuterNav = !areNavPrefsLoaded ||
+            isAppNavBarCollapsed ||
             isAudiobookFullActive ||
             (currentTab == AppTab.READER && preferences.autoHideTabsOnRead)
         val effectivePos = layoutProfile.effectiveTabPosition
@@ -835,33 +869,33 @@ private fun LuminaMainShell(
                     topBar = {
                         AnimatedVisibility(
                             visible = showOuterTopBar,
-                            enter = expandVertically() + fadeIn(),
+                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
                             exit = shrinkVertically() + fadeOut()
                         ) {
                             TopAppTabNavigationBar(
                                 currentTab = currentTab,
                                 onSelectTab = { currentTab = it },
-                                onCollapseNav = { isAppNavBarCollapsed = true }
+                                onCollapseNav = { setAppNavBarCollapsed(true) }
                             )
                         }
                     },
                     bottomBar = {
                         AnimatedVisibility(
                             visible = showOuterBottomBar,
-                            enter = expandVertically() + fadeIn(),
+                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
                             exit = shrinkVertically() + fadeOut()
                         ) {
                             if (useFloatingBottomPill) {
                                 FloatingCapsuleAppBar(
                                     currentTab = currentTab,
                                     onSelectTab = { currentTab = it },
-                                    onCollapseNav = { isAppNavBarCollapsed = true }
+                                    onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             } else {
                                 BottomMainNavigationBar(
                                     currentTab = currentTab,
                                     onSelectTab = { currentTab = it },
-                                    onCollapseNav = { isAppNavBarCollapsed = true }
+                                    onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             }
                         }
@@ -874,20 +908,20 @@ private fun LuminaMainShell(
                     ) {
                         AnimatedVisibility(
                             visible = showOuterSideRail,
-                            enter = expandHorizontally() + fadeIn(),
+                            enter = if (allowNavEnterAnimation) expandHorizontally() + fadeIn() else EnterTransition.None,
                             exit = shrinkHorizontally() + fadeOut()
                         ) {
                             if (isWideScreen) {
                                 WideSideNavigationRail(
                                     currentTab = currentTab,
                                     onSelectTab = { currentTab = it },
-                                    onCollapseNav = { isAppNavBarCollapsed = true }
+                                    onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             } else {
                                 CompactSideAppRail(
                                     currentTab = currentTab,
                                     onSelectTab = { currentTab = it },
-                                    onCollapseNav = { isAppNavBarCollapsed = true }
+                                    onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             }
                         }
@@ -997,6 +1031,7 @@ private fun LuminaMainShell(
                                                 pendingEpisodeFolderRequest = format to activeBook?.id
                                                 exportEpisodesTreeLauncher.launch(null)
                                             },
+                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
                                             onGoToLibrary = { currentTab = AppTab.LIBRARY }
                                         )
                                     }
@@ -1033,6 +1068,7 @@ private fun LuminaMainShell(
                                             sleepTimerState = sleepTimerState,
                                             aiTestState = aiTestState,
                                             viewModel = viewModel,
+                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
                                             onRequestSignIn = onRequestSignIn,
                                             onSignOut = { signOutUser(credentialManager, scope) }
                                         )
@@ -1086,7 +1122,7 @@ private fun LuminaMainShell(
                     }
                 }
 
-                if (isAppNavBarCollapsed && !isAudiobookFullActive && currentTab != AppTab.READER) {
+                if (areNavPrefsLoaded && isAppNavBarCollapsed && !isAudiobookFullActive && currentTab != AppTab.READER) {
                     val isTopMode = effectivePos == AppTabPosition.TOP_BAR
                     val isSideMode = effectivePos == AppTabPosition.SIDE_RAIL ||
                         (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)
@@ -1095,7 +1131,7 @@ private fun LuminaMainShell(
                         isTopMode = isTopMode,
                         isSideMode = isSideMode,
                         onSelectTab = { currentTab = it },
-                        onRestoreNav = { isAppNavBarCollapsed = false },
+                        onRestoreNav = { setAppNavBarCollapsed(false) },
                         modifier = Modifier.align(
                             if (isTopMode) Alignment.TopEnd else Alignment.BottomEnd
                         )
@@ -1841,6 +1877,7 @@ private fun ReaderTabHost(
     onExportMarkdown: () -> Unit,
     onExportTxt: () -> Unit,
     onExportAllEpisodesToFolder: (com.example.engine.EpisodeExportFormat) -> Unit,
+    onRequestNotifPermission: () -> Unit,
     onGoToLibrary: () -> Unit
 ) {
     ReaderScreen(
@@ -1919,7 +1956,10 @@ private fun ReaderTabHost(
         onTtsVoiceQualityChange = { quality -> viewModel.setTtsVoiceQuality(quality) },
         onTtsExpressivenessChange = { expr -> viewModel.setTtsExpressiveness(expr) },
         onTtsSentencePauseMsChange = { pauseMs -> viewModel.setTtsSentencePauseMs(pauseMs) },
-        onTtsPreloadChaptersChange = { enabled -> viewModel.setTtsPreloadChapters(enabled) },
+        onTtsPreloadChaptersChange = { enabled ->
+            if (enabled) onRequestNotifPermission()
+            viewModel.setTtsPreloadChapters(enabled)
+        },
         onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
@@ -2034,6 +2074,7 @@ private fun SettingsTabHost(
     sleepTimerState: com.example.engine.SleepTimerUiState,
     aiTestState: com.example.ui.AiTaskState<String>,
     viewModel: LuminaViewModel,
+    onRequestNotifPermission: () -> Unit,
     onRequestSignIn: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -2114,7 +2155,10 @@ private fun SettingsTabHost(
         onTtsVoiceQualityChange = { quality -> viewModel.setTtsVoiceQuality(quality) },
         onTtsExpressivenessChange = { expr -> viewModel.setTtsExpressiveness(expr) },
         onTtsSentencePauseMsChange = { pauseMs -> viewModel.setTtsSentencePauseMs(pauseMs) },
-        onTtsPreloadChaptersChange = { enabled -> viewModel.setTtsPreloadChapters(enabled) },
+        onTtsPreloadChaptersChange = { enabled ->
+            if (enabled) onRequestNotifPermission()
+            viewModel.setTtsPreloadChapters(enabled)
+        },
         onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)

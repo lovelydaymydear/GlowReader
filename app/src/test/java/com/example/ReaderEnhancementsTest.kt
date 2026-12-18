@@ -3029,6 +3029,119 @@ class ReaderEnhancementsTest {
             }
         }
     }
+
+    @Test
+    fun chapterPrefetch_progressCallbacksReportMonotonicHorizonAndFullChapterAndPause() {
+        val dir = java.nio.file.Files.createTempDirectory("prefetch_progress_test").toFile()
+        kotlinx.coroutines.runBlocking {
+            val workerScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+            )
+            try {
+                val coord = OrderedChapterPrefetchCoordinator<Int>(workerScope, dir, kotlinx.coroutines.Dispatchers.Default)
+
+                // A. Horizon preload (stopAtHorizon = true) completes with finished = true.
+                val horizonEvents = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, Int>>())
+                val horizonStopped = kotlinx.coroutines.CompletableDeferred<Triple<Int, Int, Boolean>>()
+                val horizonProfile = PrefetchEngineProfile(1, 3, 1024L * 1024L, 1024L * 1024L, 3)
+                coord.startOrAdvance(
+                    chapterId = "ch_h",
+                    nextIndex = 0,
+                    totalSegments = 6,
+                    profile = horizonProfile,
+                    sessionTag = "tp",
+                    stopAtHorizon = true,
+                    onProgress = { done, total -> horizonEvents.add(done to total) },
+                    onStopped = { done, total, finished -> horizonStopped.complete(Triple(done, total, finished)) },
+                    keyForIndex = { "tp_ch_h_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx -> SynthesizedSegment(ByteArray(64) { idx.toByte() }, idx) }
+                )
+                val hStop = kotlinx.coroutines.withTimeout(3000L) { horizonStopped.await() }
+                assertEquals(Triple(3, 3, true), hStop)
+                assertTrue(horizonEvents.isNotEmpty())
+                assertTrue(horizonEvents.all { it.second == 3 })
+                for (i in 1 until horizonEvents.size) {
+                    assertTrue(horizonEvents[i].first >= horizonEvents[i - 1].first)
+                }
+
+                // B. Already-buffered horizon on same chapter does not emit spurious progress.
+                val replayEvents = java.util.concurrent.atomic.AtomicInteger(0)
+                coord.startOrAdvance(
+                    chapterId = "ch_h",
+                    nextIndex = 0,
+                    totalSegments = 6,
+                    profile = horizonProfile,
+                    sessionTag = "tp",
+                    stopAtHorizon = true,
+                    onProgress = { _, _ -> replayEvents.incrementAndGet() },
+                    keyForIndex = { "tp_ch_h_$it" },
+                    shouldContinue = { true },
+                    synthesize = { null }
+                )
+                kotlinx.coroutines.delay(50L)
+                assertEquals(0, replayEvents.get())
+
+                // C. Full-chapter continuous prefetch (stopAtHorizon = false) completes monotonically.
+                val fullEvents = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, Int>>())
+                val fullStopped = kotlinx.coroutines.CompletableDeferred<Triple<Int, Int, Boolean>>()
+                val fullProfile = PrefetchEngineProfile(2, 10, 1024L * 1024L, 1024L * 1024L, 2)
+                coord.startOrAdvance(
+                    chapterId = "ch_full",
+                    nextIndex = 0,
+                    totalSegments = 4,
+                    profile = fullProfile,
+                    sessionTag = "tp",
+                    stopAtHorizon = false,
+                    onProgress = { done, total -> fullEvents.add(done to total) },
+                    onStopped = { done, total, finished -> fullStopped.complete(Triple(done, total, finished)) },
+                    keyForIndex = { "tp_ch_full_$it" },
+                    shouldContinue = { true },
+                    synthesize = { idx -> SynthesizedSegment(ByteArray(64) { idx.toByte() }, idx) }
+                )
+                val fStop = kotlinx.coroutines.withTimeout(3000L) { fullStopped.await() }
+                assertEquals(Triple(4, 4, true), fStop)
+                assertTrue(fullEvents.isNotEmpty())
+                for (i in 1 until fullEvents.size) {
+                    assertTrue(fullEvents[i].first >= fullEvents[i - 1].first)
+                }
+
+                // D. Pausing mid-preload notifies onStopped with finished = false.
+                val startedSynth = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val pauseProgress = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, Int>>())
+                val pauseStopped = kotlinx.coroutines.CompletableDeferred<Triple<Int, Int, Boolean>>()
+                coord.startOrAdvance(
+                    chapterId = "ch_pause",
+                    nextIndex = 0,
+                    totalSegments = 4,
+                    profile = PrefetchEngineProfile(1, 4, 1024L * 1024L, 1024L * 1024L, 4),
+                    sessionTag = "tp",
+                    stopAtHorizon = true,
+                    onProgress = { done, total -> pauseProgress.add(done to total) },
+                    onStopped = { done, total, finished -> pauseStopped.complete(Triple(done, total, finished)) },
+                    keyForIndex = { "tp_ch_pause_$it" },
+                    shouldContinue = { true },
+                    synthesize = {
+                        startedSynth.complete(Unit)
+                        gate.await()
+                        SynthesizedSegment(ByteArray(64), 0)
+                    }
+                )
+                kotlinx.coroutines.withTimeout(3000L) { startedSynth.await() }
+                assertTrue(pauseProgress.isNotEmpty())
+                assertEquals(0 to 4, pauseProgress.first())
+                coord.pause()
+                val pStop = kotlinx.coroutines.withTimeout(3000L) { pauseStopped.await() }
+                assertFalse(pStop.third)
+                gate.complete(Unit)
+                coord.clearAll()
+            } finally {
+                workerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                dir.deleteRecursively()
+            }
+        }
+    }
 }
 
 

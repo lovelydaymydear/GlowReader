@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.Looper
@@ -14,8 +15,12 @@ import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.LuminaDatabase
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferencesStore
+import com.example.engine.ChapterPreloadProgress
 import com.example.engine.DocumentConversionEngine
+import com.example.engine.DownloadNotificationBridge
 import com.example.engine.TtsAudiobookManager
+import com.example.engine.TtsNotificationBridge
+import com.example.engine.TtsPlaybackService
 import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.UiFontOption
 import com.example.ui.theme.buildAppTypography
@@ -24,6 +29,8 @@ import com.example.ui.theme.safeProgressPercent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +40,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -504,6 +512,158 @@ class StartupDiagnosticsRobolectricTest {
         }
         safeField.setBoolean(null, false)
         com.exemplo.edgetts.native.EdgeTtsNative.clearQuarantine(context)
+    }
+
+    @Test
+    fun `reader preferences persists collapsed app nav bar flag`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ReaderPreferencesStore(context)
+        runBlocking {
+            prefs.setAppNavBarCollapsed(false)
+            assertFalse(prefs.preferences.first().appNavBarCollapsed)
+
+            prefs.setAppNavBarCollapsed(true)
+            assertTrue(prefs.preferences.first().appNavBarCollapsed)
+
+            prefs.setAppNavBarCollapsed(false)
+            assertFalse(prefs.preferences.first().appNavBarCollapsed)
+        }
+    }
+
+    @Test
+    fun `tts playback service stays foreground during pause grace and transitions without notif toggle`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val mainLooper = Shadows.shadowOf(Looper.getMainLooper())
+        TtsNotificationBridge.dismiss(app)
+        mainLooper.idle()
+
+        val controller = Robolectric.buildService(TtsPlaybackService::class.java).create()
+        val service = controller.get()
+        try {
+            // Even when notification controls toggle is disabled, active playback stays in foreground.
+            TtsNotificationBridge.syncPlayback(
+                context = app,
+                enabled = false,
+                playing = true,
+                book = "Livro Teste",
+                chapter = "Cap 1",
+                forceNotify = true
+            )
+            mainLooper.idle()
+            assertTrue(service.isInForeground)
+
+            // During an async chapter transition (keepForeground = true), service stays foreground past grace delay.
+            TtsNotificationBridge.syncPlayback(
+                context = app,
+                enabled = false,
+                playing = false,
+                book = "Livro Teste",
+                chapter = "Cap 2",
+                keepForeground = true,
+                forceNotify = true
+            )
+            mainLooper.idleFor(TtsPlaybackService.PAUSE_DETACH_DELAY_MS + 1_000L, TimeUnit.MILLISECONDS)
+            assertTrue(service.isInForeground)
+
+            // On a brief pause (keepForeground = false), service remains foreground within the grace window.
+            TtsNotificationBridge.syncPlayback(
+                context = app,
+                enabled = true,
+                playing = false,
+                book = "Livro Teste",
+                chapter = "Cap 2",
+                keepForeground = false,
+                forceNotify = true
+            )
+            mainLooper.idleFor(1_500L, TimeUnit.MILLISECONDS)
+            assertTrue(service.isInForeground)
+
+            // Once the grace period elapses while still paused, it detaches from foreground.
+            mainLooper.idleFor(TtsPlaybackService.PAUSE_DETACH_DELAY_MS, TimeUnit.MILLISECONDS)
+            assertFalse(service.isInForeground)
+        } finally {
+            TtsNotificationBridge.dismiss(app)
+            controller.destroy()
+            mainLooper.idle()
+        }
+
+        // When no service is running yet, starting playback requests TtsPlaybackService even without POST_NOTIFICATIONS.
+        Shadows.shadowOf(app).clearStartedServices()
+        try {
+            TtsNotificationBridge.syncPlayback(
+                context = app,
+                enabled = false,
+                playing = true,
+                book = "Livro Teste",
+                chapter = "Cap 3",
+                forceNotify = true
+            )
+            val started = Shadows.shadowOf(app).nextStartedService
+            assertNotNull(started)
+            assertEquals(TtsPlaybackService::class.java.name, started.component?.className)
+            assertTrue(started.getBooleanExtra(TtsPlaybackService.EXTRA_STARTED_FOREGROUND, false))
+        } finally {
+            TtsNotificationBridge.dismiss(app)
+            mainLooper.idle()
+        }
+    }
+
+    @Test
+    fun `download notification bridge preload cancel does not cancel active downloads`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var downloadCancelled = 0
+        var preloadCancelled = 0
+        try {
+            DownloadNotificationBridge.updateTask(
+                context = context,
+                taskId = "dl_test_1",
+                title = "Baixando voz",
+                detail = "50%",
+                progress = 0.5f,
+                forceNotify = true,
+                onCancel = { downloadCancelled++ }
+            )
+            DownloadNotificationBridge.updatePreloadProgress(
+                context = context,
+                chapterTitle = "Capítulo 4",
+                completed = 2,
+                total = 8,
+                isNextChapter = false,
+                forceNotify = true,
+                onCancel = { preloadCancelled++ }
+            )
+            assertEquals(
+                ChapterPreloadProgress("Capítulo 4", 2, 8, false),
+                DownloadNotificationBridge.preloadProgress.value
+            )
+
+            DownloadNotificationBridge.cancelPreload(context)
+            assertEquals(1, preloadCancelled)
+            assertEquals(0, downloadCancelled)
+            assertNull(DownloadNotificationBridge.preloadProgress.value)
+            assertTrue(DownloadNotificationBridge.activeTasks.value.any { it.id == "dl_test_1" })
+
+            DownloadNotificationBridge.updatePreloadProgress(
+                context = context,
+                chapterTitle = "Capítulo 5",
+                completed = 3,
+                total = 3,
+                isNextChapter = true,
+                forceNotify = true
+            )
+            DownloadNotificationBridge.finishPreloadProgress(
+                context = context,
+                chapterTitle = "Capítulo 5",
+                completed = 3,
+                total = 3,
+                showCompletedNotice = true,
+                isNextChapter = true
+            )
+            assertNull(DownloadNotificationBridge.preloadProgress.value)
+        } finally {
+            DownloadNotificationBridge.finishPreloadProgress(context)
+            DownloadNotificationBridge.completeTask(context, "dl_test_1")
+        }
     }
 }
 

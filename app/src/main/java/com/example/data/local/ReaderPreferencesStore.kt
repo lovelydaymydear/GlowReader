@@ -285,6 +285,7 @@ data class ReaderPreferences(
     val showMiniPlayerOutsideReader: Boolean = true,
     val tapWordQuickMenuEnabled: Boolean = false,
     val autoHideTabsOnRead: Boolean = false,
+    val appNavBarCollapsed: Boolean = false,
     val showPageFrame: Boolean = false,
     val underlineHighlightIds: Set<String> = emptySet(),
     val highlightMarkStyles: Map<String, HighlightMarkStyle> = emptyMap(),
@@ -367,6 +368,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val SHOW_MINI_PLAYER_OUTSIDE_READER = booleanPreferencesKey("show_mini_player_outside_reader")
         val TAP_WORD_QUICK_MENU = booleanPreferencesKey("tap_word_quick_menu_enabled")
         val AUTO_HIDE_TABS_ON_READ = booleanPreferencesKey("auto_hide_tabs_on_read")
+        val APP_NAV_BAR_COLLAPSED = booleanPreferencesKey("app_nav_bar_collapsed")
         val SHOW_PAGE_FRAME = booleanPreferencesKey("show_page_frame")
         val UNDERLINE_IDS = stringSetPreferencesKey("underline_highlight_ids")
         val HIGHLIGHT_MARK_STYLES = stringPreferencesKey("highlight_mark_styles_json")
@@ -522,6 +524,7 @@ class ReaderPreferencesStore(private val context: Context) {
             showMiniPlayerOutsideReader = prefs[Keys.SHOW_MINI_PLAYER_OUTSIDE_READER] ?: true,
             tapWordQuickMenuEnabled = prefs[Keys.TAP_WORD_QUICK_MENU] ?: false,
             autoHideTabsOnRead = prefs[Keys.AUTO_HIDE_TABS_ON_READ] ?: false,
+            appNavBarCollapsed = prefs[Keys.APP_NAV_BAR_COLLAPSED] ?: false,
             showPageFrame = prefs[Keys.SHOW_PAGE_FRAME] ?: false,
             underlineHighlightIds = legacyUnderlineIds,
             highlightMarkStyles = parsedStyles,
@@ -718,6 +721,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setAutoHideTabsOnRead(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.AUTO_HIDE_TABS_ON_READ] = enabled }
+    }
+
+    suspend fun setAppNavBarCollapsed(collapsed: Boolean) {
+        appContext.readerDataStore.edit { it[Keys.APP_NAV_BAR_COLLAPSED] = collapsed }
     }
 
     suspend fun setShowPageFrame(show: Boolean) {

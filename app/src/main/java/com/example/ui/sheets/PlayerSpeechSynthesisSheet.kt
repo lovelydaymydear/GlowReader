@@ -863,7 +863,7 @@ fun PlayerSpeechSynthesisSheet(
 
                 PlayerSynthesisSwitchRow(
                     title = "Pré-gerar capítulos ao narrar",
-                    subtitle = "Continua gerando as próximas frases e páginas em segundo plano enquanto ouve",
+                    subtitle = "Continua gerando as próximas frases e páginas em segundo plano com progresso na notificação",
                     checked = preferences.ttsPreloadChapters,
                     onCheckedChange = onTtsPreloadChaptersChange,
                     tag = "player_switch_tts_preload"

@@ -385,14 +385,21 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE)
     private var totalSegments: Int = 0
     private var minIndex: Int = 0
+    private var progressAnchorIndex: Int = 0
     private var stopAtHorizon: Boolean = false
     private var chapterBufferedNotified: Boolean = false
+    private var hasEmittedProgress: Boolean = false
+    private var progressStoppedNotified: Boolean = false
+    private var lastReportedCompleted: Int = 0
+    private var lastReportedTotal: Int = 0
     private var poolJob: Job? = null
 
     private var keyForIndex: (Int) -> String = { it.toString() }
     private var shouldContinue: () -> Boolean = { true }
     private var synthesize: suspend (Int) -> SynthesizedSegment<M>? = { null }
     private var onChapterBuffered: (() -> Unit)? = null
+    private var onProgress: ((completed: Int, total: Int) -> Unit)? = null
+    private var onStopped: ((completed: Int, total: Int, finished: Boolean) -> Unit)? = null
 
     fun startOrAdvance(
         chapterId: String,
@@ -403,6 +410,8 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         stopAtHorizon: Boolean = false,
         protectedChapterId: String? = null,
         onChapterBuffered: (() -> Unit)? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null,
+        onStopped: ((completed: Int, total: Int, finished: Boolean) -> Unit)? = null,
         keyForIndex: (Int) -> String,
         shouldContinue: () -> Boolean,
         synthesize: suspend (Int) -> SynthesizedSegment<M>?
@@ -412,10 +421,22 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         var launchSessionId: Long? = null
         var workerCount = 0
         var immediateBufferedCallback: (() -> Unit)? = null
+        var previousStoppedCallback: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
+        var initialProgressEvent: Triple<(Int, Int) -> Unit, Int, Int>? = null
 
         synchronized(lock) {
             val tagChanged = activeSessionTag != null && activeSessionTag != sessionTag
             val chapterChanged = activeChapterId != null && activeChapterId != chapterId
+            val modeChanged = activeChapterId == chapterId && this.stopAtHorizon != stopAtHorizon
+            val isFreshTarget = activeChapterId == null || tagChanged || chapterChanged || modeChanged
+
+            if (isFreshTarget && hasEmittedProgress && !progressStoppedNotified) {
+                this.onStopped?.let { prevCb ->
+                    previousStoppedCallback = Triple(prevCb, lastReportedCompleted, lastReportedTotal)
+                }
+                progressStoppedNotified = true
+            }
+
             if (tagChanged) {
                 cache.clearAll()
                 skippedKeys.clear()
@@ -423,6 +444,14 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             } else if (chapterChanged) {
                 skippedKeys.clear()
                 chapterBufferedNotified = false
+            }
+
+            if (isFreshTarget) {
+                progressAnchorIndex = if (stopAtHorizon) safeNext else 0
+                hasEmittedProgress = false
+                progressStoppedNotified = false
+                lastReportedCompleted = 0
+                lastReportedTotal = 0
             }
 
             cache.updateLimits(profile.maxRamBytes, profile.maxDiskBytes)
@@ -443,6 +472,8 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             this.shouldContinue = shouldContinue
             this.synthesize = synthesize
             this.onChapterBuffered = onChapterBuffered
+            this.onProgress = onProgress
+            this.onStopped = onStopped
             this.totalSegments = safeTotal
             this.minIndex = safeNext
             this.stopAtHorizon = stopAtHorizon
@@ -465,12 +496,33 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                     chapterBufferedNotified = true
                     immediateBufferedCallback = onChapterBuffered
                 }
-            } else if (!canReusePool) {
-                cancelPoolLocked()
-                sessionId++
-                launchSessionId = sessionId
-                workerCount = profile.workerConcurrency
+            } else {
+                val (completed, total) = computeProgressLocked()
+                if (total > 0 && completed < total && (onProgress != null || onStopped != null)) {
+                    if (!hasEmittedProgress || completed != lastReportedCompleted || total != lastReportedTotal) {
+                        hasEmittedProgress = true
+                        progressStoppedNotified = false
+                        lastReportedCompleted = completed
+                        lastReportedTotal = total
+                        if (onProgress != null) {
+                            initialProgressEvent = Triple(onProgress, completed, total)
+                        }
+                    }
+                }
+                if (!canReusePool) {
+                    cancelPoolLocked()
+                    sessionId++
+                    launchSessionId = sessionId
+                    workerCount = profile.workerConcurrency
+                }
             }
+        }
+
+        previousStoppedCallback?.let { (cb, done, total) ->
+            runCatching { cb(done, total, false) }
+        }
+        initialProgressEvent?.let { (cb, done, total) ->
+            runCatching { cb(done, total) }
         }
 
         if (immediateBufferedCallback != null) {
@@ -504,6 +556,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
      * already-completed buffered segments (RAM + disk) so resuming playback is instant.
      */
     fun pause() {
+        var stoppedEvent: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
         synchronized(lock) {
             sessionId++
             cancelPoolLocked()
@@ -513,7 +566,14 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             }
             inFlight.clear()
             skippedKeys.clear()
+            if (hasEmittedProgress && !progressStoppedNotified) {
+                onStopped?.let { cb ->
+                    stoppedEvent = Triple(cb, lastReportedCompleted, lastReportedTotal)
+                }
+                progressStoppedNotified = true
+            }
         }
+        stoppedEvent?.let { (cb, done, total) -> runCatching { cb(done, total, false) } }
         wakeSignal.trySend(Unit)
     }
 
@@ -523,6 +583,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
      * next chapter.
      */
     fun pruneExceptChapters(keepChapterIds: Set<String>, pauseIfNotInKeep: Boolean = true) {
+        var stoppedEvent: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
         synchronized(lock) {
             val active = activeChapterId
             if (pauseIfNotInKeep && active != null && active !in keepChapterIds) {
@@ -534,7 +595,18 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 }
                 inFlight.clear()
                 skippedKeys.clear()
+                if (hasEmittedProgress && !progressStoppedNotified) {
+                    onStopped?.let { cb ->
+                        stoppedEvent = Triple(cb, lastReportedCompleted, lastReportedTotal)
+                    }
+                    progressStoppedNotified = true
+                }
                 activeChapterId = null
+                hasEmittedProgress = false
+                lastReportedCompleted = 0
+                lastReportedTotal = 0
+                onProgress = null
+                onStopped = null
             } else if (active != null && active in keepChapterIds) {
                 val stale = inFlight.entries
                     .filter { (_, entry) -> entry.chapterId !in keepChapterIds }
@@ -551,11 +623,13 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             }
             cache.pruneExceptChapters(keepChapterIds)
         }
+        stoppedEvent?.let { (cb, done, total) -> runCatching { cb(done, total, false) } }
         wakeSignal.trySend(Unit)
     }
 
     /** Stops workers, cancels in-flight requests, and wipes both RAM and spilled disk buffers. */
     fun clearAll() {
+        var stoppedEvent: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
         synchronized(lock) {
             sessionId++
             cancelPoolLocked()
@@ -565,15 +639,29 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             }
             inFlight.clear()
             skippedKeys.clear()
+            if (hasEmittedProgress && !progressStoppedNotified) {
+                onStopped?.let { cb ->
+                    stoppedEvent = Triple(cb, lastReportedCompleted, lastReportedTotal)
+                }
+                progressStoppedNotified = true
+            }
             activeChapterId = null
             protectedChapterId = null
             activeSessionTag = null
             onChapterBuffered = null
+            onProgress = null
+            onStopped = null
             chapterBufferedNotified = false
+            hasEmittedProgress = false
+            progressStoppedNotified = false
+            progressAnchorIndex = 0
+            lastReportedCompleted = 0
+            lastReportedTotal = 0
             totalSegments = 0
             minIndex = 0
             cache.clearAll()
         }
+        stoppedEvent?.let { (cb, done, total) -> runCatching { cb(done, total, false) } }
         wakeSignal.trySend(Unit)
     }
 
@@ -637,26 +725,63 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 if (sessionId != expectedSessionId) return
                 shouldContinue
             }
-            if (!runCatching { checkFn() }.getOrDefault(false)) break
+            if (!runCatching { checkFn() }.getOrDefault(false)) {
+                var stoppedEvent: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
+                synchronized(lock) {
+                    if (sessionId == expectedSessionId && hasEmittedProgress && !progressStoppedNotified) {
+                        onStopped?.let { cb ->
+                            stoppedEvent = Triple(cb, lastReportedCompleted, lastReportedTotal)
+                        }
+                        progressStoppedNotified = true
+                    }
+                }
+                stoppedEvent?.let { (cb, done, total) -> runCatching { cb(done, total, false) } }
+                break
+            }
 
             val claim = claimNextIndex(expectedSessionId, chapterId, workerJob)
             if (claim == null) {
                 var keepWaiting = false
                 var bufferedCallback: (() -> Unit)? = null
+                var finalProgressEvent: Triple<(Int, Int) -> Unit, Int, Int>? = null
+                var finishedEvent: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
                 synchronized(lock) {
                     keepWaiting = hasRemainingWorkLocked(expectedSessionId, chapterId)
                     if (!keepWaiting &&
                         sessionId == expectedSessionId &&
                         activeChapterId == chapterId &&
-                        !stopAtHorizon &&
-                        !chapterBufferedNotified &&
-                        inFlight.isEmpty() &&
-                        onChapterBuffered != null
+                        inFlight.isEmpty()
                     ) {
-                        chapterBufferedNotified = true
-                        bufferedCallback = onChapterBuffered
+                        if (hasEmittedProgress && !progressStoppedNotified) {
+                            val (done, total) = computeProgressLocked()
+                            val finalDone = if (done >= total || (stopAtHorizon && activeProfile.maxTotalBytes > 0L && cache.totalBytes() >= activeProfile.maxTotalBytes)) {
+                                total.coerceAtLeast(done)
+                            } else {
+                                done
+                            }
+                            if (total > 0 && finalDone != lastReportedCompleted) {
+                                lastReportedCompleted = finalDone
+                                lastReportedTotal = total
+                                onProgress?.let { cb ->
+                                    finalProgressEvent = Triple(cb, finalDone, total)
+                                }
+                            }
+                            progressStoppedNotified = true
+                            onStopped?.let { cb ->
+                                finishedEvent = Triple(cb, finalDone, total)
+                            }
+                        }
+                        if (!stopAtHorizon &&
+                            !chapterBufferedNotified &&
+                            onChapterBuffered != null
+                        ) {
+                            chapterBufferedNotified = true
+                            bufferedCallback = onChapterBuffered
+                        }
                     }
                 }
+                finalProgressEvent?.let { (cb, done, total) -> runCatching { cb(done, total) } }
+                finishedEvent?.let { (cb, done, total) -> runCatching { cb(done, total, true) } }
                 if (bufferedCallback != null) {
                     runCatching { bufferedCallback?.invoke() }
                 }
@@ -722,6 +847,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         result: SynthesizedSegment<M>?,
         wasCancelled: Boolean
     ) {
+        var progressEvent: Triple<(Int, Int) -> Unit, Int, Int>? = null
         synchronized(lock) {
             val current = inFlight[claim.key]
             if (current === claim.entry) {
@@ -745,10 +871,47 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 } else {
                     skippedKeys.add(claim.key)
                 }
+                val cb = onProgress
+                if (cb != null && hasEmittedProgress && !progressStoppedNotified) {
+                    val (done, total) = computeProgressLocked()
+                    if (total > 0 && (done != lastReportedCompleted || total != lastReportedTotal)) {
+                        lastReportedCompleted = done
+                        lastReportedTotal = total
+                        progressEvent = Triple(cb, done, total)
+                    }
+                }
             }
             claim.entry.segJob.complete()
             claim.entry.done.complete(Unit)
         }
+        progressEvent?.let { (cb, done, total) -> runCatching { cb(done, total) } }
+    }
+
+    private fun computeProgressLocked(): Pair<Int, Int> {
+        val totalSegs = totalSegments
+        if (totalSegs <= 0) return 0 to 0
+        val start = if (stopAtHorizon) progressAnchorIndex.coerceIn(0, totalSegs) else 0
+        val end = if (stopAtHorizon) {
+            minOf(totalSegs, start + activeProfile.maxAheadSegments)
+        } else {
+            totalSegs
+        }
+        val total = (end - start).coerceAtLeast(0)
+        if (total <= 0) return 0 to 0
+        val cursor = minIndex.coerceIn(start, end)
+        var done = cursor - start
+        for (idx in cursor until end) {
+            val key = keyForIndex(idx)
+            if (cache.contains(key) || skippedKeys.contains(key)) {
+                done++
+            }
+        }
+        val monotonic = if (hasEmittedProgress && lastReportedTotal == total) {
+            maxOf(done, lastReportedCompleted).coerceAtMost(total)
+        } else {
+            done.coerceIn(0, total)
+        }
+        return monotonic to total
     }
 
     private fun hasRemainingWorkLocked(expectedSessionId: Long, chapterId: String): Boolean {

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -36,6 +37,13 @@ data class BackgroundDownloadTask(
     val indeterminate: Boolean = false
 )
 
+data class ChapterPreloadProgress(
+    val chapterTitle: String,
+    val completed: Int,
+    val total: Int,
+    val isNextChapter: Boolean = false
+)
+
 object DownloadNotificationBridge {
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         android.util.Log.e("DownloadBridge", "Uncaught background download exception", t)
@@ -50,9 +58,15 @@ object DownloadNotificationBridge {
     private val tasks = ConcurrentHashMap<String, BackgroundDownloadTask>()
     private val cancelCallbacks = ConcurrentHashMap<String, () -> Unit>()
     private val lastNotifyAtMs = AtomicLong(0L)
+    private val lastPreloadNotifyAtMs = AtomicLong(0L)
+    @Volatile private var lastPreloadTitle: String? = null
+    @Volatile private var preloadCancelCallback: (() -> Unit)? = null
 
     private val _activeTasks = MutableStateFlow<List<BackgroundDownloadTask>>(emptyList())
     val activeTasks: StateFlow<List<BackgroundDownloadTask>> = _activeTasks.asStateFlow()
+
+    private val _preloadProgress = MutableStateFlow<ChapterPreloadProgress?>(null)
+    val preloadProgress: StateFlow<ChapterPreloadProgress?> = _preloadProgress.asStateFlow()
 
     @Volatile
     var isServiceRunning: Boolean = false
@@ -143,6 +157,95 @@ object DownloadNotificationBridge {
         dispatchServiceUpdate(context.applicationContext)
     }
 
+    fun updatePreloadProgress(
+        context: Context,
+        chapterTitle: String,
+        completed: Int,
+        total: Int,
+        isNextChapter: Boolean = false,
+        forceNotify: Boolean = false,
+        onCancel: (() -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        if (onCancel != null) {
+            preloadCancelCallback = onCancel
+        }
+        val safeTotal = total.coerceAtLeast(0)
+        val safeCompleted = if (safeTotal > 0) completed.coerceIn(0, safeTotal) else 0
+        val cleanTitle = chapterTitle.trim()
+        val hadPrev = _preloadProgress.value != null
+        val titleChanged = lastPreloadTitle != cleanTitle
+        _preloadProgress.value = ChapterPreloadProgress(
+            chapterTitle = cleanTitle,
+            completed = safeCompleted,
+            total = safeTotal,
+            isNextChapter = isNextChapter
+        )
+
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastPreloadNotifyAtMs.get()
+        if (!forceNotify && hadPrev && !titleChanged && safeCompleted > 0 && safeCompleted < safeTotal && now - prev < 300L) {
+            return
+        }
+        lastPreloadNotifyAtMs.set(now)
+        lastPreloadTitle = cleanTitle
+        postPreloadProgressNotification(appCtx, cleanTitle, safeCompleted, safeTotal, isNextChapter)
+    }
+
+    fun finishPreloadProgress(
+        context: Context,
+        chapterTitle: String? = null,
+        completed: Int = 0,
+        total: Int = 0,
+        showCompletedNotice: Boolean = false,
+        isNextChapter: Boolean = false
+    ) {
+        val appCtx = context.applicationContext
+        _preloadProgress.value = null
+        preloadCancelCallback = null
+        lastPreloadTitle = null
+        lastPreloadNotifyAtMs.set(0L)
+        runCatching {
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(DownloadForegroundService.PRELOAD_NOTIFICATION_ID)
+        }
+        if (showCompletedNotice && total > 0 && completed >= 0) {
+            postPreloadCompletedNotification(
+                context = appCtx,
+                chapterTitle = chapterTitle.orEmpty().trim(),
+                total = total.coerceAtLeast(completed),
+                isNextChapter = isNextChapter
+            )
+        }
+    }
+
+    fun cancelPreload(context: Context) {
+        val appCtx = context.applicationContext
+        val cb = preloadCancelCallback
+        _preloadProgress.value = null
+        preloadCancelCallback = null
+        lastPreloadTitle = null
+        lastPreloadNotifyAtMs.set(0L)
+        runCatching {
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(DownloadForegroundService.PRELOAD_NOTIFICATION_ID)
+        }
+        if (cb != null) {
+            runCatching { cb() }
+        }
+    }
+
+    fun refreshPreloadNotificationIfActive(context: Context) {
+        val current = _preloadProgress.value ?: return
+        postPreloadProgressNotification(
+            context = context.applicationContext,
+            chapterTitle = current.chapterTitle,
+            completed = current.completed,
+            total = current.total,
+            isNextChapter = current.isNextChapter
+        )
+    }
+
     internal fun currentTasksSnapshot(): List<BackgroundDownloadTask> = tasks.values.toList()
 
     private fun canPostNotifications(context: Context): Boolean {
@@ -165,13 +268,157 @@ object DownloadNotificationBridge {
                 true
             }.getOrDefault(false)
             if (!started) {
-                runCatching { appCtx.startService(intent) }
+                val fallbackStarted = runCatching {
+                    appCtx.startService(intent)
+                    true
+                }.getOrDefault(false)
+                if (!fallbackStarted && canPostNotifications(appCtx)) {
+                    runCatching {
+                        ensureChannels(appCtx)
+                        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        nm?.notify(
+                            DownloadForegroundService.PROGRESS_NOTIFICATION_ID,
+                            buildDownloadProgressNotification(appCtx, currentTasksSnapshot())
+                        )
+                    }
+                }
             }
-        } else if (isServiceRunning) {
-            val stopIntent = Intent(appCtx, DownloadForegroundService::class.java).apply {
-                action = DownloadForegroundService.ACTION_STOP
+        } else {
+            if (isServiceRunning) {
+                val stopIntent = Intent(appCtx, DownloadForegroundService::class.java).apply {
+                    action = DownloadForegroundService.ACTION_STOP
+                }
+                val stopped = runCatching {
+                    appCtx.startService(stopIntent)
+                    true
+                }.getOrDefault(false)
+                if (!stopped) {
+                    runCatching { appCtx.stopService(Intent(appCtx, DownloadForegroundService::class.java)) }
+                }
             }
-            runCatching { appCtx.startService(stopIntent) }
+            runCatching {
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(DownloadForegroundService.PROGRESS_NOTIFICATION_ID)
+            }
+        }
+    }
+
+    private fun postPreloadProgressNotification(
+        context: Context,
+        chapterTitle: String,
+        completed: Int,
+        total: Int,
+        isNextChapter: Boolean
+    ) {
+        if (!canPostNotifications(context)) return
+        runCatching {
+            ensureChannels(context)
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentPending = PendingIntent.getActivity(
+                context,
+                210,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val cancelIntent = Intent(context, DownloadForegroundService::class.java).apply {
+                action = DownloadForegroundService.ACTION_CANCEL_PRELOAD
+            }
+            val cancelPending = PendingIntent.getService(
+                context,
+                211,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val heading = if (isNextChapter) {
+                "Pré-carregando próximo capítulo"
+            } else {
+                "Pré-carregando capítulo"
+            }
+            val label = chapterTitle.ifBlank { "Capítulo atual" }
+            val indeterminate = total <= 0
+            val detail = if (indeterminate) {
+                "$label • Preparando áudio..."
+            } else {
+                val pct = ((completed.toFloat() / total.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+                "$label • $completed/$total trechos ($pct%)"
+            }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, DownloadForegroundService.PRELOAD_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+            val cancelAction = Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
+                "Cancelar",
+                cancelPending
+            ).build()
+            val notif = builder
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(heading)
+                .setContentText(detail)
+                .setSubText("GlowReader")
+                .setProgress(total.coerceAtLeast(1), completed.coerceIn(0, total.coerceAtLeast(1)), indeterminate)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setContentIntent(contentPending)
+                .addAction(cancelAction)
+                .build()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(DownloadForegroundService.PRELOAD_COMPLETE_NOTIFICATION_ID)
+            nm?.notify(DownloadForegroundService.PRELOAD_NOTIFICATION_ID, notif)
+        }
+    }
+
+    private fun postPreloadCompletedNotification(
+        context: Context,
+        chapterTitle: String,
+        total: Int,
+        isNextChapter: Boolean
+    ) {
+        if (!canPostNotifications(context)) return
+        runCatching {
+            ensureChannels(context)
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentPending = PendingIntent.getActivity(
+                context,
+                212,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val heading = if (isNextChapter) {
+                "Próximo capítulo pré-carregado"
+            } else {
+                "Capítulo pré-carregado"
+            }
+            val label = chapterTitle.ifBlank { "Capítulo atual" }
+            val unit = if (total == 1) "trecho pronto" else "trechos prontos"
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, DownloadForegroundService.PRELOAD_CHANNEL_ID)
+                    .setTimeoutAfter(6000L)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+            val notif = builder
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(heading)
+                .setContentText("$label • $total $unit")
+                .setSubText("GlowReader")
+                .setContentIntent(contentPending)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(DownloadForegroundService.PRELOAD_COMPLETE_NOTIFICATION_ID, notif)
         }
     }
 
@@ -225,7 +472,84 @@ object DownloadNotificationBridge {
                 }
                 nm.createNotificationChannel(channel)
             }
+            if (nm.getNotificationChannel(DownloadForegroundService.PRELOAD_CHANNEL_ID) == null) {
+                val preloadChannel = NotificationChannel(
+                    DownloadForegroundService.PRELOAD_CHANNEL_ID,
+                    "Pré-carregamento de Capítulos",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Progresso do pré-carregamento de capítulos para leitura contínua"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(preloadChannel)
+            }
         }
+    }
+
+    internal fun buildDownloadProgressNotification(
+        context: Context,
+        tasks: List<BackgroundDownloadTask>
+    ): Notification {
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            200,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cancelIntent = Intent(context, DownloadForegroundService::class.java).apply {
+            action = DownloadForegroundService.ACTION_CANCEL_ALL
+        }
+        val cancelPending = PendingIntent.getService(
+            context,
+            201,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val avgProgress = if (tasks.isEmpty()) 100 else (tasks.map { it.progress }.average().toFloat() * 100f).roundToInt().coerceIn(0, 100)
+        val anyIndeterminate = tasks.isNotEmpty() && tasks.all { it.indeterminate }
+        val title = when (tasks.size) {
+            0 -> "Finalizando download..."
+            1 -> tasks.first().title
+            else -> "${tasks.size} downloads em andamento • $avgProgress%"
+        }
+        val detail = when (tasks.size) {
+            0 -> "Preparando arquivos..."
+            1 -> tasks.first().detail
+            else -> tasks.joinToString(" • ") { t -> "${t.title} (${(t.progress * 100f).roundToInt()}%)" }
+        }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, DownloadForegroundService.CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+
+        val cancelAction = Notification.Action.Builder(
+            Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
+            "Cancelar",
+            cancelPending
+        ).build()
+
+        return builder
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentText(detail.ifBlank { "Baixando em segundo plano..." })
+            .setSubText("GlowReader Downloads")
+            .setProgress(100, avgProgress, anyIndeterminate)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setContentIntent(contentPending)
+            .addAction(cancelAction)
+            .build()
     }
 }
 
@@ -249,6 +573,13 @@ class DownloadForegroundService : Service() {
             ACTION_CANCEL_ALL -> {
                 DownloadNotificationBridge.cancelAllTasks(this)
                 stopForegroundAndSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CANCEL_PRELOAD -> {
+                DownloadNotificationBridge.cancelPreload(this)
+                if (!isForeground && DownloadNotificationBridge.currentTasksSnapshot().isEmpty()) {
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
@@ -325,65 +656,8 @@ class DownloadForegroundService : Service() {
         runCatching { stopSelf() }
     }
 
-    private fun buildProgressNotification(tasks: List<BackgroundDownloadTask>): Notification {
-        val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val contentPending = PendingIntent.getActivity(
-            this,
-            200,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val cancelIntent = Intent(this, DownloadForegroundService::class.java).apply {
-            action = ACTION_CANCEL_ALL
-        }
-        val cancelPending = PendingIntent.getService(
-            this,
-            201,
-            cancelIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val avgProgress = if (tasks.isEmpty()) 100 else (tasks.map { it.progress }.average().toFloat() * 100f).roundToInt().coerceIn(0, 100)
-        val anyIndeterminate = tasks.isNotEmpty() && tasks.all { it.indeterminate }
-        val title = when (tasks.size) {
-            0 -> "Finalizando download..."
-            1 -> tasks.first().title
-            else -> "${tasks.size} downloads em andamento • $avgProgress%"
-        }
-        val detail = when (tasks.size) {
-            0 -> "Preparando arquivos..."
-            1 -> tasks.first().detail
-            else -> tasks.joinToString(" • ") { t -> "${t.title} (${(t.progress * 100f).roundToInt()}%)" }
-        }
-
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-
-        val cancelAction = Notification.Action.Builder(
-            android.R.drawable.ic_menu_close_clear_cancel,
-            "Cancelar",
-            cancelPending
-        ).build()
-
-        return builder
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText(detail.ifBlank { "Baixando em segundo plano..." })
-            .setSubText("GlowReader Downloads")
-            .setProgress(100, avgProgress, anyIndeterminate)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setCategory(Notification.CATEGORY_PROGRESS)
-            .setContentIntent(contentPending)
-            .addAction(cancelAction)
-            .build()
-    }
+    private fun buildProgressNotification(tasks: List<BackgroundDownloadTask>): Notification =
+        DownloadNotificationBridge.buildDownloadProgressNotification(this, tasks)
 
     private fun syncWakeLock(acquire: Boolean) {
         if (acquire) {
@@ -413,12 +687,16 @@ class DownloadForegroundService : Service() {
 
     companion object {
         const val CHANNEL_ID = "glowreader_downloads_channel"
+        const val PRELOAD_CHANNEL_ID = "glowreader_preload_channel"
         const val PROGRESS_NOTIFICATION_ID = 4207
         const val COMPLETE_NOTIFICATION_ID = 4208
+        const val PRELOAD_NOTIFICATION_ID = 4209
+        const val PRELOAD_COMPLETE_NOTIFICATION_ID = 4210
 
         const val EXTRA_FOREGROUND = "extra_foreground"
         const val ACTION_UPDATE = "com.example.downloads.ACTION_UPDATE"
         const val ACTION_CANCEL_ALL = "com.example.downloads.ACTION_CANCEL_ALL"
+        const val ACTION_CANCEL_PRELOAD = "com.example.downloads.ACTION_CANCEL_PRELOAD"
         const val ACTION_STOP = "com.example.downloads.ACTION_STOP"
     }
 }
