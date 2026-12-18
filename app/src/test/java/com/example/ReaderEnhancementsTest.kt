@@ -2653,7 +2653,7 @@ class ReaderEnhancementsTest {
     fun chapterPrefetch_engineProfilesHaveExpectedConcurrencyAndBudgets() {
         val ms = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_MICROSOFT)
         assertEquals(4, ms.workerConcurrency)
-        assertEquals(4, ms.idlePreloadSegments)
+        assertEquals(12, ms.idlePreloadSegments)
         assertTrue(ms.maxAheadSegments >= 48)
         assertTrue(ms.maxRamBytes > 0L && ms.maxDiskBytes > ms.maxRamBytes)
 
@@ -2667,7 +2667,7 @@ class ReaderEnhancementsTest {
         assertTrue(neuralSingle.idlePreloadSegments >= 3)
 
         val androidFile = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE)
-        assertEquals(1, androidFile.workerConcurrency)
+        assertEquals(2, androidFile.workerConcurrency)
         assertTrue(androidFile.maxAheadSegments >= 48)
 
         val androidLive = PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK)
@@ -2928,7 +2928,7 @@ class ReaderEnhancementsTest {
         assertEquals(2, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.NEURAL_OFFLINE, hasDistinctDialogueModel = true, userThreadOverride = 4).workerConcurrency)
 
         assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ONLINE_RUST, userThreadOverride = 4).workerConcurrency)
-        assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE, userThreadOverride = 4).workerConcurrency)
+        assertEquals(2, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_FILE, userThreadOverride = 4).workerConcurrency)
         assertEquals(1, PrefetchEngineProfiles.forEngine(PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK, userThreadOverride = 4).workerConcurrency)
     }
 
@@ -3051,7 +3051,7 @@ class ReaderEnhancementsTest {
                     profile = horizonProfile,
                     sessionTag = "tp",
                     stopAtHorizon = true,
-                    onProgress = { done, total -> horizonEvents.add(done to total) },
+                    onProgress = { done, total, _ -> horizonEvents.add(done to total) },
                     onStopped = { done, total, finished -> horizonStopped.complete(Triple(done, total, finished)) },
                     keyForIndex = { "tp_ch_h_$it" },
                     shouldContinue = { true },
@@ -3074,7 +3074,7 @@ class ReaderEnhancementsTest {
                     profile = horizonProfile,
                     sessionTag = "tp",
                     stopAtHorizon = true,
-                    onProgress = { _, _ -> replayEvents.incrementAndGet() },
+                    onProgress = { _, _, _ -> replayEvents.incrementAndGet() },
                     keyForIndex = { "tp_ch_h_$it" },
                     shouldContinue = { true },
                     synthesize = { null }
@@ -3093,7 +3093,7 @@ class ReaderEnhancementsTest {
                     profile = fullProfile,
                     sessionTag = "tp",
                     stopAtHorizon = false,
-                    onProgress = { done, total -> fullEvents.add(done to total) },
+                    onProgress = { done, total, _ -> fullEvents.add(done to total) },
                     onStopped = { done, total, finished -> fullStopped.complete(Triple(done, total, finished)) },
                     keyForIndex = { "tp_ch_full_$it" },
                     shouldContinue = { true },
@@ -3118,7 +3118,7 @@ class ReaderEnhancementsTest {
                     profile = PrefetchEngineProfile(1, 4, 1024L * 1024L, 1024L * 1024L, 4),
                     sessionTag = "tp",
                     stopAtHorizon = true,
-                    onProgress = { done, total -> pauseProgress.add(done to total) },
+                    onProgress = { done, total, _ -> pauseProgress.add(done to total) },
                     onStopped = { done, total, finished -> pauseStopped.complete(Triple(done, total, finished)) },
                     keyForIndex = { "tp_ch_pause_$it" },
                     shouldContinue = { true },

@@ -1825,10 +1825,10 @@ fun VoiceCloningStudioDialog(
     fun startMicRecording() {
         if (isRecording) return
         isRecording = true
-        recordSecondsLeft = 6
-        localStatus = "Fale naturalmente por 6 segundos..."
+        recordSecondsLeft = 8
+        localStatus = "Fale naturalmente por 8 segundos em local silencioso..."
         scope.launch {
-            val captured = VoiceCloningAnalyzer.recordMicSample24k(durationSeconds = 6) { rem ->
+            val captured = VoiceCloningAnalyzer.recordMicSample24k(durationSeconds = 8) { rem ->
                 recordSecondsLeft = rem
             }
             isRecording = false
@@ -2073,7 +2073,7 @@ fun VoiceCloningStudioDialog(
                         Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            if (isRecording) "Gravando (${recordSecondsLeft}s)" else "Gravar 6s",
+                            if (isRecording) "Gravando (${recordSecondsLeft}s)" else "Gravar 8s",
                             maxLines = 1
                         )
                     }
@@ -2096,7 +2096,7 @@ fun VoiceCloningStudioDialog(
 
                 if (clonedVoices.isEmpty()) {
                     Text(
-                        text = "Nenhuma voz clonada ainda. Importe 3–15s de fala limpa (WAV/MP3/M4A) ou grave pelo microfone.",
+                        text = "Nenhuma voz clonada ainda. Importe 6–10s de fala limpa, sem ruído ou eco (WAV/MP3/M4A), ou grave pelo microfone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.72f)
                     )
@@ -2120,8 +2120,11 @@ fun VoiceCloningStudioDialog(
                                         text = clone.name,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                     )
+                                    val durPrefix = if (clone.durationMs > 0L) {
+                                        "${String.format(Locale.getDefault(), "%.1fs", clone.durationMs / 1000f)} • "
+                                    } else ""
                                     Text(
-                                        text = "${clone.medianF0Hz.toInt()} Hz • ${clone.languageCode}",
+                                        text = "$durPrefix${clone.medianF0Hz.toInt()} Hz • ${clone.languageCode}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = theme.primary
                                     )

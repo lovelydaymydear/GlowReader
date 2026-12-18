@@ -46,8 +46,8 @@ internal object PrefetchEngineProfiles {
     ): Int = when (kind) {
         PrefetchEngineKind.ONLINE_MICROSOFT -> 4
         PrefetchEngineKind.NEURAL_OFFLINE -> if (hasDistinctDialogueModel) 2 else 1
+        PrefetchEngineKind.ANDROID_EXTERNAL_FILE -> 2
         PrefetchEngineKind.ONLINE_RUST,
-        PrefetchEngineKind.ANDROID_EXTERNAL_FILE,
         PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK -> 1
     }
 
@@ -62,28 +62,28 @@ internal object PrefetchEngineProfiles {
                 maxAheadSegments = 64,
                 maxRamBytes = 16L * MB,
                 maxDiskBytes = 128L * MB,
-                idlePreloadSegments = 4
+                idlePreloadSegments = 12
             )
             PrefetchEngineKind.ONLINE_RUST -> PrefetchEngineProfile(
                 workerConcurrency = 1,
                 maxAheadSegments = 48,
                 maxRamBytes = 16L * MB,
                 maxDiskBytes = 128L * MB,
-                idlePreloadSegments = 2
+                idlePreloadSegments = 6
             )
             PrefetchEngineKind.NEURAL_OFFLINE -> PrefetchEngineProfile(
                 workerConcurrency = if (hasDistinctDialogueModel) 2 else 1,
                 maxAheadSegments = 64,
                 maxRamBytes = 12L * MB,
                 maxDiskBytes = 128L * MB,
-                idlePreloadSegments = 3
+                idlePreloadSegments = 6
             )
             PrefetchEngineKind.ANDROID_EXTERNAL_FILE -> PrefetchEngineProfile(
-                workerConcurrency = 1,
+                workerConcurrency = 2,
                 maxAheadSegments = 64,
                 maxRamBytes = 12L * MB,
                 maxDiskBytes = 128L * MB,
-                idlePreloadSegments = 2
+                idlePreloadSegments = 6
             )
             PrefetchEngineKind.ANDROID_EXTERNAL_LIVE_FALLBACK -> PrefetchEngineProfile(
                 workerConcurrency = 1,
@@ -371,6 +371,19 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         val entry: InFlightEntry
     )
 
+    private data class ProgressSnapshot(
+        val completed: Int,
+        val total: Int,
+        val bufferedAhead: Int
+    )
+
+    private data class ProgressEvent(
+        val cb: (Int, Int, Int) -> Unit,
+        val completed: Int,
+        val total: Int,
+        val bufferedAhead: Int
+    )
+
     private val lock = Any()
     private val cache = SpillableSegmentCache<M>(spillDir)
     private val inFlight = HashMap<String, InFlightEntry>()
@@ -392,13 +405,14 @@ internal class OrderedChapterPrefetchCoordinator<M>(
     private var progressStoppedNotified: Boolean = false
     private var lastReportedCompleted: Int = 0
     private var lastReportedTotal: Int = 0
+    private var lastReportedAhead: Int = -1
     private var poolJob: Job? = null
 
     private var keyForIndex: (Int) -> String = { it.toString() }
     private var shouldContinue: () -> Boolean = { true }
     private var synthesize: suspend (Int) -> SynthesizedSegment<M>? = { null }
     private var onChapterBuffered: (() -> Unit)? = null
-    private var onProgress: ((completed: Int, total: Int) -> Unit)? = null
+    private var onProgress: ((completed: Int, total: Int, bufferedAhead: Int) -> Unit)? = null
     private var onStopped: ((completed: Int, total: Int, finished: Boolean) -> Unit)? = null
 
     fun startOrAdvance(
@@ -410,7 +424,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         stopAtHorizon: Boolean = false,
         protectedChapterId: String? = null,
         onChapterBuffered: (() -> Unit)? = null,
-        onProgress: ((completed: Int, total: Int) -> Unit)? = null,
+        onProgress: ((completed: Int, total: Int, bufferedAhead: Int) -> Unit)? = null,
         onStopped: ((completed: Int, total: Int, finished: Boolean) -> Unit)? = null,
         keyForIndex: (Int) -> String,
         shouldContinue: () -> Boolean,
@@ -422,7 +436,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         var workerCount = 0
         var immediateBufferedCallback: (() -> Unit)? = null
         var previousStoppedCallback: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
-        var initialProgressEvent: Triple<(Int, Int) -> Unit, Int, Int>? = null
+        var initialProgressEvent: ProgressEvent? = null
 
         synchronized(lock) {
             val tagChanged = activeSessionTag != null && activeSessionTag != sessionTag
@@ -452,6 +466,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 progressStoppedNotified = false
                 lastReportedCompleted = 0
                 lastReportedTotal = 0
+                lastReportedAhead = -1
             }
 
             cache.updateLimits(profile.maxRamBytes, profile.maxDiskBytes)
@@ -497,15 +512,21 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                     immediateBufferedCallback = onChapterBuffered
                 }
             } else {
-                val (completed, total) = computeProgressLocked()
-                if (total > 0 && completed < total && (onProgress != null || onStopped != null)) {
-                    if (!hasEmittedProgress || completed != lastReportedCompleted || total != lastReportedTotal) {
+                val snap = computeProgressLocked()
+                if (snap.total > 0 && snap.completed < snap.total && (onProgress != null || onStopped != null)) {
+                    val aheadChanged = snap.bufferedAhead != lastReportedAhead
+                    val meaningfulAdvance = !hasEmittedProgress ||
+                        aheadChanged ||
+                        snap.total != lastReportedTotal ||
+                        (snap.bufferedAhead > 0 && snap.completed != lastReportedCompleted)
+                    if (meaningfulAdvance) {
                         hasEmittedProgress = true
                         progressStoppedNotified = false
-                        lastReportedCompleted = completed
-                        lastReportedTotal = total
+                        lastReportedCompleted = snap.completed
+                        lastReportedTotal = snap.total
+                        lastReportedAhead = snap.bufferedAhead
                         if (onProgress != null) {
-                            initialProgressEvent = Triple(onProgress, completed, total)
+                            initialProgressEvent = ProgressEvent(onProgress, snap.completed, snap.total, snap.bufferedAhead)
                         }
                     }
                 }
@@ -521,8 +542,8 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         previousStoppedCallback?.let { (cb, done, total) ->
             runCatching { cb(done, total, false) }
         }
-        initialProgressEvent?.let { (cb, done, total) ->
-            runCatching { cb(done, total) }
+        initialProgressEvent?.let { ev ->
+            runCatching { ev.cb(ev.completed, ev.total, ev.bufferedAhead) }
         }
 
         if (immediateBufferedCallback != null) {
@@ -605,6 +626,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 hasEmittedProgress = false
                 lastReportedCompleted = 0
                 lastReportedTotal = 0
+                lastReportedAhead = -1
                 onProgress = null
                 onStopped = null
             } else if (active != null && active in keepChapterIds) {
@@ -657,6 +679,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             progressAnchorIndex = 0
             lastReportedCompleted = 0
             lastReportedTotal = 0
+            lastReportedAhead = -1
             totalSegments = 0
             minIndex = 0
             cache.clearAll()
@@ -688,17 +711,22 @@ internal class OrderedChapterPrefetchCoordinator<M>(
 
     /**
      * Returns a completed buffered segment immediately, or suspends until its currently running
-     * worker finishes. When [cancelIfInFlight] is true (used by low-latency Kokoro streaming),
-     * an unfinished prefetch is cancelled and `null` is returned right away.
+     * worker finishes. When [cancelIfInFlight] is true (used by low-latency Kokoro/Paradee streaming),
+     * an unfinished prefetch is optionally awaited for up to [maxAwaitIfInFlightMs] so nearly-done
+     * synthesis is reused instead of discarded; if still running, it is cancelled and `null` returned.
      */
-    suspend fun takeOrAwait(key: String, cancelIfInFlight: Boolean = false): SynthesizedSegment<M>? {
+    suspend fun takeOrAwait(
+        key: String,
+        cancelIfInFlight: Boolean = false,
+        maxAwaitIfInFlightMs: Long = 0L
+    ): SynthesizedSegment<M>? {
         val pending: InFlightEntry = synchronized(lock) {
             cache.take(key)?.let {
                 wakeSignal.trySend(Unit)
                 return it
             }
             val entry = inFlight[key] ?: return null
-            if (cancelIfInFlight) {
+            if (cancelIfInFlight && maxAwaitIfInFlightMs <= 0L) {
                 inFlight.remove(key)
                 entry.segJob.cancel()
                 entry.done.complete(Unit)
@@ -707,11 +735,48 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             entry
         }
 
-        pending.done.await()
+        if (cancelIfInFlight && maxAwaitIfInFlightMs > 0L) {
+            val finished = withTimeoutOrNull(maxAwaitIfInFlightMs) {
+                pending.done.await()
+            }
+            if (finished == null) {
+                synchronized(lock) {
+                    if (inFlight[key] === pending) {
+                        inFlight.remove(key)
+                        pending.segJob.cancel()
+                        pending.done.complete(Unit)
+                    }
+                }
+                return cache.take(key)?.also { wakeSignal.trySend(Unit) }
+            }
+        } else {
+            pending.done.await()
+        }
         return cache.take(key)?.also { wakeSignal.trySend(Unit) }
     }
 
     fun hasBuffered(key: String): Boolean = cache.contains(key)
+
+    /**
+     * Returns true when every segment in [fromIndex, totalCount) for [chapterId] is either already
+     * buffered in RAM/disk or explicitly marked skipped (e.g., blank/image/punctuation segment).
+     */
+    fun isRangeBufferedOrSkipped(
+        chapterId: String,
+        fromIndex: Int,
+        totalCount: Int,
+        keyForIndex: (Int) -> String
+    ): Boolean = synchronized(lock) {
+        if (fromIndex >= totalCount) return@synchronized true
+        val checkSkipped = activeChapterId == chapterId
+        for (idx in fromIndex until totalCount) {
+            val k = keyForIndex(idx)
+            if (!cache.contains(k) && !(checkSkipped && skippedKeys.contains(k))) {
+                return@synchronized false
+            }
+        }
+        true
+    }
     fun currentChapterId(): String? = synchronized(lock) { activeChapterId }
     fun isRunning(): Boolean = synchronized(lock) { poolJob?.isActive == true }
     fun bufferedCount(): Int = cache.size()
@@ -743,7 +808,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             if (claim == null) {
                 var keepWaiting = false
                 var bufferedCallback: (() -> Unit)? = null
-                var finalProgressEvent: Triple<(Int, Int) -> Unit, Int, Int>? = null
+                var finalProgressEvent: ProgressEvent? = null
                 var finishedEvent: Triple<(Int, Int, Boolean) -> Unit, Int, Int>? = null
                 synchronized(lock) {
                     keepWaiting = hasRemainingWorkLocked(expectedSessionId, chapterId)
@@ -753,17 +818,20 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                         inFlight.isEmpty()
                     ) {
                         if (hasEmittedProgress && !progressStoppedNotified) {
-                            val (done, total) = computeProgressLocked()
+                            val snap = computeProgressLocked()
+                            val done = snap.completed
+                            val total = snap.total
                             val finalDone = if (done >= total || (stopAtHorizon && activeProfile.maxTotalBytes > 0L && cache.totalBytes() >= activeProfile.maxTotalBytes)) {
                                 total.coerceAtLeast(done)
                             } else {
                                 done
                             }
-                            if (total > 0 && finalDone != lastReportedCompleted) {
+                            if (total > 0 && (finalDone != lastReportedCompleted || snap.bufferedAhead != lastReportedAhead)) {
                                 lastReportedCompleted = finalDone
                                 lastReportedTotal = total
+                                lastReportedAhead = snap.bufferedAhead
                                 onProgress?.let { cb ->
-                                    finalProgressEvent = Triple(cb, finalDone, total)
+                                    finalProgressEvent = ProgressEvent(cb, finalDone, total, snap.bufferedAhead)
                                 }
                             }
                             progressStoppedNotified = true
@@ -780,7 +848,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                         }
                     }
                 }
-                finalProgressEvent?.let { (cb, done, total) -> runCatching { cb(done, total) } }
+                finalProgressEvent?.let { ev -> runCatching { ev.cb(ev.completed, ev.total, ev.bufferedAhead) } }
                 finishedEvent?.let { (cb, done, total) -> runCatching { cb(done, total, true) } }
                 if (bufferedCallback != null) {
                     runCatching { bufferedCallback?.invoke() }
@@ -847,7 +915,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         result: SynthesizedSegment<M>?,
         wasCancelled: Boolean
     ) {
-        var progressEvent: Triple<(Int, Int) -> Unit, Int, Int>? = null
+        var progressEvent: ProgressEvent? = null
         synchronized(lock) {
             val current = inFlight[claim.key]
             if (current === claim.entry) {
@@ -873,23 +941,24 @@ internal class OrderedChapterPrefetchCoordinator<M>(
                 }
                 val cb = onProgress
                 if (cb != null && hasEmittedProgress && !progressStoppedNotified) {
-                    val (done, total) = computeProgressLocked()
-                    if (total > 0 && (done != lastReportedCompleted || total != lastReportedTotal)) {
-                        lastReportedCompleted = done
-                        lastReportedTotal = total
-                        progressEvent = Triple(cb, done, total)
+                    val snap = computeProgressLocked()
+                    if (snap.total > 0 && (snap.completed != lastReportedCompleted || snap.total != lastReportedTotal || snap.bufferedAhead != lastReportedAhead)) {
+                        lastReportedCompleted = snap.completed
+                        lastReportedTotal = snap.total
+                        lastReportedAhead = snap.bufferedAhead
+                        progressEvent = ProgressEvent(cb, snap.completed, snap.total, snap.bufferedAhead)
                     }
                 }
             }
             claim.entry.segJob.complete()
             claim.entry.done.complete(Unit)
         }
-        progressEvent?.let { (cb, done, total) -> runCatching { cb(done, total) } }
+        progressEvent?.let { ev -> runCatching { ev.cb(ev.completed, ev.total, ev.bufferedAhead) } }
     }
 
-    private fun computeProgressLocked(): Pair<Int, Int> {
+    private fun computeProgressLocked(): ProgressSnapshot {
         val totalSegs = totalSegments
-        if (totalSegs <= 0) return 0 to 0
+        if (totalSegs <= 0) return ProgressSnapshot(0, 0, 0)
         val start = if (stopAtHorizon) progressAnchorIndex.coerceIn(0, totalSegs) else 0
         val end = if (stopAtHorizon) {
             minOf(totalSegs, start + activeProfile.maxAheadSegments)
@@ -897,12 +966,15 @@ internal class OrderedChapterPrefetchCoordinator<M>(
             totalSegs
         }
         val total = (end - start).coerceAtLeast(0)
-        if (total <= 0) return 0 to 0
+        if (total <= 0) return ProgressSnapshot(0, 0, 0)
         val cursor = minIndex.coerceIn(start, end)
         var done = cursor - start
+        var bufferedAhead = 0
         for (idx in cursor until end) {
             val key = keyForIndex(idx)
-            if (cache.contains(key) || skippedKeys.contains(key)) {
+            val buffered = cache.contains(key)
+            if (buffered) bufferedAhead++
+            if (buffered || skippedKeys.contains(key)) {
                 done++
             }
         }
@@ -911,7 +983,7 @@ internal class OrderedChapterPrefetchCoordinator<M>(
         } else {
             done.coerceIn(0, total)
         }
-        return monotonic to total
+        return ProgressSnapshot(monotonic, total, bufferedAhead)
     }
 
     private fun hasRemainingWorkLocked(expectedSessionId: Long, chapterId: String): Boolean {

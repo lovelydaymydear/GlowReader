@@ -59,8 +59,8 @@ class MicrosoftTtsClient(private val context: Context) {
     private val appContext = context.applicationContext
     private val client = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 24
-            maxRequestsPerHost = 8
+            maxRequests = 32
+            maxRequestsPerHost = 12
         })
         .connectTimeout(14, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -68,6 +68,8 @@ class MicrosoftTtsClient(private val context: Context) {
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val lastPruneAtMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val mp3CacheDir: File
         get() = File(appContext.cacheDir, "ms_tts_cache").apply { mkdirs() }
@@ -406,6 +408,9 @@ class MicrosoftTtsClient(private val context: Context) {
     }
 
     private fun pruneCacheIfLarge() {
+        val now = System.currentTimeMillis()
+        val prev = lastPruneAtMs.get()
+        if (now - prev < 60_000L || !lastPruneAtMs.compareAndSet(prev, now)) return
         val files = mp3CacheDir.listFiles()?.toList() ?: return
         if (files.size > 260) {
             files.sortedBy { it.lastModified() }

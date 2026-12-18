@@ -9,6 +9,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -18,11 +19,14 @@ import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 data class SpeakerAcousticFeatures(
     val medianF0Hz: Float,
@@ -537,7 +541,7 @@ object VoiceCloningAnalyzer {
         val out = FloatArray(outLen)
         val ratio = srcRate.toDouble() / dstRate.toDouble()
         val cutoff = minOf(0.92, (dstRate.toDouble() / srcRate.toDouble()) * 0.92)
-        val halfWidth = 8
+        val halfWidth = if (ratio > 1.0) (8.0 * ceil(ratio)).toInt().coerceIn(8, 24) else 8
         val len = input.size
         for (i in 0 until outLen) {
             val center = i * ratio
@@ -653,22 +657,23 @@ object VoiceCloningAnalyzer {
     /**
      * Prepares arbitrary speech audio (from WAV/MediaCodec/Mic/Kyutai prompt) for zero-shot
      * neural voice cloning:
-     * 1) DC offset removal
-     * 2) Exact Catmull-Rom cubic resampling to 24,000 Hz
-     * 3) Energy VAD trimming of leading/trailing silence (preserving 60ms margin + fade)
-     * 4) Clamping to 12 seconds max clean speech
-     * 5) RMS + peak normalization (-3 dBFS peak guard)
+     * 1) Anti-aliased windowed-sinc resampling to 24,000 Hz
+     * 2) Energy VAD trimming of leading/trailing silence (preserving 60ms margin)
+     * 3) Selecting the cleanest speech-dense window up to [maxSeconds] (default 10s)
+     * 4) DC offset removal
+     * 5) RMS + transient-safe peak normalization (-3 dBFS reference, soft-knee guard)
+     * 6) Gentle 10ms edge fade
      */
     fun preprocessReferenceAudioForCloning(
         samples: FloatArray,
         srcRate: Int,
         targetSampleRate: Int = TARGET_SAMPLE_RATE,
-        maxSeconds: Int = 12
+        maxSeconds: Int = 10
     ): FloatArray {
         if (samples.isEmpty() || srcRate <= 0) return FloatArray(0)
 
-        // 1. Resample to 24 kHz cleanly before silence detection
-        val resampled = resampleCubicMono(samples, srcRate, targetSampleRate)
+        // 1. Anti-aliased resample to 24 kHz before silence detection to avoid folded harmonics
+        val resampled = resampleSincMono(samples, srcRate, targetSampleRate)
         if (resampled.size < targetSampleRate / 10) return resampled
 
         // 2. Frame-level AC RMS VAD trim (10ms windows) — immune to DC bias in either silence or speech
@@ -707,10 +712,11 @@ object VoiceCloningAnalyzer {
             }
         }
 
-        // 3. Clamp to maxSeconds
-        val maxSamples = targetSampleRate * maxSeconds.coerceIn(2, 20)
+        // 3. Pick the cleanest, most speech-dense window up to maxSeconds
+        val safeMaxSeconds = maxSeconds.coerceIn(2, 20)
+        val maxSamples = targetSampleRate * safeMaxSeconds
         if (trimmed.size > maxSamples) {
-            trimmed = trimmed.copyOf(maxSamples)
+            trimmed = selectBestSpeechWindow(trimmed, targetSampleRate, safeMaxSeconds)
         }
 
         // 4. Remove DC offset on active trimmed speech
@@ -722,7 +728,7 @@ object VoiceCloningAnalyzer {
             trimmed[i] -= dcMean
         }
 
-        // 5. RMS + peak normalization (-3 dBFS ceiling = 0.707f)
+        // 5. RMS + transient-safe peak normalization (-3 dBFS reference ceiling = 0.707f)
         var sumSq = 0.0
         var maxAbs = 0f
         for (v in trimmed) {
@@ -732,11 +738,45 @@ object VoiceCloningAnalyzer {
         }
         val rms = sqrt(sumSq / trimmed.size.coerceAtLeast(1)).toFloat()
         if (rms > 1e-5f && maxAbs > 1e-5f) {
-            val rmsGain = 0.14f / rms
-            val peakCeilingGain = 0.707f / maxAbs
-            val gain = minOf(rmsGain, peakCeilingGain).coerceIn(0.25f, 8.0f)
-            for (i in trimmed.indices) {
-                trimmed[i] = (trimmed[i] * gain).coerceIn(-0.92f, 0.92f)
+            val rmsGain = (0.14f / rms).coerceIn(0.25f, 8.0f)
+            val peakCeilingGain = (0.707f / maxAbs).coerceIn(0.25f, 8.0f)
+            if (rmsGain <= peakCeilingGain * 1.10f) {
+                val gain = minOf(rmsGain, peakCeilingGain)
+                for (i in trimmed.indices) {
+                    trimmed[i] = (trimmed[i] * gain).coerceIn(-0.92f, 0.92f)
+                }
+            } else {
+                // Prevent a single isolated mic tap/pop from crushing the whole recording level.
+                val hist = IntArray(256)
+                val invMax = 255f / maxAbs
+                for (v in trimmed) {
+                    val bin = (abs(v) * invMax).toInt().coerceIn(0, 255)
+                    hist[bin]++
+                }
+                val targetCount = (trimmed.size * 0.992).toInt().coerceAtLeast(1)
+                var acc = 0
+                var p99Bin = 255
+                for (b in 0 until 256) {
+                    acc += hist[b]
+                    if (acc >= targetCount) {
+                        p99Bin = b
+                        break
+                    }
+                }
+                val p99Abs = ((p99Bin + 1) / 256f) * maxAbs
+                val refPeak = maxOf(p99Abs, maxAbs * 0.35f)
+                val gain = minOf(rmsGain, 0.707f / refPeak).coerceIn(0.25f, 8.0f)
+                val knee = 0.75f
+                val headroom = 0.17f
+                for (i in trimmed.indices) {
+                    val scaled = trimmed[i] * gain
+                    val a = abs(scaled)
+                    trimmed[i] = if (a <= knee) {
+                        scaled
+                    } else {
+                        sign(scaled) * (knee + headroom * tanh(((a - knee) / headroom).toDouble()).toFloat())
+                    }.coerceIn(-0.92f, 0.92f)
+                }
             }
         }
 
@@ -770,7 +810,7 @@ object VoiceCloningAnalyzer {
                         val n = stream.read(tmp)
                         if (n <= 0) break
                         buf.write(tmp, 0, n)
-                        if (buf.size() > 16 * 1024 * 1024) break
+                        if (buf.size() > 32 * 1024 * 1024) break
                     }
                     buf.toByteArray()
                 } else null
@@ -821,7 +861,13 @@ object VoiceCloningAnalyzer {
                 AudioFormat.ENCODING_PCM_16BIT
             }
             val pcmOut = ByteArrayOutputStream(240_000)
-            val maxRawBytes = MAX_ANALYSIS_SAMPLES * channels * 4
+            fun maxRawBytesFor(sr: Int, ch: Int, enc: Int): Int {
+                val bps = bytesPerSampleForEncoding(enc)
+                return (sr.coerceIn(8_000, 192_000).toLong() * 30L * ch.coerceIn(1, 8) * bps)
+                    .coerceAtMost(36L * 1024L * 1024L)
+                    .toInt()
+            }
+            var maxRawBytes = maxRawBytesFor(sampleRate, channels, pcmEncoding)
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
@@ -854,6 +900,7 @@ object VoiceCloningAnalyzer {
                         if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                             pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
+                        maxRawBytes = maxRawBytesFor(sampleRate, channels, pcmEncoding)
                     }
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
@@ -874,24 +921,15 @@ object VoiceCloningAnalyzer {
 
             val rawBytes = pcmOut.toByteArray()
             if (rawBytes.size < 64) return@withContext null
-            val monoFloats: FloatArray = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                val frameFloats = FloatArray(rawBytes.size / 4)
-                ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(frameFloats)
-                if (channels <= 1) frameFloats
-                else {
-                    val frames = frameFloats.size / channels
-                    FloatArray(frames) { f ->
-                        var sum = 0f
-                        for (c in 0 until channels) sum += frameFloats[f * channels + c]
-                        sum / channels
-                    }
-                }
-            } else {
-                val shorts = ShortArray(rawBytes.size / 2)
-                ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-                val mono = AudioExportEngine.downmixToMono(shorts, channels)
-                FloatArray(mono.size) { i -> mono[i] / 32768f }
+            val isFloat = pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT
+            val bitsPerSample = when {
+                isFloat -> 32
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && pcmEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && pcmEncoding == AudioFormat.ENCODING_PCM_32BIT -> 32
+                else -> 16
             }
+            val monoFloats = decodePcmBytesToMonoFloats(rawBytes, channels, bitsPerSample, isFloat)
+            if (monoFloats.isEmpty()) return@withContext null
             val processed = preprocessReferenceAudioForCloning(monoFloats, sampleRate)
             if (processed.isEmpty()) return@withContext null
             val durMs = (processed.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
@@ -905,34 +943,210 @@ object VoiceCloningAnalyzer {
         }
     }
 
+    private fun bytesPerSampleForEncoding(encoding: Int): Int = when {
+        encoding == AudioFormat.ENCODING_PCM_FLOAT -> 4
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encoding == AudioFormat.ENCODING_PCM_32BIT -> 4
+        else -> 2
+    }
+
     /**
-     * Records up to [durationSeconds] seconds of 24kHz mono PCM audio from the microphone.
+     * Decodes little-endian interleaved PCM bytes (16-bit, 24-bit packed, 32-bit int, or 32-bit float)
+     * into mono normalized floats in [-1, 1].
+     */
+    internal fun decodePcmBytesToMonoFloats(
+        rawBytes: ByteArray,
+        channels: Int,
+        bitsPerSample: Int,
+        isFloat: Boolean
+    ): FloatArray {
+        val ch = channels.coerceAtLeast(1)
+        val bps = (bitsPerSample / 8).coerceIn(2, 4)
+        val frameBytes = ch * bps
+        if (rawBytes.size < frameBytes) return FloatArray(0)
+        val frames = rawBytes.size / frameBytes
+        return when {
+            isFloat -> {
+                val frameFloats = FloatArray(frames * ch)
+                ByteBuffer.wrap(rawBytes, 0, frames * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    .asFloatBuffer().get(frameFloats)
+                if (ch == 1) {
+                    FloatArray(frames) { i -> safeSample(frameFloats[i]).coerceIn(-1f, 1f) }
+                } else {
+                    FloatArray(frames) { f ->
+                        var sum = 0f
+                        val base = f * ch
+                        for (c in 0 until ch) sum += safeSample(frameFloats[base + c])
+                        (sum / ch).coerceIn(-1f, 1f)
+                    }
+                }
+            }
+            bps == 3 -> {
+                FloatArray(frames) { f ->
+                    var sum = 0.0
+                    var pos = f * frameBytes
+                    for (c in 0 until ch) {
+                        val b0 = rawBytes[pos].toInt() and 0xFF
+                        val b1 = rawBytes[pos + 1].toInt() and 0xFF
+                        val b2 = rawBytes[pos + 2].toInt() // sign-extended
+                        val sample24 = (b2 shl 16) or (b1 shl 8) or b0
+                        sum += sample24 / 8388608.0
+                        pos += 3
+                    }
+                    (sum / ch).toFloat().coerceIn(-1f, 1f)
+                }
+            }
+            bps == 4 -> {
+                val ints = IntArray(frames * ch)
+                ByteBuffer.wrap(rawBytes, 0, frames * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    .asIntBuffer().get(ints)
+                FloatArray(frames) { f ->
+                    var sum = 0.0
+                    val base = f * ch
+                    for (c in 0 until ch) sum += ints[base + c] / 2147483648.0
+                    (sum / ch).toFloat().coerceIn(-1f, 1f)
+                }
+            }
+            else -> {
+                val shorts = ShortArray(frames * ch)
+                ByteBuffer.wrap(rawBytes, 0, frames * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    .asShortBuffer().get(shorts)
+                val mono = AudioExportEngine.downmixToMono(shorts, ch)
+                FloatArray(mono.size) { i -> mono[i] / 32768f }
+            }
+        }
+    }
+
+    /**
+     * Selects the contiguous [maxSeconds] segment with the highest continuous, unclipped speech
+     * density using 100ms AC-RMS frames (avoiding quiet intros, silence gaps, or clipped bursts).
+     */
+    internal fun selectBestSpeechWindow(
+        samples: FloatArray,
+        sampleRate: Int,
+        maxSeconds: Int = 10
+    ): FloatArray {
+        val maxSamples = sampleRate * maxSeconds.coerceIn(2, 20)
+        if (samples.size <= maxSamples) return samples
+        val frameLen = (sampleRate / 10).coerceAtLeast(160) // 100ms
+        val numFrames = samples.size / frameLen
+        val winFrames = (maxSamples / frameLen).coerceAtLeast(1)
+        if (numFrames <= winFrames) return samples.copyOf(maxSamples)
+
+        val frameRms = FloatArray(numFrames)
+        val frameClipped = BooleanArray(numFrames)
+        var peakRms = 0f
+        for (f in 0 until numFrames) {
+            val base = f * frameLen
+            var meanSum = 0.0
+            for (k in 0 until frameLen) meanSum += samples[base + k]
+            val mean = meanSum / frameLen
+            var sumSq = 0.0
+            var clips = 0
+            for (k in 0 until frameLen) {
+                val v = samples[base + k]
+                if (abs(v) >= 0.96f) clips++
+                val ac = v - mean
+                sumSq += ac * ac
+            }
+            val r = sqrt(sumSq / frameLen).toFloat()
+            frameRms[f] = r
+            frameClipped[f] = clips > frameLen / 25 // >4% samples clipped
+            if (r > peakRms) peakRms = r
+        }
+        val activeThresh = maxOf(0.010f, peakRms * 0.14f)
+        val targetEnergy = (peakRms * 0.50f).coerceAtLeast(0.02f)
+
+        val prefActive = IntArray(numFrames + 1)
+        val prefMidActive = IntArray(numFrames + 1)
+        val prefClipped = IntArray(numFrames + 1)
+        val prefActiveRms = DoubleArray(numFrames + 1)
+        for (f in 0 until numFrames) {
+            val r = frameRms[f]
+            val isActive = r >= activeThresh
+            prefActive[f + 1] = prefActive[f] + if (isActive) 1 else 0
+            prefMidActive[f + 1] = prefMidActive[f] + if (isActive && r <= peakRms * 0.92f) 1 else 0
+            prefClipped[f + 1] = prefClipped[f] + if (frameClipped[f]) 1 else 0
+            prefActiveRms[f + 1] = prefActiveRms[f] + if (isActive) r.toDouble() else 0.0
+        }
+
+        val maxStartFrame = numFrames - winFrames
+        var bestStart = 0
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (s in 0..maxStartFrame) {
+            val e = s + winFrames
+            val activeCount = prefActive[e] - prefActive[s]
+            val midActiveCount = prefMidActive[e] - prefMidActive[s]
+            val clippedCount = prefClipped[e] - prefClipped[s]
+            val activeRmsSum = prefActiveRms[e] - prefActiveRms[s]
+            val activeRatio = activeCount.toDouble() / winFrames
+            val midRatio = midActiveCount.toDouble() / winFrames
+            val meanActiveRms = if (activeCount > 0) activeRmsSum / activeCount else 0.0
+            val energyScore = minOf(1.0, meanActiveRms / targetEnergy)
+            val clipPenalty = clippedCount * 0.08
+            val startRatio = if (maxStartFrame > 0) s.toDouble() / maxStartFrame else 0.5
+            val edgeBonus = 0.015 * (1.0 - abs(startRatio - 0.5) * 2.0)
+            val score = activeRatio * 2.2 + energyScore * 0.8 + midRatio * 0.4 - clipPenalty + edgeBonus
+            if (score > bestScore) {
+                bestScore = score
+                bestStart = s
+            }
+        }
+        val startSample = bestStart * frameLen
+        val endSample = (startSample + maxSamples).coerceAtMost(samples.size)
+        return samples.copyOfRange(startSample, endSample)
+    }
+
+    /**
+     * Records up to [durationSeconds] seconds of mono PCM audio from the microphone at the cleanest
+     * native hardware sample rate (preferring raw MIC over OEM VOICE_RECOGNITION DSP), then
+     * preprocesses it to 24 kHz mono with anti-aliased resampling.
      * Caller MUST hold [android.Manifest.permission.RECORD_AUDIO] runtime permission before invoking.
      */
     @SuppressLint("MissingPermission")
     suspend fun recordMicSample24k(
-        durationSeconds: Int = 6,
+        durationSeconds: Int = 8,
         onTickRemaining: suspend (Int) -> Unit = {}
     ): Pair<FloatArray, Long>? = withContext(Dispatchers.IO) {
         val safeSecs = durationSeconds.coerceIn(2, 12)
-        val minBuf = AudioRecord.getMinBufferSize(
-            TARGET_SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(4096)
+        val preferredSources = intArrayOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        )
+        val preferredRates = intArrayOf(48_000, 44_100, TARGET_SAMPLE_RATE, 16_000)
         var recorder: AudioRecord? = null
+        var selectedRate = TARGET_SAMPLE_RATE
         try {
-            recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                TARGET_SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) return@withContext null
-            recorder.startRecording()
+            outer@ for (source in preferredSources) {
+                for (rate in preferredRates) {
+                    val minBuf = AudioRecord.getMinBufferSize(
+                        rate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    )
+                    if (minBuf <= 0) continue
+                    val candidate = runCatching {
+                        AudioRecord(
+                            source,
+                            rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            minBuf * 2
+                        )
+                    }.getOrNull()
+                    if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        recorder = candidate
+                        selectedRate = rate
+                        break@outer
+                    }
+                    runCatching { candidate?.release() }
+                }
+            }
+            val activeRecorder = recorder ?: return@withContext null
+            val actualRate = activeRecorder.sampleRate.takeIf { it > 0 } ?: selectedRate
+            activeRecorder.startRecording()
 
-            val targetSamples = TARGET_SAMPLE_RATE * safeSecs
+            val targetSamples = actualRate * safeSecs
             val collected = FloatArray(targetSamples)
             val readBuf = ShortArray(2048)
             var offset = 0
@@ -940,13 +1154,13 @@ object VoiceCloningAnalyzer {
             withContext(Dispatchers.Main.immediate) { onTickRemaining(safeSecs) }
 
             while (offset < targetSamples && coroutineContext.isActive) {
-                val read = recorder.read(readBuf, 0, minOf(readBuf.size, targetSamples - offset))
+                val read = activeRecorder.read(readBuf, 0, minOf(readBuf.size, targetSamples - offset))
                 if (read > 0) {
                     for (i in 0 until read) {
                         collected[offset + i] = readBuf[i] / 32768f
                     }
                     offset += read
-                    val rem = (((targetSamples - offset).toFloat() / TARGET_SAMPLE_RATE) + 0.99f).toInt().coerceIn(0, safeSecs)
+                    val rem = (((targetSamples - offset).toFloat() / actualRate) + 0.99f).toInt().coerceIn(0, safeSecs)
                     if (rem != lastTickSec) {
                         lastTickSec = rem
                         withContext(Dispatchers.Main.immediate) { onTickRemaining(rem) }
@@ -955,9 +1169,9 @@ object VoiceCloningAnalyzer {
                     break
                 }
             }
-            if (offset < TARGET_SAMPLE_RATE / 2) return@withContext null
+            if (offset < actualRate / 2) return@withContext null
             val raw = collected.copyOf(offset)
-            val processed = preprocessReferenceAudioForCloning(raw, TARGET_SAMPLE_RATE)
+            val processed = preprocessReferenceAudioForCloning(raw, actualRate)
             if (processed.isEmpty()) return@withContext null
             val durMs = (processed.size.toLong() * 1000L) / TARGET_SAMPLE_RATE
             processed to durMs

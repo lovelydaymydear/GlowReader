@@ -903,7 +903,7 @@ fun PlayerSpeechSynthesisSheet(
                         }
                     }
                     Text(
-                        text = "Online usa até 4 fluxos; vozes neurais offline usam 1 (ou 2 com voz de diálogo diferente) e apps externos usam 1 fila contínua.",
+                        text = "Online usa até 4 fluxos com decodificação paralela; apps externos usam até 2 filas isoladas; vozes neurais offline otimizam automaticamente por motor.",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant
                     )

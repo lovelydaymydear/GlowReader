@@ -41,7 +41,8 @@ data class ChapterPreloadProgress(
     val chapterTitle: String,
     val completed: Int,
     val total: Int,
-    val isNextChapter: Boolean = false
+    val isNextChapter: Boolean = false,
+    val bufferedAhead: Int = 0
 )
 
 object DownloadNotificationBridge {
@@ -187,6 +188,7 @@ object DownloadNotificationBridge {
         total: Int,
         isNextChapter: Boolean = false,
         forceNotify: Boolean = false,
+        bufferedAhead: Int = 0,
         onCancel: (() -> Unit)? = null
     ) {
         val appCtx = context.applicationContext
@@ -195,24 +197,28 @@ object DownloadNotificationBridge {
         }
         val safeTotal = total.coerceAtLeast(0)
         val safeCompleted = if (safeTotal > 0) completed.coerceIn(0, safeTotal) else 0
+        val safeAhead = bufferedAhead.coerceAtLeast(0)
         val cleanTitle = chapterTitle.trim()
-        val hadPrev = _preloadProgress.value != null
+        val prevState = _preloadProgress.value
+        val hadPrev = prevState != null
         val titleChanged = lastPreloadTitle != cleanTitle
+        val crossedFirstAhead = (prevState?.bufferedAhead ?: 0) == 0 && safeAhead > 0
         _preloadProgress.value = ChapterPreloadProgress(
             chapterTitle = cleanTitle,
             completed = safeCompleted,
             total = safeTotal,
-            isNextChapter = isNextChapter
+            isNextChapter = isNextChapter,
+            bufferedAhead = safeAhead
         )
 
         val now = SystemClock.elapsedRealtime()
         val prev = lastPreloadNotifyAtMs.get()
-        if (!forceNotify && hadPrev && !titleChanged && safeCompleted > 0 && safeCompleted < safeTotal && now - prev < 300L) {
+        if (!forceNotify && !crossedFirstAhead && hadPrev && !titleChanged && safeCompleted > 0 && safeCompleted < safeTotal && now - prev < 300L) {
             return
         }
         lastPreloadNotifyAtMs.set(now)
         lastPreloadTitle = cleanTitle
-        postPreloadProgressNotification(appCtx, cleanTitle, safeCompleted, safeTotal, isNextChapter)
+        postPreloadProgressNotification(appCtx, cleanTitle, safeCompleted, safeTotal, isNextChapter, safeAhead)
     }
 
     fun finishPreloadProgress(
@@ -331,7 +337,8 @@ object DownloadNotificationBridge {
         chapterTitle: String,
         completed: Int,
         total: Int,
-        isNextChapter: Boolean
+        isNextChapter: Boolean,
+        bufferedAhead: Int = 0
     ) {
         if (!canPostNotifications(context)) return
         runCatching {
@@ -361,11 +368,17 @@ object DownloadNotificationBridge {
             }
             val label = chapterTitle.ifBlank { "Capítulo atual" }
             val indeterminate = total <= 0
-            val detail = if (indeterminate) {
-                "$label • Preparando áudio..."
-            } else {
-                val pct = ((completed.toFloat() / total.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
-                "$label • $completed/$total trechos ($pct%)"
+            val detail = when {
+                indeterminate -> "$label • Preparando áudio..."
+                isNextChapter -> {
+                    val pct = ((completed.toFloat() / total.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+                    "$label • $completed/$total trechos ($pct%)"
+                }
+                bufferedAhead > 0 -> {
+                    val pct = ((completed.toFloat() / total.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+                    "$label • +$bufferedAhead à frente ($completed/$total • $pct%)"
+                }
+                else -> "$label • Preparando próximo trecho ($completed/$total)"
             }
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(context, DownloadForegroundService.PRELOAD_CHANNEL_ID)

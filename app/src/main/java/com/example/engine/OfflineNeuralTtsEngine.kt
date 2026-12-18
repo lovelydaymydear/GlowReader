@@ -132,6 +132,13 @@ class OfflineNeuralTtsEngine(context: Context) {
     private val synthesisLocks = ConcurrentHashMap<String, Mutex>()
     private val downloadMutex = Mutex()
     private val kittenWordTimingsCache = ConcurrentHashMap<String, List<KittenWordTiming>>()
+    private class CachedReferenceAudio(
+        val lastModified: Long,
+        val length: Long,
+        val canonical: Boolean,
+        val samples24k: FloatArray
+    )
+    private val pocketReferenceCache = ConcurrentHashMap<String, CachedReferenceAudio>()
     private val livePlaybackPriorityCount = AtomicInteger(0)
     private val livePlaybackPriorityByLock = ConcurrentHashMap<String, AtomicInteger>()
     @Volatile
@@ -2120,7 +2127,8 @@ class OfflineNeuralTtsEngine(context: Context) {
         voiceName: String,
         languageCode: String,
         samples24k: FloatArray,
-        referenceText: String = ""
+        referenceText: String = "",
+        alreadyPreprocessed: Boolean = false
     ): Result<ClonedVoiceProfile> = withContext(Dispatchers.IO) {
         _state.update { it.copy(lastError = null) }
         val effectiveLang = languageCode.ifBlank { "pt-BR" }
@@ -2128,10 +2136,14 @@ class OfflineNeuralTtsEngine(context: Context) {
             _state.update { it.copy(lastError = msg) }
             return@withContext Result.failure(IllegalStateException(msg))
         }
-        val cleaned = VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(
-            samples = samples24k,
-            srcRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE
-        )
+        val cleaned = if (alreadyPreprocessed && samples24k.size >= VoiceCloningAnalyzer.TARGET_SAMPLE_RATE / 2) {
+            samples24k
+        } else {
+            VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(
+                samples = samples24k,
+                srcRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE
+            )
+        }
         createClonedProfileFromSamples(
             voiceName = voiceName,
             languageCode = effectiveLang,
@@ -2213,6 +2225,7 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     fun deleteSampleFileForClone(profile: ClonedVoiceProfile) {
         if (profile.sampleAudioPath.isNotBlank()) {
+            pocketReferenceCache.remove(profile.sampleAudioPath)
             runCatching { File(profile.sampleAudioPath).delete() }
         }
         refreshLocalInventory()
@@ -2282,25 +2295,26 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     )
                                 )
                             }
-                            val refFloats24k = loadWavAsPreprocessed24k(sampleFile)
+                            val refFloats24k = loadWavAsPreprocessed24k(sampleFile, alreadyCanonical24k = true)
                                 ?: return@withContext Result.failure(
                                     IllegalStateException(
                                         "Falha ao preparar o áudio de referência de '${clonedProfile.name}' para Pocket TTS."
                                     )
                                 )
-                            return@withContext voiceLock.withLock {
-                                runPocketSynthesisPipeline(
-                                    langPrefix = langPrefix,
-                                    normalizedText = normalizedText,
-                                    referenceAudio24k = refFloats24k,
-                                    referenceText = clonedProfile.referenceText,
-                                    speed = PocketTtsTuning.resolveEffectiveSpeed(speechRate),
-                                    userPitch = pitch,
-                                    voiceQuality = voiceQuality,
-                                    expressiveness = expressiveness,
-                                    sentencePauseMs = safePauseMs
-                                )
-                            }
+                            return@withContext runPocketSynthesisPipeline(
+                                langPrefix = langPrefix,
+                                normalizedText = normalizedText,
+                                referenceAudio24k = refFloats24k,
+                                speed = PocketTtsTuning.resolveEffectiveSpeed(speechRate),
+                                userPitch = pitch,
+                                voiceQuality = voiceQuality,
+                                expressiveness = expressiveness,
+                                sentencePauseMs = safePauseMs,
+                                voiceLock = voiceLock,
+                                onBeforeClause = if (!isLiveRequest) {
+                                    { yieldForLivePlayback(isBackgroundDownload, lockPriorityCounter) }
+                                } else null
+                            )
                         }
 
                         val effectivePreset = resolvePresetOrLegacyAlias(voiceOrCloneId)
@@ -2383,23 +2397,24 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     IllegalStateException("Áudio de referência Pocket TTS não baixado para ${effectivePreset.displayName}.")
                                 )
                             }
-                            val refFloats24k = loadWavAsPreprocessed24k(refFile)
+                            val refFloats24k = loadWavAsPreprocessed24k(refFile, alreadyCanonical24k = false)
                                 ?: return@withContext Result.failure(
                                     IllegalStateException("Falha ao carregar áudio de referência Kyutai Pocket.")
                                 )
-                            return@withContext voiceLock.withLock {
-                                runPocketSynthesisPipeline(
-                                    langPrefix = langPrefix,
-                                    normalizedText = normalizedText,
-                                    referenceAudio24k = refFloats24k,
-                                    referenceText = "",
-                                    speed = PocketTtsTuning.resolveEffectiveSpeed(effectiveRate),
-                                    userPitch = pitch,
-                                    voiceQuality = voiceQuality,
-                                    expressiveness = expressiveness,
-                                    sentencePauseMs = safePauseMs
-                                )
-                            }
+                            return@withContext runPocketSynthesisPipeline(
+                                langPrefix = langPrefix,
+                                normalizedText = normalizedText,
+                                referenceAudio24k = refFloats24k,
+                                speed = PocketTtsTuning.resolveEffectiveSpeed(effectiveRate),
+                                userPitch = pitch,
+                                voiceQuality = voiceQuality,
+                                expressiveness = expressiveness,
+                                sentencePauseMs = safePauseMs,
+                                voiceLock = voiceLock,
+                                onBeforeClause = if (!isLiveRequest) {
+                                    { yieldForLivePlayback(isBackgroundDownload, lockPriorityCounter) }
+                                } else null
+                            )
                         }
 
                         val tts = when {
@@ -2701,7 +2716,8 @@ class OfflineNeuralTtsEngine(context: Context) {
             val key = phononTtsCache.keys.firstOrNull() ?: break
             phononTtsCache.remove(key)?.let { runCatching { it.close() } }
         }
-        runCatching { android.system.Os.setenv("RAYON_NUM_THREADS", "2", true) }
+        val rayonThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4).toString()
+        runCatching { android.system.Os.setenv("RAYON_NUM_THREADS", rayonThreads, true) }
         val instance = PhononTTS(dir.absolutePath, lang)
         try {
             ensurePhononVoiceLoaded(instance, dir, voiceName, lang)
@@ -3025,12 +3041,13 @@ class OfflineNeuralTtsEngine(context: Context) {
         langPrefix: String,
         normalizedText: String,
         referenceAudio24k: FloatArray,
-        referenceText: String,
         speed: Float,
         userPitch: Float,
         voiceQuality: TtsVoiceQuality,
         expressiveness: TtsExpressiveness,
-        sentencePauseMs: Int
+        sentencePauseMs: Int,
+        voiceLock: Mutex,
+        onBeforeClause: (suspend () -> Unit)? = null
     ): Result<Pair<ByteArray, Long>> {
         if (referenceAudio24k.size < VoiceCloningAnalyzer.TARGET_SAMPLE_RATE / 4) {
             return Result.failure(IllegalStateException("Áudio de referência muito curto para o Pocket TTS."))
@@ -3046,22 +3063,26 @@ class OfflineNeuralTtsEngine(context: Context) {
         val refSec = referenceAudio24k.size.toFloat() / VoiceCloningAnalyzer.TARGET_SAMPLE_RATE.toFloat()
         val extraConfig = PocketTtsTuning.resolveExtraConfig(
             expressiveness = expressiveness,
-            maxReferenceAudioSec = refSec
+            maxReferenceAudioSec = maxOf(refSec + 0.25f, 2.0f)
         )
         val allFloats = FloatAccumulator(clauses.size * nativeRate * 2)
+        // Pocket TTS conditions purely on referenceAudio (referenceText is only used by ZipVoice).
         val genCfg = GenerationConfig(
             silenceScale = PocketTtsTuning.resolveSilenceScale(expressiveness),
             speed = PocketTtsTuning.resolveEffectiveSpeed(speed),
             sid = 0,
             referenceAudio = referenceAudio24k,
             referenceSampleRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE,
-            referenceText = referenceText.trim(),
+            referenceText = "",
             numSteps = PocketTtsTuning.resolveNumSteps(voiceQuality),
             extra = extraConfig
         )
         for ((idx, clause) in clauses.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val generated = tts.generateWithConfig(text = clause, config = genCfg)
+            onBeforeClause?.invoke()
+            val generated = voiceLock.withLock {
+                tts.generateWithConfig(text = clause, config = genCfg)
+            }
             val rawChunk = generated.samples
             if (rawChunk.isNotEmpty()) {
                 val cleaned = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(rawChunk, gentleDeHarsh = false)
@@ -3668,18 +3689,49 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
-    private fun loadWavAsPreprocessed24k(wavFile: File): FloatArray? {
+    private fun loadWavAsPreprocessed24k(wavFile: File, alreadyCanonical24k: Boolean = false): FloatArray? {
         return runCatching {
+            val path = wavFile.absolutePath
+            val mod = wavFile.lastModified()
+            val len = wavFile.length()
+            if (len <= 44L) return@runCatching null
+            pocketReferenceCache[path]?.let { cached ->
+                if (cached.lastModified == mod && cached.length == len && cached.canonical == alreadyCanonical24k) {
+                    return@runCatching cached.samples24k
+                }
+            }
             val bytes = wavFile.readBytes()
             val wav = AudioExportEngine.parseWavPcm(bytes) ?: return@runCatching null
             if (wav.samples.isEmpty() || wav.sampleRate <= 0) return@runCatching null
-            val mono = AudioExportEngine.downmixToMono(wav.samples, wav.channels)
-            val floats = FloatArray(mono.size) { i -> mono[i] / 32768f }
-            VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(
-                samples = floats,
-                srcRate = wav.sampleRate,
-                targetSampleRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE
-            )
+            val prepared = if (alreadyCanonical24k &&
+                wav.sampleRate == VoiceCloningAnalyzer.TARGET_SAMPLE_RATE &&
+                wav.channels == 1
+            ) {
+                // Saved clone WAVs are already 24 kHz mono and preprocessed once at creation time;
+                // avoid re-running VAD/DC/fade on every single synthesis segment.
+                val raw = FloatArray(wav.samples.size) { i -> wav.samples[i] / 32768f }
+                val maxSamples = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE * 10
+                if (raw.size > maxSamples) {
+                    VoiceCloningAnalyzer.selectBestSpeechWindow(raw, VoiceCloningAnalyzer.TARGET_SAMPLE_RATE, 10)
+                } else {
+                    raw
+                }
+            } else {
+                val mono = AudioExportEngine.downmixToMono(wav.samples, wav.channels)
+                val floats = FloatArray(mono.size) { i -> mono[i] / 32768f }
+                VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(
+                    samples = floats,
+                    srcRate = wav.sampleRate,
+                    targetSampleRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE,
+                    maxSeconds = 10
+                )
+            }
+            if (prepared.isEmpty()) return@runCatching null
+            if (pocketReferenceCache.size >= 8) {
+                pocketReferenceCache.keys.firstOrNull { it != path }?.let { pocketReferenceCache.remove(it) }
+            }
+            pocketReferenceCache[path] = CachedReferenceAudio(mod, len, alreadyCanonical24k, prepared)
+            prepared
         }.getOrNull()
     }
 

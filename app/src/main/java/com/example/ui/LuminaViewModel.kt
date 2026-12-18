@@ -43,6 +43,7 @@ import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.BookExportEngine
+import com.example.engine.ClonedVoiceProfile
 import com.example.engine.CoverUrlResolver
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.NeuralEngineUiState
@@ -3551,12 +3552,19 @@ class LuminaViewModel(
             chapter.contentText
         }
         if (text.isNotBlank()) {
+            val book = activeBook.value
+            val startOffset = if (book != null && chapter.chapterIndex == book.currentChapterIndex) {
+                book.currentCharOffset.coerceAtLeast(0)
+            } else {
+                0
+            }
             ttsManager.preloadChapterSegments(
                 chapterId = chapter.id,
                 chapterText = text,
                 mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
                 chapterTitle = chapter.title,
-                fromUserToggle = fromUserToggle
+                fromUserToggle = fromUserToggle,
+                startCharOffset = startOffset
             )
         }
     }
@@ -3566,7 +3574,20 @@ class LuminaViewModel(
             prefsStore.setTtsNeuralVoiceId(voiceId)
             val latest = prefsStore.preferences.first()
             ttsManager.setNeuralVoices(voiceId, latest.ttsNeuralDialogueVoiceId)
-            saveActiveBookVoiceProfileSnapshot { it.copy(ttsNeuralVoiceId = voiceId) }
+            val isClone = voiceId.startsWith("clone:")
+            if (isClone && (!latest.ttsNeuralOfflineEnabled || latest.ttsUseMicrosoftOnline)) {
+                prefsStore.setTtsSourceMode(useOnline = false, neuralOfflineEnabled = true)
+                ttsManager.setNeuralOfflineEnabled(true)
+                saveActiveBookVoiceProfileSnapshot {
+                    it.copy(
+                        ttsNeuralVoiceId = voiceId,
+                        ttsNeuralOfflineEnabled = true,
+                        ttsUseMicrosoftOnline = false
+                    )
+                }
+            } else {
+                saveActiveBookVoiceProfileSnapshot { it.copy(ttsNeuralVoiceId = voiceId) }
+            }
         }
     }
 
@@ -3760,6 +3781,25 @@ class LuminaViewModel(
         ttsManager.speakPreviewText(sample, overrideNeuralVoiceId = voiceId)
     }
 
+    private suspend fun persistAndActivateClonedVoice(profile: ClonedVoiceProfile) {
+        val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
+        current.add(0, profile)
+        ttsManager.neuralEngine.setClonedVoicesFromPrefs(current)
+        prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(current))
+        prefsStore.setTtsNeuralVoiceId(profile.id)
+        prefsStore.setTtsSourceMode(useOnline = false, neuralOfflineEnabled = true)
+        val latest = prefsStore.preferences.first()
+        ttsManager.setNeuralVoices(profile.id, latest.ttsNeuralDialogueVoiceId)
+        ttsManager.setNeuralOfflineEnabled(true)
+        saveActiveBookVoiceProfileSnapshot {
+            it.copy(
+                ttsNeuralVoiceId = profile.id,
+                ttsNeuralOfflineEnabled = true,
+                ttsUseMicrosoftOnline = false
+            )
+        }
+    }
+
     fun cloneVoiceFromUri(
         voiceName: String,
         languageCode: String,
@@ -3774,15 +3814,11 @@ class LuminaViewModel(
                 referenceText = referenceText
             )
             res.onSuccess { profile ->
-                val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
-                current.add(0, profile)
-                ttsManager.neuralEngine.setClonedVoicesFromPrefs(current)
-                prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(current))
-                setNeuralNarrationVoice(profile.id)
-                setTtsNeuralOfflineEnabled(true)
+                persistAndActivateClonedVoice(profile)
+                val durStr = String.format(java.util.Locale.getDefault(), "%.1fs", profile.durationMs / 1000f)
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Voz '${profile.name}' clonada (tom ${profile.medianF0Hz.toInt()} Hz)! Pronta offline."
+                        "Voz '${profile.name}' clonada ($durStr • ${profile.medianF0Hz.toInt()} Hz)! Pronta offline."
                     )
                 )
             }.onFailure { err ->
@@ -3802,18 +3838,15 @@ class LuminaViewModel(
                 voiceName = voiceName,
                 languageCode = languageCode,
                 samples24k = samples24k,
-                referenceText = referenceText
+                referenceText = referenceText,
+                alreadyPreprocessed = true
             )
             res.onSuccess { profile ->
-                val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
-                current.add(0, profile)
-                ttsManager.neuralEngine.setClonedVoicesFromPrefs(current)
-                prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(current))
-                setNeuralNarrationVoice(profile.id)
-                setTtsNeuralOfflineEnabled(true)
+                persistAndActivateClonedVoice(profile)
+                val durStr = String.format(java.util.Locale.getDefault(), "%.1fs", profile.durationMs / 1000f)
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Voz '${profile.name}' clonada do microfone (${profile.medianF0Hz.toInt()} Hz)!"
+                        "Voz '${profile.name}' clonada ($durStr • ${profile.medianF0Hz.toInt()} Hz)!"
                     )
                 )
             }.onFailure { err ->
