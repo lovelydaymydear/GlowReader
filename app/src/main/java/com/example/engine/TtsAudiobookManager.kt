@@ -2173,6 +2173,58 @@ class TtsAudiobookManager(context: Context) {
         return ok
     }
 
+    @Volatile
+    private var preferLiveVoiceOnMismatch: Boolean = true
+
+    fun setPreferLiveVoiceOnMismatch(enabled: Boolean) {
+        preferLiveVoiceOnMismatch = enabled
+    }
+
+    fun currentVoiceSignature(): VoiceSignature = when {
+        useNeuralOffline -> {
+            val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
+            val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(neuralNarrationVoiceId)
+            val usesKokoro = neuralNarrationVoiceId.startsWith("kokoro:") || activeDia.startsWith("kokoro:")
+            val engineLabel = when {
+                preset?.isParadeeBacked == true -> "Paradee-8M"
+                usesKokoro -> "Kokoro ${neuralEngine.kokoroPrecisionTag()}"
+                else -> "Neural offline"
+            }
+            val displayName = preset?.displayName?.ifBlank { null }
+                ?: OfflineAudioMetadataStore.parseLegacyVoiceStamp("NEURAL|$neuralNarrationVoiceId|$activeDia").second
+            val key = "NEURAL|$neuralNarrationVoiceId|$activeDia"
+            VoiceSignature(
+                voiceKey = key,
+                displayName = displayName,
+                engineLabel = engineLabel,
+                stamp = buildCurrentVoiceStamp()
+            )
+        }
+        useMicrosoftOnline -> {
+            val dia = if (dialogueVoiceEnabled) msDialogueVoice else ""
+            val key = "ONLINE|$msNarrationVoice|$dia"
+            val engineLabel = if (ttsOnlineBackend == "MICROSOFT") "Online (Microsoft)" else "Online (Rust)"
+            VoiceSignature(
+                voiceKey = key,
+                displayName = OfflineAudioMetadataStore.prettyOnlineVoiceName(msNarrationVoice),
+                engineLabel = engineLabel,
+                stamp = buildCurrentVoiceStamp()
+            )
+        }
+        else -> {
+            val voiceName = (androidNarrationVoiceName ?: _state.value.activeVoiceName).orEmpty()
+            val pretty = voiceName.substringBefore("-local").substringBefore("-network")
+                .ifBlank { "Voz do dispositivo" }
+            val key = "ANDROID|$voiceName"
+            VoiceSignature(
+                voiceKey = key,
+                displayName = pretty,
+                engineLabel = "TTS local",
+                stamp = buildCurrentVoiceStamp()
+            )
+        }
+    }
+
     fun buildCurrentVoiceStamp(): String = when {
         useNeuralOffline -> {
             val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
@@ -2186,16 +2238,25 @@ class TtsAudiobookManager(context: Context) {
             "ANDROID|${(androidNarrationVoiceName ?: _state.value.activeVoiceName).orEmpty()}|${_state.value.activeEnginePackage.orEmpty()}|${sentencePauseMs}"
     }
 
-    fun isOfflineAudioMatchingCurrentVoice(wavPath: String?): Boolean {
+    fun isOfflineAudioMatchingCurrentVoice(
+        wavPath: String?,
+        respectMismatchPreference: Boolean = false
+    ): Boolean {
         if (wavPath.isNullOrBlank()) return false
         val wavFile = File(wavPath)
         if (!AudioExportEngine.isValidWavFile(wavFile)) return false
+        if (respectMismatchPreference && !preferLiveVoiceOnMismatch) return true
+        val meta = OfflineAudioMetadataStore.readMeta("", wavFile.absolutePath)
+        val curSig = currentVoiceSignature()
+        if (meta != null && meta.voiceKey.isNotBlank()) {
+            return OfflineAudioMetadataStore.doesVoiceMatch(meta, curSig.voiceKey, curSig.stamp)
+        }
         val sidecar = File("${wavFile.absolutePath}.voice.txt")
         if (!sidecar.exists()) {
             return !useMicrosoftOnline && !useNeuralOffline
         }
         val recorded = runCatching { sidecar.readText().trim() }.getOrNull().orEmpty()
-        val current = buildCurrentVoiceStamp()
+        val current = curSig.stamp
         if (recorded == current) return true
         // Allow reusing already-downloaded online audio when switching between RUST and MICROSOFT
         // backends as long as narration/dialogue voices and pause match.
@@ -2971,7 +3032,7 @@ class TtsAudiobookManager(context: Context) {
         val safeStartOffset = startCharOffset.coerceIn(0, chapterText.length.coerceAtLeast(0))
         val hasValidOfflineWav = !offlineAudioPath.isNullOrBlank() &&
             File(offlineAudioPath).exists() &&
-            isOfflineAudioMatchingCurrentVoice(offlineAudioPath)
+            isOfflineAudioMatchingCurrentVoice(offlineAudioPath, respectMismatchPreference = true)
 
         if (hasValidOfflineWav) {
             val timings = decodeWordTimings(wordTimingsJson).ifEmpty {
@@ -3825,8 +3886,20 @@ class TtsAudiobookManager(context: Context) {
                 error("Falha ao gerar o audiolivro: o arquivo WAV final está inválido ou vazio.")
             }
             orderedPartFiles.forEach { it.delete() }
+            val voiceSig = currentVoiceSignature()
             runCatching {
-                File("${finalWav.absolutePath}.voice.txt").writeText(buildCurrentVoiceStamp())
+                File("${finalWav.absolutePath}.voice.txt").writeText(voiceSig.stamp)
+                OfflineAudioMetadataStore.writeMeta(
+                    OfflineAudioMeta(
+                        chapterId = chapterId,
+                        audioFilePath = finalWav.absolutePath,
+                        voiceKey = voiceSig.voiceKey,
+                        voiceDisplayName = voiceSig.displayName,
+                        engineLabel = voiceSig.engineLabel,
+                        downloadedAtMs = System.currentTimeMillis(),
+                        sizeBytes = finalWav.length().coerceAtLeast(0L)
+                    )
+                )
             }
 
             val timingsJson = encodeWordTimings(capturedTimings)

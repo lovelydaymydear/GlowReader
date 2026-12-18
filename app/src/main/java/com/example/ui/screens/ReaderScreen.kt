@@ -182,6 +182,7 @@ import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.EpisodeExportFormat
 import com.example.engine.NotesAudioUiState
+import com.example.engine.OfflineAudioMeta
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
@@ -484,7 +485,15 @@ fun ReaderScreen(
     onSkipSegment: (Int) -> Unit,
     onDownloadCurrentChapterAudio: () -> Unit,
     onDownloadChaptersAudio: (List<Int>) -> Unit,
+    onRedownloadChaptersWithCurrentVoice: (List<Int>) -> Unit = onDownloadChaptersAudio,
     onDownloadEntireBookAudio: () -> Unit,
+    currentVoiceKey: String = "",
+    currentVoiceLabel: String = "",
+    offlineAudioMetaByChapterId: Map<String, OfflineAudioMeta> = emptyMap(),
+    onOfflineAudioRetentionDaysChange: (Int) -> Unit = {},
+    onPreferLiveVoiceOnMismatchChange: (Boolean) -> Unit = {},
+    onDeleteChaptersOfflineAudio: (List<Int>) -> Unit = {},
+    onDeleteBookOfflineAudio: () -> Unit = {},
     onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
     onExportChaptersAudioToFolder: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
     onCancelBatchDownload: () -> Unit,
@@ -825,7 +834,11 @@ fun ReaderScreen(
         audioState.isPlaying,
         audioState.activeChapterId,
         activeTtsLayoutChapterId,
+        activeTtsTextLayout,
+        activeTtsLayoutCoords,
         activeTtsMediaCoords,
+        activeTtsGlobalOffset,
+        readingViewportHeightPx,
         activeAudioRange,
         isContinuousMode,
         continuousRows.size,
@@ -1686,6 +1699,8 @@ fun ReaderScreen(
                                         preferences = preferences,
                                         sleepTimerState = sleepTimerState,
                                         batchDownloadState = batchDownloadState,
+                                        currentVoiceKey = currentVoiceKey,
+                                        offlineAudioMeta = offlineAudioMetaByChapterId[playerChapter.id],
                                         isFullscreen = isAudiobookFullscreen,
                                         onToggleFullscreen = {
                                             onAudiobookFullscreenChange(!isAudiobookFullscreen)
@@ -2998,9 +3013,19 @@ fun ReaderScreen(
             currentChapterIndex = activeDownloadChapterIdx,
             batchDownloadState = batchDownloadState,
             audioState = audioState,
+            currentVoiceKey = currentVoiceKey,
+            currentVoiceLabel = currentVoiceLabel,
+            offlineAudioMetaByChapterId = offlineAudioMetaByChapterId,
+            offlineAudioRetentionDays = preferences.offlineAudioRetentionDays,
+            preferLiveVoiceOnMismatch = preferences.preferLiveVoiceOnMismatch,
+            onRetentionDaysChange = onOfflineAudioRetentionDaysChange,
+            onPreferLiveVoiceOnMismatchChange = onPreferLiveVoiceOnMismatchChange,
             onDownloadCurrentChapter = { onDownloadChaptersAudio(listOf(activeDownloadChapterIdx)) },
             onDownloadSelectedChapters = onDownloadChaptersAudio,
+            onRedownloadSelectedWithCurrentVoice = onRedownloadChaptersWithCurrentVoice,
             onDownloadEntireBook = onDownloadEntireBookAudio,
+            onDeleteSelectedChaptersAudio = onDeleteChaptersOfflineAudio,
+            onDeleteBookOfflineAudio = onDeleteBookOfflineAudio,
             onExportM4a = { indices -> onExportChaptersAudio(indices, AudioExportFormat.M4A) },
             onExportMp3 = { indices -> onExportChaptersAudio(indices, AudioExportFormat.MP3) },
             onExportM4aPerChapterFolder = { indices -> onExportChaptersAudioToFolder(indices, AudioExportFormat.M4A) },
@@ -3020,6 +3045,8 @@ fun ReaderScreen(
             isCheckingUpdates = isCheckingUpdates,
             speechRate = preferences.ttsSpeechRate,
             downloadingChapterId = if (batchDownloadState.isDownloading) batchDownloadState.downloadingChapterId else null,
+            currentVoiceKey = currentVoiceKey,
+            offlineAudioMetaByChapterId = offlineAudioMetaByChapterId,
             onJumpToLocation = { targetIdx, targetCharOffset ->
                 suppressPositionSyncUntilMs = System.currentTimeMillis() + 1400L
                 activeInnerTab = ReaderInnerTab.READ
@@ -3376,7 +3403,9 @@ private fun ChapterBodyWithMedia(
             onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, start + s, start + e) },
             onClearSelection = onClearSelection,
             onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(start + localOff) },
-            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+            onTtsTextLayoutUpdate = onTtsTextLayoutUpdate?.let { cb ->
+                { layout, coords, localDelta -> cb(layout, coords, start + localDelta) }
+            }
         )
         return
     }
@@ -3407,7 +3436,9 @@ private fun ChapterBodyWithMedia(
                     onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, segStart + s, segStart + e) },
                     onClearSelection = onClearSelection,
                     onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(segStart + localOff) },
-                    onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                    onTtsTextLayoutUpdate = onTtsTextLayoutUpdate?.let { cb ->
+                        { layout, coords, localDelta -> cb(layout, coords, segStart + localDelta) }
+                    }
                 )
             }
             val anchorSlice = if (bEnd > bStart) text.substring(bStart, bEnd) else ""
@@ -3460,7 +3491,9 @@ private fun ChapterBodyWithMedia(
                 onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, tailStart + s, tailStart + e) },
                 onClearSelection = onClearSelection,
                 onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(tailStart + localOff) },
-                onTtsTextLayoutUpdate = onTtsTextLayoutUpdate
+                onTtsTextLayoutUpdate = onTtsTextLayoutUpdate?.let { cb ->
+                    { layout, coords, localDelta -> cb(layout, coords, tailStart + localDelta) }
+                }
             )
         }
     }

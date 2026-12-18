@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
@@ -66,8 +67,10 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -121,6 +124,8 @@ import com.example.data.local.ReaderTextAlign
 import com.example.data.remote.DictionaryLookupResult
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.OfflineAudioMeta
+import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
@@ -1432,9 +1437,19 @@ fun BatchAudioDownloadSheet(
     currentChapterIndex: Int,
     batchDownloadState: BatchDownloadState,
     audioState: AudioPlaybackUiState,
+    currentVoiceKey: String = "",
+    currentVoiceLabel: String = "",
+    offlineAudioMetaByChapterId: Map<String, OfflineAudioMeta> = emptyMap(),
+    offlineAudioRetentionDays: Int = 0,
+    preferLiveVoiceOnMismatch: Boolean = true,
+    onRetentionDaysChange: (Int) -> Unit = {},
+    onPreferLiveVoiceOnMismatchChange: (Boolean) -> Unit = {},
     onDownloadCurrentChapter: () -> Unit,
     onDownloadSelectedChapters: (List<Int>) -> Unit,
+    onRedownloadSelectedWithCurrentVoice: (List<Int>) -> Unit = onDownloadSelectedChapters,
     onDownloadEntireBook: () -> Unit,
+    onDeleteSelectedChaptersAudio: (List<Int>) -> Unit = {},
+    onDeleteBookOfflineAudio: () -> Unit = {},
     onExportM4a: (List<Int>) -> Unit = {},
     onExportMp3: (List<Int>) -> Unit = {},
     onExportM4aPerChapterFolder: (List<Int>) -> Unit = {},
@@ -1447,6 +1462,8 @@ fun BatchAudioDownloadSheet(
     var selectedIndices by remember(bookTitle, chapters.size) {
         mutableStateOf(setOf(currentChapterIndex))
     }
+    var showRetentionCard by remember { mutableStateOf(false) }
+    var confirmDeleteAllBook by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val initialListIndex = remember(bookTitle, chapters.size) {
         chapters.indexOfFirst { it.chapterIndex == currentChapterIndex }.coerceAtLeast(0)
@@ -1456,8 +1473,32 @@ fun BatchAudioDownloadSheet(
         chapters.isNotEmpty() &&
             chapters.count { it.pdfPageIndex >= 0 || it.title.startsWith("Página ", ignoreCase = true) } >= chapters.size / 2
     }
-    val downloadedCount = remember(chapters) {
-        chapters.count { !it.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(it.audioFilePath)) }
+    val downloadedMetaById = remember(chapters, offlineAudioMetaByChapterId) {
+        buildMap<String, OfflineAudioMeta?> {
+            chapters.forEach { ch ->
+                val path = ch.audioFilePath
+                if (!path.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(path))) {
+                    put(ch.id, offlineAudioMetaByChapterId[ch.id] ?: OfflineAudioMetadataStore.readMeta(ch.id, path))
+                }
+            }
+        }
+    }
+    val downloadedCount = downloadedMetaById.size
+    val bookOfflineBytes = remember(downloadedMetaById) {
+        downloadedMetaById.values.sumOf { it?.sizeBytes ?: 0L }
+    }
+    val selectedDownloadedIndices = remember(selectedIndices, chapters, downloadedMetaById) {
+        selectedIndices.filter { idx ->
+            val ch = chapters.firstOrNull { it.chapterIndex == idx }
+            ch != null && downloadedMetaById.containsKey(ch.id)
+        }
+    }
+    val selectedHasVoiceMismatch = remember(selectedDownloadedIndices, chapters, downloadedMetaById, currentVoiceKey) {
+        currentVoiceKey.isNotBlank() && selectedDownloadedIndices.any { idx ->
+            val ch = chapters.firstOrNull { it.chapterIndex == idx }
+            val meta = ch?.let { downloadedMetaById[it.id] }
+            meta != null && !OfflineAudioMetadataStore.doesVoiceMatch(meta, currentVoiceKey)
+        }
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1469,7 +1510,7 @@ fun BatchAudioDownloadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+                .fillMaxHeight(0.90f)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1493,7 +1534,13 @@ fun BatchAudioDownloadSheet(
                         modifier = Modifier.testTag("batch_downloaded_count_pill")
                     ) {
                         Text(
-                            text = "$downloadedCount/${chapters.size} offline",
+                            text = buildString {
+                                append("$downloadedCount/${chapters.size}")
+                                if (bookOfflineBytes > 0L) {
+                                    append(" • ")
+                                    append(OfflineAudioMetadataStore.formatBytesLabel(bookOfflineBytes))
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
@@ -1502,13 +1549,105 @@ fun BatchAudioDownloadSheet(
                     }
                 }
             }
-            Text(
-                text = "\"$bookTitle\" • Offline com destaque fica salvo no app; use MP3/M4A para exportar para Downloads.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = buildString {
+                        if (currentVoiceLabel.isNotBlank()) {
+                            append("Voz atual: $currentVoiceLabel • ")
+                        }
+                        append("Manter: ${OfflineAudioMetadataStore.formatRetentionLabel(offlineAudioRetentionDays)}")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { showRetentionCard = !showRetentionCard },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("batch_toggle_retention_options_btn")
+                ) {
+                    Text(if (showRetentionCard) "Fechar" else "Opções", maxLines = 1)
+                }
+            }
+
+            AnimatedVisibility(visible = showRetentionCard) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("batch_retention_settings_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Manter áudios offline com destaque por:",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OfflineAudioMetadataStore.retentionDayOptions.forEach { (days, label) ->
+                                FilterChip(
+                                    selected = offlineAudioRetentionDays == days,
+                                    onClick = { onRetentionDaysChange(days) },
+                                    label = { Text(label, maxLines = 1) },
+                                    modifier = Modifier.testTag("batch_retention_chip_$days")
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Usar voz atual se diferente",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = "Ativo: narra ao vivo na voz escolhida. Inativo: reproduz o áudio baixado.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2
+                                )
+                            }
+                            Switch(
+                                checked = preferLiveVoiceOnMismatch,
+                                onCheckedChange = onPreferLiveVoiceOnMismatchChange,
+                                modifier = Modifier.testTag("batch_prefer_live_voice_switch")
+                            )
+                        }
+                        if (downloadedCount > 0) {
+                            TextButton(
+                                onClick = { confirmDeleteAllBook = true },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("batch_delete_book_audio_btn")
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Limpar áudios do livro ($downloadedCount)", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
 
             if (batchDownloadState.isDownloading || audioState.isDownloadingAudio) {
                 Card(
@@ -1714,14 +1853,17 @@ fun BatchAudioDownloadSheet(
                 items(chapters, key = { it.chapterIndex }) { ch ->
                     val isDownloadingThis = batchDownloadState.isDownloading &&
                         batchDownloadState.downloadingChapterId == ch.id
-                    val alreadyDownloaded = remember(ch.id, ch.audioFilePath) {
-                        !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
-                    }
+                    val chMeta = downloadedMetaById[ch.id]
+                    val alreadyDownloaded = downloadedMetaById.containsKey(ch.id)
+                    val isVoiceMismatch = alreadyDownloaded &&
+                        currentVoiceKey.isNotBlank() &&
+                        chMeta != null &&
+                        !OfflineAudioMetadataStore.doesVoiceMatch(chMeta, currentVoiceKey)
                     val isChecked = ch.chapterIndex in selectedIndices
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 selectedIndices = if (isChecked) {
@@ -1751,15 +1893,28 @@ fun BatchAudioDownloadSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = when {
+                            val metaSubtitle = remember(chMeta, isVoiceMismatch, alreadyDownloaded, isDownloadingThis) {
+                                when {
                                     isDownloadingThis -> "Baixando agora..."
-                                    alreadyDownloaded -> "Offline pronto (com destaque)"
+                                    alreadyDownloaded -> buildString {
+                                        val voiceName = chMeta?.voiceDisplayName?.ifBlank { "Voz salva" } ?: "Voz salva"
+                                        append("Offline • $voiceName")
+                                        val age = OfflineAudioMetadataStore.formatAgeLabel(chMeta?.downloadedAtMs ?: 0L)
+                                        if (age.isNotBlank()) append(" • $age")
+                                        if (isVoiceMismatch) append(" • Voz diferente")
+                                    }
                                     else -> "Não baixado"
-                                },
+                                }
+                            }
+                            Text(
+                                text = metaSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = when {
-                                    isDownloadingThis || alreadyDownloaded -> MaterialTheme.colorScheme.primary
+                                    isDownloadingThis -> MaterialTheme.colorScheme.primary
+                                    isVoiceMismatch -> MaterialTheme.colorScheme.tertiary
+                                    alreadyDownloaded -> MaterialTheme.colorScheme.primary
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
@@ -1774,34 +1929,73 @@ fun BatchAudioDownloadSheet(
                         } else if (alreadyDownloaded) {
                             Icon(
                                 Icons.Rounded.CheckCircle,
-                                contentDescription = "Offline disponível",
-                                tint = MaterialTheme.colorScheme.primary,
+                                contentDescription = if (isVoiceMismatch) "Offline com voz diferente" else "Offline disponível",
+                                tint = if (isVoiceMismatch) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
-                                    .padding(end = 6.dp)
+                                    .padding(end = 2.dp)
                                     .size(18.dp)
                             )
+                            IconButton(
+                                onClick = { onDeleteSelectedChaptersAudio(listOf(ch.chapterIndex)) },
+                                modifier = Modifier.testTag("delete_chapter_audio_${ch.chapterIndex}")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Eliminar áudio offline de ${ch.title}",
+                                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            Button(
-                onClick = { onDownloadSelectedChapters(selectedIndices.toList()) },
-                enabled = selectedIndices.isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("download_selected_chapters_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isBusy) {
-                        "Enfileirar Offline (${selectedIndices.size})"
-                    } else {
-                        "Baixar Offline com Destaque (${selectedIndices.size})"
+                Button(
+                    onClick = {
+                        val targets = selectedIndices.toList()
+                        if (selectedHasVoiceMismatch && selectedDownloadedIndices.size == selectedIndices.size) {
+                            onRedownloadSelectedWithCurrentVoice(targets)
+                        } else {
+                            onDownloadSelectedChapters(targets)
+                        }
                     },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    enabled = selectedIndices.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("download_selected_chapters_button")
+                ) {
+                    Text(
+                        text = when {
+                            isBusy -> "Enfileirar Offline (${selectedIndices.size})"
+                            selectedHasVoiceMismatch && selectedDownloadedIndices.size == selectedIndices.size ->
+                                "Rebaixar c/ voz atual (${selectedIndices.size})"
+                            else -> "Baixar Offline c/ Destaque (${selectedIndices.size})"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selectedDownloadedIndices.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onDeleteSelectedChaptersAudio(selectedDownloadedIndices) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_selected_chapters_audio_btn")
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar selecionados", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("${selectedDownloadedIndices.size}", maxLines = 1)
+                    }
+                }
             }
 
             val exportTargets = selectedIndices.ifEmpty { setOf(currentChapterIndex) }.toList()
@@ -1903,5 +2097,32 @@ fun BatchAudioDownloadSheet(
                 }
             }
         }
+    }
+    if (confirmDeleteAllBook) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAllBook = false },
+            title = { Text("Limpar áudios offline deste livro?") },
+            text = {
+                Text(
+                    "Isso vai eliminar $downloadedCount capítulo(s)/página(s) baixados (${OfflineAudioMetadataStore.formatBytesLabel(bookOfflineBytes)}) do dispositivo. O texto e os destaques continuam intactos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteAllBook = false
+                        onDeleteBookOfflineAudio()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteAllBook = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }

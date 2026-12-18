@@ -9,6 +9,7 @@ import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.DownloadNotificationBridge
+import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.ResumableBatchChapterTask
 import com.example.engine.TtsAudiobookManager
 import kotlinx.coroutines.CancellationException
@@ -48,6 +49,7 @@ internal class BatchAudioExportCoordinator(
             val bookTitle: String,
             val targets: List<ChapterEntity>,
             val skipExisting: Boolean = targets.size > 1,
+            val forceOverwrite: Boolean = false,
             val initialCompletedOffset: Int = 0,
             val overallTotal: Int = targets.size
         ) : QueuedAudioTask()
@@ -262,19 +264,27 @@ internal class BatchAudioExportCoordinator(
         bookId: String,
         bookTitle: String,
         chapters: List<ChapterEntity>,
-        chapterIndices: List<Int>
+        chapterIndices: List<Int>,
+        forceOverwrite: Boolean = false
     ) {
         val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
             chapters.firstOrNull { it.chapterIndex == idx }
         }
         if (targets.isEmpty()) return
-        val label = if (targets.size == 1) {
-            "Download iniciado: ${targets.first().title}"
-        } else {
-            "Download iniciado (${targets.size} capítulos/páginas)."
+        val label = when {
+            forceOverwrite && targets.size == 1 -> "Rebaixando com voz atual: ${targets.first().title}"
+            forceOverwrite -> "Rebaixando ${targets.size} capítulos/páginas com a voz atual."
+            targets.size == 1 -> "Download iniciado: ${targets.first().title}"
+            else -> "Download iniciado (${targets.size} capítulos/páginas)."
         }
         enqueueOrStart(
-            task = QueuedAudioTask.DownloadChapters(bookId, bookTitle, targets),
+            task = QueuedAudioTask.DownloadChapters(
+                bookId = bookId,
+                bookTitle = bookTitle,
+                targets = targets,
+                skipExisting = !forceOverwrite && targets.size > 1,
+                forceOverwrite = forceOverwrite
+            ),
             initialState = BatchDownloadState(
                 isDownloading = true,
                 completedCount = 0,
@@ -286,6 +296,102 @@ internal class BatchAudioExportCoordinator(
             ),
             startedMessage = label
         )
+    }
+
+    suspend fun deleteChaptersOfflineAudio(
+        chapters: List<ChapterEntity>,
+        chapterIndices: List<Int>
+    ): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val targets = chapterIndices.distinct().mapNotNull { idx ->
+            chapters.firstOrNull { it.chapterIndex == idx }
+        }
+        var deletedCount = 0
+        var freedBytes = 0L
+        targets.forEach { ch ->
+            val path = dao.getChapterById(ch.id)?.audioFilePath ?: ch.audioFilePath
+            if (!path.isNullOrBlank()) {
+                freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(path)
+                dao.updateChapterAudio(ch.id, null, null)
+                deletedCount++
+            }
+        }
+        deletedCount to freedBytes
+    }
+
+    suspend fun deleteBookOfflineAudio(bookId: String): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val refs = dao.getAllOfflineAudioRefs().filter { it.bookId == bookId }
+        var deletedCount = 0
+        var freedBytes = 0L
+        refs.forEach { ref ->
+            freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(ref.audioFilePath)
+            deletedCount++
+        }
+        dao.clearAudioForBook(bookId)
+        deletedCount to freedBytes
+    }
+
+    suspend fun deleteAllOfflineAudio(): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val refs = dao.getAllOfflineAudioRefs()
+        var deletedCount = 0
+        var freedBytes = 0L
+        refs.forEach { ref ->
+            freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(ref.audioFilePath)
+            deletedCount++
+        }
+        dao.clearAllChapterAudio()
+        val audioDir = File(appContext.filesDir, "audiobooks")
+        if (audioDir.exists() && audioDir.isDirectory) {
+            audioDir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.endsWith(".wav") || f.name.endsWith(".meta.json") || f.name.endsWith(".voice.txt"))) {
+                    val len = f.length().coerceAtLeast(0L)
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freedBytes += len
+                    }
+                }
+            }
+        }
+        deletedCount to freedBytes
+    }
+
+    suspend fun purgeExpiredOfflineAudio(
+        retentionDays: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        if (retentionDays <= 0) return@withContext 0 to 0L
+        val refs = dao.getAllOfflineAudioRefs()
+        var deletedCount = 0
+        var freedBytes = 0L
+        val activePaths = HashSet<String>()
+        refs.forEach { ref ->
+            val path = ref.audioFilePath ?: return@forEach
+            val file = File(path)
+            if (!file.exists() || file.length() <= 44L) {
+                freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(path)
+                dao.updateChapterAudio(ref.id, null, null)
+                deletedCount++
+                return@forEach
+            }
+            val meta = OfflineAudioMetadataStore.readMeta(ref.id, path)
+            val downloadedAtMs = meta?.downloadedAtMs?.takeIf { it > 0L } ?: file.lastModified()
+            if (OfflineAudioMetadataStore.isExpired(downloadedAtMs, retentionDays, nowMs)) {
+                freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(path)
+                dao.updateChapterAudio(ref.id, null, null)
+                deletedCount++
+            } else {
+                activePaths.add(file.absolutePath)
+            }
+        }
+        val audioDir = File(appContext.filesDir, "audiobooks")
+        if (audioDir.exists() && audioDir.isDirectory) {
+            audioDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".wav") && f.absolutePath !in activePaths) {
+                    if (OfflineAudioMetadataStore.isExpired(f.lastModified(), retentionDays, nowMs)) {
+                        freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(f.absolutePath)
+                    }
+                }
+            }
+        }
+        deletedCount to freedBytes
     }
 
     fun exportAudioChaptersToUri(
@@ -460,11 +566,13 @@ internal class BatchAudioExportCoordinator(
         try {
             targets.forEachIndexed { idx, ch ->
                 if (activeToken != token) return
-                if (task.skipExisting) {
+                if (task.skipExisting && !task.forceOverwrite) {
                     val freshPath = withContext(Dispatchers.IO) {
                         dao.getChapterById(ch.id)?.audioFilePath
                     } ?: ch.audioFilePath
-                    val alreadyValid = !freshPath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(freshPath))
+                    val alreadyValid = !freshPath.isNullOrBlank() &&
+                        AudioExportEngine.isValidWavFile(File(freshPath)) &&
+                        ttsManager.isOfflineAudioMatchingCurrentVoice(freshPath)
                     if (alreadyValid) {
                         skippedCount++
                         completedOverall++

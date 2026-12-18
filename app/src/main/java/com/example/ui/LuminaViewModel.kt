@@ -43,6 +43,9 @@ import com.example.data.remote.SmartIndexEntry
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.OfflineAudioMeta
+import com.example.engine.OfflineAudioMetadataStore
+import com.example.engine.VoiceSignature
 import com.example.engine.BookExportEngine
 import com.example.engine.CoverUrlResolver
 import com.example.engine.DocumentConversionEngine
@@ -196,6 +199,13 @@ class LuminaViewModel(
             emitMessage = { msg -> _events.tryEmit(AppEvent.ShowMessage(msg)) },
             onChapterAudioUpdated = { chapterId, audioPath, timingsJson ->
                 chapterAudioOverlay.update { it + (chapterId to (audioPath to timingsJson)) }
+                viewModelScope.launch(Dispatchers.IO) {
+                    val meta = OfflineAudioMetadataStore.readMeta(chapterId, audioPath)
+                    if (meta != null) {
+                        _offlineAudioMetaByChapterId.update { it + (chapterId to meta) }
+                    }
+                    refreshTotalOfflineStorageBytes()
+                }
             }
         )
     }
@@ -255,7 +265,11 @@ class LuminaViewModel(
     @Volatile
     private var preloadedBookChapters: Pair<String, List<ChapterEntity>>? = null
 
-    private val chapterAudioOverlay = MutableStateFlow<Map<String, Pair<String, String>>>(emptyMap())
+    private val chapterAudioOverlay = MutableStateFlow<Map<String, Pair<String?, String?>>>(emptyMap())
+    private val _offlineAudioMetaByChapterId = MutableStateFlow<Map<String, OfflineAudioMeta>>(emptyMap())
+    val offlineAudioMetaByChapterId: StateFlow<Map<String, OfflineAudioMeta>> = _offlineAudioMetaByChapterId.asStateFlow()
+    private val _totalOfflineAudioBytes = MutableStateFlow(0L)
+    val totalOfflineAudioBytes: StateFlow<Long> = _totalOfflineAudioBytes.asStateFlow()
 
     private val _isLoadingChapters = MutableStateFlow(false)
     val isLoadingChapters: StateFlow<Boolean> = _isLoadingChapters.asStateFlow()
@@ -473,9 +487,11 @@ class LuminaViewModel(
                 startCloudSyncListeners()
             }
             setupTtsCallbacksAndMetadata()
+            refreshTotalOfflineStorageBytesAsync()
             if (!LuminaApplication.isSafeStartupMode) {
                 maybeAutoCheckFicsOnStartup()
                 repairMissingPdfCoversOnStartup()
+                purgeExpiredOfflineAudioIfConfigured()
             } else {
                 Log.w(TAG, "SafeStartupMode active: skipping background auto-checks and cover repair.")
             }
@@ -551,6 +567,9 @@ class LuminaViewModel(
         }
         if (previous == null || previous.ttsPrefetchThreads != prefs.ttsPrefetchThreads) {
             ttsManager.setPrefetchThreads(prefs.ttsPrefetchThreads)
+        }
+        if (previous == null || previous.preferLiveVoiceOnMismatch != prefs.preferLiveVoiceOnMismatch) {
+            ttsManager.setPreferLiveVoiceOnMismatch(prefs.preferLiveVoiceOnMismatch)
         }
         if (initAndroidIfNeeded) {
             if (!prefs.ttsEnginePackage.isNullOrBlank()) {
@@ -2891,7 +2910,10 @@ class LuminaViewModel(
             val canUseOfflineForMedia = includeMediaRange == null || preferences.value.ttsReadFiguresAndTables
             val useOffline = !_showTranslatedChapter.value &&
                 canUseOfflineForMedia &&
-                ttsManager.isOfflineAudioMatchingCurrentVoice(chapter.audioFilePath)
+                ttsManager.isOfflineAudioMatchingCurrentVoice(
+                    chapter.audioFilePath,
+                    respectMismatchPreference = true
+                )
             ttsManager.togglePlayPause(
                 chapterId = chapter.id,
                 chapterText = rawTextToRead,
@@ -3161,14 +3183,151 @@ class LuminaViewModel(
         downloadChaptersAudio(chapters.map { it.chapterIndex })
     }
 
-    fun downloadChaptersAudio(chapterIndices: List<Int>) {
+    fun downloadChaptersAudio(chapterIndices: List<Int>, forceOverwrite: Boolean = false) {
         val book = activeBook.value
         batchAudioCoordinator.downloadChaptersAudio(
             bookId = book?.id.orEmpty(),
             bookTitle = book?.title.orEmpty(),
             chapters = activeChapters.value,
-            chapterIndices = chapterIndices
+            chapterIndices = chapterIndices,
+            forceOverwrite = forceOverwrite
         )
+    }
+
+    fun currentVoiceSignature(): VoiceSignature = ttsManager.currentVoiceSignature()
+
+    fun setOfflineAudioRetentionDays(days: Int) {
+        viewModelScope.launch {
+            val safe = days.coerceIn(0, 365)
+            prefsStore.setOfflineAudioRetentionDays(safe)
+            if (safe > 0) {
+                val (count, freed) = batchAudioCoordinator.purgeExpiredOfflineAudio(safe)
+                refreshOfflineAudioMetadataForActiveBook()
+                refreshTotalOfflineStorageBytes()
+                if (count > 0) {
+                    _events.emit(
+                        AppEvent.ShowMessage(
+                            "$count áudio(s) expirado(s) removido(s) (${OfflineAudioMetadataStore.formatBytesLabel(freed)} liberados)."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun setPreferLiveVoiceOnMismatch(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setPreferLiveVoiceOnMismatch(enabled)
+            ttsManager.setPreferLiveVoiceOnMismatch(enabled)
+        }
+    }
+
+    fun deleteChaptersOfflineAudio(chapterIndices: List<Int>) {
+        val chapters = activeChapters.value
+        val targets = chapterIndices.distinct().mapNotNull { idx -> chapters.firstOrNull { it.chapterIndex == idx } }
+        if (targets.isEmpty()) return
+        val targetIds = targets.map { it.id }.toSet()
+        if (audioState.value.isOfflineAudioMode && audioState.value.activeChapterId in targetIds) {
+            ttsManager.pausePlayback()
+        }
+        viewModelScope.launch {
+            val (deleted, freed) = batchAudioCoordinator.deleteChaptersOfflineAudio(chapters, chapterIndices)
+            if (deleted > 0) {
+                chapterAudioOverlay.update { current ->
+                    val next = current.toMutableMap()
+                    targetIds.forEach { id -> next[id] = null to null }
+                    next
+                }
+                _offlineAudioMetaByChapterId.update { it - targetIds }
+                refreshTotalOfflineStorageBytes()
+                val sizeLabel = OfflineAudioMetadataStore.formatBytesLabel(freed)
+                _events.emit(AppEvent.ShowMessage("$deleted áudio(s) offline removido(s) ($sizeLabel liberados)."))
+            }
+        }
+    }
+
+    fun deleteBookOfflineAudio() {
+        val book = activeBook.value ?: return
+        val chapterIds = activeChapters.value.map { it.id }.toSet()
+        if (audioState.value.isOfflineAudioMode && audioState.value.activeChapterId in chapterIds) {
+            ttsManager.pausePlayback()
+        }
+        viewModelScope.launch {
+            val (deleted, freed) = batchAudioCoordinator.deleteBookOfflineAudio(book.id)
+            chapterAudioOverlay.update { current ->
+                val next = current.toMutableMap()
+                chapterIds.forEach { id -> next[id] = null to null }
+                next
+            }
+            _offlineAudioMetaByChapterId.update { it - chapterIds }
+            refreshTotalOfflineStorageBytes()
+            val sizeLabel = OfflineAudioMetadataStore.formatBytesLabel(freed)
+            _events.emit(
+                AppEvent.ShowMessage(
+                    if (deleted > 0) "Áudios offline do livro removidos ($deleted cap., $sizeLabel)."
+                    else "Nenhum áudio offline salvo neste livro."
+                )
+            )
+        }
+    }
+
+    fun deleteAllOfflineAudio() {
+        if (audioState.value.isOfflineAudioMode) {
+            ttsManager.pausePlayback()
+        }
+        viewModelScope.launch {
+            val (deleted, freed) = batchAudioCoordinator.deleteAllOfflineAudio()
+            val chapterIds = activeChapters.value.map { it.id }.toSet()
+            chapterAudioOverlay.update { current ->
+                val next = current.toMutableMap()
+                chapterIds.forEach { id -> next[id] = null to null }
+                next
+            }
+            _offlineAudioMetaByChapterId.value = emptyMap()
+            _totalOfflineAudioBytes.value = 0L
+            val sizeLabel = OfflineAudioMetadataStore.formatBytesLabel(freed)
+            _events.emit(
+                AppEvent.ShowMessage(
+                    if (deleted > 0 || freed > 0L) "Todos os áudios offline foram limpos ($sizeLabel liberados)."
+                    else "Nenhum áudio offline encontrado."
+                )
+            )
+        }
+    }
+
+    fun refreshOfflineAudioMetadataForActiveBook() {
+        val chapters = activeChapters.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val map = HashMap<String, OfflineAudioMeta>()
+            chapters.forEach { ch ->
+                val path = ch.audioFilePath ?: return@forEach
+                val meta = OfflineAudioMetadataStore.readMeta(ch.id, path)
+                if (meta != null) {
+                    map[ch.id] = meta
+                }
+            }
+            _offlineAudioMetaByChapterId.value = map
+            refreshTotalOfflineStorageBytes()
+        }
+    }
+
+    private fun refreshTotalOfflineStorageBytesAsync() {
+        viewModelScope.launch(Dispatchers.IO) { refreshTotalOfflineStorageBytes() }
+    }
+
+    private fun refreshTotalOfflineStorageBytes() {
+        val dir = java.io.File(ttsManager.appContext.filesDir, "audiobooks")
+        _totalOfflineAudioBytes.value = OfflineAudioMetadataStore.computeDirectoryBytes(dir)
+    }
+
+    private fun purgeExpiredOfflineAudioIfConfigured() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val days = runCatching { prefsStore.preferences.first().offlineAudioRetentionDays }.getOrDefault(0)
+            if (days > 0) {
+                batchAudioCoordinator.purgeExpiredOfflineAudio(days)
+            }
+            refreshOfflineAudioMetadataForActiveBook()
+        }
     }
 
     fun exportAudioChaptersToUri(

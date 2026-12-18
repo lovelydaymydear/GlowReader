@@ -109,6 +109,8 @@ import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.SmartIndexEntry
 import com.example.engine.AudioExportEngine
+import com.example.engine.OfflineAudioMeta
+import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
@@ -1336,6 +1338,8 @@ fun SmartIndexAndChaptersSheet(
     isCheckingUpdates: Boolean,
     speechRate: Float = 1.0f,
     downloadingChapterId: String? = null,
+    currentVoiceKey: String = "",
+    offlineAudioMetaByChapterId: Map<String, OfflineAudioMeta> = emptyMap(),
     onJumpToLocation: (chapterIndex: Int, charOffset: Int) -> Unit,
     onGenerateSmartIndex: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -1576,14 +1580,23 @@ fun SmartIndexAndChaptersSheet(
                                         val isDownloaded = remember(ch.id, ch.audioFilePath) {
                                             !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
                                         }
+                                        val chMeta = remember(ch.id, ch.audioFilePath, offlineAudioMetaByChapterId) {
+                                            if (!isDownloaded) null
+                                            else offlineAudioMetaByChapterId[ch.id] ?: OfflineAudioMetadataStore.readMeta(ch.id, ch.audioFilePath)
+                                        }
+                                        val isMismatch = isDownloaded &&
+                                            currentVoiceKey.isNotBlank() &&
+                                            chMeta != null &&
+                                            !OfflineAudioMetadataStore.doesVoiceMatch(chMeta, currentVoiceKey)
                                         if (isDownloadingThis) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(16.dp),
                                                 strokeWidth = 2.dp
                                             )
                                         } else if (isDownloaded) {
+                                            val badgeColor = if (isMismatch) theme.secondary else theme.primary
                                             Surface(
-                                                color = if (isCurrent) theme.primary.copy(alpha = 0.24f) else theme.primary.copy(alpha = 0.14f),
+                                                color = if (isCurrent) badgeColor.copy(alpha = 0.24f) else badgeColor.copy(alpha = 0.14f),
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Row(
@@ -1593,14 +1606,20 @@ fun SmartIndexAndChaptersSheet(
                                                 ) {
                                                     Icon(
                                                         Icons.Rounded.CloudDone,
-                                                        contentDescription = "Áudio offline disponível",
-                                                        tint = if (isCurrent) theme.onPrimaryContainer else theme.primary,
+                                                        contentDescription = if (isMismatch) "Offline com voz diferente" else "Áudio offline disponível",
+                                                        tint = if (isCurrent) theme.onPrimaryContainer else badgeColor,
                                                         modifier = Modifier.size(13.dp)
                                                     )
                                                     Text(
-                                                        text = "Offline",
+                                                        text = chMeta?.voiceDisplayName
+                                                            ?.takeIf { it.isNotBlank() }
+                                                            ?.substringBefore(" (")
+                                                            ?.take(12)
+                                                            ?: "Offline",
                                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = if (isCurrent) theme.onPrimaryContainer else theme.primary
+                                                        color = if (isCurrent) theme.onPrimaryContainer else badgeColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }

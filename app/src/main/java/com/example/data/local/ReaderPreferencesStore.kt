@@ -313,6 +313,8 @@ data class ReaderPreferences(
     val ttsPreloadChapters: Boolean = true,
     val ttsPrefetchThreads: Int = 0,
     val ttsReadFiguresAndTables: Boolean = true,
+    val offlineAudioRetentionDays: Int = 0,
+    val preferLiveVoiceOnMismatch: Boolean = true,
     val translationTargetLang: String = "Português",
     val pronunciationRules: List<PronunciationRule> = emptyList(),
     val ttsNotificationEnabled: Boolean = true,
@@ -395,6 +397,8 @@ class ReaderPreferencesStore(private val context: Context) {
         val TTS_PRELOAD_CHAPTERS = booleanPreferencesKey("tts_preload_chapters")
         val TTS_PREFETCH_THREADS = intPreferencesKey("tts_prefetch_threads")
         val TTS_READ_FIGURES_TABLES = booleanPreferencesKey("tts_read_figures_tables")
+        val OFFLINE_AUDIO_RETENTION_DAYS = intPreferencesKey("offline_audio_retention_days")
+        val PREFER_LIVE_VOICE_ON_MISMATCH = booleanPreferencesKey("prefer_live_voice_on_mismatch")
         val TRANSLATION_LANG = stringPreferencesKey("translation_lang")
         val PRONUNCIATION_RULES = stringPreferencesKey("pronunciation_rules_json")
         val TTS_NOTIFICATION_ENABLED = booleanPreferencesKey("tts_notification_enabled")
@@ -559,6 +563,8 @@ class ReaderPreferencesStore(private val context: Context) {
             ttsPreloadChapters = prefs[Keys.TTS_PRELOAD_CHAPTERS] ?: true,
             ttsPrefetchThreads = (prefs[Keys.TTS_PREFETCH_THREADS] ?: 0).coerceIn(0, 4),
             ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
+            offlineAudioRetentionDays = (prefs[Keys.OFFLINE_AUDIO_RETENTION_DAYS] ?: 0).coerceIn(0, 365),
+            preferLiveVoiceOnMismatch = prefs[Keys.PREFER_LIVE_VOICE_ON_MISMATCH] ?: true,
             translationTargetLang = prefs[Keys.TRANSLATION_LANG] ?: "Português",
             pronunciationRules = parsePronunciationRulesJson(prefs[Keys.PRONUNCIATION_RULES]),
             ttsNotificationEnabled = prefs[Keys.TTS_NOTIFICATION_ENABLED] ?: true,
@@ -808,6 +814,15 @@ class ReaderPreferencesStore(private val context: Context) {
             it[Keys.TTS_ONLINE_BACKEND] = clean
             if (enabled) it[Keys.TTS_NEURAL_OFFLINE_ENABLED] = false
         }
+    }
+
+    suspend fun setOfflineAudioRetentionDays(days: Int) {
+        val safe = days.coerceIn(0, 365)
+        context.readerDataStore.edit { it[Keys.OFFLINE_AUDIO_RETENTION_DAYS] = safe }
+    }
+
+    suspend fun setPreferLiveVoiceOnMismatch(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.PREFER_LIVE_VOICE_ON_MISMATCH] = enabled }
     }
 
     suspend fun setTtsSourceMode(

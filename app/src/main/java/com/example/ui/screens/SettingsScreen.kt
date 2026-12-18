@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
 import androidx.compose.material.icons.rounded.FormatSize
@@ -63,8 +64,10 @@ import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -115,6 +118,7 @@ import com.example.data.local.ReaderTextAlign
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
@@ -226,6 +230,10 @@ fun SettingsScreen(
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onTtsPrefetchThreadsChange: (Int) -> Unit = {},
+    totalOfflineAudioBytes: Long = 0L,
+    onOfflineAudioRetentionDaysChange: (Int) -> Unit = {},
+    onPreferLiveVoiceOnMismatchChange: (Boolean) -> Unit = {},
+    onClearAllOfflineAudio: () -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -244,6 +252,7 @@ fun SettingsScreen(
     val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano")
     var showPronunciationDialog by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showConfirmClearOfflineAudio by remember { mutableStateOf(false) }
     var showMsNarrationPicker by remember { mutableStateOf(false) }
     var showMsDialoguePicker by remember { mutableStateOf(false) }
     var showAndroidNarrationPicker by remember { mutableStateOf(false) }
@@ -1652,7 +1661,98 @@ fun SettingsScreen(
                                 Text(timerLabel, maxLines = 1)
                             }
                         }
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Áudios offline com destaque",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = OfflineAudioMetadataStore.formatBytesLabel(totalOfflineAudioBytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = theme.primary
+                                )
+                            }
+                            Text(
+                                text = "Manter baixados por:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OfflineAudioMetadataStore.retentionDayOptions.forEach { (days, label) ->
+                                    FilterChip(
+                                        selected = preferences.offlineAudioRetentionDays == days,
+                                        onClick = { onOfflineAudioRetentionDaysChange(days) },
+                                        label = { Text(label, maxLines = 1) },
+                                        modifier = Modifier.testTag("settings_offline_retention_$days")
+                                    )
+                                }
+                            }
+                            SettingsSwitchRow(
+                                title = "Usar voz atual se diferente da baixada",
+                                subtitle = "Ativo: narra ao vivo com a voz selecionada. Desativado: reproduz sempre o áudio offline salvo.",
+                                checked = preferences.preferLiveVoiceOnMismatch,
+                                onCheckedChange = onPreferLiveVoiceOnMismatchChange,
+                                tag = "settings_switch_prefer_live_voice"
+                            )
+                            OutlinedButton(
+                                onClick = { showConfirmClearOfflineAudio = true },
+                                enabled = totalOfflineAudioBytes > 0L,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_clear_all_offline_audio_btn")
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Limpar todos os áudios offline", maxLines = 1)
+                            }
+                        }
                     }
+                }
+            }
+            if (showConfirmClearOfflineAudio) {
+                item {
+                    AlertDialog(
+                        onDismissRequest = { showConfirmClearOfflineAudio = false },
+                        title = { Text("Limpar todos os áudios offline?") },
+                        text = {
+                            Text(
+                                "Isso vai remover todos os capítulos baixados com destaque (${OfflineAudioMetadataStore.formatBytesLabel(totalOfflineAudioBytes)}). Seus livros e marcações permanecem salvos."
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showConfirmClearOfflineAudio = false
+                                    onClearAllOfflineAudio()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Text("Limpar tudo")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showConfirmClearOfflineAudio = false }) {
+                                Text("Cancelar")
+                            }
+                        }
+                    )
                 }
             }
 

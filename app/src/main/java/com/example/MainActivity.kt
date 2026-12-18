@@ -1881,6 +1881,22 @@ private fun ReaderTabHost(
     onRequestNotifPermission: () -> Unit,
     onGoToLibrary: () -> Unit
 ) {
+    val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
+    val currentVoiceSig = remember(
+        preferences.ttsNeuralOfflineEnabled,
+        preferences.ttsNeuralVoiceId,
+        preferences.ttsNeuralDialogueVoiceId,
+        preferences.ttsUseMicrosoftOnline,
+        preferences.ttsOnlineBackend,
+        preferences.msNarrationVoiceShortName,
+        preferences.msDialogueVoiceShortName,
+        preferences.ttsDialogueVoiceEnabled,
+        preferences.ttsVoiceName,
+        audioState.activeVoiceName,
+        audioState.activeEnginePackage
+    ) {
+        viewModel.currentVoiceSignature()
+    }
     ReaderScreen(
         book = book,
         chapters = chapters,
@@ -1923,7 +1939,15 @@ private fun ReaderTabHost(
         onSkipSegment = { delta -> viewModel.skipAudioSegment(delta) },
         onDownloadCurrentChapterAudio = { viewModel.downloadCurrentChapterAudio() },
         onDownloadChaptersAudio = { indices -> viewModel.downloadChaptersAudio(indices) },
+        onRedownloadChaptersWithCurrentVoice = { indices -> viewModel.downloadChaptersAudio(indices, forceOverwrite = true) },
         onDownloadEntireBookAudio = { viewModel.downloadEntireBookAudio() },
+        currentVoiceKey = currentVoiceSig.voiceKey,
+        currentVoiceLabel = currentVoiceSig.displayName,
+        offlineAudioMetaByChapterId = offlineAudioMetaByChapterId,
+        onOfflineAudioRetentionDaysChange = { days -> viewModel.setOfflineAudioRetentionDays(days) },
+        onPreferLiveVoiceOnMismatchChange = { enabled -> viewModel.setPreferLiveVoiceOnMismatch(enabled) },
+        onDeleteChaptersOfflineAudio = { indices -> viewModel.deleteChaptersOfflineAudio(indices) },
+        onDeleteBookOfflineAudio = { viewModel.deleteBookOfflineAudio() },
         onExportChaptersAudio = onExportChaptersAudio,
         onExportChaptersAudioToFolder = onExportChaptersAudioToFolder,
         onCancelBatchDownload = { viewModel.cancelBatchAudioDownload() },
@@ -2081,6 +2105,7 @@ private fun SettingsTabHost(
     onRequestSignIn: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val totalOfflineAudioBytes by viewModel.totalOfflineAudioBytes.collectAsStateWithLifecycle()
     SettingsScreen(
         isSignedIn = isSignedIn,
         userEmail = userEmail,
@@ -2163,6 +2188,10 @@ private fun SettingsTabHost(
             viewModel.setTtsPreloadChapters(enabled)
         },
         onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
+        totalOfflineAudioBytes = totalOfflineAudioBytes,
+        onOfflineAudioRetentionDaysChange = { days -> viewModel.setOfflineAudioRetentionDays(days) },
+        onPreferLiveVoiceOnMismatchChange = { enabled -> viewModel.setPreferLiveVoiceOnMismatch(enabled) },
+        onClearAllOfflineAudio = { viewModel.deleteAllOfflineAudio() },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
         },

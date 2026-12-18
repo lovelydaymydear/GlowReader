@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,7 +73,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,8 +88,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +106,10 @@ import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferences
+import com.example.engine.OfflineAudioMeta
+import com.example.engine.OfflineAudioMetadataStore
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.NotesAudioUiState
@@ -189,6 +201,8 @@ fun AudiobookPlayerScreen(
     preferences: ReaderPreferences,
     sleepTimerState: SleepTimerUiState,
     batchDownloadState: BatchDownloadState = BatchDownloadState(),
+    currentVoiceKey: String = "",
+    offlineAudioMeta: OfflineAudioMeta? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
     onOpenVoiceSynthesis: () -> Unit = {},
@@ -261,6 +275,14 @@ fun AudiobookPlayerScreen(
     val hasOfflineAudio = remember(chapter.id, chapter.audioFilePath) {
         !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
     }
+    val resolvedOfflineMeta = remember(chapter.id, chapter.audioFilePath, offlineAudioMeta, hasOfflineAudio) {
+        if (!hasOfflineAudio) null
+        else offlineAudioMeta ?: OfflineAudioMetadataStore.readMeta(chapter.id, chapter.audioFilePath)
+    }
+    val isOfflineVoiceMismatch = hasOfflineAudio &&
+        currentVoiceKey.isNotBlank() &&
+        resolvedOfflineMeta != null &&
+        !OfflineAudioMetadataStore.doesVoiceMatch(resolvedOfflineMeta, currentVoiceKey)
     val isOfflineReady = hasOfflineAudio || (isThisChapterActive && audioState.isOfflineAudioMode)
     val safeSpeechRate = preferences.ttsSpeechRate.safeFiniteCoerced(1.0f, 0.5f, 3.0f)
     val estimatedRemainingSec = if (isThisChapterActive && audioState.remainingDurationSec > 0) {
@@ -479,8 +501,22 @@ fun AudiobookPlayerScreen(
             )
 
             if (audioState.isPlaying || audioState.isOfflineAudioMode || hasOfflineAudio) {
+                val usingOfflineNow = isThisChapterActive && audioState.isOfflineAudioMode
+                val offlineVoiceShort = resolvedOfflineMeta?.voiceDisplayName
+                    ?.takeIf { it.isNotBlank() }
+                    ?.substringBefore(" (")
+                    ?.take(14)
+                val sourceLabel = when {
+                    usingOfflineNow && offlineVoiceShort != null -> "Offline: $offlineVoiceShort"
+                    usingOfflineNow -> "Offline pronto"
+                    isOfflineVoiceMismatch && preferences.preferLiveVoiceOnMismatch ->
+                        if (offlineVoiceShort != null) "Ao vivo (baixado: $offlineVoiceShort)" else "Ao vivo (outra voz)"
+                    hasOfflineAudio && offlineVoiceShort != null -> "Offline: $offlineVoiceShort"
+                    hasOfflineAudio -> "Offline pronto"
+                    else -> "Síntese ao vivo"
+                }
                 FilterChip(
-                    selected = isOfflineReady,
+                    selected = isOfflineReady && !(isOfflineVoiceMismatch && preferences.preferLiveVoiceOnMismatch && !usingOfflineNow),
                     onClick = onOpenDownloadSheet,
                     leadingIcon = {
                         Icon(
@@ -490,14 +526,15 @@ fun AudiobookPlayerScreen(
                                 Icons.Rounded.GraphicEq
                             },
                             contentDescription = null,
-                            tint = theme.primary,
+                            tint = if (isOfflineVoiceMismatch && !usingOfflineNow) theme.secondary else theme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                     },
                     label = {
                         Text(
-                            if (isOfflineReady) "Offline pronto" else "Síntese ao vivo",
-                            maxLines = 1
+                            sourceLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     modifier = Modifier.testTag("audiobook_audio_source_chip")
@@ -1745,12 +1782,60 @@ private fun SyncedTranscriptCard(
         }
     }
 
-    LaunchedEffect(activeParagraphIdx) {
-        if (activeParagraphIdx in paragraphs.indices) {
+    var viewportTopInRoot by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var activeTextLayout by remember(paragraphs) { mutableStateOf<TextLayoutResult?>(null) }
+    var activeTextCoords by remember(paragraphs) { mutableStateOf<LayoutCoordinates?>(null) }
+    var activeTextParaIdx by remember(paragraphs) { mutableStateOf(-1) }
+    var lastUserDragAtMs by remember { mutableStateOf(0L) }
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            lastUserDragAtMs = System.currentTimeMillis()
+        }
+    }
+
+    val activeAnchorOffset = activeWordRange?.first ?: activeSegmentRange?.first
+    LaunchedEffect(
+        activeParagraphIdx,
+        activeAnchorOffset,
+        activeTextLayout,
+        activeTextCoords,
+        viewportHeightPx,
+        paragraphs.size
+    ) {
+        if (activeParagraphIdx !in paragraphs.indices) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (listState.isScrollInProgress || (lastUserDragAtMs > 0L && now - lastUserDragAtMs < 2400L)) {
+            return@LaunchedEffect
+        }
+        val isItemVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == activeParagraphIdx }
+        if (!isItemVisible) {
             runCatching {
-                listState.animateScrollToItem(
-                    index = (activeParagraphIdx - 1).coerceAtLeast(0)
-                )
+                listState.animateScrollToItem(index = activeParagraphIdx)
+            }
+            delay(80L)
+        }
+        val chunk = paragraphs.getOrNull(activeParagraphIdx) ?: return@LaunchedEffect
+        val layout = activeTextLayout?.takeIf { activeTextParaIdx == activeParagraphIdx }
+        val coords = activeTextCoords?.takeIf { it.isAttached && activeTextParaIdx == activeParagraphIdx }
+        if (layout != null && coords != null && viewportHeightPx > 0f && activeAnchorOffset != null && chunk.text.isNotEmpty() && layout.lineCount > 0) {
+            val lineMidRootY = runCatching {
+                val localOffset = (activeAnchorOffset - chunk.startOffset).coerceIn(0, chunk.text.length - 1)
+                val line = layout.getLineForOffset(localOffset).coerceIn(0, layout.lineCount - 1)
+                val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
+                coords.localToRoot(Offset(0f, lineMidLocalY)).y
+            }.getOrNull()
+            if (lineMidRootY != null) {
+                val comfortTop = viewportTopInRoot + viewportHeightPx * 0.16f
+                val comfortBottom = viewportTopInRoot + viewportHeightPx * 0.62f
+                val desiredAnchorY = viewportTopInRoot + viewportHeightPx * 0.34f
+                if (lineMidRootY < comfortTop || lineMidRootY > comfortBottom) {
+                    val delta = lineMidRootY - desiredAnchorY
+                    if (abs(delta) > 8f) {
+                        runCatching { listState.animateScrollBy(delta) }
+                    }
+                }
             }
         }
     }
@@ -1759,7 +1844,10 @@ private fun SyncedTranscriptCard(
         color = theme.glassSurface,
         shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, theme.glassBorder),
-        modifier = modifier
+        modifier = modifier.onGloballyPositioned { coords ->
+            viewportTopInRoot = coords.positionInRoot().y
+            viewportHeightPx = coords.size.height.toFloat()
+        }
     ) {
         if (paragraphs.isEmpty()) {
             Box(
@@ -1856,7 +1944,20 @@ private fun SyncedTranscriptCard(
                             style = (if (prominentMode) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
                                 .copy(lineHeight = if (prominentMode) 26.sp else 22.sp),
                             color = if (isActivePara) theme.onSurface else theme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            onTextLayout = { result ->
+                                if (isActivePara) {
+                                    activeTextLayout = result
+                                    activeTextParaIdx = idx
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .onGloballyPositioned { coords ->
+                                    if (isActivePara) {
+                                        activeTextCoords = coords
+                                        activeTextParaIdx = idx
+                                    }
+                                }
                         )
                     }
                 }

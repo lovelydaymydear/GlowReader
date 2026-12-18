@@ -152,6 +152,15 @@ interface ReaderDao {
     @Query("UPDATE chapters SET audioFilePath = :audioPath, wordTimingsJson = :timingsJson WHERE id = :chapterId")
     suspend fun updateChapterAudio(chapterId: String, audioPath: String?, timingsJson: String?)
 
+    @Query("UPDATE chapters SET audioFilePath = NULL, wordTimingsJson = NULL WHERE bookId = :bookId")
+    suspend fun clearAudioForBook(bookId: String)
+
+    @Query("UPDATE chapters SET audioFilePath = NULL, wordTimingsJson = NULL")
+    suspend fun clearAllChapterAudio()
+
+    @Query("SELECT id, bookId, audioFilePath FROM chapters WHERE audioFilePath IS NOT NULL AND audioFilePath != ''")
+    suspend fun getAllOfflineAudioRefs(): List<ChapterAudioRef>
+
     @Query("DELETE FROM chapters WHERE bookId = :bookId")
     suspend fun deleteChaptersForBook(bookId: String)
 

@@ -48,6 +48,12 @@ data class ChapterEntity(
     val pdfPageIndex: Int = -1
 )
 
+data class ChapterAudioRef(
+    val id: String,
+    val bookId: String,
+    val audioFilePath: String?
+)
+
 data class ChapterHeading(
     val title: String,
     val charOffset: Int,
