@@ -120,16 +120,12 @@ fun PlayerSpeechSynthesisSheet(
         preferences.ttsVoiceName,
         audioState.activeEngineLabel,
         audioState.activeVoiceName,
-        audioState.availableMsVoices,
-        neuralVoiceActions.neuralState.clonedVoices
+        audioState.availableMsVoices
     ) {
         when {
             preferences.ttsNeuralOfflineEnabled -> {
-                val clone = neuralVoiceActions.neuralState.clonedVoices.firstOrNull {
-                    it.id == preferences.ttsNeuralVoiceId
-                }
                 val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralVoiceId)
-                val voiceLabel = clone?.name ?: preset?.displayName ?: preferences.ttsNeuralVoiceId
+                val voiceLabel = preset?.displayName ?: preferences.ttsNeuralVoiceId
                 "Neural Offline • $voiceLabel"
             }
             preferences.ttsUseMicrosoftOnline -> {

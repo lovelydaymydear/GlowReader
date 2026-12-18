@@ -43,7 +43,6 @@ import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
 import com.example.engine.BookExportEngine
-import com.example.engine.ClonedVoiceProfile
 import com.example.engine.CoverUrlResolver
 import com.example.engine.DocumentConversionEngine
 import com.example.engine.NeuralEngineUiState
@@ -515,11 +514,6 @@ class LuminaViewModel(
             previous.msDialogueVoiceShortName != prefs.msDialogueVoiceShortName
         ) {
             ttsManager.setMicrosoftVoices(prefs.msNarrationVoiceShortName, prefs.msDialogueVoiceShortName)
-        }
-        if (previous == null || previous.clonedVoicesJson != prefs.clonedVoicesJson) {
-            ttsManager.neuralEngine.setClonedVoicesFromPrefs(
-                OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(prefs.clonedVoicesJson)
-            )
         }
         if (previous == null ||
             previous.ttsNeuralVoiceId != prefs.ttsNeuralVoiceId ||
@@ -3574,20 +3568,7 @@ class LuminaViewModel(
             prefsStore.setTtsNeuralVoiceId(voiceId)
             val latest = prefsStore.preferences.first()
             ttsManager.setNeuralVoices(voiceId, latest.ttsNeuralDialogueVoiceId)
-            val isClone = voiceId.startsWith("clone:")
-            if (isClone && (!latest.ttsNeuralOfflineEnabled || latest.ttsUseMicrosoftOnline)) {
-                prefsStore.setTtsSourceMode(useOnline = false, neuralOfflineEnabled = true)
-                ttsManager.setNeuralOfflineEnabled(true)
-                saveActiveBookVoiceProfileSnapshot {
-                    it.copy(
-                        ttsNeuralVoiceId = voiceId,
-                        ttsNeuralOfflineEnabled = true,
-                        ttsUseMicrosoftOnline = false
-                    )
-                }
-            } else {
-                saveActiveBookVoiceProfileSnapshot { it.copy(ttsNeuralVoiceId = voiceId) }
-            }
+            saveActiveBookVoiceProfileSnapshot { it.copy(ttsNeuralVoiceId = voiceId) }
         }
     }
 
@@ -3604,7 +3585,7 @@ class LuminaViewModel(
         com.example.engine.DownloadNotificationBridge.downloadScope.launch {
             val res = ttsManager.neuralEngine.downloadKokoroBaseModel()
             res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("Kokoro-82M Original (FP32) instalado com sucesso!"))
+                _events.emit(AppEvent.ShowMessage("Kokoro-82M Original (INT8) instalado com sucesso!"))
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kokoro-82M Original."))
             }
@@ -3654,36 +3635,6 @@ class LuminaViewModel(
         viewModelScope.launch {
             ttsManager.neuralEngine.deleteParadeePack(packKey)
             _events.emit(AppEvent.ShowMessage("Pacote $label removido."))
-        }
-    }
-
-    fun downloadPocketBaseModel() {
-        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
-            val res = ttsManager.neuralEngine.downloadPocketBaseModel()
-            res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("Kyutai Pocket TTS zero-shot instalado com sucesso!"))
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Pocket TTS."))
-            }
-        }
-    }
-
-    fun downloadPocketLanguageModel(languageCode: String) {
-        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
-            val res = ttsManager.neuralEngine.downloadPocketLanguageModel(languageCode)
-            val label = com.example.engine.OfflineNeuralVoiceCatalog.pocketLangLabelPt(languageCode)
-            res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("Modelo Pocket $label instalado para clonagem de voz."))
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar o modelo Pocket $label."))
-            }
-        }
-    }
-
-    fun deletePocketBaseModel() {
-        viewModelScope.launch {
-            ttsManager.neuralEngine.deletePocketBaseModel()
-            _events.emit(AppEvent.ShowMessage("Modelo base Kyutai Pocket TTS removido."))
         }
     }
 
@@ -3763,10 +3714,7 @@ class LuminaViewModel(
     }
 
     fun previewNeuralVoice(voiceId: String, displayName: String) {
-        val cloned = ttsManager.neuralEngine.state.value.clonedVoices.firstOrNull { it.id == voiceId }
-        val langCode = cloned?.languageCode
-            ?: OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)?.languageCode
-            ?: "pt-BR"
+        val langCode = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)?.languageCode ?: "pt-BR"
         val sample = when (langCode.substringBefore('-').lowercase()) {
             "en" -> "Hello, I am $displayName. This is how offline neural synthesis will sound during your reading."
             "es" -> "Hola, soy $displayName. Así sonará la síntesis neuronal sin conexión durante tu lectura."
@@ -3779,97 +3727,6 @@ class LuminaViewModel(
             else -> "Olá, eu sou $displayName. Assim soará a síntese neural offline durante sua leitura."
         }
         ttsManager.speakPreviewText(sample, overrideNeuralVoiceId = voiceId)
-    }
-
-    private suspend fun persistAndActivateClonedVoice(profile: ClonedVoiceProfile) {
-        val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
-        current.add(0, profile)
-        ttsManager.neuralEngine.setClonedVoicesFromPrefs(current)
-        prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(current))
-        prefsStore.setTtsNeuralVoiceId(profile.id)
-        prefsStore.setTtsSourceMode(useOnline = false, neuralOfflineEnabled = true)
-        val latest = prefsStore.preferences.first()
-        ttsManager.setNeuralVoices(profile.id, latest.ttsNeuralDialogueVoiceId)
-        ttsManager.setNeuralOfflineEnabled(true)
-        saveActiveBookVoiceProfileSnapshot {
-            it.copy(
-                ttsNeuralVoiceId = profile.id,
-                ttsNeuralOfflineEnabled = true,
-                ttsUseMicrosoftOnline = false
-            )
-        }
-    }
-
-    fun cloneVoiceFromUri(
-        voiceName: String,
-        languageCode: String,
-        sourceUri: Uri,
-        referenceText: String = ""
-    ) {
-        viewModelScope.launch {
-            val res = ttsManager.neuralEngine.cloneVoiceFromAudioUri(
-                voiceName = voiceName,
-                languageCode = languageCode,
-                sourceUri = sourceUri,
-                referenceText = referenceText
-            )
-            res.onSuccess { profile ->
-                persistAndActivateClonedVoice(profile)
-                val durStr = String.format(java.util.Locale.getDefault(), "%.1fs", profile.durationMs / 1000f)
-                _events.emit(
-                    AppEvent.ShowMessage(
-                        "Voz '${profile.name}' clonada ($durStr • ${profile.medianF0Hz.toInt()} Hz)! Pronta offline."
-                    )
-                )
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível clonar a voz."))
-            }
-        }
-    }
-
-    fun cloneVoiceFromMicSamples(
-        voiceName: String,
-        languageCode: String,
-        samples24k: FloatArray,
-        referenceText: String = ""
-    ) {
-        viewModelScope.launch {
-            val res = ttsManager.neuralEngine.cloneVoiceFromSamples(
-                voiceName = voiceName,
-                languageCode = languageCode,
-                samples24k = samples24k,
-                referenceText = referenceText,
-                alreadyPreprocessed = true
-            )
-            res.onSuccess { profile ->
-                persistAndActivateClonedVoice(profile)
-                val durStr = String.format(java.util.Locale.getDefault(), "%.1fs", profile.durationMs / 1000f)
-                _events.emit(
-                    AppEvent.ShowMessage(
-                        "Voz '${profile.name}' clonada ($durStr • ${profile.medianF0Hz.toInt()} Hz)!"
-                    )
-                )
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Não foi possível clonar gravação."))
-            }
-        }
-    }
-
-    fun deleteClonedVoice(cloneId: String) {
-        viewModelScope.launch {
-            val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson)
-            val target = current.firstOrNull { it.id == cloneId }
-            val updated = current.filterNot { it.id == cloneId }
-            prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(updated))
-            if (target != null) ttsManager.neuralEngine.deleteSampleFileForClone(target)
-            if (preferences.value.ttsNeuralVoiceId == cloneId) {
-                setNeuralNarrationVoice("kokoro:pf_dora")
-            }
-            if (preferences.value.ttsNeuralDialogueVoiceId == cloneId) {
-                setNeuralDialogueVoice(null)
-            }
-            _events.emit(AppEvent.ShowMessage("Voz clonada removida."))
-        }
     }
 
     fun setMsNarrationVoice(shortName: String) {

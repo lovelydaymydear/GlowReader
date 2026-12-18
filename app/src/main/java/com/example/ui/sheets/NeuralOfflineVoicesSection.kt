@@ -1,8 +1,6 @@
 package com.example.ui.sheets
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -34,7 +31,6 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -54,12 +50,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,17 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
 import com.example.data.local.ReaderPreferences
-import com.example.engine.ClonedVoiceProfile
 import com.example.engine.NeuralEngineUiState
 import com.example.engine.NeuralTtsFamily
 import com.example.engine.NeuralVoicePreset
 import com.example.engine.OfflineNeuralVoiceCatalog
-import com.example.engine.VoiceCloningAnalyzer
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.scaledIconSize
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -94,9 +83,6 @@ data class NeuralVoiceActions(
     val onDeleteKokoroBase: () -> Unit = {},
     val onDownloadParadeePack: (String) -> Unit = {},
     val onDeleteParadeePack: (String) -> Unit = {},
-    val onDownloadPocketBase: () -> Unit = {},
-    val onDownloadPocketLanguage: (String) -> Unit = {},
-    val onDeletePocketBase: () -> Unit = {},
     val onDownloadPhononBase: () -> Unit = {},
     val onDeletePhononBase: () -> Unit = {},
     val onSavePhononHfToken: (String) -> Unit = {},
@@ -106,9 +92,6 @@ data class NeuralVoiceActions(
     val onDownloadNeuralVoice: (String) -> Unit = {},
     val onDeleteNeuralVoice: (String) -> Unit = {},
     val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
-    val onCloneVoiceFromUri: (name: String, languageCode: String, uri: Uri, referenceText: String) -> Unit = { _, _, _, _ -> },
-    val onCloneVoiceFromMic: (name: String, languageCode: String, samples24k: FloatArray, referenceText: String) -> Unit = { _, _, _, _ -> },
-    val onDeleteClonedVoice: (String) -> Unit = {},
     val onPauseActiveDownload: () -> Unit = {},
     val onDiscardPartialDownload: (String) -> Unit = {}
 )
@@ -151,14 +134,11 @@ fun NeuralOfflineVoicesSection(
     val neuralState = actions.neuralState
     var showNarrationPicker by remember { mutableStateOf(false) }
     var showDialoguePicker by remember { mutableStateOf(false) }
-    var showCloneStudio by remember { mutableStateOf(false) }
     var showCreatorCredits by remember { mutableStateOf(false) }
     var showPhononAuthDialog by remember { mutableStateOf(false) }
 
     val selectedNarrationPreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralVoiceId)
-    val selectedNarrationClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralVoiceId }
     val selectedDialoguePreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralDialogueVoiceId)
-    val selectedDialogueClone = neuralState.clonedVoices.firstOrNull { it.id == preferences.ttsNeuralDialogueVoiceId }
 
     val isKokoroBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
     val isParadeePtDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID
@@ -166,7 +146,6 @@ fun NeuralOfflineVoicesSection(
     val paradeePtTotal = remember {
         OfflineNeuralVoiceCatalog.paradeeVoicesForPack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR).size
     }
-    val isPocketBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
     val phononBaseId = OfflineNeuralVoiceCatalog.phononBaseModelId(OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG)
     val isPhononBaseDownloading = neuralState.activeDownloadId == phononBaseId
     val isPhononImporting = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PHONON_IMPORT_ACTION_ID
@@ -210,10 +189,10 @@ fun NeuralOfflineVoicesSection(
                         style = MaterialTheme.typography.labelLarge,
                         color = theme.onSurface
                     )
-                    val readyCount = neuralState.downloadedVoiceIds.size + neuralState.clonedVoices.size
+                    val readyCount = neuralState.downloadedVoiceIds.size
                     val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
                     Text(
-                        text = "Kokoro Original • Paradee-8M • Piper VITS • Pocket TTS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
+                        text = "Kokoro INT8 • Paradee-8M • Piper VITS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.8f)
                     )
@@ -263,8 +242,8 @@ fun NeuralOfflineVoicesSection(
                 }
             }
 
-            // Kokoro-82M Original (FP32) — Sherpa-ONNX
-            if (neuralState.isKokoroBaseReady && !neuralState.isKokoroLegacyInt8Installed) {
+            // Kokoro-82M Original (INT8) — Sherpa-ONNX
+            if (neuralState.isKokoroBaseReady && neuralState.isKokoroInt8Installed) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -282,7 +261,7 @@ fun NeuralOfflineVoicesSection(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Kokoro-82M Original (FP32) instalado",
+                            text = "Kokoro-82M Original (INT8) instalado",
                             style = MaterialTheme.typography.labelMedium,
                             color = theme.onSurface
                         )
@@ -297,7 +276,7 @@ fun NeuralOfflineVoicesSection(
                         Text("Remover")
                     }
                 }
-            } else if (neuralState.isKokoroBaseReady && neuralState.isKokoroLegacyInt8Installed) {
+            } else if (neuralState.isKokoroBaseReady && !neuralState.isKokoroInt8Installed) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -307,13 +286,13 @@ fun NeuralOfflineVoicesSection(
                         Icon(
                             imageVector = Icons.Rounded.Info,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = theme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Kokoro-82M INT8 legado instalado (pode gerar chiado)",
+                            text = "Kokoro-82M FP32 instalado (recomendado trocar para INT8)",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
+                            color = theme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -329,7 +308,7 @@ fun NeuralOfflineVoicesSection(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("upgrade_kokoro_fp32_btn")
+                                .testTag("switch_kokoro_int8_btn")
                         ) {
                             if (isKokoroBaseDownloading) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -340,7 +319,7 @@ fun NeuralOfflineVoicesSection(
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    if (kokoroPartialPct > 0) "Continuar FP32 ($kokoroPartialPct%)" else "Atualizar FP32 (~350 MB)",
+                                    if (kokoroPartialPct > 0) "Continuar INT8 ($kokoroPartialPct%)" else "Trocar p/ INT8 (~132 MB)",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -382,9 +361,9 @@ fun NeuralOfflineVoicesSection(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 if (kokoroPartialPct > 0) {
-                                    "Continuar Kokoro FP32 ($kokoroPartialPct%)"
+                                    "Continuar Kokoro INT8 ($kokoroPartialPct%)"
                                 } else {
-                                    "Baixar Kokoro Original FP32 (~350 MB)"
+                                    "Baixar Kokoro Original INT8 (~132 MB)"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -401,7 +380,7 @@ fun NeuralOfflineVoicesSection(
                 }
             }
             Text(
-                text = "Kokoro-82M Original (Hexgrad / Sherpa-ONNX): versão em precisão total FP32 (~401 MB extraído), sem o chiado da versão antiga INT8.",
+                text = "Kokoro-82M Original quantizado INT8 (Hexgrad / Sherpa-ONNX): ~132 MB, mais rápido e leve para celular.",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.onSurface.copy(alpha = 0.7f)
             )
@@ -565,128 +544,6 @@ fun NeuralOfflineVoicesSection(
             )
 
             HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.6f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (neuralState.isPocketBaseReady) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = theme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Kyutai Pocket TTS instalado (EN)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = theme.onSurface
-                        )
-                    }
-                    TextButton(
-                        onClick = actions.onDeletePocketBase,
-                        enabled = neuralState.activeDownloadId == null,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text("Remover")
-                    }
-                } else {
-                    val pocketEnPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID)
-                    OutlinedButton(
-                        onClick = actions.onDownloadPocketBase,
-                        enabled = !isPocketBaseDownloading,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("download_pocket_base_btn")
-                    ) {
-                        if (isPocketBaseDownloading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixando...")
-                        } else {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                if (pocketEnPartialPct > 0) {
-                                    "Continuar Pocket EN ($pocketEnPartialPct%)"
-                                } else {
-                                    "Baixar Pocket EN (~115 MB)"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (neuralState.pocketReadyLangs.isNotEmpty()) {
-                        TextButton(
-                            onClick = actions.onDeletePocketBase,
-                            enabled = neuralState.activeDownloadId == null,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text("Remover")
-                        }
-                    } else if (pocketEnPartialPct > 0 && !isPocketBaseDownloading) {
-                        DiscardPartialDownloadButton(
-                            downloadId = OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID,
-                            enabled = neuralState.activeDownloadId == null,
-                            onDiscard = actions.onDiscardPartialDownload
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Modelos de clonagem:",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.onSurface.copy(alpha = 0.85f)
-                )
-                listOf("pt", "es", "fr", "de", "it").forEach { code ->
-                    val langModelId = OfflineNeuralVoiceCatalog.pocketLangModelId(code)
-                    val langReady = code in neuralState.pocketReadyLangs
-                    val langDownloading = neuralState.activeDownloadId == langModelId
-                    val langPartialPct = neuralState.partialPercentFor(langModelId)
-                    val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(code)
-                    FilterChip(
-                        selected = langReady,
-                        onClick = { actions.onDownloadPocketLanguage(code) },
-                        enabled = !langReady && !langDownloading && neuralState.activeDownloadId == null,
-                        label = {
-                            Text(
-                                text = when {
-                                    langReady -> "$label ✓"
-                                    langDownloading -> "$label..."
-                                    langPartialPct > 0 -> "Continuar $label ($langPartialPct%)"
-                                    else -> "$label (~${OfflineNeuralVoiceCatalog.pocketLangDownloadMb(code)} MB)"
-                                },
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        modifier = Modifier.testTag("download_pocket_lang_${code}_btn")
-                    )
-                    if (!langReady && !langDownloading && langPartialPct > 0) {
-                        DiscardPartialDownloadButton(
-                            downloadId = langModelId,
-                            enabled = neuralState.activeDownloadId == null,
-                            onDiscard = actions.onDiscardPartialDownload
-                        )
-                    }
-                }
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -911,35 +768,23 @@ fun NeuralOfflineVoicesSection(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Voz Neural de Narração", style = MaterialTheme.typography.labelLarge)
-            val narSummary = when {
-                selectedNarrationClone != null ->
-                    "${selectedNarrationClone.name} (Clonada • ${selectedNarrationClone.medianF0Hz.toInt()} Hz • ${selectedNarrationClone.languageCode})"
-                selectedNarrationPreset != null ->
-                    "${selectedNarrationPreset.displayName} • ${selectedNarrationPreset.family.shortLabel} • ${selectedNarrationPreset.languageLabelPt}"
-                else -> preferences.ttsNeuralVoiceId
+            val narSummary = if (selectedNarrationPreset != null) {
+                "${selectedNarrationPreset.displayName} • ${selectedNarrationPreset.family.shortLabel} • ${selectedNarrationPreset.languageLabelPt}"
+            } else {
+                preferences.ttsNeuralVoiceId
             }
-            val narReady = actions.neuralState.let { st ->
-                if (selectedNarrationClone != null) {
-                    val cloneLang = selectedNarrationClone.languageCode.substringBefore('-').lowercase()
-                    if (cloneLang == "en") st.isPocketBaseReady else cloneLang in st.pocketReadyLangs
-                } else {
-                    val resolvedId = selectedNarrationPreset?.id ?: preferences.ttsNeuralVoiceId
-                    resolvedId in st.downloadedVoiceIds
-                }
-            }
+            val resolvedNarId = selectedNarrationPreset?.id ?: preferences.ttsNeuralVoiceId
+            val narReady = resolvedNarId in actions.neuralState.downloadedVoiceIds
             Text(
                 text = narSummary,
                 style = MaterialTheme.typography.bodyMedium,
                 color = theme.onSurface
             )
             Text(
-                text = when {
-                    narReady -> "Pronta para leitura 100% offline com sync por palavra"
-                    selectedNarrationClone != null -> {
-                        val langLabel = OfflineNeuralVoiceCatalog.pocketLangLabelPt(selectedNarrationClone.languageCode)
-                        "Instale o modelo Pocket $langLabel para usar esta voz clonada"
-                    }
-                    else -> "Pacote ainda não baixado — toque em Escolher Voz para baixar"
+                text = if (narReady) {
+                    "Pronta para leitura 100% offline com sync por palavra"
+                } else {
+                    "Pacote ainda não baixado — toque em Escolher Voz para baixar"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (narReady) theme.primary else MaterialTheme.colorScheme.error
@@ -963,7 +808,7 @@ fun NeuralOfflineVoicesSection(
                 }
                 OutlinedButton(
                     onClick = {
-                        val disp = selectedNarrationClone?.name ?: selectedNarrationPreset?.displayName ?: "Voz Neural"
+                        val disp = selectedNarrationPreset?.displayName ?: "Voz Neural"
                         actions.onPreviewNeuralVoice(preferences.ttsNeuralVoiceId, disp)
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -981,43 +826,22 @@ fun NeuralOfflineVoicesSection(
         }
     }
 
-    // Studio & Creator Credits action row
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    // Creator Credits button
+    OutlinedButton(
+        onClick = { showCreatorCredits = true },
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("open_neural_credits_btn")
     ) {
-        OutlinedButton(
-            onClick = { showCloneStudio = true },
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("open_voice_clone_studio_btn")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                modifier = Modifier.size(scaledIconSize(17.dp))
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Clonar Voz", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        OutlinedButton(
-            onClick = { showCreatorCredits = true },
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("open_neural_credits_btn")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Info,
-                contentDescription = null,
-                modifier = Modifier.size(scaledIconSize(17.dp))
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Créditos", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Icon(
+            imageVector = Icons.Rounded.Info,
+            contentDescription = null,
+            modifier = Modifier.size(scaledIconSize(17.dp))
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Créditos aos Criadores & Licenças", maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 
     dialogueSwitchBlock()
@@ -1045,12 +869,10 @@ fun NeuralOfflineVoicesSection(
                     )
                     Text("Voz Neural de Diálogo", style = MaterialTheme.typography.labelLarge)
                 }
-                val diaSummary = when {
-                    selectedDialogueClone != null ->
-                        "${selectedDialogueClone.name} (Clonada • ${selectedDialogueClone.languageCode})"
-                    selectedDialoguePreset != null ->
-                        "${selectedDialoguePreset.displayName} • ${selectedDialoguePreset.family.shortLabel} • ${selectedDialoguePreset.languageLabelPt}"
-                    else -> "Selecione uma 2ª voz neural para diálogos"
+                val diaSummary = if (selectedDialoguePreset != null) {
+                    "${selectedDialoguePreset.displayName} • ${selectedDialoguePreset.family.shortLabel} • ${selectedDialoguePreset.languageLabelPt}"
+                } else {
+                    "Selecione uma 2ª voz neural para diálogos"
                 }
                 Text(
                     text = diaSummary,
@@ -1073,7 +895,7 @@ fun NeuralOfflineVoicesSection(
                     OutlinedButton(
                         onClick = {
                             val id = preferences.ttsNeuralDialogueVoiceId ?: preferences.ttsNeuralVoiceId
-                            val disp = selectedDialogueClone?.name ?: selectedDialoguePreset?.displayName ?: "Voz Diálogo"
+                            val disp = selectedDialoguePreset?.displayName ?: "Voz Diálogo"
                             actions.onPreviewNeuralVoice(id, disp)
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -1111,32 +933,6 @@ fun NeuralOfflineVoicesSection(
                 showDialoguePicker = false
             },
             onDismiss = { showDialoguePicker = false }
-        )
-    }
-
-    if (showCloneStudio) {
-        VoiceCloningStudioDialog(
-            clonedVoices = neuralState.clonedVoices,
-            isKokoroReady = neuralState.isKokoroBaseReady,
-            isPocketReady = neuralState.isPocketBaseReady,
-            pocketReadyLangs = neuralState.pocketReadyLangs,
-            activeDownloadId = neuralState.activeDownloadId,
-            activeDownloadProgress = neuralState.activeDownloadProgress,
-            partialDownloadProgress = neuralState.partialDownloadProgress,
-            lastError = neuralState.lastError,
-            onDownloadKokoroBase = actions.onDownloadKokoroBase,
-            onDownloadPocketBase = actions.onDownloadPocketBase,
-            onDownloadPocketLanguage = actions.onDownloadPocketLanguage,
-            onPauseActiveDownload = actions.onPauseActiveDownload,
-            onCloneFromUri = actions.onCloneVoiceFromUri,
-            onCloneFromMic = actions.onCloneVoiceFromMic,
-            onPreviewVoice = actions.onPreviewNeuralVoice,
-            onSelectVoice = { id ->
-                actions.onSelectNeuralNarrationVoice(id)
-                showCloneStudio = false
-            },
-            onDeleteClone = actions.onDeleteClonedVoice,
-            onDismiss = { showCloneStudio = false }
         )
     }
 
@@ -1331,21 +1127,12 @@ private fun NeuralVoicePickerDialog(
         OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(currentVoiceId)?.id ?: currentVoiceId
     }
     var search by remember { mutableStateOf("") }
-    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, KOKORO, PARADEE, PARLER, POCKET, PHONON, KITTEN, CLONED
+    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, KOKORO, PARADEE, PARLER, PHONON, KITTEN
     var selectedLangFilter by remember { mutableStateOf("ALL") }
 
     val langFilters = remember { OfflineNeuralVoiceCatalog.availableLanguageFilters() }
-    val filteredClones = remember(neuralState.clonedVoices, search, selectedFamilyFilter, selectedLangFilter) {
-        if (selectedFamilyFilter != "ALL" && selectedFamilyFilter != "CLONED") emptyList()
-        else neuralState.clonedVoices.filter { c ->
-            val langOk = selectedLangFilter == "ALL" || c.languageCode.startsWith(selectedLangFilter, ignoreCase = true)
-            val qOk = search.isBlank() || c.name.contains(search, ignoreCase = true)
-            langOk && qOk
-        }
-    }
     val filteredPresets = remember(search, selectedFamilyFilter, selectedLangFilter) {
-        if (selectedFamilyFilter == "CLONED") emptyList()
-        else OfflineNeuralVoiceCatalog.ALL_VOICES.filter { v ->
+        OfflineNeuralVoiceCatalog.ALL_VOICES.filter { v ->
             val famOk = selectedFamilyFilter == "ALL" || v.family.id == selectedFamilyFilter
             val langOk = selectedLangFilter == "ALL" || v.languageCode.startsWith(selectedLangFilter, ignoreCase = true)
             val qOk = search.isBlank() ||
@@ -1417,10 +1204,8 @@ private fun NeuralVoicePickerDialog(
                         "KOKORO" to "Kokoro Original",
                         "PARADEE" to "Paradee-8M",
                         "PARLER" to "Piper VITS",
-                        "POCKET" to "Pocket (Kyutai)",
                         "PHONON" to "Phonon (Gradium)",
-                        "KITTEN" to "Kitten TTS 2 Nano",
-                        "CLONED" to "Clonadas (${neuralState.clonedVoices.size})"
+                        "KITTEN" to "Kitten TTS 2 Nano"
                     ).forEach { (key, label) ->
                         FilterChip(
                             selected = selectedFamilyFilter == key,
@@ -1453,80 +1238,6 @@ private fun NeuralVoicePickerDialog(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filteredClones, key = { it.id }) { clone ->
-                        val isSelected = clone.id == currentVoiceId
-                        val cloneLangPrefix = clone.languageCode.substringBefore('-').lowercase()
-                        val isBaseReady = if (cloneLangPrefix == "en") {
-                            neuralState.isPocketBaseReady
-                        } else {
-                            cloneLangPrefix in neuralState.pocketReadyLangs
-                        }
-                        Surface(
-                            color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) theme.primary else theme.glassBorder
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectVoice(clone.id) }
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "${clone.name} (Pocket Clone)",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = theme.onSurface
-                                    )
-                                    Text(
-                                        text = "${clone.medianF0Hz.toInt()} Hz • ${clone.languageCode}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = theme.primary
-                                    )
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { actions.onPreviewNeuralVoice(clone.id, clone.name) },
-                                        enabled = isBaseReady,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Testar")
-                                    }
-                                    Button(
-                                        onClick = { onSelectVoice(clone.id) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                    ) {
-                                        Text(if (isSelected) "Selecionada" else "Usar Voz")
-                                    }
-                                    IconButton(
-                                        onClick = { actions.onDeleteClonedVoice(clone.id) },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover voz clonada")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     items(filteredPresets, key = { it.id }) { voice ->
                         val paradeePackActionId = if (voice.isParadeeBacked) {
                             if (voice.paradeePackKey.equals(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR, ignoreCase = true)) {
@@ -1535,21 +1246,11 @@ private fun NeuralVoicePickerDialog(
                                 OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
                             }
                         } else null
-                        val voiceLangPrefix = voice.languageCode.substringBefore('-').lowercase()
-                        val pocketBaseReadyForVoice = voice.isPocketBacked && (
-                            if (voiceLangPrefix == "en") neuralState.isPocketBaseReady
-                            else voiceLangPrefix in neuralState.pocketReadyLangs
-                        )
-                        val pocketLangActionId = if (voice.isPocketBacked) {
-                            if (voiceLangPrefix == "en") OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
-                            else OfflineNeuralVoiceCatalog.pocketLangModelId(voiceLangPrefix)
-                        } else null
                         val phononActionId = if (voice.isPhononBacked) {
                             OfflineNeuralVoiceCatalog.phononBaseModelId(voice.phononModelLang.lowercase())
                         } else null
                         val rowPartialPct = listOfNotNull(
                             voice.id,
-                            pocketLangActionId,
                             paradeePackActionId,
                             if (voice.isKokoroBacked) OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID else null,
                             if (voice.isKittenBacked) OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID else null,
@@ -1561,10 +1262,8 @@ private fun NeuralVoicePickerDialog(
                             isDownloaded = voice.id in neuralState.downloadedVoiceIds,
                             isPhononBaseReady = voice.isPhononBacked &&
                                 voice.phononModelLang.lowercase() in neuralState.phononReadyLangs,
-                            isPocketBaseReady = pocketBaseReadyForVoice,
                             isDownloadingThis = neuralState.activeDownloadId == voice.id ||
                                 (paradeePackActionId != null && neuralState.activeDownloadId == paradeePackActionId) ||
-                                (pocketLangActionId != null && neuralState.activeDownloadId == pocketLangActionId) ||
                                 (voice.isKokoroBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID) ||
                                 (voice.isKittenBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID) ||
                                 (phononActionId != null && neuralState.activeDownloadId == phononActionId),
@@ -1590,7 +1289,6 @@ private fun NeuralPresetVoiceRow(
     isSelected: Boolean,
     isDownloaded: Boolean,
     isPhononBaseReady: Boolean = false,
-    isPocketBaseReady: Boolean = false,
     isDownloadingThis: Boolean,
     downloadProgress: Float,
     partialPercent: Int = 0,
@@ -1720,9 +1418,7 @@ private fun NeuralPresetVoiceRow(
                                 isDownloadingThis -> "Baixando (${(downloadProgress * 100f).roundToInt().coerceIn(0, 100)}%)..."
                                 partialPercent > 0 -> "Continuar ($partialPercent%)"
                                 voice.isParadeeBacked -> "Baixar Paradee (~${voice.estimatedMb} MB)"
-                                voice.isKokoroBacked -> "Baixar Kokoro FP32"
-                                voice.isPocketBacked && isPocketBaseReady -> "Baixar Prompt (~1 MB)"
-                                voice.isPocketBacked -> "Baixar Prompt + Pocket"
+                                voice.isKokoroBacked -> "Baixar Kokoro INT8"
                                 voice.isPhononBacked && isPhononBaseReady -> "Baixar voz (sem token)"
                                 voice.isPhononBacked && voice.phononModelLang.lowercase() == "en" -> "Baixar Phonon EN (sem token)"
                                 voice.isPhononBacked -> "Baixar Phonon (modelo + voz)"
@@ -1749,416 +1445,6 @@ private fun NeuralPresetVoiceRow(
                                 .testTag("select_voice_${voice.id}")
                         ) {
                             Text(if (partialPercent > 0) "Usar e Continuar" else "Usar e Baixar")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun VoiceCloningStudioDialog(
-    clonedVoices: List<ClonedVoiceProfile>,
-    isKokoroReady: Boolean,
-    isPocketReady: Boolean,
-    pocketReadyLangs: Set<String> = emptySet(),
-    activeDownloadId: String? = null,
-    activeDownloadProgress: Float = 0f,
-    partialDownloadProgress: Map<String, Float> = emptyMap(),
-    lastError: String? = null,
-    onDownloadKokoroBase: () -> Unit,
-    onDownloadPocketBase: () -> Unit,
-    onDownloadPocketLanguage: (String) -> Unit = {},
-    onPauseActiveDownload: () -> Unit = {},
-    onCloneFromUri: (name: String, languageCode: String, uri: Uri, referenceText: String) -> Unit,
-    onCloneFromMic: (name: String, languageCode: String, samples24k: FloatArray, referenceText: String) -> Unit,
-    onPreviewVoice: (voiceId: String, displayName: String) -> Unit,
-    onSelectVoice: (String) -> Unit,
-    onDeleteClone: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val theme = LocalReaderTheme.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var voiceName by remember { mutableStateOf("Minha Voz") }
-    var selectedLang by remember { mutableStateOf("pt-BR") }
-    var referenceText by remember { mutableStateOf("") }
-    var isRecording by remember { mutableStateOf(false) }
-    var recordSecondsLeft by remember { mutableIntStateOf(0) }
-    var isCloningPending by remember { mutableStateOf(false) }
-    var lastCloneCount by remember { mutableIntStateOf(clonedVoices.size) }
-    var localStatus by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(clonedVoices.size) {
-        if (clonedVoices.size > lastCloneCount) {
-            isCloningPending = false
-            localStatus = "Voz clonada salva e selecionada! Toque em Testar abaixo."
-        }
-        lastCloneCount = clonedVoices.size
-    }
-
-    var hasObservedInitialError by remember { mutableStateOf(false) }
-
-    LaunchedEffect(lastError) {
-        if (!hasObservedInitialError) {
-            hasObservedInitialError = true
-            return@LaunchedEffect
-        }
-        if (!lastError.isNullOrBlank()) {
-            isCloningPending = false
-            localStatus = lastError
-        }
-    }
-
-    val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            isCloningPending = true
-            onCloneFromUri(voiceName.ifBlank { "Voz Clonada" }, selectedLang, uri, referenceText)
-            localStatus = "Normalizando áudio em 24 kHz mono e extraindo assinatura vocal..."
-        }
-    }
-
-    fun startMicRecording() {
-        if (isRecording) return
-        isRecording = true
-        recordSecondsLeft = 8
-        localStatus = "Fale naturalmente por 8 segundos em local silencioso..."
-        scope.launch {
-            val captured = VoiceCloningAnalyzer.recordMicSample24k(durationSeconds = 8) { rem ->
-                recordSecondsLeft = rem
-            }
-            isRecording = false
-            if (captured != null && captured.first.isNotEmpty()) {
-                isCloningPending = true
-                localStatus = "Gerando perfil vocal zero-shot offline..."
-                onCloneFromMic(voiceName.ifBlank { "Voz Gravada" }, selectedLang, captured.first, referenceText)
-            } else {
-                localStatus = "Não foi possível gravar áudio do microfone."
-            }
-        }
-    }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            startMicRecording()
-        } else {
-            localStatus = "Permissão de microfone negada. Você ainda pode importar um arquivo de áudio."
-        }
-    }
-
-    val langChoices = OfflineNeuralVoiceCatalog.SUPPORTED_CLONE_LANGUAGES
-    val selectedLangPrefix = selectedLang.substringBefore('-').lowercase()
-    val selectedPocketReady = if (selectedLangPrefix == "en") isPocketReady else selectedLangPrefix in pocketReadyLangs
-    val selectedPocketDownloadId = if (selectedLangPrefix == "en") {
-        OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
-    } else {
-        OfflineNeuralVoiceCatalog.pocketLangModelId(selectedLangPrefix)
-    }
-    val isSelectedPocketDownloading = activeDownloadId == selectedPocketDownloadId
-    val selectedPartialPct = ((partialDownloadProgress[selectedPocketDownloadId] ?: 0f)
-        .takeIf { it > 0.005f }?.times(100f))?.roundToInt()?.coerceIn(1, 99) ?: 0
-    val selectedPocketLabel = OfflineNeuralVoiceCatalog.pocketLangLabelPt(selectedLangPrefix)
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            color = theme.surface,
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, theme.glassBorder),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 660.dp)
-                .padding(8.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Estúdio de Clonagem Offline",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = theme.onSurface
-                        )
-                        Text(
-                            text = "Clonagem zero-shot exclusiva Kyutai Pocket TTS (6 idiomas suportados)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = theme.primary
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Fechar estúdio")
-                    }
-                }
-
-                if (!selectedPocketReady) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "A clonagem de voz funciona exclusivamente com o motor Kyutai Pocket TTS. Para clonar em $selectedPocketLabel, baixe o modelo Pocket desse idioma. Vozes Kokoro não clonam voz.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Button(
-                                    onClick = {
-                                        if (selectedLangPrefix == "en") onDownloadPocketBase()
-                                        else onDownloadPocketLanguage(selectedLangPrefix)
-                                    },
-                                    enabled = activeDownloadId == null,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("clone_download_pocket_btn")
-                                ) {
-                                    if (isSelectedPocketDownloading) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        val pct = (activeDownloadProgress.coerceIn(0f, 1f) * 100f).toInt()
-                                        Text(
-                                            "Baixando Pocket $selectedPocketLabel ($pct%)...",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    } else if (selectedPartialPct > 0) {
-                                        Text(
-                                            "Continuar Pocket $selectedPocketLabel ($selectedPartialPct%)",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    } else {
-                                        Text(
-                                            "Baixar modelo Pocket $selectedPocketLabel (~${OfflineNeuralVoiceCatalog.pocketLangDownloadMb(selectedLangPrefix)} MB)",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                if (isSelectedPocketDownloading) {
-                                    TextButton(
-                                        onClick = onPauseActiveDownload,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("clone_pause_pocket_btn")
-                                    ) {
-                                        Text("Pausar")
-                                    }
-                                }
-                            }
-                            if (isSelectedPocketDownloading) {
-                                LinearProgressIndicator(
-                                    progress = { activeDownloadProgress.coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = theme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Modelo Pocket $selectedPocketLabel pronto para clonagem offline",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = theme.primary
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = voiceName,
-                    onValueChange = { voiceName = it },
-                    label = { Text("Nome da Voz Clonada") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = referenceText,
-                    onValueChange = { referenceText = it },
-                    label = { Text("Transcrição do áudio de referência (opcional)") },
-                    placeholder = { Text("Ajuda o modelo zero-shot a preservar entonação e dicção") },
-                    maxLines = 2,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text("Idioma alvo da fala clonada", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    langChoices.forEach { (code, label) ->
-                        FilterChip(
-                            selected = selectedLang == code,
-                            onClick = { selectedLang = code },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                        enabled = !isRecording && !isCloningPending && selectedPocketReady,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("clone_import_audio_btn")
-                    ) {
-                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Importar Áudio", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) startMicRecording()
-                            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        enabled = !isRecording && !isCloningPending && selectedPocketReady,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("clone_record_mic_btn")
-                    ) {
-                        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            if (isRecording) "Gravando (${recordSecondsLeft}s)" else "Gravar 8s",
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                if (!localStatus.isNullOrBlank()) {
-                    val isErrorStatus = localStatus == lastError && !lastError.isNullOrBlank()
-                    Text(
-                        text = localStatus.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isErrorStatus) MaterialTheme.colorScheme.error else theme.primary
-                    )
-                }
-
-                HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
-                Text(
-                    text = "Vozes Clonadas Salvas (${clonedVoices.size})",
-                    style = MaterialTheme.typography.labelLarge
-                )
-
-                if (clonedVoices.isEmpty()) {
-                    Text(
-                        text = "Nenhuma voz clonada ainda. Importe 6–10s de fala limpa, sem ruído ou eco (WAV/MP3/M4A), ou grave pelo microfone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = theme.onSurface.copy(alpha = 0.72f)
-                    )
-                } else {
-                    clonedVoices.forEach { clone ->
-                        Surface(
-                            color = theme.glassSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, theme.glassBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = clone.name,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                    val durPrefix = if (clone.durationMs > 0L) {
-                                        "${String.format(Locale.getDefault(), "%.1fs", clone.durationMs / 1000f)} • "
-                                    } else ""
-                                    Text(
-                                        text = "$durPrefix${clone.medianF0Hz.toInt()} Hz • ${clone.languageCode}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = theme.primary
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val cloneLangPrefix = clone.languageCode.substringBefore('-').lowercase()
-                                    val clonePreviewReady = if (cloneLangPrefix == "en") isPocketReady else cloneLangPrefix in pocketReadyLangs
-                                    OutlinedButton(
-                                        onClick = { onPreviewVoice(clone.id, clone.name) },
-                                        enabled = clonePreviewReady,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Testar")
-                                    }
-                                    Button(
-                                        onClick = { onSelectVoice(clone.id) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                    ) {
-                                        Text("Usar na Leitura")
-                                    }
-                                    IconButton(
-                                        onClick = { onDeleteClone(clone.id) },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover voz clonada")
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -2272,7 +1558,7 @@ fun NeuralCreatorCreditsDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Toda a síntese neural e análise acústica de clonagem é executada localmente no aparelho via ONNX Runtime, preservando sua privacidade mesmo sem conexão.",
+                        text = "Toda a síntese neural é executada localmente no aparelho via ONNX Runtime, preservando sua privacidade mesmo sem conexão.",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface,
                         modifier = Modifier.padding(10.dp)

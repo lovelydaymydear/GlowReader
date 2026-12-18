@@ -1981,42 +1981,14 @@ class ReaderEnhancementsTest {
         assertTrue("Expected 25+ languages in Parler/Piper catalog, got ${parlerLangs.size}", parlerLangs.size >= 25)
         assertTrue(parlerVoices.all { it.isPiperBacked && it.piperArchiveName!!.endsWith("-int8.tar.bz2") })
 
-        val pocketVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
-            .filter { it.family == com.example.engine.NeuralTtsFamily.POCKET }
-        assertTrue(pocketVoices.isNotEmpty() && pocketVoices.all { it.supportsZeroShotClone && it.isPocketBacked })
-
         val creditText = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS
             .joinToString(" ") { "${it.projectName} ${it.authors}" }
         assertTrue(creditText.contains("Kokoro", ignoreCase = true))
-        assertTrue(creditText.contains("Kyutai", ignoreCase = true))
         assertTrue(creditText.contains("Parler", ignoreCase = true))
         assertTrue(creditText.contains("Piper", ignoreCase = true))
         assertTrue(creditText.contains("Sherpa-ONNX", ignoreCase = true))
         assertTrue(creditText.contains("eSpeak-NG", ignoreCase = true))
         assertTrue(creditText.contains("ONNX", ignoreCase = true))
-
-        val clone = com.example.engine.ClonedVoiceProfile(
-            id = "clone_test_1",
-            name = "Minha Voz",
-            languageCode = "en-US",
-            baseVoiceId = "pocket:alba_casual",
-            sampleAudioPath = "/tmp/sample.wav",
-            durationMs = 4500L,
-            medianF0Hz = 185f,
-            pitchRatio = 0.92f,
-            brightnessTilt = 0.62f,
-            cadenceRate = 1.04f,
-            referenceText = "Hello readers, this is a zero shot test.",
-            styleEmbedding256 = List(256) { idx -> (idx - 128) * 0.005f }
-        )
-        val json = com.example.engine.OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(listOf(clone))
-        val decoded = com.example.engine.OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(json)
-        assertEquals(1, decoded.size)
-        assertEquals("clone_test_1", decoded[0].id)
-        assertEquals("Minha Voz", decoded[0].name)
-        assertEquals("Hello readers, this is a zero shot test.", decoded[0].referenceText)
-        assertEquals(256, decoded[0].styleEmbedding256.size)
-        assertEquals(185f, decoded[0].medianF0Hz, 0.01f)
     }
 
     @Test
@@ -2132,7 +2104,7 @@ class ReaderEnhancementsTest {
     }
 
     @Test
-    fun voiceCloningAnalyzer_estimatesPitchResamplesCubicPreprocessesAndParsesFloatWav() {
+    fun neuralAudioDsp_shapesTimbreResamplesCubicAndParsesFloatWav() {
         val sr = 24_000
         fun sineWave(freqHz: Float, sec: Float = 0.6f): FloatArray {
             val n = (sr * sec).toInt()
@@ -2141,24 +2113,8 @@ class ReaderEnhancementsTest {
             }
         }
 
-        val lowFeatures = com.example.engine.VoiceCloningAnalyzer.extractSpeakerAcousticFeatures(sineWave(112f), sr)
-        val highFeatures = com.example.engine.VoiceCloningAnalyzer.extractSpeakerAcousticFeatures(sineWave(232f), sr)
-        assertTrue("Expected ~112 Hz, got ${lowFeatures.medianF0Hz}", lowFeatures.medianF0Hz in 105f..120f)
-        assertTrue("Expected ~232 Hz, got ${highFeatures.medianF0Hz}", highFeatures.medianF0Hz in 222f..242f)
-
-        val candidateBins = mapOf(
-            "pm_alex" to FloatArray(256) { -0.3f },
-            "pf_dora" to FloatArray(256) { 0.4f }
-        )
-        val blendedLow = com.example.engine.VoiceCloningAnalyzer.blendKokoroVoiceEmbeddings(lowFeatures, candidateBins)
-        val blendedHigh = com.example.engine.VoiceCloningAnalyzer.blendKokoroVoiceEmbeddings(highFeatures, candidateBins)
-        assertEquals(256, blendedLow.size)
-        assertEquals(256, blendedHigh.size)
-        assertTrue(blendedLow.all { it.isFinite() })
-        assertTrue(blendedHigh.average() > blendedLow.average())
-
         val raw = sineWave(180f, 0.35f)
-        val shaped = com.example.engine.VoiceCloningAnalyzer.applyZeroShotTimbreShaping(
+        val shaped = com.example.engine.NeuralAudioDsp.applyTimbreShaping(
             pcm = raw,
             sampleRate = sr,
             pitchRatio = 1.15f,
@@ -2169,17 +2125,9 @@ class ReaderEnhancementsTest {
         assertTrue(shaped.any { kotlin.math.abs(it) > 0.05f })
 
         // Cubic resample 24k -> 48k doubles length accurately without distortion
-        val upsampled = com.example.engine.VoiceCloningAnalyzer.resampleCubicMono(raw, 24_000, 48_000)
+        val upsampled = com.example.engine.NeuralAudioDsp.resampleCubicMono(raw, 24_000, 48_000)
         assertEquals(raw.size * 2, upsampled.size)
         assertTrue(upsampled.all { it.isFinite() && it in -1.0f..1.0f })
-
-        // Reference preprocessing trims heavy silence padding and normalizes within -3 dBFS
-        val speechBurst = sineWave(180f, 0.5f).map { it * 0.1f + 0.04f }.toFloatArray()
-        val padded = FloatArray(12_000) + speechBurst + FloatArray(12_000)
-        val preprocessed = com.example.engine.VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(padded, 24_000)
-        assertTrue("Expected silence trimming (${preprocessed.size} < ${padded.size})", preprocessed.size < padded.size - 8_000)
-        val maxAmp = preprocessed.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
-        assertTrue("Normalized peak amplitude $maxAmp should be within 0.2..0.75", maxAmp in 0.2f..0.75f)
 
         // 32-bit IEEE float WAV parsing check
         val floatCount = 64
@@ -2245,9 +2193,8 @@ class ReaderEnhancementsTest {
             paradeeMulti.map { it.id }.toSet()
         )
 
-        // Kokoro Original must download the clean unquantized FP32 archive, not the noisy INT8 archive.
-        assertTrue(com.example.engine.OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL.endsWith("kokoro-multi-lang-v1_0.tar.bz2"))
-        assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL.contains("kokoro-int8-"))
+        // Kokoro Original must download the recommended quantized INT8 archive for mobile.
+        assertTrue(com.example.engine.OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL.endsWith("kokoro-int8-multi-lang-v1_0.tar.bz2"))
 
         // Legacy saved kokoro_paradee:* IDs resolve to real Paradee-8M when available, else Kokoro Original.
         assertEquals("paradee:pf_dora", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:pf_dora")?.id)
@@ -2261,33 +2208,6 @@ class ReaderEnhancementsTest {
         if (parlerCredit != null) {
             assertFalse(parlerCredit.projectName.contains("Paradee", ignoreCase = true))
         }
-
-        val rafael = com.example.engine.OfflineNeuralVoiceCatalog.findVoice("pocket:rafael")
-        assertTrue(rafael != null)
-        assertEquals("pt-BR", rafael!!.languageCode)
-        assertEquals("rafael.wav", rafael.pocketPromptPath)
-        assertTrue(rafael.supportsZeroShotClone)
-
-        for (id in listOf("pocket:estelle", "pocket:giovanni", "pocket:lola", "pocket:juergen")) {
-            val preset = com.example.engine.OfflineNeuralVoiceCatalog.findVoice(id)
-            assertTrue("Missing preset $id", preset != null && preset.isPocketBacked)
-        }
-
-        for (lang in listOf("pt-BR", "pt-PT", "en-US", "es-ES", "fr-FR", "de-DE", "it-IT")) {
-            assertTrue("Expected Pocket support for $lang", com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported(lang))
-        }
-        assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported("ja-JP"))
-        assertFalse(com.example.engine.OfflineNeuralVoiceCatalog.isPocketLanguageSupported("zh-CN"))
-
-        assertEquals(
-            "__pocket_lang_pt__",
-            com.example.engine.OfflineNeuralVoiceCatalog.pocketLangModelId("pt-BR")
-        )
-        assertEquals("Português", com.example.engine.OfflineNeuralVoiceCatalog.pocketLangLabelPt("pt-BR"))
-        assertTrue(
-            com.example.engine.OfflineNeuralVoiceCatalog.pocketLangDownloadMb("fr") >
-                com.example.engine.OfflineNeuralVoiceCatalog.pocketLangDownloadMb("pt")
-        )
     }
 
     @Test
@@ -2300,8 +2220,6 @@ class ReaderEnhancementsTest {
 
         val qualities = com.example.data.local.TtsVoiceQuality.entries
         assertEquals(3, qualities.size)
-        assertTrue(qualities[0].pocketSteps < qualities[1].pocketSteps)
-        assertTrue(qualities[1].pocketSteps < qualities[2].pocketSteps)
 
         val expressiveness = com.example.data.local.TtsExpressiveness.entries
         assertEquals(4, expressiveness.size)
@@ -2316,15 +2234,15 @@ class ReaderEnhancementsTest {
             (0.4 * kotlin.math.sin(2.0 * Math.PI * 190.0 * i / sr)).toFloat()
         }
 
-        val linear48k = com.example.engine.VoiceCloningAnalyzer.resampleLinearMono(raw, 24_000, 48_000)
-        val sinc48k = com.example.engine.VoiceCloningAnalyzer.resampleSincMono(raw, 24_000, 48_000)
+        val linear48k = com.example.engine.NeuralAudioDsp.resampleLinearMono(raw, 24_000, 48_000)
+        val sinc48k = com.example.engine.NeuralAudioDsp.resampleSincMono(raw, 24_000, 48_000)
         assertEquals(n * 2, linear48k.size)
         assertEquals(n * 2, sinc48k.size)
         assertTrue(linear48k.all { it.isFinite() && it in -1.0f..1.0f })
         assertTrue(sinc48k.all { it.isFinite() && it in -1.0f..1.0f })
 
         val biased = FloatArray(n) { i -> (raw[i] * 0.5f + 0.35f).coerceIn(-0.99f, 0.99f) }
-        val cleaned = com.example.engine.VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(biased, gentleDeHarsh = true)
+        val cleaned = com.example.engine.NeuralAudioDsp.applyDeHarshAndDcRemoval(biased, gentleDeHarsh = true)
         assertEquals(biased.size, cleaned.size)
         val tailMean = cleaned.drop(n / 4).average()
         assertTrue("DC bias should be removed near zero, got $tailMean", kotlin.math.abs(tailMean) < 0.04)
@@ -2335,19 +2253,19 @@ class ReaderEnhancementsTest {
         corrupted[10] = Float.NaN
         corrupted[25] = Float.POSITIVE_INFINITY
         corrupted[40] = Float.NEGATIVE_INFINITY
-        val sincClean = com.example.engine.VoiceCloningAnalyzer.resampleSincMono(corrupted, 24_000, 48_000)
+        val sincClean = com.example.engine.NeuralAudioDsp.resampleSincMono(corrupted, 24_000, 48_000)
         assertTrue(sincClean.all { it.isFinite() })
-        val dcClean = com.example.engine.VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(corrupted, gentleDeHarsh = false)
+        val dcClean = com.example.engine.NeuralAudioDsp.applyDeHarshAndDcRemoval(corrupted, gentleDeHarsh = false)
         assertTrue(dcClean.all { it.isFinite() })
 
         // limitPeakOnly preserves quiet dynamics without pumping noise, and clamps loud peaks.
         val quiet = FloatArray(256) { i -> (0.10 * kotlin.math.sin(2.0 * Math.PI * 10.0 * i / 256.0)).toFloat() }
-        val quietOut = com.example.engine.VoiceCloningAnalyzer.limitPeakOnly(quiet)
+        val quietOut = com.example.engine.NeuralAudioDsp.limitPeakOnly(quiet)
         val quietMax = quietOut.maxOf { kotlin.math.abs(it) }
         assertTrue("Quiet sine should not be boosted ($quietMax)", quietMax <= 0.105f)
 
         val loud = floatArrayOf(0f, 1.5f, -1.2f, 0.75f)
-        val loudOut = com.example.engine.VoiceCloningAnalyzer.limitPeakOnly(loud, ceiling = 0.94f)
+        val loudOut = com.example.engine.NeuralAudioDsp.limitPeakOnly(loud, ceiling = 0.94f)
         val loudMax = loudOut.maxOf { kotlin.math.abs(it) }
         assertTrue("Loud peak should be capped at <= 0.94 ($loudMax)", loudMax in 0.93f..0.941f)
     }
@@ -2377,23 +2295,25 @@ class ReaderEnhancementsTest {
             // Small placeholder files fail strict Kokoro base check
             assertFalse(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
 
-            // Populate legacy INT8 minimum valid sizes via RandomAccessFile for fast test
+            // Populate INT8 minimum valid sizes via RandomAccessFile for fast test
             java.io.RandomAccessFile(java.io.File(tempRoot, "model.int8.onnx"), "rw").use { it.setLength(55_000_000L) }
             java.io.RandomAccessFile(java.io.File(tempRoot, "voices.bin"), "rw").use { it.setLength(53L * 510L * 256L * 4L) }
             assertTrue(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
-            assertFalse(com.example.engine.OfflineNeuralTtsEngine.hasKokoroFp32Model(tempRoot))
-            assertTrue(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyInt8Directory(tempRoot))
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.hasKokoroInt8Model(tempRoot))
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyFp32Directory(tempRoot))
             assertEquals("model.int8.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
 
-            // Truncated FP32 file (< 180 MB) must not override valid INT8 fallback
-            java.io.RandomAccessFile(java.io.File(tempRoot, "model.onnx"), "rw").use { it.setLength(100_000_000L) }
-            assertFalse(com.example.engine.OfflineNeuralTtsEngine.hasKokoroFp32Model(tempRoot))
-            assertEquals("model.int8.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
-
-            // Full FP32 model.onnx takes priority over legacy model.int8.onnx
+            // INT8 stays preferred even when a full legacy FP32 model.onnx is also present
             java.io.RandomAccessFile(java.io.File(tempRoot, "model.onnx"), "rw").use { it.setLength(200_000_000L) }
-            assertTrue(com.example.engine.OfflineNeuralTtsEngine.hasKokoroFp32Model(tempRoot))
-            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyInt8Directory(tempRoot))
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.hasKokoroInt8Model(tempRoot))
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyFp32Directory(tempRoot))
+            assertEquals("model.int8.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
+
+            // When INT8 is absent, a valid legacy FP32 model.onnx still works as fallback
+            java.io.File(tempRoot, "model.int8.onnx").delete()
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.isValidKokoroBaseDirectory(tempRoot))
+            assertFalse(com.example.engine.OfflineNeuralTtsEngine.hasKokoroInt8Model(tempRoot))
+            assertTrue(com.example.engine.OfflineNeuralTtsEngine.isKokoroLegacyFp32Directory(tempRoot))
             assertEquals("model.onnx", com.example.engine.OfflineNeuralTtsEngine.selectKokoroModelFile(tempRoot)?.name)
 
             // Truncated voices.bin (off by 4 bytes) fails validation

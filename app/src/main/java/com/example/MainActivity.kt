@@ -431,9 +431,6 @@ private fun LuminaMainShell(
             onDeleteKokoroBase = { viewModel.deleteKokoroBaseModel() },
             onDownloadParadeePack = { viewModel.downloadParadeePack(it) },
             onDeleteParadeePack = { viewModel.deleteParadeePack(it) },
-            onDownloadPocketBase = { viewModel.downloadPocketBaseModel() },
-            onDownloadPocketLanguage = { viewModel.downloadPocketLanguageModel(it) },
-            onDeletePocketBase = { viewModel.deletePocketBaseModel() },
             onDownloadPhononBase = { viewModel.downloadPhononBaseModel() },
             onDeletePhononBase = { viewModel.deletePhononBaseModel() },
             onSavePhononHfToken = { viewModel.savePhononHfToken(it) },
@@ -443,9 +440,6 @@ private fun LuminaMainShell(
             onDownloadNeuralVoice = { viewModel.downloadNeuralVoice(it) },
             onDeleteNeuralVoice = { viewModel.deleteNeuralVoice(it) },
             onPreviewNeuralVoice = { id, name -> viewModel.previewNeuralVoice(id, name) },
-            onCloneVoiceFromUri = { name, lang, uri, refText -> viewModel.cloneVoiceFromUri(name, lang, uri, refText) },
-            onCloneVoiceFromMic = { name, lang, samples, refText -> viewModel.cloneVoiceFromMicSamples(name, lang, samples, refText) },
-            onDeleteClonedVoice = { viewModel.deleteClonedVoice(it) },
             onPauseActiveDownload = { viewModel.pauseNeuralDownload() },
             onDiscardPartialDownload = { viewModel.discardPartialNeuralDownload(it) }
         )

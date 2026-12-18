@@ -1,10 +1,7 @@
 package com.example
 
-import com.example.data.local.TtsExpressiveness
-import com.example.data.local.TtsVoiceQuality
 import com.example.engine.DownloadRangeState
 import com.example.engine.DownloadResumeMode
-import com.example.engine.PocketTtsTuning
 import com.example.engine.ResumableBatchChapterTask
 import com.example.engine.ResumableDownloadCheckpoint
 import org.junit.Assert.assertEquals
@@ -18,120 +15,6 @@ import java.io.RandomAccessFile
 import java.nio.file.Files
 
 class PocketAndResumeDownloadTest {
-
-    // --- PocketTtsTuning ---
-
-    @Test
-    fun pocketTuning_numStepsAndClauseLimits() {
-        assertEquals(4, PocketTtsTuning.resolveNumSteps(TtsVoiceQuality.FAST))
-        assertEquals(6, PocketTtsTuning.resolveNumSteps(TtsVoiceQuality.BALANCED))
-        assertEquals(10, PocketTtsTuning.resolveNumSteps(TtsVoiceQuality.HIGH))
-
-        assertEquals(150, PocketTtsTuning.resolveClauseMaxChars(TtsVoiceQuality.FAST))
-        assertEquals(130, PocketTtsTuning.resolveClauseMaxChars(TtsVoiceQuality.BALANCED))
-        assertEquals(115, PocketTtsTuning.resolveClauseMaxChars(TtsVoiceQuality.HIGH))
-    }
-
-    @Test
-    fun pocketTuning_extraConfigMonotonicAndIncludesStabilityKeys() {
-        val configs = listOf(
-            TtsExpressiveness.MODERATE,
-            TtsExpressiveness.DEFAULT,
-            TtsExpressiveness.EXPRESSIVE,
-            TtsExpressiveness.MAXIMUM
-        ).map { PocketTtsTuning.resolveExtraConfig(it) }
-
-        val temps = configs.map { it.getValue("temperature").toFloat() }
-        val clamps = configs.map { it.getValue("noise_clamp").toFloat() }
-
-        for (i in 1 until temps.size) {
-            assertTrue("temperature should increase strictly", temps[i] > temps[i - 1])
-            assertTrue("noise_clamp should increase strictly", clamps[i] > clamps[i - 1])
-        }
-        assertEquals(0.25f, temps.first(), 0.001f)
-        assertEquals(0.60f, temps.last(), 0.001f)
-        assertEquals(1.80f, clamps.first(), 0.001f)
-        assertEquals(3.00f, clamps.last(), 0.001f)
-
-        val def = configs[1]
-        assertEquals("-4.50", def["eos_threshold"])
-        assertEquals("7", def["frames_after_eos"])
-        assertEquals("42", def["seed"])
-        assertEquals("12.0", def["max_reference_audio_len"])
-
-        val clamped = PocketTtsTuning.resolveExtraConfig(
-            expressiveness = TtsExpressiveness.DEFAULT,
-            maxReferenceAudioSec = 99f,
-            seed = null
-        )
-        assertEquals("15.0", clamped["max_reference_audio_len"])
-        assertFalse(clamped.containsKey("seed"))
-    }
-
-    @Test
-    fun pocketTuning_effectiveSpeedClampsAndHandlesNonFinite() {
-        assertEquals(0.75f, PocketTtsTuning.resolveEffectiveSpeed(0.2f), 0.0001f)
-        assertEquals(1.65f, PocketTtsTuning.resolveEffectiveSpeed(2.8f), 0.0001f)
-        assertEquals(1.15f, PocketTtsTuning.resolveEffectiveSpeed(1.15f), 0.0001f)
-        assertEquals(1.0f, PocketTtsTuning.resolveEffectiveSpeed(Float.NaN), 0.0001f)
-        assertEquals(1.0f, PocketTtsTuning.resolveEffectiveSpeed(Float.POSITIVE_INFINITY), 0.0001f)
-    }
-
-    @Test
-    fun pocketTuning_sanitizeNormalizesNoiseAndRejectsPunctuationOnly() {
-        val raw = "  “Olá\u00ADmundo” — teste\u200B(rápido)…  *fim*  "
-        assertEquals("Olámundo, teste,rápido. fim", PocketTtsTuning.sanitizeText(raw))
-        assertEquals("", PocketTtsTuning.sanitizeText("   ... — () ***  "))
-        assertEquals("", PocketTtsTuning.sanitizeText(""))
-    }
-
-    @Test
-    fun pocketTuning_splitClausesPreservesWordsAndTerminatesCleanly() {
-        val text = "Uma noite destas, vindo da cidade para o Engenho Novo, encontrei no trem da Central " +
-            "um rapaz aqui do bairro que eu conheço de vista e de chapéu; cumprimentou-me, sentou-se " +
-            "ao pé de mim, falou da Lua e dos ministros, e acabou recitando-me versos sem fim"
-
-        val clauses = PocketTtsTuning.splitPocketClauses(text, maxChars = 90)
-        assertTrue("Expected multiple clauses", clauses.size >= 3)
-
-        val validEndings = setOf('.', '!', '?', ';', ':', ',')
-        clauses.forEach { clause ->
-            assertTrue("Clause too long (${clause.length}): $clause", clause.length <= 90 + 24)
-            assertTrue("Clause must end with punctuation: $clause", clause.last() in validEndings)
-        }
-        assertEquals('.', clauses.last().last())
-
-        val inputWords = PocketTtsTuning.sanitizeText(text)
-            .split(Regex("[\\s,;:.!?]+"))
-            .filter { it.isNotEmpty() }
-        val outputWords = clauses.joinToString(" ")
-            .split(Regex("[\\s,;:.!?]+"))
-            .filter { it.isNotEmpty() }
-        assertEquals(inputWords, outputWords)
-    }
-
-    @Test
-    fun pocketTuning_splitClausesMergesTinyFragmentsAndAddsMidComma() {
-        val merged = PocketTtsTuning.splitPocketClauses("Sim. Vamos agora mesmo continuar a leitura do livro.", 120)
-        assertEquals(1, merged.size)
-        assertTrue(merged[0].startsWith("Sim."))
-
-        val longNoPunct = (1..25).joinToString(" ") { "palavra$it" }
-        val split = PocketTtsTuning.splitPocketClauses(longNoPunct, 70)
-        assertTrue(split.size >= 3)
-        assertEquals(',', split.first().last())
-        assertEquals('.', split.last().last())
-    }
-
-    @Test
-    fun pocketTuning_resolvePauseMsShorterForMidSentence() {
-        val full = PocketTtsTuning.resolvePauseMs("Terminou a frase.", 320)
-        val mid = PocketTtsTuning.resolvePauseMs("No meio da frase,", 320)
-        assertEquals(320, full)
-        assertTrue("Mid-sentence pause ($mid) should be shorter than full ($full)", mid < full)
-        assertEquals(112, mid)
-        assertEquals(80, PocketTtsTuning.resolvePauseMs("Curto!", 10))
-    }
 
     // --- ResumableDownloadCheckpoint ---
 

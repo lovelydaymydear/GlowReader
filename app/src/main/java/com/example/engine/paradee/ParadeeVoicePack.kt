@@ -1,8 +1,8 @@
 package com.example.engine.paradee
 
 import android.content.Context
+import com.example.engine.NeuralAudioDsp
 import com.example.engine.OfflineNeuralPhonemizer
-import com.example.engine.VoiceCloningAnalyzer
 import com.example.engine.kitten.EspeakPhonemizer
 import com.squareup.moshi.JsonReader
 import okio.Buffer
@@ -448,7 +448,7 @@ object ParadeeVoicePack {
     /** Sanitizes non-finite values, removes DC offset, and applies a 5 ms cosine edge fade. */
     fun postProcessChunk(waveform: FloatArray, sampleRate: Int = DEFAULT_SAMPLE_RATE): FloatArray {
         if (waveform.isEmpty()) return FloatArray(0)
-        val cleaned = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(
+        val cleaned = NeuralAudioDsp.applyDeHarshAndDcRemoval(
             samples = waveform,
             gentleDeHarsh = false
         )

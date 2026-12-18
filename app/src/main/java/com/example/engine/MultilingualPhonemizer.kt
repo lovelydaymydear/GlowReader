@@ -2,7 +2,7 @@ package com.example.engine
 
 /**
  * Rule- and lexicon-backed grapheme-to-IPA phonemizers for English, Spanish, French, Italian,
- * German, and Japanese so Kokoro-82M, Parler/Piper, and Pocket voices receive authentic IPA tokens
+ * German, and Japanese so Kokoro-82M and Parler/Piper voices receive authentic IPA tokens
  * rather than raw orthography.
  */
 internal object MultilingualPhonemizer {

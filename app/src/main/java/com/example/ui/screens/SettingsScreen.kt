@@ -1050,7 +1050,7 @@ fun SettingsScreen(
                                 dialogueSwitchBlock = {
                                     SettingsSwitchRow(
                                         title = "Voz separada para Diálogos",
-                                        subtitle = "Alterna automaticamente para outra voz neural ou clonada nas falas entre aspas ou travessão",
+                                        subtitle = "Alterna automaticamente para outra voz neural nas falas entre aspas ou travessão",
                                         checked = preferences.ttsDialogueVoiceEnabled,
                                         onCheckedChange = onTtsDialogueVoiceEnabledChange,
                                         tag = "settings_switch_neural_dialogue_voice"

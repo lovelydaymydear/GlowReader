@@ -11,7 +11,7 @@ enum class NeuralTtsFamily(
         id = "KOKORO",
         labelPt = "Kokoro-82M Original (Sherpa-ONNX)",
         shortLabel = "Kokoro",
-        descriptionPt = "Modelo neural Kokoro-82M original em precisão total FP32 (sem chiado INT8)"
+        descriptionPt = "Modelo neural Kokoro-82M original quantizado INT8 (mais leve e rápido para telemóvel)"
     ),
     PARADEE(
         id = "PARADEE",
@@ -24,12 +24,6 @@ enum class NeuralTtsFamily(
         labelPt = "Parler / Piper VITS Open Voices",
         shortLabel = "Piper VITS",
         descriptionPt = "Vozes neurais VITS dedicadas por idioma (28+ línguas via Sherpa-ONNX)"
-    ),
-    POCKET(
-        id = "POCKET",
-        labelPt = "Pocket TTS (Kyutai Zero-Shot)",
-        shortLabel = "Pocket",
-        descriptionPt = "Clonagem neural zero-shot da Kyutai Labs em CPU com áudio de referência 24 kHz"
     ),
     PHONON(
         id = "PHONON",
@@ -58,9 +52,7 @@ data class NeuralVoicePreset(
     val kokoroLang: String = "",
     val piperSubPath: String? = null,
     val piperArchiveName: String? = null,
-    val pocketPromptPath: String? = null,
     val estimatedMb: Int = 1,
-    val supportsZeroShotClone: Boolean = false,
     val prosodyWarmth: Float = 0f,
     val prosodyPitchMul: Float = 1.0f,
     val phononVoiceName: String? = null,
@@ -77,26 +69,9 @@ data class NeuralVoicePreset(
     val isKokoroBacked: Boolean get() = family == NeuralTtsFamily.KOKORO && !kokoroSpeakerKey.isNullOrBlank() && kokoroSid >= 0
     val isParadeeBacked: Boolean get() = family == NeuralTtsFamily.PARADEE && !paradeeVoiceKey.isNullOrBlank() && paradeePackKey.isNotBlank() && !paradeeModelFile.isNullOrBlank()
     val isPiperBacked: Boolean get() = !piperArchiveName.isNullOrBlank()
-    val isPocketBacked: Boolean get() = family == NeuralTtsFamily.POCKET && !pocketPromptPath.isNullOrBlank()
     val isPhononBacked: Boolean get() = family == NeuralTtsFamily.PHONON && !phononVoiceName.isNullOrBlank() && !phononVoiceFile.isNullOrBlank() && phononModelLang.isNotBlank()
     val isKittenBacked: Boolean get() = family == NeuralTtsFamily.KITTEN && !kittenVoiceKey.isNullOrBlank() && kittenModelLang.isNotBlank()
 }
-
-data class ClonedVoiceProfile(
-    val id: String,
-    val name: String,
-    val languageCode: String,
-    val baseVoiceId: String,
-    val sampleAudioPath: String,
-    val durationMs: Long,
-    val medianF0Hz: Float,
-    val pitchRatio: Float,
-    val brightnessTilt: Float,
-    val cadenceRate: Float,
-    val referenceText: String = "",
-    val styleEmbedding256: List<Float> = emptyList(),
-    val createdAtMillis: Long = System.currentTimeMillis()
-)
 
 data class NeuralModelCreatorCredit(
     val id: String,
@@ -110,28 +85,6 @@ data class NeuralModelCreatorCredit(
 object OfflineNeuralVoiceCatalog {
 
     const val KOKORO_BASE_MODEL_ID = "__kokoro_base_82m__"
-    const val POCKET_BASE_MODEL_ID = "__pocket_kyutai_base__"
-    const val POCKET_LANG_MODEL_PREFIX = "__pocket_lang_"
-
-    fun pocketLangModelId(langPrefix: String): String =
-        "$POCKET_LANG_MODEL_PREFIX${langPrefix.substringBefore('-').lowercase().trim()}__"
-
-    fun pocketLangLabelPt(langPrefix: String): String = when (langPrefix.substringBefore('-').lowercase().trim()) {
-        "pt" -> "Português"
-        "en" -> "Inglês"
-        "es" -> "Espanhol"
-        "fr" -> "Francês"
-        "de" -> "Alemão"
-        "it" -> "Italiano"
-        "nl" -> "Holandês"
-        else -> langPrefix.uppercase()
-    }
-
-    fun pocketLangDownloadMb(langPrefix: String): Int = when (langPrefix.substringBefore('-').lowercase().trim()) {
-        "fr" -> 375
-        "en" -> 115
-        else -> 150
-    }
     const val PARADEE_PREFIX = "paradee:"
     const val LEGACY_KOKORO_PARADEE_PREFIX = "kokoro_paradee:"
     const val PARADEE_PACK_PT_BR = "pt-br"
@@ -196,49 +149,19 @@ object OfflineNeuralVoiceCatalog {
     const val SHERPA_RELEASES_BASE =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
     const val KOKORO_ARCHIVE_URL =
-        "${SHERPA_RELEASES_BASE}kokoro-multi-lang-v1_0.tar.bz2"
-    const val POCKET_ARCHIVE_URL =
-        "${SHERPA_RELEASES_BASE}sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2"
-    const val KYUTAI_VOICES_BASE =
-        "https://huggingface.co/kyutai/tts-voices/resolve/main/"
-    const val KYUTAI_VOICES_TREE_API =
-        "https://huggingface.co/api/models/kyutai/tts-voices/tree/main"
-    const val HAEX_POCKET_BASE =
-        "https://huggingface.co/haex-space/pocket-tts-sherpa-onnx/resolve/main/"
-    const val HAEX_POCKET_TREE_API =
-        "https://huggingface.co/api/models/haex-space/pocket-tts-sherpa-onnx/tree/main"
-
-    val POCKET_SUPPORTED_LANG_PREFIXES: Set<String> = setOf("pt", "en", "es", "fr", "de", "it")
-
-    val SUPPORTED_CLONE_LANGUAGES: List<Pair<String, String>> = listOf(
-        "pt-BR" to "Português (Brasil)",
-        "pt-PT" to "Português (Portugal)",
-        "en-US" to "Inglês (EUA)",
-        "es-ES" to "Espanhol",
-        "fr-FR" to "Francês",
-        "de-DE" to "Alemão",
-        "it-IT" to "Italiano"
-    )
-
-    fun isPocketLanguageSupported(languageCode: String?): Boolean {
-        val prefix = languageCode.orEmpty().substringBefore('-').lowercase()
-        return prefix in POCKET_SUPPORTED_LANG_PREFIXES
-    }
+        "${SHERPA_RELEASES_BASE}kokoro-int8-multi-lang-v1_0.tar.bz2"
 
     fun piperArchiveUrl(archiveName: String): String =
         "$SHERPA_RELEASES_BASE$archiveName"
 
-    fun kyutaiPromptUrl(promptPath: String): String =
-        "$KYUTAI_VOICES_BASE$promptPath"
-
     val CREATOR_CREDITS: List<NeuralModelCreatorCredit> = listOf(
         NeuralModelCreatorCredit(
             id = "kokoro",
-            projectName = "Kokoro-82M Multi-Lang v1.0 (FP32)",
+            projectName = "Kokoro-82M Multi-Lang v1.0 (INT8)",
             authors = "hexgrad • Yinghao Aaron Li (StyleTTS 2)",
             license = "Apache 2.0",
             sourceRepo = "huggingface.co/hexgrad/Kokoro-82M",
-            rolePt = "Modelo neural original de 82M parâmetros em precisão total FP32 via Sherpa-ONNX (35 vozes em 9 idiomas)."
+            rolePt = "Modelo neural original de 82M parâmetros quantizado em INT8 via Sherpa-ONNX (~132 MB, 35 vozes em 9 idiomas)."
         ),
         NeuralModelCreatorCredit(
             id = "paradee_tts",
@@ -255,22 +178,6 @@ object OfflineNeuralVoiceCatalog {
             license = "Apache 2.0",
             sourceRepo = "huggingface.co/eraldohug/Paradee-8M-PtBr",
             rolePt = "Modelos Paradee-8M dedicados para português do Brasil (~8,5 MB por voz: Dora e Alex)."
-        ),
-        NeuralModelCreatorCredit(
-            id = "pocket_tts",
-            projectName = "Pocket TTS (Kyutai Labs)",
-            authors = "Kyutai Labs — Alexandre Défossez, Neil Zeghidour, Manu Orsini et al.",
-            license = "CC-BY-4.0 / Apache 2.0",
-            sourceRepo = "github.com/kyutai-labs/pocket-tts • huggingface.co/kyutai/tts-voices",
-            rolePt = "Arquitetura flow/LM leve para clonagem zero-shot real em CPU com áudio de referência e vozes como Rafael."
-        ),
-        NeuralModelCreatorCredit(
-            id = "pocket_tts_multilang",
-            projectName = "Pocket TTS Multi-Lingual Sherpa-ONNX",
-            authors = "haex-space & Colaboradores Open Source",
-            license = "Apache 2.0 / CC-BY-4.0",
-            sourceRepo = "huggingface.co/haex-space/pocket-tts-sherpa-onnx",
-            rolePt = "Conversões e modelos Pocket TTS multilíngues em ONNX para português, espanhol, francês, italiano e alemão."
         ),
         NeuralModelCreatorCredit(
             id = "piper_vits",
@@ -416,24 +323,7 @@ object OfflineNeuralVoiceCatalog {
         NeuralVoicePreset("parler:hi_in_pratham", "Pratham (Piper HI)", NeuralTtsFamily.PARLER, "hi-IN", "Hindi", "Masculina", "Hindi expressiva", piperArchiveName = "vits-piper-hi_IN-pratham-medium-int8.tar.bz2", estimatedMb = 64),
         NeuralVoicePreset("parler:fa_ir_amir", "Amir (Piper FA)", NeuralTtsFamily.PARLER, "fa-IR", "Persa", "Masculina", "Persa clara", piperArchiveName = "vits-piper-fa_IR-amir-medium-int8.tar.bz2", estimatedMb = 64),
         NeuralVoicePreset("parler:sw_cd_lanfrica", "Lanfrica (Piper SW)", NeuralTtsFamily.PARLER, "sw-CD", "Suaíli", "Masculina", "Suaíli africana", piperArchiveName = "vits-piper-sw_CD-lanfrica-medium-int8.tar.bz2", estimatedMb = 64),
-        NeuralVoicePreset("parler:cy_gb_gwryw_gogleddol", "Gogleddol (Piper CY)", NeuralTtsFamily.PARLER, "cy-GB", "Galês", "Masculina", "Galesa tradicional", piperArchiveName = "vits-piper-cy_GB-gwryw_gogleddol-medium-int8.tar.bz2", estimatedMb = 64),
-
-        // ==================== KYUTAI POCKET TTS (Prompts oficiais kyutai/tts-voices, zero-shot real) ====================
-        NeuralVoicePreset("pocket:rafael", "Pocket Rafael (Kyutai PT-BR)", NeuralTtsFamily.POCKET, "pt-BR", "Português (Brasil)", "Masculina", "Voz brasileira oficial Rafael • fluxo contínuo em CPU e clonagem zero-shot", pocketPromptPath = "rafael.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:alba_casual", "Pocket Alba Casual (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt oficial Alba casual • fluxo contínuo em CPU", pocketPromptPath = "alba-mackenna/casual.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:alba_announcer", "Pocket Alba Narradora (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt oficial Alba locução • articulada para audiobooks", pocketPromptPath = "alba-mackenna/announcer.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:vctk_p225", "Pocket Clara VCTK (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Feminina", "Prompt VCTK p225 realçado • britânica nítida", pocketPromptPath = "vctk/p225_023_enhanced.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:vctk_p226", "Pocket Arthur VCTK (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Masculina", "Prompt VCTK p226 realçado • timbre masculino sereno", pocketPromptPath = "vctk/p226_023_enhanced.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:bill_boerst", "Pocket Bill (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Masculina", "Prompt Voice-Zero Bill • narrador maduro", pocketPromptPath = "voice-zero/bill_boerst.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:caro_davy", "Pocket Caro (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt Voice-Zero Caro • calorosa e fluida", pocketPromptPath = "voice-zero/caro_davy.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:peter_yearsley", "Pocket Peter (Kyutai UK)", NeuralTtsFamily.POCKET, "en-GB", "Inglês (Reino Unido)", "Masculina", "Prompt Voice-Zero Peter • dicção clássica", pocketPromptPath = "voice-zero/peter_yearsley.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:expresso_f", "Pocket Expresso Feminina (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Prompt Expresso conversacional feminino", pocketPromptPath = "expresso/ex01-ex02_default_001_channel1_168s.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:expresso_m", "Pocket Expresso Masculina (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Masculina", "Prompt Expresso conversacional masculino", pocketPromptPath = "expresso/ex01-ex02_default_001_channel2_198s.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:default_voice", "Pocket Bria Padrão (Kyutai)", NeuralTtsFamily.POCKET, "en-US", "Inglês (EUA)", "Feminina", "Voz padrão Unmute/Bria da Kyutai Labs", pocketPromptPath = "unmute-prod-website/default_voice.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:estelle", "Pocket Estelle (Kyutai FR)", NeuralTtsFamily.POCKET, "fr-FR", "Francês", "Feminina", "Voz francesa oficial Estelle da Kyutai Labs", pocketPromptPath = "estelle.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:giovanni", "Pocket Giovanni (Kyutai IT)", NeuralTtsFamily.POCKET, "it-IT", "Italiano", "Masculina", "Voz italiana oficial Giovanni da Kyutai Labs", pocketPromptPath = "giovanni.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:lola", "Pocket Lola (Kyutai ES)", NeuralTtsFamily.POCKET, "es-ES", "Espanhol", "Feminina", "Voz espanhola oficial Lola da Kyutai Labs", pocketPromptPath = "lola.wav", estimatedMb = 1, supportsZeroShotClone = true),
-        NeuralVoicePreset("pocket:juergen", "Pocket Juergen (Kyutai DE)", NeuralTtsFamily.POCKET, "de-DE", "Alemão", "Masculina", "Voz alemã oficial Juergen da Kyutai Labs", pocketPromptPath = "juergen.wav", estimatedMb = 1, supportsZeroShotClone = true)
+        NeuralVoicePreset("parler:cy_gb_gwryw_gogleddol", "Gogleddol (Piper CY)", NeuralTtsFamily.PARLER, "cy-GB", "Galês", "Masculina", "Galesa tradicional", piperArchiveName = "vits-piper-cy_GB-gwryw_gogleddol-medium-int8.tar.bz2", estimatedMb = 64)
     )
 
     // ==================== PHONON (Gradium on-device, catálogo gradium/phonon-voices) ====================
@@ -787,8 +677,6 @@ object OfflineNeuralVoiceCatalog {
         }
         return when (id) {
             "kokoro:em_santa" -> findVoice("kokoro:em_alex")
-            "pocket:alba_pt", "pocket:azelma_en" -> findVoice("pocket:alba_casual")
-            "pocket:marius_pt", "pocket:jean_en" -> findVoice("pocket:rafael")
             else -> null
         }
     }
@@ -842,211 +730,6 @@ object OfflineNeuralVoiceCatalog {
             seen.putIfAbsent(prefix, label)
         }
         return seen.entries.map { it.key to it.value }
-    }
-
-    fun decodeClonedVoicesJson(raw: String?): List<ClonedVoiceProfile> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val parser = SimpleJsonReader(raw)
-            val root = parser.parseValue() as? List<*> ?: return@runCatching emptyList()
-            buildList {
-                for (entry in root) {
-                    val map = entry as? Map<*, *> ?: continue
-                    val id = map["id"] as? String ?: ""
-                    val name = map["name"] as? String ?: ""
-                    if (id.isBlank() || name.isBlank()) continue
-                    val embRaw = map["emb"] as? List<*>
-                    val emb = embRaw?.mapNotNull { (it as? Number)?.toFloat() } ?: emptyList()
-                    add(
-                        ClonedVoiceProfile(
-                            id = id,
-                            name = name,
-                            languageCode = (map["lang"] as? String)?.ifBlank { null } ?: "pt-BR",
-                            baseVoiceId = (map["baseVoiceId"] as? String)?.ifBlank { null } ?: "kokoro:pf_dora",
-                            sampleAudioPath = (map["samplePath"] as? String).orEmpty(),
-                            durationMs = (map["durationMs"] as? Number)?.toLong() ?: 0L,
-                            medianF0Hz = (map["f0"] as? Number)?.toFloat() ?: 165f,
-                            pitchRatio = ((map["pitchRatio"] as? Number)?.toFloat() ?: 1f).coerceIn(0.68f, 1.48f),
-                            brightnessTilt = ((map["brightness"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f),
-                            cadenceRate = ((map["cadence"] as? Number)?.toFloat() ?: 1f).coerceIn(0.75f, 1.25f),
-                            referenceText = (map["refText"] as? String).orEmpty(),
-                            styleEmbedding256 = emb,
-                            createdAtMillis = (map["ts"] as? Number)?.toLong() ?: System.currentTimeMillis()
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    fun encodeClonedVoicesJson(list: List<ClonedVoiceProfile>): String {
-        val sb = StringBuilder(list.size * 256 + 4)
-        sb.append('[')
-        list.forEachIndexed { idx, c ->
-            if (idx > 0) sb.append(',')
-            sb.append('{')
-            sb.append("\"id\":").append(jsonQuote(c.id))
-            sb.append(",\"name\":").append(jsonQuote(c.name))
-            sb.append(",\"lang\":").append(jsonQuote(c.languageCode))
-            sb.append(",\"baseVoiceId\":").append(jsonQuote(c.baseVoiceId))
-            sb.append(",\"samplePath\":").append(jsonQuote(c.sampleAudioPath))
-            sb.append(",\"durationMs\":").append(c.durationMs)
-            sb.append(",\"f0\":").append(if (c.medianF0Hz.isFinite()) c.medianF0Hz else 165f)
-            sb.append(",\"pitchRatio\":").append(if (c.pitchRatio.isFinite()) c.pitchRatio else 1f)
-            sb.append(",\"brightness\":").append(if (c.brightnessTilt.isFinite()) c.brightnessTilt else 0.5f)
-            sb.append(",\"cadence\":").append(if (c.cadenceRate.isFinite()) c.cadenceRate else 1f)
-            if (c.referenceText.isNotBlank()) {
-                sb.append(",\"refText\":").append(jsonQuote(c.referenceText))
-            }
-            sb.append(",\"ts\":").append(c.createdAtMillis)
-            if (c.styleEmbedding256.isNotEmpty()) {
-                sb.append(",\"emb\":[")
-                c.styleEmbedding256.forEachIndexed { eIdx, v ->
-                    if (eIdx > 0) sb.append(',')
-                    sb.append(if (v.isFinite()) v else 0f)
-                }
-                sb.append(']')
-            }
-            sb.append('}')
-        }
-        sb.append(']')
-        return sb.toString()
-    }
-
-    private fun jsonQuote(value: String): String {
-        val sb = StringBuilder(value.length + 4)
-        sb.append('"')
-        for (ch in value) {
-            when (ch) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\b' -> sb.append("\\b")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                else -> if (ch.code < 0x20) {
-                    sb.append(String.format("\\u%04x", ch.code))
-                } else {
-                    sb.append(ch)
-                }
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
-
-    private class SimpleJsonReader(private val s: String) {
-        private var pos = 0
-
-        fun parseValue(): Any? {
-            skipWs()
-            if (pos >= s.length) return null
-            return when (s[pos]) {
-                '{' -> parseObject()
-                '[' -> parseArray()
-                '"' -> parseString()
-                't' -> { pos += 4; true }
-                'f' -> { pos += 5; false }
-                'n' -> { pos += 4; null }
-                else -> parseNumber()
-            }
-        }
-
-        private fun parseObject(): Map<String, Any?> {
-            pos++ // '{'
-            val map = LinkedHashMap<String, Any?>()
-            skipWs()
-            if (pos < s.length && s[pos] == '}') {
-                pos++
-                return map
-            }
-            while (pos < s.length) {
-                skipWs()
-                val key = parseString()
-                skipWs()
-                if (pos < s.length && s[pos] == ':') pos++
-                val valObj = parseValue()
-                map[key] = valObj
-                skipWs()
-                if (pos < s.length && s[pos] == ',') {
-                    pos++
-                } else if (pos < s.length && s[pos] == '}') {
-                    pos++
-                    break
-                } else {
-                    break
-                }
-            }
-            return map
-        }
-
-        private fun parseArray(): List<Any?> {
-            pos++ // '['
-            val list = ArrayList<Any?>()
-            skipWs()
-            if (pos < s.length && s[pos] == ']') {
-                pos++
-                return list
-            }
-            while (pos < s.length) {
-                list.add(parseValue())
-                skipWs()
-                if (pos < s.length && s[pos] == ',') {
-                    pos++
-                } else if (pos < s.length && s[pos] == ']') {
-                    pos++
-                    break
-                } else {
-                    break
-                }
-            }
-            return list
-        }
-
-        private fun parseString(): String {
-            if (pos >= s.length || s[pos] != '"') return ""
-            pos++ // '"'
-            val sb = StringBuilder()
-            while (pos < s.length) {
-                val c = s[pos++]
-                if (c == '"') break
-                if (c == '\\' && pos < s.length) {
-                    when (val esc = s[pos++]) {
-                        '"', '\\', '/' -> sb.append(esc)
-                        'b' -> sb.append('\b')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        'u' -> if (pos + 4 <= s.length) {
-                            val code = s.substring(pos, pos + 4).toIntOrNull(16) ?: 0
-                            sb.append(code.toChar())
-                            pos += 4
-                        }
-                        else -> sb.append(esc)
-                    }
-                } else {
-                    sb.append(c)
-                }
-            }
-            return sb.toString()
-        }
-
-        private fun parseNumber(): Number {
-            val start = pos
-            while (pos < s.length && s[pos] !in charArrayOf(',', '}', ']', ' ', '\n', '\r', '\t')) {
-                pos++
-            }
-            val token = s.substring(start, pos)
-            return if (token.contains('.') || token.contains('e') || token.contains('E')) {
-                token.toDoubleOrNull() ?: 0.0
-            } else {
-                token.toLongOrNull() ?: 0L
-            }
-        }
-
-        private fun skipWs() {
-            while (pos < s.length && s[pos].isWhitespace()) pos++
-        }
     }
 }
 

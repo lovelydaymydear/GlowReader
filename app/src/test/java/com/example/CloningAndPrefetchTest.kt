@@ -5,7 +5,7 @@ import com.example.engine.PrefetchEngineKind
 import com.example.engine.PrefetchEngineProfile
 import com.example.engine.PrefetchEngineProfiles
 import com.example.engine.SynthesizedSegment
-import com.example.engine.VoiceCloningAnalyzer
+import com.example.engine.NeuralAudioDsp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,13 +20,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -48,8 +45,8 @@ class CloningAndPrefetchTest {
     fun resampleSincMono_attenuatesAliasingBetterThanCubicWhenDownsampling48kTo24k() {
         // 18 kHz lies above the 24 kHz Nyquist (12 kHz) and aliases to 6 kHz without anti-aliasing.
         val highTone = sine(18_000f, 48_000, 0.25f, amp = 0.5f)
-        val sincOut = VoiceCloningAnalyzer.resampleSincMono(highTone, 48_000, 24_000)
-        val cubicOut = VoiceCloningAnalyzer.resampleCubicMono(highTone, 48_000, 24_000)
+        val sincOut = NeuralAudioDsp.resampleSincMono(highTone, 48_000, 24_000)
+        val cubicOut = NeuralAudioDsp.resampleCubicMono(highTone, 48_000, 24_000)
         val sincRms = rms(sincOut, 200, sincOut.size - 200)
         val cubicRms = rms(cubicOut, 200, cubicOut.size - 200)
         assertTrue(
@@ -59,75 +56,9 @@ class CloningAndPrefetchTest {
 
         // 220 Hz female fundamental must remain intact.
         val voiceTone = sine(220f, 48_000, 0.25f, amp = 0.5f)
-        val voiceOut = VoiceCloningAnalyzer.resampleSincMono(voiceTone, 48_000, 24_000)
+        val voiceOut = NeuralAudioDsp.resampleSincMono(voiceTone, 48_000, 24_000)
         val voiceRms = rms(voiceOut, 200, voiceOut.size - 200)
         assertTrue("Expected 220 Hz tone preserved (rms=$voiceRms)", voiceRms in 0.30f..0.40f)
-    }
-
-    @Test
-    fun selectBestSpeechWindow_prefersDenseSpeechOverQuietIntro() {
-        val sr = 24_000
-        // 6s quiet intro + 6s active speech + 4s silence = 16s total; selecting 6s window must pick active speech.
-        val intro = FloatArray(sr * 6) { 0f }
-        val speech = sine(210f, sr, 6.0f, amp = 0.3f)
-        val tail = FloatArray(sr * 4) { 0f }
-        val combined = intro + speech + tail
-
-        val chosen = VoiceCloningAnalyzer.selectBestSpeechWindow(combined, sr, maxSeconds = 6)
-        assertEquals(sr * 6, chosen.size)
-        val chosenRms = rms(chosen)
-        assertTrue("Expected active speech window (rms=$chosenRms)", chosenRms > 0.16f)
-    }
-
-    @Test
-    fun preprocessReferenceAudio_preservesFemaleVsMalePitchAndHandlesIsolatedClick() {
-        val sr = 48_000
-        val female = sine(220f, sr, 2.5f, amp = 0.08f)
-        val male = sine(115f, sr, 2.5f, amp = 0.08f)
-        // Inject a single loud button-tap click into the female sample.
-        female[sr / 2] = 0.99f
-
-        val procFemale = VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(female, sr)
-        val procMale = VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(male, sr)
-
-        val fFeat = VoiceCloningAnalyzer.extractSpeakerAcousticFeatures(procFemale, 24_000)
-        val mFeat = VoiceCloningAnalyzer.extractSpeakerAcousticFeatures(procMale, 24_000)
-
-        assertTrue("Female F0 should stay around 220 Hz (got ${fFeat.medianF0Hz})", fFeat.medianF0Hz in 190f..250f)
-        assertTrue("Male F0 should stay around 115 Hz (got ${mFeat.medianF0Hz})", mFeat.medianF0Hz in 95f..135f)
-        assertTrue("Female RMS should not be crushed by a single click (got ${rms(procFemale)})", rms(procFemale) > 0.08f)
-        assertTrue("Output peak must stay guarded <= 0.92", (procFemale.maxOfOrNull { abs(it) } ?: 0f) <= 0.925f)
-
-        // Default cap is 10 seconds at 24 kHz.
-        val longClip = sine(200f, 24_000, 14.0f, amp = 0.2f)
-        val capped = VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(longClip, 24_000)
-        assertTrue("Expected default cap <= 10s (got ${capped.size})", capped.size <= 24_000 * 10)
-    }
-
-    @Test
-    fun decodePcmBytesToMonoFloats_supports24BitAnd32BitAndFloat() {
-        // 24-bit packed stereo: L = +0.5 (0x400000), R = +0.5 -> mono ~ +0.5
-        val pcm24 = byteArrayOf(
-            0x00, 0x00, 0x40,
-            0x00, 0x00, 0x40
-        )
-        val out24 = VoiceCloningAnalyzer.decodePcmBytesToMonoFloats(pcm24, channels = 2, bitsPerSample = 24, isFloat = false)
-        assertEquals(1, out24.size)
-        assertEquals(0.5f, out24[0], 0.005f)
-
-        // 32-bit int mono: -0.5 (Int.MIN_VALUE / 2)
-        val pcm32 = ByteArray(4)
-        ByteBuffer.wrap(pcm32).order(ByteOrder.LITTLE_ENDIAN).putInt(Int.MIN_VALUE / 2)
-        val out32 = VoiceCloningAnalyzer.decodePcmBytesToMonoFloats(pcm32, channels = 1, bitsPerSample = 32, isFloat = false)
-        assertEquals(1, out32.size)
-        assertEquals(-0.5f, out32[0], 0.005f)
-
-        // 32-bit float stereo: L = 0.25, R = 0.75 -> mono 0.5
-        val pcmF = ByteArray(8)
-        ByteBuffer.wrap(pcmF).order(ByteOrder.LITTLE_ENDIAN).putFloat(0.25f).putFloat(0.75f)
-        val outF = VoiceCloningAnalyzer.decodePcmBytesToMonoFloats(pcmF, channels = 2, bitsPerSample = 32, isFloat = true)
-        assertEquals(1, outF.size)
-        assertEquals(0.5f, outF[0], 0.001f)
     }
 
     @Test
