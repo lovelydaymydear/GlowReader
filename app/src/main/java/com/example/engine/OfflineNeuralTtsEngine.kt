@@ -28,6 +28,7 @@ import org.json.JSONArray
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -52,6 +53,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -62,6 +64,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicLongArray
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.PI
@@ -82,6 +85,7 @@ data class NeuralEngineUiState(
     val downloadedVoiceIds: Set<String> = emptySet(),
     val activeDownloadId: String? = null,
     val activeDownloadProgress: Float = 0f,
+    val partialDownloadProgress: Map<String, Float> = emptyMap(),
     val hasPhononHfToken: Boolean = false,
     val clonedVoices: List<ClonedVoiceProfile> = emptyList(),
     val storageUsedMb: Float = 0f,
@@ -184,6 +188,16 @@ class OfflineNeuralTtsEngine(context: Context) {
                 }
             }
         }
+        val partialDownloads = scanPartialDownloadProgress(
+            kokoroReady = kokoroReady && !kokoroLegacyInt8,
+            pocketReady = pocketReady,
+            pocketReadyLangs = pocketReadyLangs,
+            kittenReady = kittenReady,
+            phononReadyLangs = phononReadyLangs,
+            paradeePtReady = paradeePtReady,
+            paradeeMultiReady = paradeeMultiReady,
+            downloadedVoiceIds = downloaded
+        )
         val totalBytes = calculateDirBytes(rootDir)
         _state.update {
             it.copy(
@@ -199,9 +213,219 @@ class OfflineNeuralTtsEngine(context: Context) {
                 isPhononMultilingualReady = phononMultiReady,
                 hasPhononHfToken = phononHfToken().isNotBlank(),
                 downloadedVoiceIds = downloaded,
+                partialDownloadProgress = partialDownloads,
                 storageUsedMb = (totalBytes / (1024f * 1024f))
             )
         }
+    }
+
+    private fun scanPartialDownloadProgress(
+        kokoroReady: Boolean,
+        pocketReady: Boolean,
+        pocketReadyLangs: Set<String>,
+        kittenReady: Boolean,
+        phononReadyLangs: Set<String>,
+        paradeePtReady: Boolean,
+        paradeeMultiReady: Boolean,
+        downloadedVoiceIds: Set<String>
+    ): Map<String, Float> {
+        val partials = LinkedHashMap<String, Float>()
+        if (!kokoroReady) {
+            partialArchiveProgress(kokoroDir)?.let { partials[OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID] = it }
+        }
+        if (!pocketReady) {
+            partialArchiveProgress(pocketDir)?.let { partials[OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID] = it }
+        }
+        OfflineNeuralVoiceCatalog.POCKET_SUPPORTED_LANG_PREFIXES
+            .filter { it != "en" && it !in pocketReadyLangs }
+            .forEach { lang ->
+                val langDir = pocketLangDir(lang)
+                val prog = partialArchiveProgress(langDir)
+                    ?: partialPocketStagingProgress(File(rootDir, "${langDir.name}.staging"))
+                if (prog != null) {
+                    partials[OfflineNeuralVoiceCatalog.pocketLangModelId(lang)] = prog
+                }
+            }
+        val kittenLang = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG
+        if (!kittenReady) {
+            val weights = listOf(
+                "vocab.json" to 0.01f,
+                OfflineNeuralVoiceCatalog.kittenVoicesFile(kittenLang) to 0.10f,
+                OfflineNeuralVoiceCatalog.kittenModelFile(kittenLang) to 0.89f
+            )
+            partialStagingProgress(File(kittenRootDir, "kitten-$kittenLang.staging"), weights)?.let {
+                partials[OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID] = it
+            }
+        }
+        val phononDefault = OfflineNeuralVoiceCatalog.PHONON_DEFAULT_LANG
+        if (phononDefault !in phononReadyLangs) {
+            val weights = listOf(
+                "config.json" to 0.02f,
+                "tokenizer.json" to 0.06f,
+                "model.q8.gguf" to 0.90f,
+                "default-voice.safetensors" to 0.02f
+            )
+            partialStagingProgress(File(phononRootDir, "phonon-$phononDefault.staging"), weights)?.let {
+                partials[OfflineNeuralVoiceCatalog.phononBaseModelId(phononDefault)] = it
+            }
+        }
+        if (!paradeePtReady) {
+            partialParadeeProgress(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR)?.let {
+                partials[OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID] = it
+            }
+        }
+        if (!paradeeMultiReady) {
+            partialParadeeProgress(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI)?.let {
+                partials[OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID] = it
+            }
+        }
+        OfflineNeuralVoiceCatalog.ALL_VOICES.forEach { preset ->
+            if (preset.id in downloadedVoiceIds) return@forEach
+            if (preset.isPiperBacked) {
+                partialArchiveProgress(File(piperDir, safeFileBase(preset.id)))?.let {
+                    partials[preset.id] = it
+                }
+            }
+        }
+        return partials
+    }
+
+    private fun partialArchiveProgress(destDir: File): Float? {
+        val archive = File(destDir.parentFile, "${destDir.name}.tar.bz2")
+        if (archive.isFile && archive.length() > 0L) return 0.80f
+        val (downloaded, total) = ResumableDownloadCheckpoint.readPartialBytes(archive) ?: return null
+        if (total <= 0L || downloaded <= 0L) return null
+        return ((downloaded.toDouble() / total.toDouble()).toFloat() * 0.80f).coerceIn(0.01f, 0.79f)
+    }
+
+    private fun partialStagingProgress(stagingDir: File, weights: List<Pair<String, Float>>): Float? {
+        if (!stagingDir.isDirectory) return null
+        var sum = 0f
+        var anyFound = false
+        for ((name, weight) in weights) {
+            val file = File(stagingDir, name)
+            val part = ResumableDownloadCheckpoint.partFileForDest(file)
+            if (file.isFile && file.length() > 0L && !part.exists()) {
+                sum += weight
+                anyFound = true
+            } else {
+                ResumableDownloadCheckpoint.readPartialBytes(file)?.let { (d, t) ->
+                    if (t > 0L) {
+                        sum += weight * (d.toFloat() / t.toFloat()).coerceIn(0f, 1f)
+                        anyFound = true
+                    }
+                }
+            }
+        }
+        return if (anyFound && sum > 0.005f) sum.coerceIn(0.01f, 0.99f) else null
+    }
+
+    private fun partialPocketStagingProgress(stagingDir: File): Float? {
+        if (!stagingDir.isDirectory) return null
+        var sum = 0f
+        var anyFound = false
+        for ((candidates, weight) in POCKET_STAGING_SLOT_WEIGHTS) {
+            var matched = false
+            for (name in candidates) {
+                val file = File(stagingDir, name)
+                val part = ResumableDownloadCheckpoint.partFileForDest(file)
+                if (file.isFile && file.length() > 0L && !part.exists()) {
+                    sum += weight
+                    anyFound = true
+                    matched = true
+                    break
+                }
+                val partial = ResumableDownloadCheckpoint.readPartialBytes(file)
+                if (partial != null && partial.second > 0L) {
+                    sum += weight * (partial.first.toFloat() / partial.second.toFloat()).coerceIn(0f, 1f)
+                    anyFound = true
+                    matched = true
+                    break
+                }
+            }
+            if (!matched) continue
+        }
+        return if (anyFound && sum > 0.005f) sum.coerceIn(0.01f, 0.99f) else null
+    }
+
+    private fun partialParadeeProgress(packKey: String): Float? {
+        val dir = paradeePackDir(packKey)
+        if (!dir.isDirectory) return null
+        val models = OfflineNeuralVoiceCatalog.paradeeVoicesForPack(packKey)
+            .mapNotNull { it.paradeeModelFile?.takeIf { f -> f.isNotBlank() } }
+            .distinct()
+        if (models.isEmpty()) return null
+        val perModel = 1f / models.size
+        var sum = 0f
+        var hasPartFile = false
+        var installed = 0
+        for (name in models) {
+            val file = File(dir, name)
+            val part = ResumableDownloadCheckpoint.partFileForDest(file)
+            if (file.isFile && file.length() >= ParadeeTtsEngine.MIN_MODEL_BYTES && !part.exists()) {
+                sum += perModel
+                installed++
+            } else {
+                ResumableDownloadCheckpoint.readPartialBytes(file)?.let { (d, t) ->
+                    if (t > 0L) {
+                        sum += perModel * (d.toFloat() / t.toFloat()).coerceIn(0f, 1f)
+                        hasPartFile = true
+                    }
+                }
+            }
+        }
+        if (installed == models.size) return null
+        if (!hasPartFile && installed == 0) return null
+        return sum.coerceIn(0.01f, 0.99f)
+    }
+
+    private fun deleteArchiveArtifacts(destDir: File) {
+        val archive = File(destDir.parentFile, "${destDir.name}.tar.bz2")
+        ResumableDownloadCheckpoint.deletePartAndMeta(archive)
+        runCatching { archive.delete() }
+        runCatching { File(destDir.parentFile, "${destDir.name}.staging").deleteRecursively() }
+    }
+
+    private fun deleteParadeePartArtifacts(dir: File) {
+        if (!dir.isDirectory) return
+        dir.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".part") || f.name.endsWith(".part.meta") || f.name.endsWith(".part.meta.tmp")) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    suspend fun discardPartialDownload(downloadId: String) = withContext(Dispatchers.IO) {
+        if (_state.value.activeDownloadId == downloadId) return@withContext
+        when {
+            downloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID -> deleteArchiveArtifacts(kokoroDir)
+            downloadId == OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID -> deleteArchiveArtifacts(pocketDir)
+            downloadId.startsWith("__pocket_lang_") -> {
+                val lang = downloadId.removePrefix("__pocket_lang_").removeSuffix("__").lowercase(Locale.US)
+                if (lang.isNotBlank()) deleteArchiveArtifacts(pocketLangDir(lang))
+            }
+            downloadId == OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID -> {
+                val lang = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG
+                runCatching { File(kittenRootDir, "kitten-$lang.staging").deleteRecursively() }
+            }
+            downloadId == OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID -> {
+                deleteParadeePartArtifacts(paradeePackDir(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR))
+            }
+            downloadId == OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID -> {
+                deleteParadeePartArtifacts(paradeePackDir(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI))
+            }
+            downloadId.startsWith("__phonon_base_") -> {
+                val lang = downloadId.removePrefix("__phonon_base_").removeSuffix("__").lowercase(Locale.US)
+                if (lang.isNotBlank()) runCatching { File(phononRootDir, "phonon-$lang.staging").deleteRecursively() }
+            }
+            else -> {
+                val preset = resolvePresetOrLegacyAlias(downloadId)
+                if (preset != null && preset.isPiperBacked) {
+                    deleteArchiveArtifacts(File(piperDir, safeFileBase(preset.id)))
+                }
+            }
+        }
+        refreshLocalInventory()
     }
 
     fun kokoroPrecisionTag(): String = when {
@@ -409,16 +633,72 @@ class OfflineNeuralTtsEngine(context: Context) {
         activeDownloadJob?.cancel()
     }
 
+    private fun initialProgressForDownload(downloadId: String): Float =
+        (_state.value.partialDownloadProgress[downloadId] ?: 0.02f).coerceIn(0.02f, 0.95f)
+
+    private suspend fun handleDownloadPaused(
+        downloadId: String,
+        taskId: String,
+        pausedTitle: String
+    ) {
+        _state.update {
+            it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
+        }
+        val savedPct = withContext(NonCancellable) {
+            refreshLocalInventory()
+            ((_state.value.partialDownloadProgress[downloadId] ?: 0f) * 100f).roundToInt().coerceIn(0, 99)
+        }
+        if (savedPct > 0) {
+            DownloadNotificationBridge.pauseTask(
+                context = appContext,
+                taskId = taskId,
+                pausedTitle = pausedTitle,
+                pausedDetail = "Progresso salvo em $savedPct%. Abra o app para continuar."
+            )
+        } else {
+            DownloadNotificationBridge.completeTask(appContext, taskId)
+        }
+    }
+
+    private suspend fun handleDownloadFailed(
+        downloadId: String,
+        taskId: String,
+        errorTitle: String,
+        rawMessage: String
+    ): String {
+        val savedPct = withContext(NonCancellable) {
+            refreshLocalInventory()
+            ((_state.value.partialDownloadProgress[downloadId] ?: 0f) * 100f).roundToInt().coerceIn(0, 99)
+        }
+        val msg = if (savedPct > 0 && !rawMessage.contains("Progresso salvo", ignoreCase = true)) {
+            "$rawMessage Progresso salvo em $savedPct% — toque para continuar."
+        } else {
+            rawMessage
+        }
+        _state.update {
+            it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
+        }
+        DownloadNotificationBridge.failTask(
+            context = appContext,
+            taskId = taskId,
+            errorTitle = errorTitle,
+            errorDetail = msg
+        )
+        return msg
+    }
+
     suspend fun downloadKokoroBaseModel(): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
-            val taskId = "neural:${OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID}"
+            val downloadId = OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
+            val taskId = "neural:$downloadId"
             val taskTitle = "Baixando Kokoro-82M Offline"
+            val startProg = initialProgressForDownload(downloadId)
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
-                        activeDownloadId = OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID,
-                        activeDownloadProgress = 0.02f,
+                        activeDownloadId = downloadId,
+                        activeDownloadProgress = startProg,
                         lastError = null
                     )
                 }
@@ -426,8 +706,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Conectando em alta velocidade...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Conectando em alta velocidade...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -450,23 +730,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                handleDownloadPaused(downloadId, taskId, "Download do Kokoro-82M pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Kokoro multi-lang archive download failed", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar Kokoro-82M Multi-Lang."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar Kokoro-82M",
-                    errorDetail = msg
-                )
+                handleDownloadFailed(downloadId, taskId, "Erro ao baixar Kokoro-82M", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -491,15 +760,17 @@ class OfflineNeuralTtsEngine(context: Context) {
             )
         }
         downloadMutex.withLock {
-            val taskId = "neural:${OfflineNeuralVoiceCatalog.pocketLangModelId(lang)}"
+            val downloadId = OfflineNeuralVoiceCatalog.pocketLangModelId(lang)
+            val taskId = "neural:$downloadId"
             val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(lang)
             val taskTitle = "Baixando Pocket $label"
+            val startProg = initialProgressForDownload(downloadId)
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
-                        activeDownloadId = OfflineNeuralVoiceCatalog.pocketLangModelId(lang),
-                        activeDownloadProgress = 0.02f,
+                        activeDownloadId = downloadId,
+                        activeDownloadProgress = startProg,
                         lastError = null
                     )
                 }
@@ -507,8 +778,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Conectando em alta velocidade...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Conectando em alta velocidade...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -536,23 +807,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                handleDownloadPaused(downloadId, taskId, "Download do Pocket $label pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Pocket language model download failed ($lang)", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar o modelo Pocket $label."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar Pocket $label",
-                    errorDetail = msg
-                )
+                handleDownloadFailed(downloadId, taskId, "Erro ao baixar Pocket $label", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -564,14 +824,16 @@ class OfflineNeuralTtsEngine(context: Context) {
 
     suspend fun downloadPocketBaseModel(): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
-            val taskId = "neural:${OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID}"
+            val downloadId = OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
+            val taskId = "neural:$downloadId"
             val taskTitle = "Baixando Kyutai Pocket TTS"
+            val startProg = initialProgressForDownload(downloadId)
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
-                        activeDownloadId = OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID,
-                        activeDownloadProgress = 0.02f,
+                        activeDownloadId = downloadId,
+                        activeDownloadProgress = startProg,
                         lastError = null
                     )
                 }
@@ -579,8 +841,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Conectando em alta velocidade...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Conectando em alta velocidade...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -602,23 +864,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                handleDownloadPaused(downloadId, taskId, "Download do Pocket TTS pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Pocket TTS archive download failed", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar Pocket TTS (Kyutai)."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar Pocket TTS",
-                    errorDetail = msg
-                )
+                handleDownloadFailed(downloadId, taskId, "Erro ao baixar Pocket TTS", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -641,14 +892,16 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
         return downloadMutex.withLock {
         withContext(Dispatchers.IO) {
-            val taskId = "neural:${OfflineNeuralVoiceCatalog.phononBaseModelId(lang)}"
+            val downloadId = OfflineNeuralVoiceCatalog.phononBaseModelId(lang)
+            val taskId = "neural:$downloadId"
             val taskTitle = "Baixando modelo Phonon ${lang.uppercase()}"
+            val startProg = initialProgressForDownload(downloadId)
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
-                        activeDownloadId = OfflineNeuralVoiceCatalog.phononBaseModelId(lang),
-                        activeDownloadProgress = 0.02f,
+                        activeDownloadId = downloadId,
+                        activeDownloadProgress = startProg,
                         lastError = null
                     )
                 }
@@ -656,8 +909,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Conectando ao Hugging Face...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Conectando ao Hugging Face...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -680,23 +933,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                handleDownloadPaused(downloadId, taskId, "Download do Phonon ${lang.uppercase()} pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Phonon model download failed ($lang)", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar o modelo Phonon ${lang.uppercase()}."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar Phonon ${lang.uppercase()}",
-                    errorDetail = msg
-                )
+                handleDownloadFailed(downloadId, taskId, "Erro ao baixar Phonon ${lang.uppercase()}", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -710,14 +952,16 @@ class OfflineNeuralTtsEngine(context: Context) {
     suspend fun downloadKittenBaseModel(langPrefix: String = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG): Result<Unit> = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
             val lang = langPrefix.lowercase()
-            val taskId = "neural:${OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID}"
+            val downloadId = OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID
+            val taskId = "neural:$downloadId"
             val taskTitle = "Baixando Kitten TTS 2 Nano (${lang.uppercase()})"
+            val startProg = initialProgressForDownload(downloadId)
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
-                        activeDownloadId = OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID,
-                        activeDownloadProgress = 0.02f,
+                        activeDownloadId = downloadId,
+                        activeDownloadProgress = startProg,
                         lastError = null
                     )
                 }
@@ -725,8 +969,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Conectando ao Hugging Face...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Conectando ao Hugging Face...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -749,23 +993,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                handleDownloadPaused(downloadId, taskId, "Download do Kitten TTS pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Kitten model download failed ($lang)", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar o Kitten TTS 2 Nano."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar Kitten TTS 2 Nano",
-                    errorDetail = msg
-                )
+                handleDownloadFailed(downloadId, taskId, "Erro ao baixar Kitten TTS 2 Nano", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -794,7 +1027,6 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
 
         val staging = File(kittenRootDir, "kitten-$lang.staging")
-        if (staging.exists()) staging.deleteRecursively()
         staging.mkdirs()
 
         val files = listOf(
@@ -804,44 +1036,41 @@ class OfflineNeuralTtsEngine(context: Context) {
         )
         val span = (progressEnd - progressStart).coerceAtLeast(0.01f)
         var cursor = progressStart
-        try {
-            for ((fileName, weight) in files) {
-                currentCoroutineContext().ensureActive()
-                val fileStart = cursor
-                val fileEnd = fileStart + span * weight
-                cursor = fileEnd
-                val dest = File(staging, fileName)
-                downloadFileTo(
-                    url = OfflineNeuralVoiceCatalog.kittenFileUrl(fileName),
-                    dest = dest,
-                    headers = emptyMap()
-                ) { frac, detail ->
-                    val p = fileStart + (fileEnd - fileStart) * frac
-                    _state.update { it.copy(activeDownloadProgress = p) }
-                    if (notifTaskId != null) {
-                        DownloadNotificationBridge.updateTask(
-                            context = appContext,
-                            taskId = notifTaskId,
-                            title = notifTitle,
-                            detail = "$fileName • $detail",
-                            progress = p
-                        )
-                    }
+        for ((fileName, weight) in files) {
+            currentCoroutineContext().ensureActive()
+            val fileStart = cursor
+            val fileEnd = fileStart + span * weight
+            cursor = fileEnd
+            val dest = File(staging, fileName)
+            downloadFileTo(
+                url = OfflineNeuralVoiceCatalog.kittenFileUrl(fileName),
+                dest = dest,
+                headers = emptyMap(),
+                skipIfComplete = true
+            ) { frac, detail ->
+                val p = fileStart + (fileEnd - fileStart) * frac
+                _state.update { it.copy(activeDownloadProgress = p) }
+                if (notifTaskId != null) {
+                    DownloadNotificationBridge.updateTask(
+                        context = appContext,
+                        taskId = notifTaskId,
+                        title = notifTitle,
+                        detail = "$fileName • $detail",
+                        progress = p
+                    )
                 }
             }
-            if (!KittenTtsEngine.isValidDir(staging, lang)) {
-                error("Arquivos do Kitten TTS 2 Nano vieram incompletos. Tente baixar novamente.")
-            }
-            if (dir.exists()) dir.deleteRecursively()
-            if (!staging.renameTo(dir)) {
-                staging.copyRecursively(dir, overwrite = true)
-                staging.deleteRecursively()
-            }
-            _state.update { it.copy(activeDownloadProgress = progressEnd) }
-        } catch (e: Exception) {
-            staging.deleteRecursively()
-            throw e
         }
+        if (!KittenTtsEngine.isValidDir(staging, lang)) {
+            runCatching { staging.deleteRecursively() }
+            error("Arquivos do Kitten TTS 2 Nano vieram incompletos. Tente baixar novamente.")
+        }
+        if (dir.exists()) dir.deleteRecursively()
+        if (!staging.renameTo(dir)) {
+            staging.copyRecursively(dir, overwrite = true)
+            staging.deleteRecursively()
+        }
+        _state.update { it.copy(activeDownloadProgress = progressEnd) }
     }
 
     suspend fun downloadParadeePack(packKey: String): Result<Unit> = downloadMutex.withLock {
@@ -859,17 +1088,18 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
             val taskId = "neural:$actionId"
             val taskTitle = "Baixando $label"
+            val startProg = initialProgressForDownload(actionId)
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
-                    it.copy(activeDownloadId = actionId, activeDownloadProgress = 0.02f, lastError = null)
+                    it.copy(activeDownloadId = actionId, activeDownloadProgress = startProg, lastError = null)
                 }
                 DownloadNotificationBridge.updateTask(
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Conectando ao Hugging Face...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Conectando ao Hugging Face...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -900,23 +1130,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                handleDownloadPaused(actionId, taskId, "Download de $label pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Paradee pack download failed ($cleanPack)", e)
                 val msg = e.localizedMessage ?: "Falha ao baixar $label."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar $label",
-                    errorDetail = msg
-                )
+                handleDownloadFailed(actionId, taskId, "Erro ao baixar $label", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -1018,6 +1237,10 @@ class OfflineNeuralTtsEngine(context: Context) {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            val isNotFound = e.message?.contains("HTTP 404") == true
+            if (!isNotFound && ResumableDownloadCheckpoint.readPartialBytes(dest) != null) {
+                throw e
+            }
             e
         }
 
@@ -1064,12 +1287,32 @@ class OfflineNeuralTtsEngine(context: Context) {
                 ?: return@withContext Result.failure(IllegalArgumentException("Voz neural não encontrada."))
             val taskId = "neural:$voiceId"
             val taskTitle = "Baixando voz: ${preset.displayName}"
+            val backingPartialId = when {
+                preset.isKokoroBacked -> OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
+                preset.isKittenBacked -> OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID
+                preset.isParadeeBacked -> if (preset.paradeePackKey.equals(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR, ignoreCase = true)) {
+                    OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID
+                } else {
+                    OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
+                }
+                preset.isPocketBacked -> {
+                    val lp = preset.languageCode.substringBefore('-').lowercase()
+                    if (lp == "en") OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
+                    else OfflineNeuralVoiceCatalog.pocketLangModelId(lp)
+                }
+                preset.isPhononBacked -> OfflineNeuralVoiceCatalog.phononBaseModelId(preset.phononModelLang)
+                else -> voiceId
+            }
+            val startProg = maxOf(
+                initialProgressForDownload(voiceId),
+                initialProgressForDownload(backingPartialId)
+            )
             activeDownloadJob = currentCoroutineContext()[Job]
             try {
                 _state.update {
                     it.copy(
                         activeDownloadId = voiceId,
-                        activeDownloadProgress = 0.02f,
+                        activeDownloadProgress = startProg,
                         lastError = null
                     )
                 }
@@ -1077,8 +1320,8 @@ class OfflineNeuralTtsEngine(context: Context) {
                     context = appContext,
                     taskId = taskId,
                     title = taskTitle,
-                    detail = "Preparando download acelerado...",
-                    progress = 0.02f,
+                    detail = if (startProg > 0.03f) "Retomando download (${(startProg * 100f).roundToInt()}%)..." else "Preparando download acelerado...",
+                    progress = startProg,
                     forceNotify = true,
                     onCancel = { cancelActiveDownload() }
                 )
@@ -1225,23 +1468,14 @@ class OfflineNeuralTtsEngine(context: Context) {
                 refreshLocalInventory()
                 Result.success(Unit)
             } catch (ce: CancellationException) {
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = null)
-                }
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                val trackedId = if (preset.isPiperBacked) voiceId else backingPartialId
+                handleDownloadPaused(trackedId, taskId, "Download de ${preset.displayName} pausado")
                 throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Voice download failed ($voiceId)", e)
                 val msg = e.localizedMessage ?: "Erro ao baixar pacote de voz offline."
-                _state.update {
-                    it.copy(activeDownloadId = null, activeDownloadProgress = 0f, lastError = msg)
-                }
-                DownloadNotificationBridge.failTask(
-                    context = appContext,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar ${preset.displayName}",
-                    errorDetail = msg
-                )
+                val trackedId = if (preset.isPiperBacked) voiceId else backingPartialId
+                handleDownloadFailed(trackedId, taskId, "Erro ao baixar ${preset.displayName}", msg)
                 Result.failure(e)
             } finally {
                 if (activeDownloadJob == currentCoroutineContext()[Job]) {
@@ -1618,7 +1852,6 @@ class OfflineNeuralTtsEngine(context: Context) {
         if (resolveInstalledPhononModelDir(lang) != null) return
 
         val staging = File(phononRootDir, "phonon-$lang.staging")
-        if (staging.exists()) staging.deleteRecursively()
         staging.mkdirs()
 
         val headers = phononAuthHeaders(lang)
@@ -1630,68 +1863,65 @@ class OfflineNeuralTtsEngine(context: Context) {
         )
         val span = (progressEnd - progressStart).coerceAtLeast(0.01f)
         var cursor = progressStart
-        try {
-            for ((fileName, weight) in files) {
-                currentCoroutineContext().ensureActive()
-                val fileStart = cursor
-                val fileEnd = fileStart + span * weight
-                cursor = fileEnd
-                val dest = File(staging, fileName)
-                try {
-                    downloadFileTo(
-                        url = OfflineNeuralVoiceCatalog.phononModelFileUrl(lang, fileName),
-                        dest = dest,
-                        headers = headers
-                    ) { frac, detail ->
-                        val p = fileStart + (fileEnd - fileStart) * frac
-                        _state.update { it.copy(activeDownloadProgress = p) }
-                        if (notifTaskId != null) {
-                            DownloadNotificationBridge.updateTask(
-                                context = appContext,
-                                taskId = notifTaskId,
-                                title = notifTitle,
-                                detail = "$fileName • $detail",
-                                progress = p
-                            )
-                        }
+        for ((fileName, weight) in files) {
+            currentCoroutineContext().ensureActive()
+            val fileStart = cursor
+            val fileEnd = fileStart + span * weight
+            cursor = fileEnd
+            val dest = File(staging, fileName)
+            try {
+                downloadFileTo(
+                    url = OfflineNeuralVoiceCatalog.phononModelFileUrl(lang, fileName),
+                    dest = dest,
+                    headers = headers,
+                    skipIfComplete = true
+                ) { frac, detail ->
+                    val p = fileStart + (fileEnd - fileStart) * frac
+                    _state.update { it.copy(activeDownloadProgress = p) }
+                    if (notifTaskId != null) {
+                        DownloadNotificationBridge.updateTask(
+                            context = appContext,
+                            taskId = notifTaskId,
+                            title = notifTitle,
+                            detail = "$fileName • $detail",
+                            progress = p
+                        )
                     }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    val message = e.localizedMessage.orEmpty()
-                    if (message.contains("401") || message.contains("403")) {
-                        error("Acesso negado (${message}) ao baixar $fileName do Phonon.${phononAuthHint(lang)}")
-                    }
-                    throw e
                 }
-            }
-            if (!hasValidPhononModel(staging)) {
-                error("Arquivos do modelo Phonon ${lang.uppercase()} vieram incompletos. Tente baixar novamente.")
-            }
-            val existingVoices = File(dir, "voices")
-            val preservedVoices = File(staging, "voices").apply { mkdirs() }
-            if (existingVoices.isDirectory) {
-                existingVoices.listFiles()?.forEach { f ->
-                    runCatching { f.copyTo(File(preservedVoices, f.name), overwrite = true) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val message = e.localizedMessage.orEmpty()
+                if (message.contains("401") || message.contains("403")) {
+                    error("Acesso negado (${message}) ao baixar $fileName do Phonon.${phononAuthHint(lang)}")
                 }
+                throw e
             }
-            val phononLock = synthesisLocks.computeIfAbsent("phonon") { Mutex() }
-            phononLock.withLock {
-                ttsMutex.withLock {
-                    phononTtsCache.remove(dir.name)?.let { runCatching { it.close() } }
-                    phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
-                }
-                if (dir.exists()) dir.deleteRecursively()
-                if (!staging.renameTo(dir)) {
-                    staging.copyRecursively(dir, overwrite = true)
-                    staging.deleteRecursively()
-                }
-            }
-            _state.update { it.copy(activeDownloadProgress = progressEnd) }
-        } catch (e: Exception) {
-            staging.deleteRecursively()
-            throw e
         }
+        if (!hasValidPhononModel(staging)) {
+            runCatching { staging.deleteRecursively() }
+            error("Arquivos do modelo Phonon ${lang.uppercase()} vieram incompletos. Tente baixar novamente.")
+        }
+        val existingVoices = File(dir, "voices")
+        val preservedVoices = File(staging, "voices").apply { mkdirs() }
+        if (existingVoices.isDirectory) {
+            existingVoices.listFiles()?.forEach { f ->
+                runCatching { f.copyTo(File(preservedVoices, f.name), overwrite = true) }
+            }
+        }
+        val phononLock = synthesisLocks.computeIfAbsent("phonon") { Mutex() }
+        phononLock.withLock {
+            ttsMutex.withLock {
+                phononTtsCache.remove(dir.name)?.let { runCatching { it.close() } }
+                phononTtsCache.remove(lang)?.let { runCatching { it.close() } }
+            }
+            if (dir.exists()) dir.deleteRecursively()
+            if (!staging.renameTo(dir)) {
+                staging.copyRecursively(dir, overwrite = true)
+                staging.deleteRecursively()
+            }
+        }
+        _state.update { it.copy(activeDownloadProgress = progressEnd) }
     }
 
     suspend fun deleteVoicePack(voiceId: String) = withContext(Dispatchers.IO) {
@@ -1708,11 +1938,15 @@ class OfflineNeuralTtsEngine(context: Context) {
                         val keys = ttsCache.keys.filter { it.startsWith("piper:${preset.id}") }
                         keys.forEach { k -> ttsCache.remove(k)?.let { runCatching { it.free() } } }
                     }
-                    runCatching { File(piperDir, safeFileBase(preset.id)).deleteRecursively() }
+                    val target = File(piperDir, safeFileBase(preset.id))
+                    runCatching { target.deleteRecursively() }
+                    deleteArchiveArtifacts(target)
                 }
             }
             preset.isPocketBacked -> {
-                runCatching { File(pocketPromptsDir, "${safeFileBase(preset.id)}.wav").delete() }
+                val wav = File(pocketPromptsDir, "${safeFileBase(preset.id)}.wav")
+                runCatching { wav.delete() }
+                ResumableDownloadCheckpoint.deletePartAndMeta(wav)
             }
             preset.isParadeeBacked -> {
                 val modelFileName = preset.paradeeModelFile
@@ -1756,6 +1990,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 keys.forEach { k -> ttsCache.remove(k)?.let { runCatching { it.free() } } }
             }
             runCatching { kokoroDir.deleteRecursively() }
+            deleteArchiveArtifacts(kokoroDir)
             kokoroDir.mkdirs()
         }
         refreshLocalInventory()
@@ -1779,8 +2014,9 @@ class OfflineNeuralTtsEngine(context: Context) {
                 pocketKeys.forEach { k -> ttsCache.remove(k)?.let { runCatching { it.free() } } }
             }
             runCatching { pocketDir.deleteRecursively() }
+            deleteArchiveArtifacts(pocketDir)
             runCatching { pocketPromptsDir.deleteRecursively() }
-            rootDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("pocket_lang_") }?.forEach {
+            rootDir.listFiles()?.filter { it.name.startsWith("pocket_lang_") }?.forEach {
                 runCatching { it.deleteRecursively() }
             }
             pocketDir.mkdirs()
@@ -1807,6 +2043,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 }
             }
             runCatching { langDir.deleteRecursively() }
+            runCatching { File(phononRootDir, "phonon-$lang.staging").deleteRecursively() }
             if (deleteMulti) {
                 runCatching { multiDir.deleteRecursively() }
             }
@@ -1821,6 +2058,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 kittenEngineCache.remove(lang)?.let { runCatching { it.close() } }
             }
             runCatching { kittenModelDir(lang).deleteRecursively() }
+            runCatching { File(kittenRootDir, "kitten-$lang.staging").deleteRecursively() }
         }
         refreshLocalInventory()
     }
@@ -2056,7 +2294,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     normalizedText = normalizedText,
                                     referenceAudio24k = refFloats24k,
                                     referenceText = clonedProfile.referenceText,
-                                    speed = (speechRate * clonedProfile.cadenceRate).coerceIn(0.65f, 1.85f),
+                                    speed = PocketTtsTuning.resolveEffectiveSpeed(speechRate),
                                     userPitch = pitch,
                                     voiceQuality = voiceQuality,
                                     expressiveness = expressiveness,
@@ -2155,7 +2393,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     normalizedText = normalizedText,
                                     referenceAudio24k = refFloats24k,
                                     referenceText = "",
-                                    speed = effectiveRate,
+                                    speed = PocketTtsTuning.resolveEffectiveSpeed(effectiveRate),
                                     userPitch = pitch,
                                     voiceQuality = voiceQuality,
                                     expressiveness = expressiveness,
@@ -2799,32 +3037,39 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
         val tts = getOrCreatePocketTts(langPrefix)
         val nativeRate = tts.sampleRate().takeIf { it > 0 } ?: 24_000
-        val clauses = OfflineNeuralPhonemizer.splitNeuralClauses(
-            normalizedText,
-            maxChars = voiceQuality.clauseMaxChars
+        val clauses = PocketTtsTuning.splitPocketClauses(
+            text = normalizedText,
+            voiceQuality = voiceQuality
         )
         if (clauses.isEmpty()) return Result.success(ByteArray(0) to 0L)
 
+        val refSec = referenceAudio24k.size.toFloat() / VoiceCloningAnalyzer.TARGET_SAMPLE_RATE.toFloat()
+        val extraConfig = PocketTtsTuning.resolveExtraConfig(
+            expressiveness = expressiveness,
+            maxReferenceAudioSec = refSec
+        )
         val allFloats = FloatAccumulator(clauses.size * nativeRate * 2)
         val genCfg = GenerationConfig(
-            silenceScale = (0.20f * expressiveness.silenceScaleMul).coerceIn(0.08f, 0.42f),
-            speed = speed.coerceIn(0.65f, 1.85f),
+            silenceScale = PocketTtsTuning.resolveSilenceScale(expressiveness),
+            speed = PocketTtsTuning.resolveEffectiveSpeed(speed),
             sid = 0,
             referenceAudio = referenceAudio24k,
             referenceSampleRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE,
             referenceText = referenceText.trim(),
-            numSteps = voiceQuality.pocketSteps.coerceIn(3, 12)
+            numSteps = PocketTtsTuning.resolveNumSteps(voiceQuality),
+            extra = extraConfig
         )
-        val pauseSamples = ((nativeRate.toLong() * sentencePauseMs.coerceIn(50, 800)) / 1000L).toInt().coerceAtLeast(16)
         for ((idx, clause) in clauses.withIndex()) {
             currentCoroutineContext().ensureActive()
             val generated = tts.generateWithConfig(text = clause, config = genCfg)
             val rawChunk = generated.samples
             if (rawChunk.isNotEmpty()) {
                 val cleaned = VoiceCloningAnalyzer.applyDeHarshAndDcRemoval(rawChunk, gentleDeHarsh = false)
-                applySmoothEdgeFades(cleaned, nativeRate, fadeMs = 8)
+                applySmoothEdgeFades(cleaned, nativeRate, fadeMs = 6)
                 allFloats.addAll(cleaned)
                 if (idx < clauses.lastIndex) {
+                    val pauseMs = PocketTtsTuning.resolvePauseMs(clause, sentencePauseMs)
+                    val pauseSamples = ((nativeRate.toLong() * pauseMs) / 1000L).toInt().coerceAtLeast(16)
                     allFloats.addZeros(pauseSamples)
                 }
             }
@@ -2845,7 +3090,10 @@ class OfflineNeuralTtsEngine(context: Context) {
             finalizeNativeFloatToTrimmed48kPcm(
                 nativeFloat = monoFloat,
                 nativeRate = nativeRate,
-                voiceQuality = voiceQuality
+                voiceQuality = voiceQuality,
+                trimThreshold = PocketTtsTuning.SOFT_TRIM_THRESHOLD,
+                trimLeadPadMs = PocketTtsTuning.SOFT_TRIM_LEAD_PAD_MS,
+                trimTailPadMs = PocketTtsTuning.SOFT_TRIM_TAIL_PAD_MS
             )
         )
     }
@@ -2876,7 +3124,10 @@ class OfflineNeuralTtsEngine(context: Context) {
         nativeRate: Int,
         voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
         preserveDynamics: Boolean = false,
-        forceSincResample: Boolean = false
+        forceSincResample: Boolean = false,
+        trimThreshold: Int = 180,
+        trimLeadPadMs: Int = 25,
+        trimTailPadMs: Int = 50
     ): Pair<ByteArray, Long> {
         val leveled = if (preserveDynamics) {
             VoiceCloningAnalyzer.limitPeakOnly(nativeFloat)
@@ -2890,7 +3141,13 @@ class OfflineNeuralTtsEngine(context: Context) {
                 VoiceCloningAnalyzer.resampleCubicMono(leveled, nativeRate, 48_000)
         }
         val pcmBytes = floatMonoToPcm16Le(resampled48k)
-        return trimPcmSilenceWithOffset(pcmBytes, 48_000)
+        return trimPcmSilenceWithOffset(
+            pcmBytes = pcmBytes,
+            sampleRate = 48_000,
+            threshold = trimThreshold,
+            leadPadMs = trimLeadPadMs,
+            tailPadMs = trimTailPadMs
+        )
     }
 
     private fun normalizeOutputGain(samples: FloatArray): FloatArray {
@@ -3365,34 +3622,42 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
 
         val stagingDir = File(rootDir, "${destLangDir.name}.staging")
-        if (stagingDir.exists()) runCatching { stagingDir.deleteRecursively() }
         stagingDir.mkdirs()
-        try {
-            directFiles.forEachIndexed { index, rel ->
-                currentCoroutineContext().ensureActive()
-                val fileName = rel.substringAfterLast('/')
-                downloadFileTo("${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}$rel", File(stagingDir, fileName)) { f, d ->
-                    val span = (progressEnd - progressStart) / directFiles.size.coerceAtLeast(1)
-                    val p = progressStart + index * span + f * span
-                    _state.update { it.copy(activeDownloadProgress = p) }
-                    if (notifTaskId != null) {
-                        DownloadNotificationBridge.updateTask(appContext, notifTaskId, notifTitle, "$fileName • $d", p)
-                    }
+        val rawWeights = directFiles.map { rel ->
+            pocketFileWeight(rel.substringAfterLast('/'))
+        }
+        val weightSum = rawWeights.sum().coerceAtLeast(0.01f)
+        val span = (progressEnd - progressStart).coerceAtLeast(0.01f)
+        var cursor = progressStart
+        directFiles.forEachIndexed { index, rel ->
+            currentCoroutineContext().ensureActive()
+            val fileName = rel.substringAfterLast('/')
+            val fileStart = cursor
+            val fileEnd = fileStart + span * (rawWeights[index] / weightSum)
+            cursor = fileEnd
+            downloadFileTo(
+                url = "${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}$rel",
+                dest = File(stagingDir, fileName),
+                headers = emptyMap(),
+                skipIfComplete = true
+            ) { f, d ->
+                val p = fileStart + (fileEnd - fileStart) * f
+                _state.update { it.copy(activeDownloadProgress = p) }
+                if (notifTaskId != null) {
+                    DownloadNotificationBridge.updateTask(appContext, notifTaskId, notifTitle, "$fileName • $d", p)
                 }
             }
-            if (!hasValidPocketBase(stagingDir)) {
-                error("O pacote Pocket $label veio incompleto. Tente baixar novamente.")
-            }
-            patchPocketOnnxCompatibility(stagingDir, cleanLang.uppercase(Locale.US))
-            evictPocketCacheForLang(cleanLang, destLangDir.name)
-            if (destLangDir.exists()) destLangDir.deleteRecursively()
-            if (!stagingDir.renameTo(destLangDir)) {
-                stagingDir.copyRecursively(destLangDir, overwrite = true)
-                stagingDir.deleteRecursively()
-            }
-        } catch (t: Throwable) {
+        }
+        if (!hasValidPocketBase(stagingDir)) {
             runCatching { stagingDir.deleteRecursively() }
-            throw t
+            error("O pacote Pocket $label veio incompleto. Tente baixar novamente.")
+        }
+        patchPocketOnnxCompatibility(stagingDir, cleanLang.uppercase(Locale.US))
+        evictPocketCacheForLang(cleanLang, destLangDir.name)
+        if (destLangDir.exists()) destLangDir.deleteRecursively()
+        if (!stagingDir.renameTo(destLangDir)) {
+            stagingDir.copyRecursively(destLangDir, overwrite = true)
+            stagingDir.deleteRecursively()
         }
     }
 
@@ -3429,17 +3694,30 @@ class OfflineNeuralTtsEngine(context: Context) {
     ) {
         val archiveFile = File(destDir.parentFile, "${destDir.name}.tar.bz2")
         val downloadSpan = (progressEnd - progressStart) * 0.80f
-        downloadFileTo(url, archiveFile) { frac, detail ->
-            val p = progressStart + frac * downloadSpan
-            _state.update { it.copy(activeDownloadProgress = p) }
-            if (notifTaskId != null) {
-                DownloadNotificationBridge.updateTask(
-                    context = appContext,
-                    taskId = notifTaskId,
-                    title = notifTitle,
-                    detail = detail,
-                    progress = p
-                )
+        val archiveAlreadyComplete = if (archiveFile.isFile && archiveFile.length() > 0L) {
+            val probe = probeDownloadRangeSupport(url)
+            if (!probe.reachable || probe.contentLength <= 0L || probe.contentLength == archiveFile.length()) {
+                true
+            } else {
+                runCatching { archiveFile.delete() }
+                false
+            }
+        } else {
+            false
+        }
+        if (!archiveAlreadyComplete) {
+            downloadFileTo(url, archiveFile) { frac, detail ->
+                val p = progressStart + frac * downloadSpan
+                _state.update { it.copy(activeDownloadProgress = p) }
+                if (notifTaskId != null) {
+                    DownloadNotificationBridge.updateTask(
+                        context = appContext,
+                        taskId = notifTaskId,
+                        title = notifTitle,
+                        detail = detail,
+                        progress = p
+                    )
+                }
             }
         }
 
@@ -3509,12 +3787,19 @@ class OfflineNeuralTtsEngine(context: Context) {
                 stagingDir.copyRecursively(destDir, overwrite = true)
                 stagingDir.deleteRecursively()
             }
-            _state.update { it.copy(activeDownloadProgress = progressEnd) }
-        } catch (e: Exception) {
-            stagingDir.deleteRecursively()
-            throw e
-        } finally {
             runCatching { archiveFile.delete() }
+            ResumableDownloadCheckpoint.deletePartAndMeta(archiveFile)
+            _state.update { it.copy(activeDownloadProgress = progressEnd) }
+        } catch (ce: CancellationException) {
+            runCatching { stagingDir.deleteRecursively() }
+            // Keep completed archiveFile on disk so resuming skips downloading it again.
+            throw ce
+        } catch (e: Exception) {
+            runCatching { stagingDir.deleteRecursively() }
+            // Corrupt/truncated archive: remove so next attempt downloads a clean copy.
+            runCatching { archiveFile.delete() }
+            ResumableDownloadCheckpoint.deletePartAndMeta(archiveFile)
+            throw e
         }
     }
 
@@ -3522,54 +3807,141 @@ class OfflineNeuralTtsEngine(context: Context) {
         url: String,
         dest: File,
         onProgress: (Float, String) -> Unit
-    ) = downloadFileTo(url, dest, emptyMap(), onProgress)
+    ) = downloadFileTo(url, dest, emptyMap(), false, onProgress)
+
+    private class RangeUnsupportedException(message: String) : IOException(message)
+
+    private suspend fun <T> executeCancellable(req: Request, block: (okhttp3.Response) -> T): T {
+        val call = httpClient.newCall(req)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { call.cancel() }
+            }
+        }
+        return try {
+            call.execute().use(block)
+        } finally {
+            handle?.dispose()
+        }
+    }
 
     private suspend fun downloadFileTo(
         url: String,
         dest: File,
         headers: Map<String, String>,
+        skipIfComplete: Boolean = false,
         onProgress: (Float, String) -> Unit
     ) {
         dest.parentFile?.mkdirs()
-        val partFile = File(dest.parentFile, "${dest.name}.part")
-        runCatching { if (partFile.exists()) partFile.delete() }
+        val partFile = ResumableDownloadCheckpoint.partFileForDest(dest)
+        val metaFile = ResumableDownloadCheckpoint.metaFileForPart(partFile)
+        if (skipIfComplete && dest.isFile && dest.length() > 0L && !partFile.exists()) {
+            onProgress(1f, "Já baixado")
+            return
+        }
+        if (partFile.isFile && !metaFile.isFile) {
+            // Legacy orphan .part without a range checkpoint cannot be safely resumed.
+            runCatching { partFile.delete() }
+        }
 
         val probe = probeDownloadRangeSupport(url, headers)
+        if (!probe.reachable) {
+            throw IOException("Sem conexão com o servidor. Verifique sua internet e toque para continuar.")
+        }
+        if (probe.httpCode in 400..599 && probe.httpCode != 405 && probe.httpCode != 501) {
+            error("Download HTTP ${probe.httpCode} para ${dest.name}")
+        }
         val totalLen = probe.contentLength
         val canParallel = probe.acceptsRanges && totalLen >= 2_000_000L
 
-        try {
-            var parallelOk = false
-            if (canParallel) {
-                parallelOk = runCatching {
-                    downloadParallelRanges(probe.resolvedUrl, partFile, totalLen, headers, onProgress)
-                    partFile.exists() && partFile.length() == totalLen
-                }.getOrElse { ce ->
-                    if (ce is CancellationException) throw ce
-                    Log.w(TAG, "Parallel range download fallback to single stream for $url", ce)
-                    false
-                }
-                if (!parallelOk) {
-                    runCatching { if (partFile.exists()) partFile.delete() }
-                }
+        val savedCp = if (partFile.isFile) ResumableDownloadCheckpoint.load(metaFile) else null
+        var validCp: ResumableDownloadCheckpoint? = null
+        if (savedCp != null) {
+            val serverMatches = savedCp.matchesServer(url, totalLen, probe.etag, probe.lastModified)
+            val fileLengthValid = when (savedCp.mode) {
+                DownloadResumeMode.PARALLEL -> totalLen > 0L && partFile.length() == totalLen
+                DownloadResumeMode.SINGLE -> totalLen <= 0L || partFile.length() <= totalLen
             }
-            if (!parallelOk) {
-                downloadSingleStreamFast(probe.resolvedUrl, partFile, totalLen, headers, onProgress)
-                if (totalLen > 0L && partFile.length() != totalLen) {
-                    error("Download incompleto (${partFile.length()} de $totalLen bytes).")
-                }
+            if (serverMatches && fileLengthValid) {
+                validCp = savedCp
+            } else {
+                ResumableDownloadCheckpoint.deletePartAndMeta(dest)
             }
-            if (dest.exists()) dest.delete()
-            if (!partFile.renameTo(dest)) {
-                partFile.copyTo(dest, overwrite = true)
-                partFile.delete()
-            }
-            val mb = totalLen.takeIf { it > 0L }?.let { String.format(Locale.US, "%.1f MB", it / (1024f * 1024f)) } ?: "Concluído"
-            onProgress(1f, mb)
-        } catch (t: Throwable) {
-            runCatching { partFile.delete() }
-            throw t
         }
+
+        if (validCp != null && validCp.isComplete() && partFile.isFile && partFile.length() == totalLen) {
+            finalizeDownloadedPart(partFile, metaFile, dest, totalLen, onProgress)
+            return
+        }
+
+        var parallelOk = false
+        val tryParallel = canParallel && (validCp == null || validCp.mode == DownloadResumeMode.PARALLEL)
+        if (tryParallel) {
+            try {
+                downloadParallelRangesResumable(
+                    canonicalUrl = url,
+                    initialResolvedUrl = probe.resolvedUrl,
+                    partFile = partFile,
+                    metaFile = metaFile,
+                    existingCheckpoint = validCp,
+                    totalLen = totalLen,
+                    etag = probe.etag,
+                    lastModified = probe.lastModified,
+                    headers = headers,
+                    onProgress = onProgress
+                )
+                parallelOk = partFile.isFile && partFile.length() == totalLen
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (unsupported: RangeUnsupportedException) {
+                Log.w(TAG, "Server ignored Range header for $url; restarting as single stream", unsupported)
+                ResumableDownloadCheckpoint.deletePartAndMeta(dest)
+                validCp = null
+                parallelOk = false
+            }
+            // Note: IOException / network drops propagate directly with partFile + metaFile preserved.
+        }
+
+        if (!parallelOk) {
+            val singleCp = validCp?.takeIf { it.mode == DownloadResumeMode.SINGLE }
+            if (validCp != null && singleCp == null && partFile.isFile) {
+                ResumableDownloadCheckpoint.deletePartAndMeta(dest)
+            }
+            downloadSingleStreamResumable(
+                canonicalUrl = url,
+                resolvedUrl = probe.resolvedUrl,
+                partFile = partFile,
+                metaFile = metaFile,
+                acceptsRanges = probe.acceptsRanges,
+                knownTotalLen = totalLen,
+                etag = probe.etag,
+                lastModified = probe.lastModified,
+                headers = headers,
+                onProgress = onProgress
+            )
+            if (totalLen > 0L && partFile.length() != totalLen) {
+                error("Download incompleto (${partFile.length()} de $totalLen bytes).")
+            }
+        }
+        finalizeDownloadedPart(partFile, metaFile, dest, totalLen, onProgress)
+    }
+
+    private fun finalizeDownloadedPart(
+        partFile: File,
+        metaFile: File,
+        dest: File,
+        totalLen: Long,
+        onProgress: (Float, String) -> Unit
+    ) {
+        if (dest.exists()) dest.delete()
+        if (!partFile.renameTo(dest)) {
+            partFile.copyTo(dest, overwrite = true)
+            runCatching { partFile.delete() }
+        }
+        runCatching { metaFile.delete() }
+        runCatching { File(metaFile.parentFile, "${metaFile.name}.tmp").delete() }
+        val mb = totalLen.takeIf { it > 0L }?.let { String.format(Locale.US, "%.1f MB", it / (1024f * 1024f)) } ?: "Concluído"
+        onProgress(1f, mb)
     }
 
     /** Only sends auth headers to Hugging Face itself, never to the signed CDN redirect URL. */
@@ -3584,24 +3956,34 @@ class OfflineNeuralTtsEngine(context: Context) {
     private data class RangeProbeResult(
         val resolvedUrl: String,
         val contentLength: Long,
-        val acceptsRanges: Boolean
+        val acceptsRanges: Boolean,
+        val etag: String? = null,
+        val lastModified: String? = null,
+        val reachable: Boolean = true,
+        val httpCode: Int = 200
     )
 
     private fun probeDownloadRangeSupport(
         url: String,
         headers: Map<String, String> = emptyMap()
     ): RangeProbeResult {
+        var reached = false
+        var lastCode = 0
         val headReq = Request.Builder().url(url).apply {
             applyDownloadHeaders(url, headers)
         }.head().build()
         runCatching {
             httpClient.newCall(headReq).execute().use { resp ->
+                reached = true
+                lastCode = resp.code
                 if (resp.isSuccessful) {
                     val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                     val acceptRanges = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
                     val finalUrl = resp.request.url.toString()
+                    val etag = resp.header("ETag")
+                    val lastMod = resp.header("Last-Modified")
                     if (len > 0L) {
-                        return RangeProbeResult(finalUrl, len, acceptRanges)
+                        return RangeProbeResult(finalUrl, len, acceptRanges, etag, lastMod, true, resp.code)
                     }
                 }
             }
@@ -3612,154 +3994,342 @@ class OfflineNeuralTtsEngine(context: Context) {
         }.build()
         return runCatching {
             httpClient.newCall(rangeProbe).execute().use { resp ->
+                reached = true
+                lastCode = resp.code
                 val finalUrl = resp.request.url.toString()
+                val etag = resp.header("ETag")
+                val lastMod = resp.header("Last-Modified")
                 if (resp.code == 206) {
-                    val total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
-                    RangeProbeResult(finalUrl, total, total > 0L)
+                    val total = ResumableDownloadCheckpoint.parseContentRangeTotal(resp.header("Content-Range")) ?: -1L
+                    RangeProbeResult(finalUrl, total, total > 0L, etag, lastMod, true, resp.code)
                 } else {
                     val len = resp.body?.contentLength()?.takeIf { it > 0L } ?: -1L
-                    RangeProbeResult(finalUrl, len, false)
+                    RangeProbeResult(finalUrl, len, false, etag, lastMod, true, resp.code)
                 }
             }
         }.getOrElse {
-            RangeProbeResult(url, -1L, false)
+            RangeProbeResult(url, -1L, false, null, null, reached, lastCode)
         }
     }
 
-    private suspend fun downloadParallelRanges(
-        url: String,
+    private suspend fun downloadParallelRangesResumable(
+        canonicalUrl: String,
+        initialResolvedUrl: String,
         partFile: File,
+        metaFile: File,
+        existingCheckpoint: ResumableDownloadCheckpoint?,
         totalLen: Long,
+        etag: String?,
+        lastModified: String?,
         headers: Map<String, String>,
         onProgress: (Float, String) -> Unit
     ) = coroutineScope {
-        RandomAccessFile(partFile, "rw").use { raf ->
-            raf.setLength(totalLen)
-        }
         val connections = when {
             totalLen >= 40_000_000L -> 6
             totalLen >= 8_000_000L -> 4
             else -> 3
         }
-        val chunkSize = (totalLen + connections - 1L) / connections
-        val downloadedBytes = AtomicLong(0L)
+        val baseRanges = existingCheckpoint?.ranges
+            ?: ResumableDownloadCheckpoint.buildInitialParallelRanges(totalLen, connections)
+
+        if (!partFile.isFile || partFile.length() != totalLen) {
+            RandomAccessFile(partFile, "rw").use { raf -> raf.setLength(totalLen) }
+        }
+        val progressPerRange = AtomicLongArray(baseRanges.size)
+        var initialDownloaded = 0L
+        for (i in baseRanges.indices) {
+            val d = baseRanges[i].clampedDownloaded
+            progressPerRange.set(i, d)
+            initialDownloaded += d
+        }
+        val downloadedBytes = AtomicLong(initialDownloaded)
         val lastTickMs = AtomicLong(0L)
+        val lastMetaFlushMs = AtomicLong(0L)
+        val metaLock = Any()
+        val activeUrlRef = java.util.concurrent.atomic.AtomicReference(initialResolvedUrl)
         val startedAtMs = SystemClock.elapsedRealtime()
 
-        val jobs = (0 until connections).mapNotNull { idx ->
-            val start = idx * chunkSize
-            val end = minOf(totalLen - 1L, start + chunkSize - 1L)
-            if (start > end) null
-            else async(Dispatchers.IO) {
-                val req = Request.Builder()
-                    .url(url)
-                    .apply { applyDownloadHeaders(url, headers) }
-                    .header("Range", "bytes=$start-$end")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.code != 206 && resp.code != 200) {
-                        error("Download HTTP ${resp.code}")
-                    }
-                    val body = resp.body ?: error("Resposta vazia")
-                    val useFullFallback = resp.code == 200
-                    if (useFullFallback && idx > 0) return@use
-                    val expectedChunkBytes = if (useFullFallback) totalLen else (end - start + 1L)
-                    RandomAccessFile(partFile, "rw").use { raf ->
-                        raf.seek(if (useFullFallback) 0L else start)
-                        val buf = ByteArray(131_072)
-                        var remaining = expectedChunkBytes
-                        body.byteStream().use { input ->
-                            while (remaining > 0L) {
-                                currentCoroutineContext().ensureActive()
-                                val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                                val read = input.read(buf, 0, toRead)
-                                if (read <= 0) break
-                                raf.write(buf, 0, read)
-                                remaining -= read
-                                val cur = downloadedBytes.addAndGet(read.toLong())
-                                val now = SystemClock.elapsedRealtime()
-                                val prev = lastTickMs.get()
-                                if (now - prev >= 300L && lastTickMs.compareAndSet(prev, now)) {
-                                    val frac = (cur.toFloat() / totalLen).coerceIn(0f, 1f)
-                                    val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
-                                    val mbps = (cur / (1024f * 1024f)) / elapsedSec
-                                    val detail = String.format(
-                                        Locale.US,
-                                        "%.1f / %.1f MB • %.1f MB/s",
-                                        cur / (1024f * 1024f),
-                                        totalLen / (1024f * 1024f),
-                                        mbps
-                                    )
-                                    onProgress(frac, detail)
+        fun flushCheckpoint(force: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastMetaFlushMs.get()
+            if (!force && now - prev < 600L) return
+            if (!force && !lastMetaFlushMs.compareAndSet(prev, now)) return
+            synchronized(metaLock) {
+                lastMetaFlushMs.set(now)
+                val snapshot = baseRanges.mapIndexed { idx, r ->
+                    r.copy(downloaded = progressPerRange.get(idx).coerceIn(0L, r.length))
+                }
+                val cp = ResumableDownloadCheckpoint(
+                    canonicalUrl = canonicalUrl,
+                    totalBytes = totalLen,
+                    etag = etag,
+                    lastModified = lastModified,
+                    mode = DownloadResumeMode.PARALLEL,
+                    ranges = snapshot,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                runCatching { ResumableDownloadCheckpoint.saveAtomic(metaFile, cp) }
+            }
+        }
+
+        flushCheckpoint(force = true)
+        if (initialDownloaded > 0L) {
+            val frac = (initialDownloaded.toFloat() / totalLen).coerceIn(0f, 1f)
+            onProgress(
+                frac,
+                String.format(
+                    Locale.US,
+                    "Retomando %.1f / %.1f MB",
+                    initialDownloaded / (1024f * 1024f),
+                    totalLen / (1024f * 1024f)
+                )
+            )
+        }
+
+        try {
+            val jobs = baseRanges.mapIndexedNotNull { idx, range ->
+                if (range.isComplete) null
+                else async(Dispatchers.IO) {
+                    val maxAttempts = 3
+                    var attempt = 0
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val alreadyDone = progressPerRange.get(idx).coerceIn(0L, range.length)
+                        if (alreadyDone >= range.length) return@async
+                        val reqStart = range.start + alreadyDone
+                        val reqEnd = range.end
+                        val targetUrl = activeUrlRef.get()
+                        val req = Request.Builder()
+                            .url(targetUrl)
+                            .apply { applyDownloadHeaders(targetUrl, headers) }
+                            .header("Range", "bytes=$reqStart-$reqEnd")
+                            .build()
+                        try {
+                            val ctx = currentCoroutineContext()
+                            executeCancellable(req) { resp ->
+                                if (resp.code == 403 || resp.code == 410) {
+                                    // Signed CDN redirect URL may have expired across a pause; refresh once.
+                                    val refreshed = probeDownloadRangeSupport(canonicalUrl, headers)
+                                    if (refreshed.reachable && refreshed.resolvedUrl != targetUrl) {
+                                        activeUrlRef.set(refreshed.resolvedUrl)
+                                        throw IOException("Link temporário expirado, renovando...")
+                                    }
+                                    throw IOException("Download HTTP ${resp.code}")
+                                }
+                                if (resp.code == 200) {
+                                    throw RangeUnsupportedException("Servidor ignorou cabeçalho Range (HTTP 200)")
+                                }
+                                if (resp.code != 206) {
+                                    throw IOException("Download HTTP ${resp.code}")
+                                }
+                                val crStart = ResumableDownloadCheckpoint.parseContentRangeStart(resp.header("Content-Range"))
+                                if (crStart != null && crStart != reqStart) {
+                                    throw IOException("Content-Range inesperado ($crStart != $reqStart)")
+                                }
+                                val body = resp.body ?: throw IOException("Resposta vazia")
+                                val expectedBytes = reqEnd - reqStart + 1L
+                                RandomAccessFile(partFile, "rw").use { raf ->
+                                    raf.seek(reqStart)
+                                    val buf = ByteArray(131_072)
+                                    var remaining = expectedBytes
+                                    body.byteStream().use { input ->
+                                        while (remaining > 0L) {
+                                            ctx.ensureActive()
+                                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                            val read = input.read(buf, 0, toRead)
+                                            if (read <= 0) break
+                                            raf.write(buf, 0, read)
+                                            remaining -= read
+                                            progressPerRange.addAndGet(idx, read.toLong())
+                                            val cur = downloadedBytes.addAndGet(read.toLong())
+                                            flushCheckpoint(force = false)
+                                            val now = SystemClock.elapsedRealtime()
+                                            val prev = lastTickMs.get()
+                                            if (now - prev >= 300L && lastTickMs.compareAndSet(prev, now)) {
+                                                val frac = (cur.toFloat() / totalLen).coerceIn(0f, 1f)
+                                                val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
+                                                val sessionBytes = (cur - initialDownloaded).coerceAtLeast(0L)
+                                                val mbps = (sessionBytes / (1024f * 1024f)) / elapsedSec
+                                                val detail = String.format(
+                                                    Locale.US,
+                                                    "%.1f / %.1f MB • %.1f MB/s",
+                                                    cur / (1024f * 1024f),
+                                                    totalLen / (1024f * 1024f),
+                                                    mbps
+                                                )
+                                                onProgress(frac, detail)
+                                            }
+                                        }
+                                    }
+                                    if (remaining > 0L) {
+                                        throw IOException("Conexão interrompida no bloco $idx ($remaining bytes faltantes)")
+                                    }
                                 }
                             }
-                        }
-                        if (remaining > 0L) {
-                            error("Bloco $idx truncado ($remaining bytes faltantes)")
+                            flushCheckpoint(force = true)
+                            return@async
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (unsupported: RangeUnsupportedException) {
+                            throw unsupported
+                        } catch (io: IOException) {
+                            flushCheckpoint(force = true)
+                            attempt++
+                            if (attempt >= maxAttempts) throw io
+                            val backoffMs = if (attempt == 1) 1_000L else 2_500L
+                            delay(backoffMs)
                         }
                     }
                 }
             }
-        }
-        jobs.awaitAll()
-        if (downloadedBytes.get() < totalLen) {
-            error("Download paralelo incompleto (${downloadedBytes.get()} / $totalLen)")
+            jobs.awaitAll()
+            if (downloadedBytes.get() < totalLen) {
+                throw IOException("Download paralelo incompleto (${downloadedBytes.get()} / $totalLen)")
+            }
+        } finally {
+            flushCheckpoint(force = true)
         }
     }
 
-    private suspend fun downloadSingleStreamFast(
-        url: String,
+    private suspend fun downloadSingleStreamResumable(
+        canonicalUrl: String,
+        resolvedUrl: String,
         partFile: File,
+        metaFile: File,
+        acceptsRanges: Boolean,
         knownTotalLen: Long,
+        etag: String?,
+        lastModified: String?,
         headers: Map<String, String>,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        allowRangeRetry: Boolean = true
     ) {
-        val startedAtMs = SystemClock.elapsedRealtime()
-        val req = Request.Builder().url(url).apply {
-            applyDownloadHeaders(url, headers)
-        }.build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                error("Download HTTP ${resp.code} para ${partFile.name}")
+        val existingLen = if (acceptsRanges && partFile.isFile && partFile.length() > 0L) {
+            if (knownTotalLen > 0L && partFile.length() >= knownTotalLen) {
+                knownTotalLen
+            } else {
+                partFile.length()
             }
-            val body = resp.body ?: error("Resposta vazia para ${partFile.name}")
-            val totalLen = body.contentLength().takeIf { it > 0L } ?: knownTotalLen
-            body.byteStream().use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buf = ByteArray(131_072)
-                    var copied = 0L
-                    var lastTickMs = 0L
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        output.write(buf, 0, read)
-                        copied += read
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastTickMs >= 300L) {
-                            lastTickMs = now
-                            val frac = if (totalLen > 0L) (copied.toFloat() / totalLen).coerceIn(0f, 1f) else 0.35f
-                            val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
-                            val mbps = (copied / (1024f * 1024f)) / elapsedSec
-                            val detail = if (totalLen > 0L) {
-                                String.format(
-                                    Locale.US,
-                                    "%.1f / %.1f MB • %.1f MB/s",
-                                    copied / (1024f * 1024f),
-                                    totalLen / (1024f * 1024f),
-                                    mbps
-                                )
-                            } else {
-                                String.format(Locale.US, "%.1f MB • %.1f MB/s", copied / (1024f * 1024f), mbps)
+        } else {
+            0L
+        }
+        if (knownTotalLen > 0L && existingLen == knownTotalLen) return
+
+        val startedAtMs = SystemClock.elapsedRealtime()
+        val req = Request.Builder().url(resolvedUrl).apply {
+            applyDownloadHeaders(resolvedUrl, headers)
+            if (existingLen > 0L) {
+                header("Range", "bytes=$existingLen-")
+            }
+        }.build()
+
+        var copied = existingLen
+        var totalLen = knownTotalLen
+        var lastMetaFlushMs = 0L
+
+        fun saveSingleMeta(force: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            if (!force && now - lastMetaFlushMs < 600L) return
+            lastMetaFlushMs = now
+            val cp = ResumableDownloadCheckpoint(
+                canonicalUrl = canonicalUrl,
+                totalBytes = totalLen,
+                etag = etag,
+                lastModified = lastModified,
+                mode = DownloadResumeMode.SINGLE,
+                ranges = emptyList(),
+                singleDownloaded = copied,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            runCatching { ResumableDownloadCheckpoint.saveAtomic(metaFile, cp) }
+        }
+
+        try {
+            var restartFromZero = false
+            val ctx = currentCoroutineContext()
+            executeCancellable(req) { resp ->
+                if (resp.code == 416 && existingLen > 0L && allowRangeRetry) {
+                    runCatching { partFile.delete() }
+                    runCatching { metaFile.delete() }
+                    restartFromZero = true
+                    return@executeCancellable
+                }
+                if (!resp.isSuccessful && resp.code != 206) {
+                    error("Download HTTP ${resp.code} para ${partFile.name}")
+                }
+                val body = resp.body ?: throw IOException("Resposta vazia para ${partFile.name}")
+                val isAppending = if (existingLen > 0L && resp.code == 206) {
+                    val crStart = ResumableDownloadCheckpoint.parseContentRangeStart(resp.header("Content-Range"))
+                    crStart == null || crStart == existingLen
+                } else {
+                    false
+                }
+                val resumeStart = if (isAppending) existingLen else 0L
+                copied = resumeStart
+                totalLen = when {
+                    resp.code == 206 -> ResumableDownloadCheckpoint.parseContentRangeTotal(resp.header("Content-Range"))
+                        ?: body.contentLength().takeIf { it > 0L }?.let { resumeStart + it }
+                        ?: knownTotalLen
+                    else -> body.contentLength().takeIf { it > 0L } ?: knownTotalLen
+                }
+                saveSingleMeta(force = true)
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile, isAppending).use { output ->
+                        val buf = ByteArray(131_072)
+                        var lastTickMs = 0L
+                        while (true) {
+                            ctx.ensureActive()
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            copied += read
+                            saveSingleMeta(force = false)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastTickMs >= 300L) {
+                                lastTickMs = now
+                                val frac = if (totalLen > 0L) (copied.toFloat() / totalLen).coerceIn(0f, 1f) else 0.35f
+                                val elapsedSec = ((now - startedAtMs) / 1000f).coerceAtLeast(0.25f)
+                                val sessionBytes = (copied - resumeStart).coerceAtLeast(0L)
+                                val mbps = (sessionBytes / (1024f * 1024f)) / elapsedSec
+                                val detail = if (totalLen > 0L) {
+                                    String.format(
+                                        Locale.US,
+                                        "%.1f / %.1f MB • %.1f MB/s",
+                                        copied / (1024f * 1024f),
+                                        totalLen / (1024f * 1024f),
+                                        mbps
+                                    )
+                                } else {
+                                    String.format(Locale.US, "%.1f MB • %.1f MB/s", copied / (1024f * 1024f), mbps)
+                                }
+                                onProgress(frac, detail)
                             }
-                            onProgress(frac, detail)
+                        }
+                        output.flush()
+                        if (totalLen > 0L && copied != totalLen) {
+                            throw IOException("Stream interrompido ($copied de $totalLen bytes)")
                         }
                     }
-                    output.flush()
-                    if (totalLen > 0L && copied != totalLen) {
-                        error("Stream interrompido ($copied de $totalLen bytes)")
-                    }
                 }
+            }
+            if (restartFromZero) {
+                downloadSingleStreamResumable(
+                    canonicalUrl = canonicalUrl,
+                    resolvedUrl = resolvedUrl,
+                    partFile = partFile,
+                    metaFile = metaFile,
+                    acceptsRanges = false,
+                    knownTotalLen = knownTotalLen,
+                    etag = etag,
+                    lastModified = lastModified,
+                    headers = headers,
+                    onProgress = onProgress,
+                    allowRangeRetry = false
+                )
+            }
+        } finally {
+            if (partFile.isFile && copied > 0L) {
+                saveSingleMeta(force = true)
             }
         }
     }
@@ -3794,11 +4364,16 @@ class OfflineNeuralTtsEngine(context: Context) {
         }
     }
 
-    private fun trimPcmSilenceWithOffset(pcmBytes: ByteArray, sampleRate: Int): Pair<ByteArray, Long> {
+    private fun trimPcmSilenceWithOffset(
+        pcmBytes: ByteArray,
+        sampleRate: Int,
+        threshold: Int = 180,
+        leadPadMs: Int = 25,
+        tailPadMs: Int = 50
+    ): Pair<ByteArray, Long> {
         if (pcmBytes.size < 128) return pcmBytes to 0L
         val totalSamples = pcmBytes.size / 2
         val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
-        val threshold = 180
         var firstSpeech = -1
         var lastSpeech = -1
         for (i in 0 until totalSamples) {
@@ -3809,15 +4384,35 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
         }
         if (firstSpeech < 0 || lastSpeech <= firstSpeech) return pcmBytes to 0L
-        val pad = (sampleRate * 25) / 1000
-        val startSample = (firstSpeech - pad).coerceAtLeast(0)
-        val endSample = (lastSpeech + pad * 2).coerceAtMost(totalSamples)
+        val leadPad = (sampleRate * leadPadMs.coerceAtLeast(0)) / 1000
+        val tailPad = (sampleRate * tailPadMs.coerceAtLeast(0)) / 1000
+        val startSample = (firstSpeech - leadPad).coerceAtLeast(0)
+        val endSample = (lastSpeech + tailPad).coerceAtMost(totalSamples)
         val leadMs = (startSample.toLong() * 1000L) / sampleRate
         val trimmed = pcmBytes.copyOfRange(startSample * 2, endSample * 2)
         return trimmed to leadMs
     }
 
     companion object {
+        private val POCKET_STAGING_SLOT_WEIGHTS: List<Pair<List<String>, Float>> = listOf(
+            listOf("lm_main.int8.onnx", "lm_main.onnx") to 0.54f,
+            listOf("lm_flow.int8.onnx", "lm_flow.onnx") to 0.18f,
+            listOf("encoder.onnx", "encoder.int8.onnx") to 0.12f,
+            listOf("decoder.int8.onnx", "decoder.onnx") to 0.10f,
+            listOf("text_conditioner.onnx", "text_conditioner.int8.onnx") to 0.05f,
+            listOf("vocab.json") to 0.005f,
+            listOf("token_scores.json") to 0.005f
+        )
+
+        private fun pocketFileWeight(fileName: String): Float = when (fileName.lowercase(Locale.US)) {
+            "lm_main.int8.onnx", "lm_main.onnx" -> 0.54f
+            "lm_flow.int8.onnx", "lm_flow.onnx" -> 0.18f
+            "encoder.onnx", "encoder.int8.onnx" -> 0.12f
+            "decoder.int8.onnx", "decoder.onnx" -> 0.10f
+            "text_conditioner.onnx", "text_conditioner.int8.onnx" -> 0.05f
+            "vocab.json", "token_scores.json" -> 0.005f
+            else -> 0.02f
+        }
         private const val TAG = "OfflineNeuralTtsEngine"
         private const val MIN_KOKORO_MODEL_BYTES = 50_000_000L
         internal const val MIN_KOKORO_FP32_MODEL_BYTES = 180_000_000L

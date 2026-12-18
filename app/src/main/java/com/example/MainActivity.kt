@@ -445,7 +445,9 @@ private fun LuminaMainShell(
             onPreviewNeuralVoice = { id, name -> viewModel.previewNeuralVoice(id, name) },
             onCloneVoiceFromUri = { name, lang, uri, refText -> viewModel.cloneVoiceFromUri(name, lang, uri, refText) },
             onCloneVoiceFromMic = { name, lang, samples, refText -> viewModel.cloneVoiceFromMicSamples(name, lang, samples, refText) },
-            onDeleteClonedVoice = { viewModel.deleteClonedVoice(it) }
+            onDeleteClonedVoice = { viewModel.deleteClonedVoice(it) },
+            onPauseActiveDownload = { viewModel.pauseNeuralDownload() },
+            onDiscardPartialDownload = { viewModel.discardPartialNeuralDownload(it) }
         )
     }
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
@@ -1926,6 +1928,8 @@ private fun ReaderTabHost(
         onExportChaptersAudio = onExportChaptersAudio,
         onExportChaptersAudioToFolder = onExportChaptersAudioToFolder,
         onCancelBatchDownload = { viewModel.cancelBatchAudioDownload() },
+        onResumePausedBatchDownload = { viewModel.resumePausedBatchAudioDownload() },
+        onDiscardPausedBatchDownload = { viewModel.discardPausedBatchAudioDownload() },
         onCycleSpeechRate = {
             val nextRate = when {
                 preferences.ttsSpeechRate < 1.0f -> 1.0f

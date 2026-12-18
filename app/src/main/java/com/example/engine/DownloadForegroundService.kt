@@ -148,6 +148,29 @@ object DownloadNotificationBridge {
         dispatchServiceUpdate(appCtx)
     }
 
+    fun pauseTask(
+        context: Context,
+        taskId: String,
+        pausedTitle: String? = null,
+        pausedDetail: String? = null
+    ) {
+        val appCtx = context.applicationContext
+        tasks.remove(taskId)
+        cancelCallbacks.remove(taskId)
+        _activeTasks.value = tasks.values.toList()
+
+        if (!pausedTitle.isNullOrBlank()) {
+            postCompletionNotification(
+                context = appCtx,
+                title = pausedTitle,
+                detail = pausedDetail.orEmpty(),
+                isError = false,
+                iconOverride = android.R.drawable.ic_media_pause
+            )
+        }
+        dispatchServiceUpdate(appCtx)
+    }
+
     fun cancelAllTasks(context: Context) {
         val callbacks = cancelCallbacks.values.toList()
         tasks.clear()
@@ -426,7 +449,8 @@ object DownloadNotificationBridge {
         context: Context,
         title: String,
         detail: String,
-        isError: Boolean
+        isError: Boolean,
+        iconOverride: Int? = null
     ) {
         if (!canPostNotifications(context)) return
         ensureChannels(context)
@@ -439,7 +463,7 @@ object DownloadNotificationBridge {
             openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val iconRes = if (isError) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
+        val iconRes = iconOverride ?: if (isError) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, DownloadForegroundService.CHANNEL_ID)
         } else {
@@ -533,8 +557,8 @@ object DownloadNotificationBridge {
         }
 
         val cancelAction = Notification.Action.Builder(
-            Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
-            "Cancelar",
+            Icon.createWithResource(context, android.R.drawable.ic_media_pause),
+            "Pausar",
             cancelPending
         ).build()
 

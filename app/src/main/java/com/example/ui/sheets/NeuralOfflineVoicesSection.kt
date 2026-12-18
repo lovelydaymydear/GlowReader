@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -83,6 +84,7 @@ import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.scaledIconSize
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class NeuralVoiceActions(
     val neuralState: NeuralEngineUiState = NeuralEngineUiState(),
@@ -106,8 +108,38 @@ data class NeuralVoiceActions(
     val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
     val onCloneVoiceFromUri: (name: String, languageCode: String, uri: Uri, referenceText: String) -> Unit = { _, _, _, _ -> },
     val onCloneVoiceFromMic: (name: String, languageCode: String, samples24k: FloatArray, referenceText: String) -> Unit = { _, _, _, _ -> },
-    val onDeleteClonedVoice: (String) -> Unit = {}
+    val onDeleteClonedVoice: (String) -> Unit = {},
+    val onPauseActiveDownload: () -> Unit = {},
+    val onDiscardPartialDownload: (String) -> Unit = {}
 )
+
+private fun NeuralEngineUiState.partialPercentFor(id: String?): Int {
+    if (id == null) return 0
+    val raw = partialDownloadProgress[id] ?: return 0
+    if (raw <= 0.005f) return 0
+    return (raw * 100f).roundToInt().coerceIn(1, 99)
+}
+
+@Composable
+private fun DiscardPartialDownloadButton(
+    downloadId: String,
+    enabled: Boolean,
+    onDiscard: (String) -> Unit
+) {
+    IconButton(
+        onClick = { onDiscard(downloadId) },
+        enabled = enabled,
+        modifier = Modifier
+            .size(48.dp)
+            .testTag("discard_partial_$downloadId")
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.DeleteOutline,
+            contentDescription = "Descartar download parcial",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
 
 @Composable
 fun NeuralOfflineVoicesSection(
@@ -190,16 +222,44 @@ fun NeuralOfflineVoicesSection(
 
             if (neuralState.activeDownloadId != null) {
                 val pct = (neuralState.activeDownloadProgress * 100).toInt().coerceIn(0, 100)
+                val canPause = neuralState.activeDownloadId != OfflineNeuralVoiceCatalog.PHONON_IMPORT_ACTION_ID
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     LinearProgressIndicator(
                         progress = { neuralState.activeDownloadProgress.coerceIn(0.02f, 1f) },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text(
-                        text = "Baixando modelo offline... $pct%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (canPause) {
+                                "Baixando modelo offline... $pct% • progresso salvo"
+                            } else {
+                                "Importando modelo offline... $pct%"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (canPause) {
+                            TextButton(
+                                onClick = actions.onPauseActiveDownload,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pause_neural_download_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Pausar")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -276,9 +336,14 @@ fun NeuralOfflineVoicesSection(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Atualizando...")
                             } else {
+                                val kokoroPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID)
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Atualizar FP32 (~350 MB)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (kokoroPartialPct > 0) "Continuar FP32 ($kokoroPartialPct%)" else "Atualizar FP32 (~350 MB)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         TextButton(
@@ -298,6 +363,7 @@ fun NeuralOfflineVoicesSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val kokoroPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID)
                     Button(
                         onClick = actions.onDownloadKokoroBase,
                         enabled = !isKokoroBaseDownloading,
@@ -314,8 +380,23 @@ fun NeuralOfflineVoicesSection(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Kokoro Original FP32 (~350 MB)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (kokoroPartialPct > 0) {
+                                    "Continuar Kokoro FP32 ($kokoroPartialPct%)"
+                                } else {
+                                    "Baixar Kokoro Original FP32 (~350 MB)"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+                    if (kokoroPartialPct > 0 && !isKokoroBaseDownloading) {
+                        DiscardPartialDownloadButton(
+                            downloadId = OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
                     }
                 }
             }
@@ -361,6 +442,7 @@ fun NeuralOfflineVoicesSection(
                         Text("Remover")
                     }
                 } else {
+                    val paradeePtPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID)
                     OutlinedButton(
                         onClick = { actions.onDownloadParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_PT_BR) },
                         enabled = !isParadeePtDownloading,
@@ -377,10 +459,11 @@ fun NeuralOfflineVoicesSection(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            val label = if (neuralState.paradeePtBrInstalledCount > 0) {
-                                "Completar Paradee PT-BR (${neuralState.paradeePtBrInstalledCount}/$paradeePtTotal)"
-                            } else {
-                                "Baixar Paradee PT-BR (~17 MB • 2 vozes)"
+                            val label = when {
+                                paradeePtPartialPct > 0 -> "Continuar Paradee PT-BR ($paradeePtPartialPct%)"
+                                neuralState.paradeePtBrInstalledCount > 0 ->
+                                    "Completar Paradee PT-BR (${neuralState.paradeePtBrInstalledCount}/$paradeePtTotal)"
+                                else -> "Baixar Paradee PT-BR (~17 MB • 2 vozes)"
                             }
                             Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -395,6 +478,12 @@ fun NeuralOfflineVoicesSection(
                         ) {
                             Text("Remover")
                         }
+                    } else if (paradeePtPartialPct > 0 && !isParadeePtDownloading) {
+                        DiscardPartialDownloadButton(
+                            downloadId = OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
                     }
                 }
             }
@@ -432,6 +521,7 @@ fun NeuralOfflineVoicesSection(
                         Text("Remover")
                     }
                 } else {
+                    val paradeeMultiPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID)
                     OutlinedButton(
                         onClick = { actions.onDownloadParadeePack(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI) },
                         enabled = !isParadeeMultiDownloading,
@@ -448,8 +538,23 @@ fun NeuralOfflineVoicesSection(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Paradee v1.3 (~9 MB • 8 vozes)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (paradeeMultiPartialPct > 0) {
+                                    "Continuar Paradee v1.3 ($paradeeMultiPartialPct%)"
+                                } else {
+                                    "Baixar Paradee v1.3 (~9 MB • 8 vozes)"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+                    if (paradeeMultiPartialPct > 0 && !isParadeeMultiDownloading) {
+                        DiscardPartialDownloadButton(
+                            downloadId = OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
                     }
                 }
             }
@@ -492,6 +597,7 @@ fun NeuralOfflineVoicesSection(
                         Text("Remover")
                     }
                 } else {
+                    val pocketEnPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID)
                     OutlinedButton(
                         onClick = actions.onDownloadPocketBase,
                         enabled = !isPocketBaseDownloading,
@@ -508,7 +614,15 @@ fun NeuralOfflineVoicesSection(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Pocket EN (~115 MB)")
+                            Text(
+                                if (pocketEnPartialPct > 0) {
+                                    "Continuar Pocket EN ($pocketEnPartialPct%)"
+                                } else {
+                                    "Baixar Pocket EN (~115 MB)"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     if (neuralState.pocketReadyLangs.isNotEmpty()) {
@@ -519,6 +633,12 @@ fun NeuralOfflineVoicesSection(
                         ) {
                             Text("Remover")
                         }
+                    } else if (pocketEnPartialPct > 0 && !isPocketBaseDownloading) {
+                        DiscardPartialDownloadButton(
+                            downloadId = OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
                     }
                 }
             }
@@ -536,8 +656,10 @@ fun NeuralOfflineVoicesSection(
                     color = theme.onSurface.copy(alpha = 0.85f)
                 )
                 listOf("pt", "es", "fr", "de", "it").forEach { code ->
+                    val langModelId = OfflineNeuralVoiceCatalog.pocketLangModelId(code)
                     val langReady = code in neuralState.pocketReadyLangs
-                    val langDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.pocketLangModelId(code)
+                    val langDownloading = neuralState.activeDownloadId == langModelId
+                    val langPartialPct = neuralState.partialPercentFor(langModelId)
                     val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(code)
                     FilterChip(
                         selected = langReady,
@@ -548,6 +670,7 @@ fun NeuralOfflineVoicesSection(
                                 text = when {
                                     langReady -> "$label ✓"
                                     langDownloading -> "$label..."
+                                    langPartialPct > 0 -> "Continuar $label ($langPartialPct%)"
                                     else -> "$label (~${OfflineNeuralVoiceCatalog.pocketLangDownloadMb(code)} MB)"
                                 },
                                 style = MaterialTheme.typography.labelSmall
@@ -555,6 +678,13 @@ fun NeuralOfflineVoicesSection(
                         },
                         modifier = Modifier.testTag("download_pocket_lang_${code}_btn")
                     )
+                    if (!langReady && !langDownloading && langPartialPct > 0) {
+                        DiscardPartialDownloadButton(
+                            downloadId = langModelId,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
+                    }
                 }
             }
 
@@ -595,6 +725,7 @@ fun NeuralOfflineVoicesSection(
                         Text("Remover")
                     }
                 } else {
+                    val phononPartialPct = neuralState.partialPercentFor(phononBaseId)
                     OutlinedButton(
                         onClick = {
                             if (neuralState.hasPhononHfToken) {
@@ -618,11 +749,22 @@ fun NeuralOfflineVoicesSection(
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (neuralState.hasPhononHfToken) "Baixar Phonon PT (~75 MB)" else "Instalar Phonon (~75 MB)",
+                                text = when {
+                                    phononPartialPct > 0 -> "Continuar Phonon ($phononPartialPct%)"
+                                    neuralState.hasPhononHfToken -> "Baixar Phonon PT (~75 MB)"
+                                    else -> "Instalar Phonon (~75 MB)"
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                    if (phononPartialPct > 0 && !isPhononBusy) {
+                        DiscardPartialDownloadButton(
+                            downloadId = phononBaseId,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
                     }
                     OutlinedButton(
                         onClick = { phononFilePicker.launch(arrayOf("*/*")) },
@@ -704,6 +846,7 @@ fun NeuralOfflineVoicesSection(
                         Text("Remover")
                     }
                 } else {
+                    val kittenPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID)
                     OutlinedButton(
                         onClick = actions.onDownloadKittenBase,
                         enabled = !isKittenBaseDownloading,
@@ -720,8 +863,23 @@ fun NeuralOfflineVoicesSection(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Kitten TTS 2 Nano (~21 MB)")
+                            Text(
+                                if (kittenPartialPct > 0) {
+                                    "Continuar Kitten ($kittenPartialPct%)"
+                                } else {
+                                    "Baixar Kitten TTS 2 Nano (~21 MB)"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+                    if (kittenPartialPct > 0 && !isKittenBaseDownloading) {
+                        DiscardPartialDownloadButton(
+                            downloadId = OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID,
+                            enabled = neuralState.activeDownloadId == null,
+                            onDiscard = actions.onDiscardPartialDownload
+                        )
                     }
                 }
             }
@@ -964,10 +1122,12 @@ fun NeuralOfflineVoicesSection(
             pocketReadyLangs = neuralState.pocketReadyLangs,
             activeDownloadId = neuralState.activeDownloadId,
             activeDownloadProgress = neuralState.activeDownloadProgress,
+            partialDownloadProgress = neuralState.partialDownloadProgress,
             lastError = neuralState.lastError,
             onDownloadKokoroBase = actions.onDownloadKokoroBase,
             onDownloadPocketBase = actions.onDownloadPocketBase,
             onDownloadPocketLanguage = actions.onDownloadPocketLanguage,
+            onPauseActiveDownload = actions.onPauseActiveDownload,
             onCloneFromUri = actions.onCloneVoiceFromUri,
             onCloneFromMic = actions.onCloneVoiceFromMic,
             onPreviewVoice = actions.onPreviewNeuralVoice,
@@ -1384,6 +1544,17 @@ private fun NeuralVoicePickerDialog(
                             if (voiceLangPrefix == "en") OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
                             else OfflineNeuralVoiceCatalog.pocketLangModelId(voiceLangPrefix)
                         } else null
+                        val phononActionId = if (voice.isPhononBacked) {
+                            OfflineNeuralVoiceCatalog.phononBaseModelId(voice.phononModelLang.lowercase())
+                        } else null
+                        val rowPartialPct = listOfNotNull(
+                            voice.id,
+                            pocketLangActionId,
+                            paradeePackActionId,
+                            if (voice.isKokoroBacked) OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID else null,
+                            if (voice.isKittenBacked) OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID else null,
+                            phononActionId
+                        ).maxOfOrNull { neuralState.partialPercentFor(it) } ?: 0
                         NeuralPresetVoiceRow(
                             voice = voice,
                             isSelected = voice.id == currentVoiceId || voice.id == resolvedCurrentId,
@@ -1394,10 +1565,14 @@ private fun NeuralVoicePickerDialog(
                             isDownloadingThis = neuralState.activeDownloadId == voice.id ||
                                 (paradeePackActionId != null && neuralState.activeDownloadId == paradeePackActionId) ||
                                 (pocketLangActionId != null && neuralState.activeDownloadId == pocketLangActionId) ||
-                                (voice.isKokoroBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID),
+                                (voice.isKokoroBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID) ||
+                                (voice.isKittenBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID) ||
+                                (phononActionId != null && neuralState.activeDownloadId == phononActionId),
                             downloadProgress = neuralState.activeDownloadProgress,
+                            partialPercent = rowPartialPct,
                             anyDownloading = neuralState.activeDownloadId != null,
                             onDownload = { actions.onDownloadNeuralVoice(voice.id) },
+                            onPauseDownload = actions.onPauseActiveDownload,
                             onDelete = { actions.onDeleteNeuralVoice(voice.id) },
                             onPreview = { actions.onPreviewNeuralVoice(voice.id, voice.displayName) },
                             onSelect = { onSelectVoice(voice.id) }
@@ -1418,8 +1593,10 @@ private fun NeuralPresetVoiceRow(
     isPocketBaseReady: Boolean = false,
     isDownloadingThis: Boolean,
     downloadProgress: Float,
+    partialPercent: Int = 0,
     anyDownloading: Boolean,
     onDownload: () -> Unit,
+    onPauseDownload: () -> Unit = {},
     onDelete: () -> Unit,
     onPreview: () -> Unit,
     onSelect: () -> Unit
@@ -1540,7 +1717,8 @@ private fun NeuralPresetVoiceRow(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when {
-                                isDownloadingThis -> "Baixando..."
+                                isDownloadingThis -> "Baixando (${(downloadProgress * 100f).roundToInt().coerceIn(0, 100)}%)..."
+                                partialPercent > 0 -> "Continuar ($partialPercent%)"
                                 voice.isParadeeBacked -> "Baixar Paradee (~${voice.estimatedMb} MB)"
                                 voice.isKokoroBacked -> "Baixar Kokoro FP32"
                                 voice.isPocketBacked && isPocketBaseReady -> "Baixar Prompt (~1 MB)"
@@ -1554,13 +1732,24 @@ private fun NeuralPresetVoiceRow(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(
-                        onClick = { selectOrDownloadIfMissing() },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("select_voice_${voice.id}")
-                    ) {
-                        Text("Usar e Baixar")
+                    if (isDownloadingThis) {
+                        TextButton(
+                            onClick = onPauseDownload,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("pause_voice_${voice.id}")
+                        ) {
+                            Text("Pausar")
+                        }
+                    } else {
+                        TextButton(
+                            onClick = { selectOrDownloadIfMissing() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("select_voice_${voice.id}")
+                        ) {
+                            Text(if (partialPercent > 0) "Usar e Continuar" else "Usar e Baixar")
+                        }
                     }
                 }
             }
@@ -1576,10 +1765,12 @@ fun VoiceCloningStudioDialog(
     pocketReadyLangs: Set<String> = emptySet(),
     activeDownloadId: String? = null,
     activeDownloadProgress: Float = 0f,
+    partialDownloadProgress: Map<String, Float> = emptyMap(),
     lastError: String? = null,
     onDownloadKokoroBase: () -> Unit,
     onDownloadPocketBase: () -> Unit,
     onDownloadPocketLanguage: (String) -> Unit = {},
+    onPauseActiveDownload: () -> Unit = {},
     onCloneFromUri: (name: String, languageCode: String, uri: Uri, referenceText: String) -> Unit,
     onCloneFromMic: (name: String, languageCode: String, samples24k: FloatArray, referenceText: String) -> Unit,
     onPreviewVoice: (voiceId: String, displayName: String) -> Unit,
@@ -1670,6 +1861,8 @@ fun VoiceCloningStudioDialog(
         OfflineNeuralVoiceCatalog.pocketLangModelId(selectedLangPrefix)
     }
     val isSelectedPocketDownloading = activeDownloadId == selectedPocketDownloadId
+    val selectedPartialPct = ((partialDownloadProgress[selectedPocketDownloadId] ?: 0f)
+        .takeIf { it > 0.005f }?.times(100f))?.roundToInt()?.coerceIn(1, 99) ?: 0
     val selectedPocketLabel = OfflineNeuralVoiceCatalog.pocketLangLabelPt(selectedLangPrefix)
 
     Dialog(
@@ -1728,26 +1921,55 @@ fun VoiceCloningStudioDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
-                            Button(
-                                onClick = {
-                                    if (selectedLangPrefix == "en") onDownloadPocketBase()
-                                    else onDownloadPocketLanguage(selectedLangPrefix)
-                                },
-                                enabled = activeDownloadId == null,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("clone_download_pocket_btn")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Button(
+                                    onClick = {
+                                        if (selectedLangPrefix == "en") onDownloadPocketBase()
+                                        else onDownloadPocketLanguage(selectedLangPrefix)
+                                    },
+                                    enabled = activeDownloadId == null,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clone_download_pocket_btn")
+                                ) {
+                                    if (isSelectedPocketDownloading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        val pct = (activeDownloadProgress.coerceIn(0f, 1f) * 100f).toInt()
+                                        Text(
+                                            "Baixando Pocket $selectedPocketLabel ($pct%)...",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else if (selectedPartialPct > 0) {
+                                        Text(
+                                            "Continuar Pocket $selectedPocketLabel ($selectedPartialPct%)",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else {
+                                        Text(
+                                            "Baixar modelo Pocket $selectedPocketLabel (~${OfflineNeuralVoiceCatalog.pocketLangDownloadMb(selectedLangPrefix)} MB)",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                                 if (isSelectedPocketDownloading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    val pct = (activeDownloadProgress.coerceIn(0f, 1f) * 100f).toInt()
-                                    Text("Baixando Pocket $selectedPocketLabel ($pct%)...")
-                                } else {
-                                    Text(
-                                        "Baixar modelo Pocket $selectedPocketLabel (~${OfflineNeuralVoiceCatalog.pocketLangDownloadMb(selectedLangPrefix)} MB)"
-                                    )
+                                    TextButton(
+                                        onClick = onPauseActiveDownload,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("clone_pause_pocket_btn")
+                                    ) {
+                                        Text("Pausar")
+                                    }
                                 }
                             }
                             if (isSelectedPocketDownloading) {

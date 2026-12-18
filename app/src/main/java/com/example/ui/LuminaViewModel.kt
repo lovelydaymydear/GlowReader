@@ -141,7 +141,8 @@ data class BatchDownloadState(
     val downloadingBookId: String? = null,
     val downloadingBookTitle: String = "",
     val downloadingChapterId: String? = null,
-    val queuedCount: Int = 0
+    val queuedCount: Int = 0,
+    val pausedTask: com.example.engine.ResumableBatchChapterTask? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -3167,6 +3168,14 @@ class LuminaViewModel(
         batchAudioCoordinator.cancelAll()
     }
 
+    fun resumePausedBatchAudioDownload() {
+        batchAudioCoordinator.resumePausedChapters()
+    }
+
+    fun discardPausedBatchAudioDownload() {
+        batchAudioCoordinator.discardPausedChapters()
+    }
+
     fun switchTtsEngine(packageName: String) {
         viewModelScope.launch {
             prefsStore.switchToSystemEngine(packageName)
@@ -3578,6 +3587,17 @@ class LuminaViewModel(
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kokoro-82M Original."))
             }
+        }
+    }
+
+    fun pauseNeuralDownload() {
+        ttsManager.neuralEngine.cancelActiveDownload()
+    }
+
+    fun discardPartialNeuralDownload(downloadId: String) {
+        viewModelScope.launch {
+            ttsManager.neuralEngine.discardPartialDownload(downloadId)
+            _events.emit(AppEvent.ShowMessage("Download parcial descartado."))
         }
     }
 

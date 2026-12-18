@@ -9,6 +9,7 @@ import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.DownloadNotificationBridge
+import com.example.engine.ResumableBatchChapterTask
 import com.example.engine.TtsAudiobookManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,7 +46,10 @@ internal class BatchAudioExportCoordinator(
         data class DownloadChapters(
             val bookId: String,
             val bookTitle: String,
-            val targets: List<ChapterEntity>
+            val targets: List<ChapterEntity>,
+            val skipExisting: Boolean = targets.size > 1,
+            val initialCompletedOffset: Int = 0,
+            val overallTotal: Int = targets.size
         ) : QueuedAudioTask()
 
         data class ExportToUri(
@@ -63,11 +67,18 @@ internal class BatchAudioExportCoordinator(
         ) : QueuedAudioTask()
     }
 
+    private val checkpointPrefs by lazy {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
     private val queueLock = Any()
     private val pendingQueue = ArrayDeque<QueuedAudioTask>()
     private var isQueueRunning = false
 
-    private val _state = MutableStateFlow(BatchDownloadState())
+    @Volatile
+    private var pausedTask: ResumableBatchChapterTask? = loadPausedTask()
+
+    private val _state = MutableStateFlow(BatchDownloadState(pausedTask = pausedTask))
     val state: StateFlow<BatchDownloadState> = _state.asStateFlow()
 
     private val jobTokenCounter = AtomicLong(0L)
@@ -87,14 +98,32 @@ internal class BatchAudioExportCoordinator(
     @Volatile
     private var audioState: BatchDownloadState = BatchDownloadState()
 
+    private fun loadPausedTask(): ResumableBatchChapterTask? =
+        runCatching { ResumableBatchChapterTask.decode(checkpointPrefs.getString(KEY_PAUSED_CHAPTERS, null)) }.getOrNull()
+
+    private fun savePausedTask(task: ResumableBatchChapterTask) {
+        pausedTask = task
+        runCatching {
+            checkpointPrefs.edit().putString(KEY_PAUSED_CHAPTERS, ResumableBatchChapterTask.encode(task)).apply()
+        }
+    }
+
+    private fun clearPausedTask() {
+        pausedTask = null
+        runCatching {
+            checkpointPrefs.edit().remove(KEY_PAUSED_CHAPTERS).apply()
+        }
+    }
+
     private fun publishState() {
         val queued = synchronized(queueLock) { pendingQueue.size }
         val ext = externalState
         val audio = audioState
+        val paused = pausedTask
         _state.value = when {
-            audio.isDownloading -> audio.copy(queuedCount = queued)
-            ext != null && ext.isDownloading -> ext.copy(queuedCount = queued)
-            else -> BatchDownloadState(queuedCount = queued)
+            audio.isDownloading -> audio.copy(queuedCount = queued, pausedTask = paused)
+            ext != null && ext.isDownloading -> ext.copy(queuedCount = queued, pausedTask = paused)
+            else -> BatchDownloadState(queuedCount = queued, pausedTask = paused)
         }
     }
 
@@ -135,6 +164,9 @@ internal class BatchAudioExportCoordinator(
     }
 
     fun cancelAll() {
+        val wasAudioRunning = audioState.isDownloading
+        val notifId = activeNotifTaskId
+        val savedPaused = pausedTask
         jobTokenCounter.incrementAndGet()
         activeToken = 0L
         externalToken = 0L
@@ -147,13 +179,83 @@ internal class BatchAudioExportCoordinator(
         externalJob?.cancel()
         externalJob = null
         externalState = null
-        activeNotifTaskId?.let { DownloadNotificationBridge.completeTask(appContext, it) }
+        if (notifId != null) {
+            if (wasAudioRunning && savedPaused != null && savedPaused.remainingChapterIndices.isNotEmpty()) {
+                DownloadNotificationBridge.pauseTask(
+                    context = appContext,
+                    taskId = notifId,
+                    pausedTitle = "Download pausado",
+                    pausedDetail = "${savedPaused.completedChapters}/${savedPaused.totalChapters} concluídos. Abra o app para continuar."
+                )
+            } else {
+                DownloadNotificationBridge.completeTask(appContext, notifId)
+            }
+        }
         activeNotifTaskId = null
         audioState = BatchDownloadState()
-        _state.value = BatchDownloadState()
+        publishState()
+        if (wasAudioRunning && savedPaused != null && savedPaused.remainingChapterIndices.isNotEmpty()) {
+            DownloadNotificationBridge.downloadScope.launch {
+                emitMessage(
+                    "Download pausado (${savedPaused.completedChapters}/${savedPaused.totalChapters} salvos). Toque em Continuar quando quiser."
+                )
+            }
+        }
         DownloadNotificationBridge.downloadScope.launch {
             ttsManager.releaseBackgroundDownloadEngine()
         }
+    }
+
+    fun resumePausedChapters() {
+        val saved = pausedTask ?: loadPausedTask() ?: return
+        DownloadNotificationBridge.downloadScope.launch {
+            val allChapters = withContext(Dispatchers.IO) {
+                runCatching { dao.getChaptersForBookSafe(saved.bookId) }.getOrDefault(emptyList())
+            }
+            if (allChapters.isEmpty()) {
+                clearPausedTask()
+                publishState()
+                emitMessage("Livro do download pausado não foi encontrado.")
+                return@launch
+            }
+            val remainingTargets = saved.remainingChapterIndices.mapNotNull { idx ->
+                allChapters.firstOrNull { it.chapterIndex == idx }
+            }
+            val alreadyDoneExtra = saved.remainingChapterIndices.size - remainingTargets.size
+            if (remainingTargets.isEmpty()) {
+                clearPausedTask()
+                publishState()
+                emitMessage("Todos os capítulos já estão baixados offline.")
+                return@launch
+            }
+            val completedOffset = (saved.completedChapters + alreadyDoneExtra).coerceIn(0, saved.totalChapters)
+            val total = maxOf(saved.totalChapters, completedOffset + remainingTargets.size)
+            enqueueOrStart(
+                task = QueuedAudioTask.DownloadChapters(
+                    bookId = saved.bookId,
+                    bookTitle = saved.bookTitle,
+                    targets = remainingTargets,
+                    skipExisting = true,
+                    initialCompletedOffset = completedOffset,
+                    overallTotal = total
+                ),
+                initialState = BatchDownloadState(
+                    isDownloading = true,
+                    completedCount = completedOffset,
+                    totalCount = total,
+                    currentChapterTitle = remainingTargets.first().title,
+                    downloadingBookId = saved.bookId.takeIf { it.isNotBlank() },
+                    downloadingBookTitle = saved.bookTitle,
+                    downloadingChapterId = remainingTargets.first().id
+                ),
+                startedMessage = "Retomando download (${completedOffset}/${total} já concluídos)."
+            )
+        }
+    }
+
+    fun discardPausedChapters() {
+        clearPausedTask()
+        publishState()
     }
 
     fun downloadChaptersAudio(
@@ -321,21 +423,66 @@ internal class BatchAudioExportCoordinator(
         val bookId = task.bookId
         val bookTitle = task.bookTitle
         val targets = task.targets
+        val overallTotal = maxOf(task.overallTotal, task.initialCompletedOffset + targets.size, 1)
         val taskId = "audio_batch:${bookId.ifBlank { "book" }}_$token"
         activeNotifTaskId = taskId
         val notifTitle = if (bookTitle.isNotBlank()) "Áudio: $bookTitle" else "Baixando audiolivro"
 
+        val remainingIndices = targets.map { it.chapterIndex }.toMutableList()
+        var completedOverall = task.initialCompletedOffset.coerceAtLeast(0)
         var successCount = 0
+        var skippedCount = 0
         var failedCount = 0
         var firstError: String? = null
+
+        fun persistProgressCheckpoint() {
+            if (bookId.isBlank()) return
+            if (remainingIndices.isEmpty()) {
+                clearPausedTask()
+            } else {
+                savePausedTask(
+                    ResumableBatchChapterTask(
+                        bookId = bookId,
+                        bookTitle = bookTitle,
+                        remainingChapterIndices = remainingIndices.toList(),
+                        completedChapters = completedOverall.coerceIn(0, overallTotal - remainingIndices.size),
+                        totalChapters = overallTotal,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+
+        if (targets.size > 1 || task.initialCompletedOffset > 0) {
+            persistProgressCheckpoint()
+        }
+
         try {
             targets.forEachIndexed { idx, ch ->
                 if (activeToken != token) return
+                if (task.skipExisting) {
+                    val freshPath = withContext(Dispatchers.IO) {
+                        dao.getChapterById(ch.id)?.audioFilePath
+                    } ?: ch.audioFilePath
+                    val alreadyValid = !freshPath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(freshPath))
+                    if (alreadyValid) {
+                        skippedCount++
+                        completedOverall++
+                        remainingIndices.remove(ch.chapterIndex)
+                        if (targets.size > 1 || task.initialCompletedOffset > 0) {
+                            persistProgressCheckpoint()
+                        }
+                        return@forEachIndexed
+                    }
+                }
+
+                val shownCompleted = completedOverall.coerceIn(0, overallTotal)
+                val shownNum = (shownCompleted + 1).coerceAtMost(overallTotal)
                 updateAudioState(
                     BatchDownloadState(
                         isDownloading = true,
-                        completedCount = idx,
-                        totalCount = targets.size,
+                        completedCount = shownCompleted,
+                        totalCount = overallTotal,
                         currentChapterTitle = ch.title,
                         downloadingBookId = bookId.takeIf { it.isNotBlank() },
                         downloadingBookTitle = bookTitle,
@@ -346,8 +493,8 @@ internal class BatchAudioExportCoordinator(
                     context = appContext,
                     taskId = taskId,
                     title = notifTitle,
-                    detail = "${ch.title} (${idx + 1}/${targets.size})",
-                    progress = idx.toFloat() / targets.size.coerceAtLeast(1),
+                    detail = "${ch.title} ($shownNum/$overallTotal)",
+                    progress = shownCompleted.toFloat() / overallTotal.toFloat(),
                     forceNotify = idx == 0,
                     onCancel = { cancelAll() }
                 )
@@ -359,14 +506,14 @@ internal class BatchAudioExportCoordinator(
                     mediaRanges = mediaRanges,
                     onProgress = { segFrac ->
                         if (activeToken == token) {
-                            val overall = ((idx + segFrac.coerceIn(0f, 1f)) / targets.size.coerceAtLeast(1))
+                            val overall = ((shownCompleted + segFrac.coerceIn(0f, 1f)) / overallTotal.toFloat())
                                 .coerceIn(0f, 1f)
                             val pct = (overall * 100f).roundToInt()
                             DownloadNotificationBridge.updateTask(
                                 context = appContext,
                                 taskId = taskId,
                                 title = notifTitle,
-                                detail = "${ch.title} (${idx + 1}/${targets.size}) • $pct%",
+                                detail = "${ch.title} ($shownNum/$overallTotal) • $pct%",
                                 progress = overall,
                                 onCancel = { cancelAll() }
                             )
@@ -381,6 +528,11 @@ internal class BatchAudioExportCoordinator(
                     } else {
                         persistChapterAudio(ch.id, audioPath, timingsJson)
                         successCount++
+                        completedOverall++
+                        remainingIndices.remove(ch.chapterIndex)
+                        if (targets.size > 1 || task.initialCompletedOffset > 0) {
+                            persistProgressCheckpoint()
+                        }
                     }
                 }.onFailure { err ->
                     failedCount++
@@ -390,14 +542,21 @@ internal class BatchAudioExportCoordinator(
                 }
             }
             if (activeToken == token) {
-                if (successCount > 0) {
-                    val baseMsg = if (targets.size == 1) {
-                        "Áudio offline baixado com destaque sincronizado!"
-                    } else {
-                        "$successCount de ${targets.size} capítulos/páginas baixados para ouvir offline!"
+                if (remainingIndices.isEmpty()) {
+                    clearPausedTask()
+                } else {
+                    persistProgressCheckpoint()
+                }
+                val doneTotal = successCount + skippedCount
+                if (doneTotal > 0) {
+                    val baseMsg = when {
+                        overallTotal == 1 -> "Áudio offline baixado com destaque sincronizado!"
+                        skippedCount > 0 && successCount == 0 -> "Todos os $overallTotal capítulos/páginas já estavam baixados offline!"
+                        else -> "$completedOverall de $overallTotal capítulos/páginas prontos para ouvir offline!"
                     }
                     val msg = if (failedCount > 0) {
-                        "$baseMsg $failedCount falharam${firstError?.let { ": $it" } ?: "."}"
+                        val resumeHint = if (remainingIndices.isNotEmpty()) " Progresso salvo — toque em Continuar." else ""
+                        "$baseMsg $failedCount falharam${firstError?.let { ": $it" } ?: "."}$resumeHint"
                     } else baseMsg
                     DownloadNotificationBridge.completeTask(
                         context = appContext,
@@ -408,7 +567,8 @@ internal class BatchAudioExportCoordinator(
                     activeNotifTaskId = null
                     emitMessage(msg)
                 } else {
-                    val errMsg = firstError ?: "Não foi possível baixar o áudio."
+                    val resumeHint = if (remainingIndices.isNotEmpty()) " Progresso salvo — toque em Continuar." else ""
+                    val errMsg = (firstError ?: "Não foi possível baixar o áudio.") + resumeHint
                     DownloadNotificationBridge.failTask(
                         context = appContext,
                         taskId = taskId,
@@ -420,21 +580,38 @@ internal class BatchAudioExportCoordinator(
                 }
             }
         } catch (e: CancellationException) {
+            if (remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
+                persistProgressCheckpoint()
+            }
             if (activeNotifTaskId == taskId) {
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                if (remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
+                    DownloadNotificationBridge.pauseTask(
+                        context = appContext,
+                        taskId = taskId,
+                        pausedTitle = "Download pausado",
+                        pausedDetail = "$completedOverall/$overallTotal concluídos. Abra o app para continuar."
+                    )
+                } else {
+                    DownloadNotificationBridge.completeTask(appContext, taskId)
+                }
                 activeNotifTaskId = null
             }
             throw e
         } catch (t: Throwable) {
+            if (remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
+                persistProgressCheckpoint()
+            }
             if (activeToken == token) {
+                val hint = if (remainingIndices.isNotEmpty()) " Progresso salvo — toque em Continuar." else ""
+                val msg = (t.localizedMessage ?: "Erro no download de áudio.") + hint
                 DownloadNotificationBridge.failTask(
                     context = appContext,
                     taskId = taskId,
                     errorTitle = notifTitle,
-                    errorDetail = t.localizedMessage ?: "Erro no download de áudio."
+                    errorDetail = msg
                 )
                 activeNotifTaskId = null
-                emitMessage(t.localizedMessage ?: "Erro no download de áudio.")
+                emitMessage(msg)
             }
         }
     }
@@ -763,5 +940,10 @@ internal class BatchAudioExportCoordinator(
             }
             throw e
         }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "glowreader_batch_downloads"
+        private const val KEY_PAUSED_CHAPTERS = "paused_chapters_task"
     }
 }

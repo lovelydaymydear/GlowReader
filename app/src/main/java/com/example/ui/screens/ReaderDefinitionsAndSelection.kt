@@ -1440,6 +1440,8 @@ fun BatchAudioDownloadSheet(
     onExportM4aPerChapterFolder: (List<Int>) -> Unit = {},
     onExportMp3PerChapterFolder: (List<Int>) -> Unit = {},
     onCancelDownload: () -> Unit,
+    onResumePausedDownload: () -> Unit = {},
+    onDiscardPausedDownload: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var selectedIndices by remember(bookTitle, chapters.size) {
@@ -1561,13 +1563,76 @@ fun BatchAudioDownloadSheet(
                                     .heightIn(min = 48.dp)
                                     .testTag("batch_cancel_download_btn")
                             ) {
-                                Text("Cancelar", maxLines = 1)
+                                Text("Pausar", maxLines = 1)
                             }
                         }
                         LinearProgressIndicator(
                             progress = { displayedProgress },
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            } else {
+                val paused = batchDownloadState.pausedTask
+                if (paused != null && paused.remainingChapterIndices.isNotEmpty()) {
+                    val pausedPct = safeProgressPercent(paused.progressFraction)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("batch_paused_download_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val titleSuffix = paused.bookTitle
+                                .takeIf { it.isNotBlank() && it != bookTitle }
+                                ?.let { " • $it" }
+                                .orEmpty()
+                            Text(
+                                text = "Download pausado$titleSuffix",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${paused.completedChapters}/${paused.totalChapters} concluídos ($pausedPct%) • faltam ${paused.remainingChapterIndices.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            LinearProgressIndicator(
+                                progress = { paused.progressFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = onResumePausedDownload,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("batch_resume_download_btn")
+                                ) {
+                                    Text("Continuar", maxLines = 1)
+                                }
+                                TextButton(
+                                    onClick = onDiscardPausedDownload,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("batch_discard_download_btn")
+                                ) {
+                                    Text("Descartar", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }

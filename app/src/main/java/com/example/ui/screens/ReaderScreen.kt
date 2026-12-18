@@ -488,6 +488,8 @@ fun ReaderScreen(
     onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
     onExportChaptersAudioToFolder: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
     onCancelBatchDownload: () -> Unit,
+    onResumePausedBatchDownload: () -> Unit = {},
+    onDiscardPausedBatchDownload: () -> Unit = {},
     onCycleSpeechRate: () -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
@@ -2970,6 +2972,8 @@ fun ReaderScreen(
             onExportM4aPerChapterFolder = { indices -> onExportChaptersAudioToFolder(indices, AudioExportFormat.M4A) },
             onExportMp3PerChapterFolder = { indices -> onExportChaptersAudioToFolder(indices, AudioExportFormat.MP3) },
             onCancelDownload = onCancelBatchDownload,
+            onResumePausedDownload = onResumePausedBatchDownload,
+            onDiscardPausedDownload = onDiscardPausedBatchDownload,
             onDismiss = { showBatchDownloadSheet = false }
         )
     }
