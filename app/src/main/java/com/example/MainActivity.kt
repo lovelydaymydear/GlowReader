@@ -1089,8 +1089,13 @@ private fun LuminaMainShell(
                                     onTogglePlayPause = {
                                         if (notesAudioState.isActive && !audioState.isPlaying) {
                                             viewModel.toggleNotesAudioPlayPause()
+                                        } else if (audioState.isPlaying) {
+                                            viewModel.pauseAudioPlayback()
                                         } else {
-                                            viewModel.togglePlayCurrentChapter()
+                                            val activeIdx = audioState.activeChapterId?.let { chId ->
+                                                activeChapters.firstOrNull { it.id == chId }?.chapterIndex
+                                            }
+                                            viewModel.togglePlayCurrentChapter(chapterIndexOverride = activeIdx)
                                         }
                                     },
                                     onSkipPrev = {

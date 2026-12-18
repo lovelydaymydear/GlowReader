@@ -315,7 +315,7 @@ fun PdfNormalViewer(
             }
     }
 
-    // Follow active TTS audio page automatically
+    // Follow active TTS audio page automatically unless the user is browsing away manually
     val activeAudioPageIdx = remember(audioState.activeChapterId, chapters, audioState.isPlaying) {
         if (!audioState.isPlaying || audioState.activeChapterId == null) null
         else {
@@ -323,8 +323,24 @@ fun PdfNormalViewer(
             ch?.pdfPageIndex?.takeIf { it >= 0 } ?: ch?.chapterIndex
         }
     }
+    var userBrowsingAwayFromAudio by remember(pdfPath) { mutableStateOf(false) }
+    LaunchedEffect(audioState.isPlaying) {
+        if (!audioState.isPlaying) {
+            userBrowsingAwayFromAudio = false
+        }
+    }
+    LaunchedEffect(listState, activeAudioPageIdx, audioState.isPlaying) {
+        if (!audioState.isPlaying || activeAudioPageIdx == null) return@LaunchedEffect
+        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }
+            .collect { (scrolling, firstIdx) ->
+                if (scrolling && firstIdx != activeAudioPageIdx) {
+                    userBrowsingAwayFromAudio = true
+                }
+            }
+    }
     LaunchedEffect(jumpToPageTick) {
         if (jumpToPageTick <= 0 || totalPages <= 0) return@LaunchedEffect
+        userBrowsingAwayFromAudio = false
         val bounded = (activeAudioPageIdx ?: targetPageFromChapter).coerceIn(0, (totalPages - 1).coerceAtLeast(0))
         currentPageIdx = bounded
         if (preferences.pdfNaturalScrollVertical) {
@@ -333,6 +349,7 @@ fun PdfNormalViewer(
     }
     LaunchedEffect(activeAudioPageIdx, preferences.pdfNaturalScrollVertical) {
         val target = activeAudioPageIdx ?: return@LaunchedEffect
+        if (userBrowsingAwayFromAudio || listState.isScrollInProgress) return@LaunchedEffect
         val bounded = target.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
         if (bounded != currentPageIdx) {
             currentPageIdx = bounded
@@ -852,9 +869,11 @@ private fun PdfRenderedPageItem(
         parsePdfWordBoxesJson(pageChapter?.pdfWordBoxesJson)
     }
 
-    LaunchedEffect(bitmap, pageChapter?.id, pageChapter?.pdfWordBoxesJson, preferences.ocrLanguage) {
+    LaunchedEffect(bitmap, pageChapter?.id, pageChapter?.pdfWordBoxesJson, preferences.ocrLanguage, audioState.isPlaying, audioState.activeChapterId) {
         val bmp = bitmap
         val ch = pageChapter
+        val isAudioPage = ch != null && ch.id == audioState.activeChapterId
+        if (audioState.isPlaying && !isAudioPage) return@LaunchedEffect
         if (bmp != null && !bmp.isRecycled && ch != null &&
             OcrPdfEngine.needsPdfBoxCalibration(wordBoxes, ch.contentText)
         ) {

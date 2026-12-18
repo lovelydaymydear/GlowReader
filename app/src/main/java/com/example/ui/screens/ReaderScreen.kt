@@ -717,7 +717,7 @@ fun ReaderScreen(
         mutableIntStateOf(((currentChapter.pdfPageIndex.takeIf { it >= 0 }) ?: currentChapter.chapterIndex).coerceAtLeast(0))
     }
     var pdfNarrationJumpTick by remember(book.id) { mutableIntStateOf(0) }
-    var userBrowsingAwayFromTts by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
+    var userBrowsingAwayFromTts by remember(book.id) { mutableStateOf(false) }
     var scrollInteractionTick by remember(book.id) { mutableIntStateOf(0) }
     var narrationPillDismissed by remember(book.id, audioState.activeChapterId) { mutableStateOf(false) }
 
@@ -785,10 +785,20 @@ fun ReaderScreen(
     val visibleContinuousChapterIdx = chapters.getOrNull(visibleContinuousListIdx)?.chapterIndex
         ?: currentChapter.chapterIndex
 
-    LaunchedEffect(isContinuousMode, visibleContinuousChapterIdx, pendingScrollTarget) {
+    val activeAudioChapterIdx = remember(chapters, audioState.activeChapterId) {
+        audioState.activeChapterId?.let { chId -> chapters.firstOrNull { it.id == chId }?.chapterIndex }
+    }
+
+    LaunchedEffect(isContinuousMode, visibleContinuousChapterIdx, pendingScrollTarget, audioState.isPlaying, activeAudioChapterIdx, userBrowsingAwayFromTts) {
         if (isContinuousMode && pendingScrollTarget == null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
+            if (audioState.isPlaying && (userBrowsingAwayFromTts || (activeAudioChapterIdx != null && visibleContinuousChapterIdx != activeAudioChapterIdx))) {
+                return@LaunchedEffect
+            }
             delay(280L)
             if (pendingScrollTarget == null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
+                if (audioState.isPlaying && (userBrowsingAwayFromTts || (activeAudioChapterIdx != null && visibleContinuousChapterIdx != activeAudioChapterIdx))) {
+                    return@LaunchedEffect
+                }
                 onContinuousVisibleChapter(visibleContinuousChapterIdx)
             }
         }
@@ -990,7 +1000,7 @@ fun ReaderScreen(
                     scrollState.scrollTo((max * ratio).roundToInt().coerceIn(0, max))
                 }
                 onConsumePendingScrollRatio()
-            } else {
+            } else if (!isUserDraggingScroll && !(audioState.isPlaying && userBrowsingAwayFromTts)) {
                 scrollState.scrollTo(0)
             }
         }
@@ -1035,6 +1045,9 @@ fun ReaderScreen(
                 if (pendingScrollTarget != null || System.currentTimeMillis() < suppressPositionSyncUntilMs) {
                     return@collectLatest
                 }
+                if (audioState.isPlaying && (userBrowsingAwayFromTts || (activeAudioChapterIdx != null && chIdx != activeAudioChapterIdx))) {
+                    return@collectLatest
+                }
                 if (chIdx != lastSavedCh || abs(charOff - lastSavedOff) > 40) {
                     lastSavedCh = chIdx
                     lastSavedOff = charOff
@@ -1046,7 +1059,11 @@ fun ReaderScreen(
     DisposableEffect(book.id, isPdfNormalMode) {
         onDispose {
             if (!isPdfNormalMode && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
-                latestSavePosition(latestChapterIndex, latestCharOffset)
+                val skipForBrowse = audioState.isPlaying &&
+                    (userBrowsingAwayFromTts || (activeAudioChapterIdx != null && latestChapterIndex != activeAudioChapterIdx))
+                if (!skipForBrowse) {
+                    latestSavePosition(latestChapterIndex, latestCharOffset)
+                }
             }
         }
     }
@@ -1146,6 +1163,20 @@ fun ReaderScreen(
     } else {
         currentChapter
     }
+    val playerChapter = remember(
+        audioState.activeChapterId,
+        audioState.isPlaying,
+        audioState.totalSegments,
+        chapters,
+        displayChapter
+    ) {
+        val activeChId = audioState.activeChapterId
+        if (!activeChId.isNullOrBlank() && (audioState.isPlaying || audioState.totalSegments > 0)) {
+            chapters.firstOrNull { it.id == activeChId } ?: displayChapter
+        } else {
+            displayChapter
+        }
+    }
     val safeSpeechRate = preferences.ttsSpeechRate.coerceIn(0.5f, 3.0f)
     val chapterWordsMap = remember(chapters) {
         chapters.associate { ch ->
@@ -1159,8 +1190,8 @@ fun ReaderScreen(
         if (isContinuousMode) chapterScrollFraction
         else ((currentChapterListIdx + chapterScrollFraction) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
-    val currentChapterWordCount = chapterWordsMap[displayChapter.chapterIndex] ?: chapterWords
-    val currentChapterLocalFraction = if (audioState.activeChapterId == displayChapter.id &&
+    val currentChapterWordCount = chapterWordsMap[playerChapter.chapterIndex] ?: chapterWords
+    val currentChapterLocalFraction = if (audioState.activeChapterId == playerChapter.id &&
         (audioState.isPlaying || audioState.totalSegments > 0)
     ) {
         audioState.currentProgressFraction.coerceIn(0f, 1f)
@@ -1168,20 +1199,20 @@ fun ReaderScreen(
         chapterScrollFraction.coerceIn(0f, 1f)
     } else {
         val row = continuousRows.getOrNull(visibleContinuousRowIdx)
-        val chLen = displayChapter.contentText.length.coerceAtLeast(1)
-        if (row != null && row.chapter.chapterIndex == displayChapter.chapterIndex) {
+        val chLen = playerChapter.contentText.length.coerceAtLeast(1)
+        if (row != null && row.chapter.chapterIndex == playerChapter.chapterIndex) {
             (row.approxCharOffset.toFloat() / chLen.toFloat()).coerceIn(0f, 0.99f)
         } else 0f
     }
     val remainingChapterSec = remember(
         audioState.activeChapterId,
         audioState.remainingDurationSec,
-        displayChapter.id,
+        playerChapter.id,
         currentChapterWordCount,
         currentChapterLocalFraction,
         safeSpeechRate
     ) {
-        if (audioState.activeChapterId == displayChapter.id && audioState.remainingDurationSec > 0) {
+        if (audioState.activeChapterId == playerChapter.id && audioState.remainingDurationSec > 0) {
             audioState.remainingDurationSec
         } else {
             val wordsLeft = ((1f - currentChapterLocalFraction) * currentChapterWordCount).roundToInt().coerceAtLeast(0)
@@ -1190,24 +1221,24 @@ fun ReaderScreen(
     }
     val remainingBookTtsSec = remember(
         remainingChapterSec,
-        displayChapter.chapterIndex,
+        playerChapter.chapterIndex,
         chapters,
         chapterWordsMap,
         safeSpeechRate
     ) {
         val futureWords = chapters
-            .filter { it.chapterIndex > displayChapter.chapterIndex }
+            .filter { it.chapterIndex > playerChapter.chapterIndex }
             .sumOf { chapterWordsMap[it.chapterIndex] ?: 0 }
         remainingChapterSec + (futureWords / (2.583f * safeSpeechRate)).roundToInt()
     }
     val elapsedBeforeChapterTtsSec = remember(
-        displayChapter.chapterIndex,
+        playerChapter.chapterIndex,
         chapters,
         chapterWordsMap,
         safeSpeechRate
     ) {
         val pastWords = chapters
-            .filter { it.chapterIndex < displayChapter.chapterIndex }
+            .filter { it.chapterIndex < playerChapter.chapterIndex }
             .sumOf { chapterWordsMap[it.chapterIndex] ?: 0 }
         (pastWords / (2.583f * safeSpeechRate)).roundToInt().coerceAtLeast(0)
     }
@@ -1649,7 +1680,7 @@ fun ReaderScreen(
                                 if (preferences.audiobookPlayerMode) {
                                     AudiobookPlayerScreen(
                                         book = book,
-                                        chapter = displayChapter,
+                                        chapter = playerChapter,
                                         allChapters = chapters,
                                         audioState = audioState,
                                         preferences = preferences,
@@ -1666,8 +1697,8 @@ fun ReaderScreen(
                                             }
                                             onAudiobookPlayerModeChange(false)
                                         },
-                                        onTogglePlayPause = { onTogglePlayPause(0, displayChapter.chapterIndex) },
-                                        onPlayFromOffset = { offset -> onTogglePlayPause(offset, displayChapter.chapterIndex) },
+                                        onTogglePlayPause = { onTogglePlayPause(0, playerChapter.chapterIndex) },
+                                        onPlayFromOffset = { offset -> onTogglePlayPause(offset, playerChapter.chapterIndex) },
                                         onSeekFraction = { frac -> onSeekAudioFraction(frac) },
                                         onSkipSegment = { delta -> onSkipSegment(delta) },
                                         onPreviousChapter = {
@@ -1723,7 +1754,10 @@ fun ReaderScreen(
                                                 narrationPillDismissed = false
                                             }
                                             val matchCh = chapters.firstOrNull { it.pdfPageIndex == pageIdx } ?: chapters.getOrNull(pageIdx)
-                                            if (matchCh != null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
+                                            val browsingAwayDuringAudio = audioState.isPlaying && matchCh != null && matchCh.id != audioState.activeChapterId
+                                            if (browsingAwayDuringAudio) {
+                                                userBrowsingAwayFromTts = true
+                                            } else if (matchCh != null && System.currentTimeMillis() >= suppressPositionSyncUntilMs) {
                                                 onSaveReadingPosition(matchCh.chapterIndex, 0)
                                             }
                                         },
@@ -2643,8 +2677,8 @@ fun ReaderScreen(
                                 }
                             }
                             AudiobookAndProgressDock(
-                                chapter = displayChapter,
-                                chapterIndex = displayChapter.chapterIndex,
+                                chapter = playerChapter,
+                                chapterIndex = playerChapter.chapterIndex,
                                 totalChapters = chapters.size,
                                 chapterScrollFraction = chapterScrollFraction,
                                 bookProgressFraction = bookProgressFraction,
@@ -2660,7 +2694,7 @@ fun ReaderScreen(
                                 speechRate = preferences.ttsSpeechRate,
                                 onOpenVoiceSynthesis = { showVoiceSynthesisSheet = true },
                                 onSeekFraction = { frac ->
-                                    val isThisChapterAudio = audioState.activeChapterId == displayChapter.id &&
+                                    val isThisChapterAudio = audioState.activeChapterId == playerChapter.id &&
                                         (audioState.isPlaying || audioState.totalSegments > 0)
                                     if (isThisChapterAudio) {
                                         userBrowsingAwayFromTts = false
@@ -2680,12 +2714,12 @@ fun ReaderScreen(
                                 },
                                 onTogglePlayPause = {
                                     val resumeOffset = when {
-                                        audioState.activeChapterId == displayChapter.id -> 0
-                                        displayChapter.chapterIndex == book.currentChapterIndex && book.currentCharOffset > 60 -> book.currentCharOffset
+                                        audioState.isPlaying || audioState.activeChapterId == playerChapter.id -> 0
+                                        playerChapter.chapterIndex == book.currentChapterIndex && book.currentCharOffset > 60 -> book.currentCharOffset
                                         latestCharOffset > 60 -> latestCharOffset
                                         else -> 0
                                     }
-                                    onTogglePlayPause(resumeOffset, displayChapter.chapterIndex)
+                                    onTogglePlayPause(resumeOffset, playerChapter.chapterIndex)
                                 },
                                 onSkipPrev = {
                                     userBrowsingAwayFromTts = false

@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LuminaApplication
+import com.example.ui.screens.countWordsFast
 import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.AudiobookPlayerLayout
@@ -563,7 +564,17 @@ class LuminaViewModel(
     private fun setupTtsCallbacksAndMetadata() {
         runCatching {
             ttsManager.setNotificationControls(
-                onPlayPause = { togglePlayCurrentChapter() },
+                onPlayPause = {
+                    val audioSt = ttsManager.state.value
+                    if (audioSt.isPlaying) {
+                        ttsManager.pausePlayback()
+                    } else {
+                        val activeIdx = audioSt.activeChapterId?.let { chId ->
+                            activeChapters.value.firstOrNull { it.id == chId }?.chapterIndex
+                        }
+                        togglePlayCurrentChapter(chapterIndexOverride = activeIdx)
+                    }
+                },
                 onPrevious = { skipAudioSegment(-1) },
                 onNext = { skipAudioSegment(1) },
                 onStop = { ttsManager.stopAllPlayback() }
@@ -603,15 +614,38 @@ class LuminaViewModel(
             }
         }
         viewModelScope.launch {
-            combine(activeBook, activeChapters) { book, chapters ->
-                val chTitle = chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }?.title.orEmpty()
-                (book?.title ?: "GlowReader") to chTitle
-            }.collect { (bookTitle, chTitle) ->
-                runCatching { ttsManager.updateNotificationMetadata(bookTitle, chTitle) }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        Log.w(TAG, "Failed to update TTS notification metadata", err)
+            var lastClockBookId = ""
+            var lastClockChaptersHash = 0
+            val activeAudioChapterIdFlow = ttsManager.state
+                .map { it.activeChapterId }
+                .distinctUntilChanged()
+            combine(activeBook, activeChapters, activeAudioChapterIdFlow) { book, chapters, activeAudioChId ->
+                Triple(book, chapters, activeAudioChId)
+            }.collect { (book, chapters, activeAudioChId) ->
+                runCatching {
+                    if (book != null && chapters.isNotEmpty()) {
+                        val chHash = chapters.size * 31 + chapters.first().id.hashCode() + chapters.last().contentText.length
+                        if (lastClockBookId != book.id || lastClockChaptersHash != chHash) {
+                            lastClockBookId = book.id
+                            lastClockChaptersHash = chHash
+                            val snapshot = withContext(Dispatchers.Default) {
+                                chapters.sortedBy { it.chapterIndex }.map { ch ->
+                                    ch.id to countWordsFast(ch.contentText).coerceAtLeast(1)
+                                }
+                            }
+                            ttsManager.updateBookClockSnapshot(book.id, snapshot)
+                        }
                     }
+                    val targetChapter = if (!activeAudioChId.isNullOrBlank()) {
+                        chapters.firstOrNull { it.id == activeAudioChId }
+                    } else {
+                        null
+                    } ?: chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
+                    ttsManager.updateNotificationMetadata(book?.title ?: "GlowReader", targetChapter?.title.orEmpty())
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to update TTS notification metadata", err)
+                }
             }
         }
         viewModelScope.launch {
@@ -2691,6 +2725,10 @@ class LuminaViewModel(
         }
     }
 
+    fun pauseAudioPlayback() {
+        ttsManager.pausePlayback()
+    }
+
     fun togglePlayCurrentChapter(
         startCharOffset: Int = 0,
         chapterIndexOverride: Int? = null,
@@ -2698,7 +2736,11 @@ class LuminaViewModel(
         includeMediaRange: IntRange? = null
     ) {
         val book = activeBook.value ?: return
-        val targetIdx = chapterIndexOverride ?: book.currentChapterIndex
+        val audioSt = ttsManager.state.value
+        val activeAudioChIdx = audioSt.activeChapterId?.let { chId ->
+            activeChapters.value.firstOrNull { it.id == chId }?.chapterIndex
+        }
+        val targetIdx = chapterIndexOverride ?: activeAudioChIdx ?: book.currentChapterIndex
         val chapter = activeChapters.value.firstOrNull { it.chapterIndex == targetIdx }
             ?: activeChapters.value.getOrNull(book.currentChapterIndex)
             ?: return

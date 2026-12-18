@@ -27,6 +27,7 @@ import java.lang.ref.WeakReference
 object TtsNotificationBridge {
     @Volatile var isNotificationEnabled: Boolean = true
     @Volatile var isPlaying: Boolean = false
+    @Volatile var isBuffering: Boolean = false
     @Volatile var keepForeground: Boolean = false
     @Volatile var bookTitle: String = "GlowReader"
     @Volatile var chapterTitle: String = "Leitura em voz alta"
@@ -42,17 +43,55 @@ object TtsNotificationBridge {
     @Volatile var onStop: (() -> Unit)? = null
 
     private val syncLock = Any()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     @Volatile private var activeServiceRef: WeakReference<TtsPlaybackService>? = null
 
     @Volatile internal var hasShownSessionNotification = false
     private var lastSyncDispatchMs: Long = 0L
     private var lastSyncPlaying: Boolean? = null
+    private var lastSyncBuffering: Boolean? = null
     private var lastSyncKeepForeground: Boolean? = null
     private var lastSyncEnabled: Boolean? = null
     private var lastSyncChapter: String? = null
     private var lastSyncBook: String? = null
     private var lastSyncExtra: String? = null
+    private var lastSyncTotalMs: Long = -1L
+    private var lastSyncSpeed: Float = -1f
+
+    internal fun shouldDispatchSync(
+        playing: Boolean,
+        buffering: Boolean,
+        keepForeground: Boolean,
+        enabled: Boolean,
+        book: String,
+        chapter: String,
+        extra: String,
+        totalMs: Long,
+        speed: Float
+    ): Boolean =
+        lastSyncPlaying != playing ||
+            lastSyncBuffering != buffering ||
+            lastSyncKeepForeground != keepForeground ||
+            lastSyncEnabled != enabled ||
+            (book.isNotBlank() && lastSyncBook != book) ||
+            (chapter.isNotBlank() && lastSyncChapter != chapter) ||
+            lastSyncExtra != extra ||
+            kotlin.math.abs(lastSyncTotalMs - totalMs) >= 1000L ||
+            kotlin.math.abs(lastSyncSpeed - speed) >= 0.01f
+
+    internal fun computeMediaPlaybackState(
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        keepForeground: Boolean,
+        speed: Float
+    ): Pair<Int, Float> = when {
+        isBuffering || (keepForeground && !isPlaying) ->
+            PlaybackState.STATE_BUFFERING to 0f
+        isPlaying ->
+            PlaybackState.STATE_PLAYING to speed.coerceIn(0.25f, 4.0f)
+        else ->
+            PlaybackState.STATE_PAUSED to 0f
+    }
 
     internal fun attachService(service: TtsPlaybackService) {
         activeServiceRef = WeakReference(service)
@@ -77,25 +116,31 @@ object TtsNotificationBridge {
         totalMs: Long = 0L,
         speed: Float = 1.0f,
         keepForeground: Boolean = false,
+        isBuffering: Boolean = false,
         forceNotify: Boolean = false
     ) {
         val appCtx = context.applicationContext
-        val needsForeground = playing || keepForeground
+        val needsForeground = playing || isBuffering || keepForeground
         val shouldStartNewService: Boolean
         val runningService: TtsPlaybackService?
         val shouldDismiss: Boolean
 
         synchronized(syncLock) {
-            val stateChanged = lastSyncPlaying != playing ||
-                lastSyncKeepForeground != keepForeground ||
-                lastSyncEnabled != enabled ||
-                (book.isNotBlank() && lastSyncBook != book) ||
-                (chapter.isNotBlank() && lastSyncChapter != chapter) ||
-                lastSyncExtra != extra
-            val now = SystemClock.elapsedRealtime()
             val clampedElapsed = elapsedMs.coerceAtLeast(0L)
             val clampedTotal = totalMs.coerceAtLeast(0L)
             val clampedSpeed = speed.coerceIn(0.25f, 4.0f)
+            val stateChanged = shouldDispatchSync(
+                playing = playing,
+                buffering = isBuffering,
+                keepForeground = keepForeground,
+                enabled = enabled,
+                book = book,
+                chapter = chapter,
+                extra = extra,
+                totalMs = clampedTotal,
+                speed = clampedSpeed
+            )
+            val now = SystemClock.elapsedRealtime()
 
             if (!forceNotify && !stateChanged && isServiceRunning && needsForeground && (now - lastSyncDispatchMs) < 950L) {
                 this.elapsedMs = clampedElapsed
@@ -105,14 +150,18 @@ object TtsNotificationBridge {
             }
             lastSyncDispatchMs = now
             lastSyncPlaying = playing
+            lastSyncBuffering = isBuffering
             lastSyncKeepForeground = keepForeground
             lastSyncEnabled = enabled
             if (book.isNotBlank()) lastSyncBook = book
             if (chapter.isNotBlank()) lastSyncChapter = chapter
             lastSyncExtra = extra
+            lastSyncTotalMs = clampedTotal
+            lastSyncSpeed = clampedSpeed
 
             isNotificationEnabled = enabled
             isPlaying = playing
+            this.isBuffering = isBuffering
             this.keepForeground = keepForeground
             if (book.isNotBlank()) bookTitle = book
             if (chapter.isNotBlank()) chapterTitle = chapter
@@ -173,8 +222,10 @@ object TtsNotificationBridge {
         synchronized(syncLock) {
             hasShownSessionNotification = false
             isPlaying = false
+            isBuffering = false
             keepForeground = false
             lastSyncPlaying = false
+            lastSyncBuffering = false
             lastSyncKeepForeground = false
             runningService = activeServiceRef?.get()
         }
@@ -207,7 +258,7 @@ class TtsPlaybackService : Service() {
         private set
 
     private val pendingDetachRunnable = Runnable {
-        if (!TtsNotificationBridge.isPlaying && !TtsNotificationBridge.keepForeground) {
+        if (!TtsNotificationBridge.isPlaying && !TtsNotificationBridge.isBuffering && !TtsNotificationBridge.keepForeground) {
             if (!TtsNotificationBridge.isNotificationEnabled || !TtsNotificationBridge.hasShownSessionNotification) {
                 stopForegroundAndSelf()
             } else {
@@ -269,6 +320,7 @@ class TtsPlaybackService : Service() {
             }
             ACTION_STOP -> {
                 TtsNotificationBridge.isPlaying = false
+                TtsNotificationBridge.isBuffering = false
                 TtsNotificationBridge.keepForeground = false
                 TtsNotificationBridge.hasShownSessionNotification = false
                 runCatching { TtsNotificationBridge.onStop?.invoke() }
@@ -276,12 +328,14 @@ class TtsPlaybackService : Service() {
             }
             ACTION_STOP_SERVICE -> {
                 TtsNotificationBridge.isPlaying = false
+                TtsNotificationBridge.isBuffering = false
                 TtsNotificationBridge.keepForeground = false
                 TtsNotificationBridge.hasShownSessionNotification = false
                 stopForegroundAndSelf()
             }
             else -> {
                 if (!TtsNotificationBridge.isPlaying &&
+                    !TtsNotificationBridge.isBuffering &&
                     !TtsNotificationBridge.keepForeground &&
                     !TtsNotificationBridge.hasShownSessionNotification
                 ) {
@@ -291,7 +345,7 @@ class TtsPlaybackService : Service() {
                 }
             }
         }
-        return if (TtsNotificationBridge.isPlaying || TtsNotificationBridge.keepForeground) {
+        return if (TtsNotificationBridge.isPlaying || TtsNotificationBridge.isBuffering || TtsNotificationBridge.keepForeground) {
             START_STICKY
         } else {
             START_NOT_STICKY
@@ -300,7 +354,7 @@ class TtsPlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep narration alive if the user switches away or clears the task while actively playing.
-        if (!TtsNotificationBridge.isPlaying && !TtsNotificationBridge.keepForeground) {
+        if (!TtsNotificationBridge.isPlaying && !TtsNotificationBridge.isBuffering && !TtsNotificationBridge.keepForeground) {
             stopForegroundAndSelf()
         }
         super.onTaskRemoved(rootIntent)
@@ -358,6 +412,7 @@ class TtsPlaybackService : Service() {
 
             override fun onStop() {
                 TtsNotificationBridge.isPlaying = false
+                TtsNotificationBridge.isBuffering = false
                 TtsNotificationBridge.keepForeground = false
                 TtsNotificationBridge.hasShownSessionNotification = false
                 runCatching { TtsNotificationBridge.onStop?.invoke() }
@@ -370,8 +425,9 @@ class TtsPlaybackService : Service() {
 
     private fun updateMediaSessionAndNotification() {
         val isPlaying = TtsNotificationBridge.isPlaying
+        val isBuffering = TtsNotificationBridge.isBuffering
         val keepForeground = TtsNotificationBridge.keepForeground
-        val isActiveSession = isPlaying || keepForeground
+        val isActiveSession = isPlaying || isBuffering || keepForeground
         syncWakeLock(isActiveSession)
 
         runCatching {
@@ -391,20 +447,20 @@ class TtsPlaybackService : Service() {
                     PlaybackState.ACTION_SKIP_TO_NEXT or
                     PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                     PlaybackState.ACTION_STOP
-                val stateCode = when {
-                    isPlaying -> PlaybackState.STATE_PLAYING
-                    keepForeground -> PlaybackState.STATE_BUFFERING
-                    else -> PlaybackState.STATE_PAUSED
-                }
+                val (stateCode, speed) = TtsNotificationBridge.computeMediaPlaybackState(
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                    keepForeground = keepForeground,
+                    speed = TtsNotificationBridge.playbackSpeed
+                )
                 val posMs = if (TtsNotificationBridge.totalMs > 0L) {
                     TtsNotificationBridge.elapsedMs.coerceIn(0L, TtsNotificationBridge.totalMs)
                 } else {
                     PlaybackState.PLAYBACK_POSITION_UNKNOWN
                 }
-                val speed = if (isPlaying) TtsNotificationBridge.playbackSpeed else 0f
                 val pbState = PlaybackState.Builder()
                     .setActions(actions)
-                    .setState(stateCode, posMs, speed)
+                    .setState(stateCode, posMs, speed, SystemClock.elapsedRealtime())
                     .build()
                 session.setPlaybackState(pbState)
                 session.isActive = true
@@ -553,7 +609,7 @@ class TtsPlaybackService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
-        val active = TtsNotificationBridge.isPlaying || TtsNotificationBridge.keepForeground
+        val active = TtsNotificationBridge.isPlaying || TtsNotificationBridge.isBuffering || TtsNotificationBridge.keepForeground
         return builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(TtsNotificationBridge.bookTitle.ifBlank { "GlowReader" })
@@ -580,14 +636,18 @@ class TtsPlaybackService : Service() {
         val stopPending = actionPendingIntent(ACTION_STOP, 4, foreground = false)
 
         val isPlaying = TtsNotificationBridge.isPlaying
+        val isBuffering = TtsNotificationBridge.isBuffering
         val keepForeground = TtsNotificationBridge.keepForeground
-        val isActiveSession = isPlaying || keepForeground
+        val isActiveSession = isPlaying || isBuffering || keepForeground
         val playPauseLabel = if (isActiveSession) "Pausar" else "Ouvir"
         val playPauseIcon = if (isActiveSession) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
 
         val sub = buildString {
             append(TtsNotificationBridge.chapterTitle.ifBlank { "Leitura em voz alta" })
             val extraText = when {
+                isBuffering && TtsNotificationBridge.subtitle.isNotBlank() ->
+                    "Preparando... • ${TtsNotificationBridge.subtitle}"
+                isBuffering -> "Preparando áudio..."
                 TtsNotificationBridge.subtitle.isNotBlank() -> TtsNotificationBridge.subtitle
                 keepForeground && !isPlaying -> "Preparando próximo capítulo..."
                 else -> ""

@@ -1899,13 +1899,37 @@ fun PersistentAudioMiniPlayer(
     val subtitle = if (isNotesMode) {
         "Nota ${notesAudioState.currentIndex + 1}/${notesAudioState.totalCount.coerceAtLeast(1)} • ${notesAudioState.currentText}"
     } else {
-        val miniTotalSec = if (audioState.totalDurationSec > 0) {
+        val rate = audioState.speechRate.safeFiniteCoerced(1.0f, 0.5f, 2.5f)
+        val chTotalSec = if (audioState.totalDurationSec > 0) {
             audioState.totalDurationSec
         } else {
             (audioState.elapsedDurationSec + audioState.remainingDurationSec).coerceAtLeast(0)
         }
-        val miniElapsedSec = audioState.elapsedDurationSec.coerceIn(0, miniTotalSec.coerceAtLeast(audioState.elapsedDurationSec))
-        val rateText = String.format("%.2g", audioState.speechRate.safeFiniteCoerced(1.0f, 0.5f, 2.5f))
+        val chElapsedSec = audioState.elapsedDurationSec.coerceIn(0, chTotalSec.coerceAtLeast(audioState.elapsedDurationSec))
+        val (miniElapsedSec, miniTotalSec) = remember(chapters, activeChapter?.id, chElapsedSec, chTotalSec, rate) {
+            if (chapters.size > 1 && activeChapter != null) {
+                var pastWords = 0
+                var futureWords = 0
+                var activeWords = 0
+                for (ch in chapters) {
+                    val wc = countWordsFastLocal(ch.contentText).coerceAtLeast(1)
+                    when {
+                        ch.chapterIndex < activeChapter.chapterIndex -> pastWords += wc
+                        ch.chapterIndex > activeChapter.chapterIndex -> futureWords += wc
+                        else -> activeWords = wc
+                    }
+                }
+                val effChTotal = if (chTotalSec > 0) chTotalSec else (activeWords / (2.583f * rate)).roundToInt().coerceAtLeast(1)
+                val pastSec = (pastWords / (2.583f * rate)).roundToInt().coerceAtLeast(0)
+                val futureSec = (futureWords / (2.583f * rate)).roundToInt().coerceAtLeast(0)
+                val totSec = (pastSec + effChTotal + futureSec).coerceAtLeast(pastSec + chElapsedSec)
+                val elSec = (pastSec + chElapsedSec).coerceIn(0, totSec)
+                elSec to totSec
+            } else {
+                chElapsedSec to chTotalSec
+            }
+        }
+        val rateText = String.format("%.2g", rate)
         if (miniTotalSec > 0) {
             "${TtsAudiobookManager.formatMusicClockDuration(miniElapsedSec)} / ${TtsAudiobookManager.formatMusicClockDuration(miniTotalSec)} • ${activeBook?.title ?: "Audiolivro"} • ${rateText}x"
         } else {
