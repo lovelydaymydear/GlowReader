@@ -339,32 +339,53 @@ class AudioExportEngine(private val context: Context) {
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             while (pos + 8 <= bytes.size) {
                 val id = String(bytes, pos, 4, Charsets.US_ASCII)
-                val size = bb.getInt(pos + 4).coerceAtLeast(0)
+                val rawSize = bb.getInt(pos + 4).toLong() and 0xFFFFFFFFL
                 val bodyStart = pos + 8
-                val bodyEnd = (bodyStart + size).coerceAtMost(bytes.size)
+                val remaining = (bytes.size - bodyStart).coerceAtLeast(0).toLong()
+                val clampedSize = minOf(rawSize, remaining).toInt()
+                val bodyEnd = bodyStart + clampedSize
                 when (id) {
                     "fmt " -> {
                         if (bodyEnd - bodyStart >= 16) {
-                            audioFormat = bb.getShort(bodyStart).toInt() and 0xFFFF
+                            var fmtTag = bb.getShort(bodyStart).toInt() and 0xFFFF
                             channels = (bb.getShort(bodyStart + 2).toInt() and 0xFFFF).coerceAtLeast(1)
                             sampleRate = bb.getInt(bodyStart + 4).coerceIn(8000, 96000)
                             bitsPerSample = (bb.getShort(bodyStart + 14).toInt() and 0xFFFF).coerceIn(8, 32)
+                            if (fmtTag == 0xFFFE && bodyEnd - bodyStart >= 26) {
+                                // WAVE_FORMAT_EXTENSIBLE stores the real sub-format tag in bytes 24..25
+                                fmtTag = bb.getShort(bodyStart + 24).toInt() and 0xFFFF
+                            }
+                            audioFormat = fmtTag
                         }
                     }
                     "data" -> {
                         dataBytes = bytes.copyOfRange(bodyStart, bodyEnd)
                     }
                 }
-                pos = bodyStart + size + (size and 1)
+                val nextPos = bodyStart.toLong() + rawSize + (rawSize and 1L)
+                if (nextPos >= bytes.size.toLong() || nextPos <= pos.toLong()) break
+                pos = nextPos.toInt()
             }
 
+            if (audioFormat != 1 && audioFormat != 3) return null
             val raw = dataBytes ?: return null
             val shorts = when (bitsPerSample) {
                 8 -> ShortArray(raw.size) { i -> (((raw[i].toInt() and 0xFF) - 128) shl 8).toShort() }
                 16 -> {
+                    if (audioFormat != 1) return null
                     val count = raw.size / 2
                     val pcmBb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                     ShortArray(count) { i -> pcmBb.getShort(i * 2) }
+                }
+                24 -> {
+                    if (audioFormat != 1) return null
+                    val count = raw.size / 3
+                    ShortArray(count) { i ->
+                        val o = i * 3
+                        val lo = raw[o + 1].toInt() and 0xFF
+                        val hi = raw[o + 2].toInt() shl 8
+                        (hi or lo).toShort()
+                    }
                 }
                 32 -> {
                     val count = raw.size / 4

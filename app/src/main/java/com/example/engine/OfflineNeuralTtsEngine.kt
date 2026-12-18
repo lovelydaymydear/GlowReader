@@ -154,9 +154,16 @@ class OfflineNeuralTtsEngine(context: Context) {
         val paradeePtReady = paradeePtVoices.isNotEmpty() && paradeePtInstalledCount == paradeePtVoices.size
         val paradeeMultiVoices = OfflineNeuralVoiceCatalog.paradeeVoicesForPack(OfflineNeuralVoiceCatalog.PARADEE_PACK_MULTI)
         val paradeeMultiReady = paradeeMultiVoices.isNotEmpty() && paradeeMultiVoices.all { hasValidParadeeVoice(it) }
+        unwrapNestedModelRootIfNeeded(pocketDir, POCKET_MARKER_FILES)
         val pocketReady = hasValidPocketBase(pocketDir)
         val pocketReadyLangs = OfflineNeuralVoiceCatalog.POCKET_SUPPORTED_LANG_PREFIXES.filter { lang ->
-            if (lang == "en") pocketReady else hasValidPocketBase(pocketLangDir(lang))
+            if (lang == "en") {
+                pocketReady
+            } else {
+                val langDir = pocketLangDir(lang)
+                if (langDir.isDirectory) unwrapNestedModelRootIfNeeded(langDir, POCKET_MARKER_FILES)
+                hasValidPocketBase(langDir)
+            }
         }.toSet()
         val kittenLang = OfflineNeuralVoiceCatalog.KITTEN_DEFAULT_LANG
         val kittenReady = KittenTtsEngine.isValidDir(kittenModelDir(kittenLang), kittenLang)
@@ -215,16 +222,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         return isVoiceDownloaded(preset, hasValidKokoroBase(kokoroDir), hasValidPocketBase(pocketDir))
     }
 
-    private fun pocketDirForLang(langPrefix: String): File {
-        val clean = langPrefix.substringBefore('-').lowercase()
-        if (clean.isNotBlank() && clean != "en") {
-            val langSpecific = File(rootDir, "pocket_lang_$clean")
-            if (hasValidPocketBase(langSpecific)) return langSpecific
-        }
-        return pocketDir
-    }
-
-    /** Strict per-language check used by voice cloning: English base is not a substitute. */
+    /** Strict per-language check used by Pocket synthesis and voice cloning: English is never substituted. */
     private fun pocketLangDir(langPrefix: String): File {
         val clean = langPrefix.substringBefore('-').lowercase().trim()
         return if (clean == "en" || clean.isBlank()) pocketDir else File(rootDir, "pocket_lang_$clean")
@@ -252,7 +250,7 @@ class OfflineNeuralTtsEngine(context: Context) {
                 val promptName = safeFileBase(preset.id) + ".wav"
                 val promptFile = File(pocketPromptsDir, promptName)
                 val langPrefix = preset.languageCode.substringBefore('-').lowercase()
-                val langPocketReady = pocketReady || hasValidPocketBase(pocketDirForLang(langPrefix))
+                val langPocketReady = if (langPrefix == "en") pocketReady else hasValidPocketBase(pocketLangDir(langPrefix))
                 langPocketReady && promptFile.exists() && promptFile.length() > 4096L
             }
             preset.isPhononBacked -> {
@@ -1163,34 +1161,44 @@ class OfflineNeuralTtsEngine(context: Context) {
                     }
                     preset.isPocketBacked -> {
                         val langPrefix = preset.languageCode.substringBefore('-').lowercase()
-                        val needPocketBase = !hasValidPocketBase(pocketDir)
-                        if (needPocketBase) {
-                            ensurePocketBaseInstalledLocked(
-                                progressStart = 0.02f,
-                                progressEnd = 0.80f,
-                                notifTaskId = taskId,
-                                notifTitle = taskTitle
-                            )
+                        if (!OfflineNeuralVoiceCatalog.isPocketLanguageSupported(langPrefix)) {
+                            error("Pocket TTS não tem modelo para '${preset.languageCode}'.")
                         }
-                        if (langPrefix != "en" && !hasValidPocketBase(File(rootDir, "pocket_lang_$langPrefix"))) {
-                            runCatching {
-                                tryDownloadHaexPocketLangOverlay(
-                                    langPrefix = langPrefix,
-                                    progressStart = 0.80f,
+                        val targetPocketDir = pocketLangDir(langPrefix)
+                        val needPocketLangBase = !hasPocketLanguageBase(langPrefix)
+                        if (needPocketLangBase) {
+                            if (langPrefix == "en") {
+                                ensurePocketBaseInstalledLocked(
+                                    progressStart = 0.02f,
                                     progressEnd = 0.90f,
                                     notifTaskId = taskId,
                                     notifTitle = taskTitle
                                 )
+                            } else {
+                                tryDownloadHaexPocketLangOverlay(
+                                    langPrefix = langPrefix,
+                                    progressStart = 0.02f,
+                                    progressEnd = 0.90f,
+                                    notifTaskId = taskId,
+                                    notifTitle = taskTitle
+                                )
+                                if (!hasValidPocketBase(targetPocketDir)) {
+                                    val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(langPrefix)
+                                    error("O pacote Pocket $label veio incompleto. Tente baixar novamente.")
+                                }
                             }
+                        } else {
+                            patchPocketOnnxCompatibility(targetPocketDir, langPrefix.uppercase(Locale.US))
                         }
                         val promptPath = preset.pocketPromptPath ?: error("Prompt Pocket ausente.")
                         val destWav = File(pocketPromptsDir, "${safeFileBase(preset.id)}.wav")
-                        if (!destWav.exists() || destWav.length() < 4096L) {
-                            val baseFrac = if (needPocketBase) 0.90f else 0.05f
+                        if (!destWav.exists() || destWav.length() <= 4096L) {
+                            val baseFrac = if (needPocketLangBase) 0.90f else 0.05f
                             downloadKyutaiPromptWithDiscovery(
                                 presetId = preset.id,
                                 promptPath = promptPath,
-                                destWav = destWav
+                                destWav = destWav,
+                                preferredPocketDir = targetPocketDir
                             ) { frac, detail ->
                                 val totalProg = baseFrac + frac * (0.99f - baseFrac)
                                 _state.update { it.copy(activeDownloadProgress = totalProg) }
@@ -1284,15 +1292,13 @@ class OfflineNeuralTtsEngine(context: Context) {
         notifTaskId: String? = null,
         notifTitle: String = "Kyutai Pocket TTS"
     ) {
-        unwrapNestedModelRootIfNeeded(pocketDir, listOf("lm_flow.int8.onnx", "lm_main.int8.onnx", "vocab.json"))
-        if (hasValidPocketBase(pocketDir)) return
-        synthesisMutex.withLock {
-            ttsMutex.withLock {
-                val keysToEvict = ttsCache.keys.filter { it.startsWith("pocket:") }
-                keysToEvict.forEach { k -> ttsCache.remove(k)?.let { runCatching { it.free() } } }
-            }
-            if (pocketDir.exists()) pocketDir.deleteRecursively()
+        unwrapNestedModelRootIfNeeded(pocketDir, POCKET_MARKER_FILES)
+        if (hasValidPocketBase(pocketDir)) {
+            patchPocketOnnxCompatibility(pocketDir, "EN")
+            return
         }
+        evictPocketCacheForLang("en", pocketDir.name)
+        if (pocketDir.exists()) pocketDir.deleteRecursively()
         downloadAndExtractTarBz2(
             url = OfflineNeuralVoiceCatalog.POCKET_ARCHIVE_URL,
             destDir = pocketDir,
@@ -1300,14 +1306,15 @@ class OfflineNeuralTtsEngine(context: Context) {
             progressEnd = progressEnd,
             notifTaskId = notifTaskId,
             notifTitle = notifTitle,
-            markerFiles = listOf("lm_flow.int8.onnx", "lm_main.int8.onnx", "vocab.json")
+            markerFiles = POCKET_MARKER_FILES
         )
-        unwrapNestedModelRootIfNeeded(pocketDir, listOf("lm_flow.int8.onnx", "lm_main.int8.onnx", "vocab.json"))
+        unwrapNestedModelRootIfNeeded(pocketDir, POCKET_MARKER_FILES)
         if (!hasValidPocketBase(pocketDir)) {
             runCatching { pocketDir.deleteRecursively() }
             pocketDir.mkdirs()
             error("Pacote Kyutai Pocket TTS incompleto ou corrompido. Tente baixar novamente.")
         }
+        patchPocketOnnxCompatibility(pocketDir, "EN")
     }
 
     /**
@@ -1755,7 +1762,18 @@ class OfflineNeuralTtsEngine(context: Context) {
     }
 
     suspend fun deletePocketBaseModel() = withContext(Dispatchers.IO) {
-        synthesisMutex.withLock {
+        val lockKeys = buildList {
+            add("pocket:clone")
+            add("pocket:en")
+            OfflineNeuralVoiceCatalog.POCKET_SUPPORTED_LANG_PREFIXES.forEach { add("pocket:$it") }
+        }.distinct().sorted()
+        val acquired = ArrayList<Mutex>(lockKeys.size)
+        try {
+            for (key in lockKeys) {
+                val m = synthesisLocks.computeIfAbsent(key) { Mutex() }
+                m.lock()
+                acquired.add(m)
+            }
             ttsMutex.withLock {
                 val pocketKeys = ttsCache.keys.filter { it.startsWith("pocket:") }
                 pocketKeys.forEach { k -> ttsCache.remove(k)?.let { runCatching { it.free() } } }
@@ -1767,6 +1785,8 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
             pocketDir.mkdirs()
             pocketPromptsDir.mkdirs()
+        } finally {
+            acquired.asReversed().forEach { runCatching { it.unlock() } }
         }
         refreshLocalInventory()
     }
@@ -1836,18 +1856,26 @@ class OfflineNeuralTtsEngine(context: Context) {
         sourceUri: Uri,
         referenceText: String = ""
     ): Result<ClonedVoiceProfile> = withContext(Dispatchers.IO) {
+        _state.update { it.copy(lastError = null) }
         val effectiveLang = languageCode.ifBlank { "pt-BR" }
-        validateCloneRequest(effectiveLang)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        validateCloneRequest(effectiveLang)?.let { msg ->
+            _state.update { it.copy(lastError = msg) }
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
         val decoded = VoiceCloningAnalyzer.decodeAudioUriToMono24k(appContext, sourceUri)
-            ?: return@withContext Result.failure(
-                IllegalArgumentException("Não foi possível decodificar o áudio selecionado. Tente WAV, MP3 ou M4A.")
-            )
+            ?: run {
+                val msg = "Não foi possível decodificar o áudio selecionado. Tente WAV, MP3 ou M4A."
+                _state.update { it.copy(lastError = msg) }
+                return@withContext Result.failure(IllegalArgumentException(msg))
+            }
         createClonedProfileFromSamples(
             voiceName = voiceName,
             languageCode = effectiveLang,
             samples24k = decoded.first,
             referenceText = referenceText
-        )
+        ).onFailure { err ->
+            _state.update { it.copy(lastError = err.localizedMessage ?: "Não foi possível clonar a voz.") }
+        }
     }
 
     suspend fun cloneVoiceFromSamples(
@@ -1856,8 +1884,12 @@ class OfflineNeuralTtsEngine(context: Context) {
         samples24k: FloatArray,
         referenceText: String = ""
     ): Result<ClonedVoiceProfile> = withContext(Dispatchers.IO) {
+        _state.update { it.copy(lastError = null) }
         val effectiveLang = languageCode.ifBlank { "pt-BR" }
-        validateCloneRequest(effectiveLang)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        validateCloneRequest(effectiveLang)?.let { msg ->
+            _state.update { it.copy(lastError = msg) }
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
         val cleaned = VoiceCloningAnalyzer.preprocessReferenceAudioForCloning(
             samples = samples24k,
             srcRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE
@@ -1867,7 +1899,9 @@ class OfflineNeuralTtsEngine(context: Context) {
             languageCode = effectiveLang,
             samples24k = cleaned,
             referenceText = referenceText
-        )
+        ).onFailure { err ->
+            _state.update { it.copy(lastError = err.localizedMessage ?: "Não foi possível clonar a gravação.") }
+        }
     }
 
     /**
@@ -1877,7 +1911,7 @@ class OfflineNeuralTtsEngine(context: Context) {
     private fun validateCloneRequest(languageCode: String): String? {
         val langPrefix = languageCode.substringBefore('-').lowercase()
         if (!OfflineNeuralVoiceCatalog.isPocketLanguageSupported(langPrefix)) {
-            return "Pocket TTS não suporta clonagem em '$languageCode'. Use português, inglês, espanhol, francês, alemão, italiano ou holandês."
+            return "Pocket TTS não suporta clonagem em '$languageCode'. Use português, inglês, espanhol, francês, alemão ou italiano."
         }
         if (!hasPocketLanguageBase(langPrefix)) {
             val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(langPrefix)
@@ -2093,17 +2127,20 @@ class OfflineNeuralTtsEngine(context: Context) {
                         }
 
                         if (effectivePreset.isPocketBacked) {
-                            val targetPocketDir = pocketDirForLang(langPrefix)
+                            val targetPocketDir = pocketLangDir(langPrefix)
                             if (!hasValidPocketBase(targetPocketDir)) {
+                                val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(langPrefix)
                                 return@withContext Result.failure(
-                                    IllegalStateException("Base Kyutai Pocket TTS ainda não foi baixada.")
+                                    IllegalStateException("Baixe o modelo Pocket de $label antes de usar ${effectivePreset.displayName}.")
                                 )
                             }
                             val promptWav = File(pocketPromptsDir, "${safeFileBase(effectivePreset.id)}.wav")
-                            val fallbackBria = File(targetPocketDir, "test_wavs/bria.wav")
+                            val fallbackLangBria = File(targetPocketDir, "test_wavs/bria.wav")
+                            val fallbackBaseBria = File(pocketDir, "test_wavs/bria.wav")
                             val refFile = when {
                                 promptWav.exists() && promptWav.length() > 2048L -> promptWav
-                                fallbackBria.exists() && fallbackBria.length() > 2048L -> fallbackBria
+                                fallbackLangBria.exists() && fallbackLangBria.length() > 2048L -> fallbackLangBria
+                                fallbackBaseBria.exists() && fallbackBaseBria.length() > 2048L -> fallbackBaseBria
                                 else -> return@withContext Result.failure(
                                     IllegalStateException("Áudio de referência Pocket TTS não baixado para ${effectivePreset.displayName}.")
                                 )
@@ -2757,6 +2794,9 @@ class OfflineNeuralTtsEngine(context: Context) {
         expressiveness: TtsExpressiveness,
         sentencePauseMs: Int
     ): Result<Pair<ByteArray, Long>> {
+        if (referenceAudio24k.size < VoiceCloningAnalyzer.TARGET_SAMPLE_RATE / 4) {
+            return Result.failure(IllegalStateException("Áudio de referência muito curto para o Pocket TTS."))
+        }
         val tts = getOrCreatePocketTts(langPrefix)
         val nativeRate = tts.sampleRate().takeIf { it > 0 } ?: 24_000
         val clauses = OfflineNeuralPhonemizer.splitNeuralClauses(
@@ -2773,10 +2813,11 @@ class OfflineNeuralTtsEngine(context: Context) {
             referenceAudio = referenceAudio24k,
             referenceSampleRate = VoiceCloningAnalyzer.TARGET_SAMPLE_RATE,
             referenceText = referenceText.trim(),
-            numSteps = voiceQuality.pocketSteps
+            numSteps = voiceQuality.pocketSteps.coerceIn(3, 12)
         )
         val pauseSamples = ((nativeRate.toLong() * sentencePauseMs.coerceIn(50, 800)) / 1000L).toInt().coerceAtLeast(16)
         for ((idx, clause) in clauses.withIndex()) {
+            currentCoroutineContext().ensureActive()
             val generated = tts.generateWithConfig(text = clause, config = genCfg)
             val rawChunk = generated.samples
             if (rawChunk.isNotEmpty()) {
@@ -2937,8 +2978,12 @@ class OfflineNeuralTtsEngine(context: Context) {
         return synthesisLockKeyFor(voiceA) != synthesisLockKeyFor(voiceB)
     }
 
-    private fun synthesisLockKeyFor(voiceOrCloneId: String): String =
-        resolveSynthesisLockKey(voiceOrCloneId)
+    private fun synthesisLockKeyFor(voiceOrCloneId: String): String {
+        val cloneLang = if (voiceOrCloneId.startsWith("clone:")) {
+            _state.value.clonedVoices.firstOrNull { it.id == voiceOrCloneId }?.languageCode
+        } else null
+        return resolveSynthesisLockKey(voiceOrCloneId, cloneLanguageCode = cloneLang)
+    }
 
     private fun synthesisLockFor(voiceOrCloneId: String): Mutex =
         synthesisLocks.computeIfAbsent(synthesisLockKeyFor(voiceOrCloneId)) { Mutex() }
@@ -3096,17 +3141,60 @@ class OfflineNeuralTtsEngine(context: Context) {
         instance
     }
 
+    private suspend fun evictPocketCacheForLang(langPrefix: String, dirName: String) {
+        val cleanLang = langPrefix.substringBefore('-').lowercase(Locale.US).ifBlank { "en" }
+        val lockKeys = listOf("pocket:clone", "pocket:$cleanLang").distinct().sorted()
+        val acquired = ArrayList<Mutex>(lockKeys.size)
+        try {
+            for (key in lockKeys) {
+                val m = synthesisLocks.computeIfAbsent(key) { Mutex() }
+                m.lock()
+                acquired.add(m)
+            }
+            ttsMutex.withLock {
+                ttsCache.remove("pocket:$dirName")?.let { runCatching { it.free() } }
+            }
+        } finally {
+            acquired.asReversed().forEach { runCatching { it.unlock() } }
+        }
+    }
+
+    private fun patchPocketOnnxCompatibility(
+        dir: File,
+        label: String,
+        maxIrVersion: Int = OnnxModelCompat.SHERPA_MAX_ONNX_IR_VERSION
+    ): List<OnnxCompatResult> {
+        val results = OnnxModelCompat.ensureDirectoryIrCompatible(dir, maxIrVersion)
+        for (res in results) {
+            if (res.patched) {
+                Log.i(
+                    TAG,
+                    "Patched Pocket $label ${res.fileName}: IR ${res.originalIrVersion} -> ${res.finalIrVersion} (opsets=${res.opsets})"
+                )
+            } else if (res.error != null) {
+                Log.w(TAG, "Pocket $label ONNX check warning for ${res.fileName}: ${res.error}")
+            }
+        }
+        return results
+    }
+
     private suspend fun getOrCreatePocketTts(langPrefix: String = "en"): OfflineTts = ttsMutex.withLock {
-        val targetDir = pocketDirForLang(langPrefix)
+        val cleanLang = langPrefix.substringBefore('-').lowercase(Locale.US).ifBlank { "en" }
+        val targetDir = pocketLangDir(cleanLang)
         val cacheKey = "pocket:${targetDir.name}"
         ttsCache[cacheKey]?.let { existing ->
             if (readNativePtr(existing) != 0L) return@withLock existing
             ttsCache.remove(cacheKey)
         }
 
+        if (targetDir.isDirectory) unwrapNestedModelRootIfNeeded(targetDir, POCKET_MARKER_FILES)
         if (!hasValidPocketBase(targetDir)) {
-            error("Base Kyutai Pocket TTS ainda não foi baixada.")
+            val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(cleanLang)
+            error("Modelo Pocket de $label ainda não foi baixado ou está incompleto.")
         }
+
+        // Heal ONNX ir_version (e.g. 10 -> 9) in place for Sherpa-ONNX (ORT 1.17.x) without re-downloading.
+        var compatResults = patchPocketOnnxCompatibility(targetDir, cleanLang.uppercase(Locale.US))
 
         val lmFlow = findModelFile(targetDir, "lm_flow.int8.onnx", "lm_flow.onnx")!!
         val lmMain = findModelFile(targetDir, "lm_main.int8.onnx", "lm_main.onnx")!!
@@ -3138,7 +3226,28 @@ class OfflineNeuralTtsEngine(context: Context) {
             silenceScale = 0.2f
         )
 
-        val instance = createValidatedOfflineTts(config, "Pocket:$langPrefix")
+        val instance = try {
+            createValidatedOfflineTts(config, "Pocket:$cleanLang")
+        } catch (firstErr: Throwable) {
+            val reportedMaxIr = OnnxModelCompat.parseMaxSupportedIrVersion(firstErr.message)
+            if (reportedMaxIr != null && reportedMaxIr < OnnxModelCompat.SHERPA_MAX_ONNX_IR_VERSION) {
+                compatResults = patchPocketOnnxCompatibility(targetDir, cleanLang.uppercase(Locale.US), reportedMaxIr)
+                if (compatResults.any { it.patched }) {
+                    try {
+                        createValidatedOfflineTts(config, "Pocket:$cleanLang")
+                    } catch (retryErr: Throwable) {
+                        Log.e(TAG, "Pocket TTS retry load failed ($cleanLang)", retryErr)
+                        throw IllegalStateException(formatPocketLoadError(retryErr.message, compatResults), retryErr)
+                    }
+                } else {
+                    Log.e(TAG, "Pocket TTS load failed ($cleanLang)", firstErr)
+                    throw IllegalStateException(formatPocketLoadError(firstErr.message, compatResults), firstErr)
+                }
+            } else {
+                Log.e(TAG, "Pocket TTS load failed ($cleanLang)", firstErr)
+                throw IllegalStateException(formatPocketLoadError(firstErr.message, compatResults), firstErr)
+            }
+        }
         ttsCache[cacheKey] = instance
         instance
     }
@@ -3147,9 +3256,10 @@ class OfflineNeuralTtsEngine(context: Context) {
         presetId: String,
         promptPath: String,
         destWav: File,
+        preferredPocketDir: File = pocketDir,
         onProgress: (Float, String) -> Unit
     ) {
-        val voiceStem = presetId.removePrefix("pocket:").lowercase()
+        val voiceStem = presetId.removePrefix("pocket:").lowercase(Locale.US)
         val candidateUrls = linkedSetOf(
             OfflineNeuralVoiceCatalog.kyutaiPromptUrl(promptPath),
             "${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}$promptPath",
@@ -3184,14 +3294,20 @@ class OfflineNeuralTtsEngine(context: Context) {
             try {
                 downloadFileTo(url, destWav, onProgress)
                 if (destWav.exists() && destWav.length() > 4096L) return
+                runCatching { destWav.delete() }
             } catch (ce: CancellationException) {
+                runCatching { destWav.delete() }
                 throw ce
             } catch (e: Exception) {
+                runCatching { destWav.delete() }
                 lastErr = e
             }
         }
-        val fallbackBria = File(pocketDir, "test_wavs/bria.wav")
-        if (fallbackBria.exists() && fallbackBria.length() > 4096L) {
+        val fallbackBria = listOf(
+            File(preferredPocketDir, "test_wavs/bria.wav"),
+            File(pocketDir, "test_wavs/bria.wav")
+        ).firstOrNull { it.exists() && it.length() > 4096L }
+        if (fallbackBria != null) {
             fallbackBria.copyTo(destWav, overwrite = true)
         } else {
             throw (lastErr ?: IllegalStateException("Falha ao baixar áudio de referência para $presetId"))
@@ -3205,65 +3321,78 @@ class OfflineNeuralTtsEngine(context: Context) {
         notifTaskId: String?,
         notifTitle: String
     ) {
+        val cleanLang = langPrefix.substringBefore('-').lowercase(Locale.US).trim()
+        val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(cleanLang)
         val req = Request.Builder().url("${OfflineNeuralVoiceCatalog.HAEX_POCKET_TREE_API}?recursive=true").build()
         val paths = ArrayList<String>()
         httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return
+            if (!resp.isSuccessful) {
+                error("Servidor indisponível (HTTP ${resp.code}) ao buscar o modelo Pocket $label.")
+            }
             val arr = JSONArray(resp.body?.string().orEmpty())
             for (i in 0 until arr.length()) {
                 val p = arr.optJSONObject(i)?.optString("path").orEmpty()
                 if (p.isNotBlank()) paths.add(p)
             }
         }
-        val langTokens = when (langPrefix) {
-            "pt" -> listOf("pt-br", "pt_br", "pt/", "/pt", "portuguese")
-            "es" -> listOf("es/", "/es", "spanish")
-            "fr" -> listOf("fr/", "/fr", "french")
-            "de" -> listOf("de/", "/de", "german")
-            "it" -> listOf("it/", "/it", "italian")
-            else -> listOf(langPrefix)
-        }
-        val archivePath = paths.firstOrNull { p ->
-            p.endsWith(".tar.bz2", ignoreCase = true) &&
-                langTokens.any { tok -> p.contains(tok, ignoreCase = true) }
-        }
-        val destLangDir = File(rootDir, "pocket_lang_$langPrefix")
-        if (archivePath != null) {
+
+        val selection = selectHaexPocketLanguageSource(paths, cleanLang)
+        val destLangDir = pocketLangDir(cleanLang)
+
+        if (selection.archivePath != null) {
+            evictPocketCacheForLang(cleanLang, destLangDir.name)
             downloadAndExtractTarBz2(
-                url = "${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}$archivePath",
+                url = "${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}${selection.archivePath}",
                 destDir = destLangDir,
                 progressStart = progressStart,
                 progressEnd = progressEnd,
                 notifTaskId = notifTaskId,
                 notifTitle = notifTitle,
-                markerFiles = listOf("lm_flow.int8.onnx", "lm_main.int8.onnx", "vocab.json")
+                markerFiles = POCKET_MARKER_FILES
             )
-            unwrapNestedModelRootIfNeeded(destLangDir, listOf("lm_flow.int8.onnx", "lm_main.int8.onnx", "vocab.json"))
+            unwrapNestedModelRootIfNeeded(destLangDir, POCKET_MARKER_FILES)
             if (!hasValidPocketBase(destLangDir)) {
                 runCatching { destLangDir.deleteRecursively() }
-                error("Pacote Pocket ${langPrefix.uppercase()} incompleto. Tente baixar novamente.")
+                error("Pacote Pocket $label incompleto. Tente baixar novamente.")
             }
+            patchPocketOnnxCompatibility(destLangDir, cleanLang.uppercase(Locale.US))
             return
         }
-        val directFiles = paths.filter { p ->
-            langTokens.any { tok -> p.contains(tok, ignoreCase = true) } &&
-                (p.endsWith(".onnx", ignoreCase = true) || p.endsWith(".json", ignoreCase = true))
+
+        val directFiles = selection.directFiles
+        if (directFiles.size < POCKET_REQUIRED_SLOTS.size) {
+            error("Modelo Pocket $label não encontrado ou incompleto no servidor.")
         }
-        if (directFiles.isEmpty()) {
-            error("Modelo Pocket ${langPrefix.uppercase()} não encontrado no servidor.")
-        }
-        destLangDir.mkdirs()
-        directFiles.forEachIndexed { index, rel ->
-            currentCoroutineContext().ensureActive()
-            val fileName = rel.substringAfterLast('/')
-            downloadFileTo("${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}$rel", File(destLangDir, fileName)) { f, d ->
-                val span = (progressEnd - progressStart) / directFiles.size.coerceAtLeast(1)
-                val p = progressStart + index * span + f * span
-                _state.update { it.copy(activeDownloadProgress = p) }
-                if (notifTaskId != null) {
-                    DownloadNotificationBridge.updateTask(appContext, notifTaskId, notifTitle, "$fileName • $d", p)
+
+        val stagingDir = File(rootDir, "${destLangDir.name}.staging")
+        if (stagingDir.exists()) runCatching { stagingDir.deleteRecursively() }
+        stagingDir.mkdirs()
+        try {
+            directFiles.forEachIndexed { index, rel ->
+                currentCoroutineContext().ensureActive()
+                val fileName = rel.substringAfterLast('/')
+                downloadFileTo("${OfflineNeuralVoiceCatalog.HAEX_POCKET_BASE}$rel", File(stagingDir, fileName)) { f, d ->
+                    val span = (progressEnd - progressStart) / directFiles.size.coerceAtLeast(1)
+                    val p = progressStart + index * span + f * span
+                    _state.update { it.copy(activeDownloadProgress = p) }
+                    if (notifTaskId != null) {
+                        DownloadNotificationBridge.updateTask(appContext, notifTaskId, notifTitle, "$fileName • $d", p)
+                    }
                 }
             }
+            if (!hasValidPocketBase(stagingDir)) {
+                error("O pacote Pocket $label veio incompleto. Tente baixar novamente.")
+            }
+            patchPocketOnnxCompatibility(stagingDir, cleanLang.uppercase(Locale.US))
+            evictPocketCacheForLang(cleanLang, destLangDir.name)
+            if (destLangDir.exists()) destLangDir.deleteRecursively()
+            if (!stagingDir.renameTo(destLangDir)) {
+                stagingDir.copyRecursively(destLangDir, overwrite = true)
+                stagingDir.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            runCatching { stagingDir.deleteRecursively() }
+            throw t
         }
     }
 
@@ -3741,8 +3870,106 @@ class OfflineNeuralTtsEngine(context: Context) {
                 espeak != null
         }
 
-        internal fun resolveSynthesisLockKey(voiceOrCloneId: String): String {
-            if (voiceOrCloneId.startsWith("clone:")) return "pocket:clone"
+        internal val POCKET_MARKER_FILES: List<String> = listOf(
+            "lm_flow.int8.onnx", "lm_flow.onnx", "lm_main.int8.onnx", "lm_main.onnx", "vocab.json"
+        )
+
+        internal val POCKET_REQUIRED_SLOTS: List<List<String>> = listOf(
+            listOf("lm_flow.int8.onnx", "lm_flow.onnx"),
+            listOf("lm_main.int8.onnx", "lm_main.onnx"),
+            listOf("encoder.onnx", "encoder.int8.onnx"),
+            listOf("decoder.int8.onnx", "decoder.onnx"),
+            listOf("text_conditioner.onnx", "text_conditioner.int8.onnx"),
+            listOf("vocab.json"),
+            listOf("token_scores.json")
+        )
+
+        internal data class HaexPocketSelection(
+            val archivePath: String? = null,
+            val directFiles: List<String> = emptyList()
+        )
+
+        internal fun selectHaexPocketLanguageSource(
+            paths: List<String>,
+            langPrefix: String
+        ): HaexPocketSelection {
+            val clean = langPrefix.substringBefore('-').lowercase(Locale.US).trim()
+            if (clean.isBlank()) return HaexPocketSelection()
+            val aliases = when (clean) {
+                "pt" -> setOf("pt", "pt-br", "pt_br", "pt-pt", "pt_pt", "portuguese")
+                "en" -> setOf("en", "en-us", "en_us", "english")
+                "es" -> setOf("es", "es-es", "es_es", "spanish")
+                "fr" -> setOf("fr", "fr-fr", "fr_fr", "french")
+                "de" -> setOf("de", "de-de", "de_de", "german")
+                "it" -> setOf("it", "it-it", "it_it", "italian")
+                else -> setOf(clean)
+            }
+            fun matchesLangSegment(path: String): Boolean {
+                val normalized = path.replace('\\', '/').trimStart('/')
+                val segments = normalized.split('/')
+                val dirSegments = if (segments.size > 1) segments.dropLast(1) else emptyList()
+                return dirSegments.any { seg ->
+                    val low = seg.lowercase(Locale.US)
+                    low in aliases || aliases.any { a ->
+                        a.length >= 2 && (low.endsWith("-$a") || low.endsWith("_$a") || low.startsWith("${a}-") || low.startsWith("${a}_"))
+                    }
+                }
+            }
+            val archive = paths.firstOrNull { p ->
+                if (!p.endsWith(".tar.bz2", ignoreCase = true)) return@firstOrNull false
+                val fileName = p.substringAfterLast('/').lowercase(Locale.US).removeSuffix(".tar.bz2")
+                val tokens = fileName.split('-', '_').toSet()
+                matchesLangSegment(p) || aliases.any { it in tokens }
+            }
+            if (archive != null) return HaexPocketSelection(archivePath = archive)
+
+            val langFiles = paths.filter { p ->
+                matchesLangSegment(p) && (p.endsWith(".onnx", ignoreCase = true) || p.endsWith(".json", ignoreCase = true))
+            }.sortedBy { it.count { ch -> ch == '/' } }
+            val byLowerName = LinkedHashMap<String, String>()
+            for (rel in langFiles) {
+                val name = rel.substringAfterLast('/').lowercase(Locale.US)
+                byLowerName.putIfAbsent(name, rel)
+            }
+            val chosen = ArrayList<String>(POCKET_REQUIRED_SLOTS.size)
+            for (slot in POCKET_REQUIRED_SLOTS) {
+                val match = slot.firstNotNullOfOrNull { candidate -> byLowerName[candidate.lowercase(Locale.US)] }
+                    ?: return HaexPocketSelection()
+                chosen.add(match)
+            }
+            return HaexPocketSelection(directFiles = chosen)
+        }
+
+        internal fun formatPocketLoadError(
+            rawMessage: String?,
+            compatResults: List<OnnxCompatResult>
+        ): String {
+            val msg = rawMessage.orEmpty()
+            val badOpset = OnnxModelCompat.findUnsupportedDefaultOpset(compatResults)
+            if (msg.contains("opset", ignoreCase = true) && badOpset != null) {
+                return "O arquivo ${badOpset.first} do Pocket TTS exige opset ONNX ${badOpset.second}, acima do suportado pelo motor embarcado (${OnnxModelCompat.SHERPA_MAX_ONNX_OPSET})."
+            }
+            if (msg.contains("Unsupported model IR version", ignoreCase = true)) {
+                val irInfo = compatResults.firstOrNull { (it.finalIrVersion ?: 0L) > OnnxModelCompat.SHERPA_MAX_ONNX_IR_VERSION }
+                val detail = if (irInfo != null) " (${irInfo.fileName}: IR ${irInfo.finalIrVersion})" else ""
+                return "Versão ONNX incompatível no modelo Pocket TTS$detail. Remova e baixe o modelo novamente."
+            }
+            val concise = msg.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty()
+            return if (concise.isNotBlank() && concise.length <= 180) {
+                "Falha ao carregar o motor Pocket TTS: $concise"
+            } else {
+                "Falha ao carregar o motor Pocket TTS. Remova e baixe o modelo novamente."
+            }
+        }
+
+        internal fun resolveSynthesisLockKey(
+            voiceOrCloneId: String,
+            cloneLanguageCode: String? = null
+        ): String {
+            if (voiceOrCloneId.startsWith("clone:")) {
+                val lang = cloneLanguageCode?.substringBefore('-')?.lowercase(Locale.US)?.trim().orEmpty()
+                return if (lang.isNotBlank()) "pocket:$lang" else "pocket:clone"
+            }
             val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceOrCloneId)
             return when {
                 preset == null -> "voice:$voiceOrCloneId"

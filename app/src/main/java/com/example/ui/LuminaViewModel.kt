@@ -3756,6 +3756,7 @@ class LuminaViewModel(
             res.onSuccess { profile ->
                 val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
                 current.add(0, profile)
+                ttsManager.neuralEngine.setClonedVoicesFromPrefs(current)
                 prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(current))
                 setNeuralNarrationVoice(profile.id)
                 setTtsNeuralOfflineEnabled(true)
@@ -3786,6 +3787,7 @@ class LuminaViewModel(
             res.onSuccess { profile ->
                 val current = OfflineNeuralVoiceCatalog.decodeClonedVoicesJson(preferences.value.clonedVoicesJson).toMutableList()
                 current.add(0, profile)
+                ttsManager.neuralEngine.setClonedVoicesFromPrefs(current)
                 prefsStore.setClonedVoicesJson(OfflineNeuralVoiceCatalog.encodeClonedVoicesJson(current))
                 setNeuralNarrationVoice(profile.id)
                 setTtsNeuralOfflineEnabled(true)

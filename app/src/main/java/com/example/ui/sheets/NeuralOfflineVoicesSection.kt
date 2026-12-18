@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -478,14 +479,15 @@ fun NeuralOfflineVoicesSection(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Kyutai Pocket TTS instalado",
+                            text = "Kyutai Pocket TTS instalado (EN)",
                             style = MaterialTheme.typography.labelMedium,
                             color = theme.onSurface
                         )
                     }
                     TextButton(
                         onClick = actions.onDeletePocketBase,
-                        enabled = neuralState.activeDownloadId == null
+                        enabled = neuralState.activeDownloadId == null,
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Remover")
                     }
@@ -506,7 +508,16 @@ fun NeuralOfflineVoicesSection(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixar Kyutai Pocket (~115 MB)")
+                            Text("Baixar Pocket EN (~115 MB)")
+                        }
+                    }
+                    if (neuralState.pocketReadyLangs.isNotEmpty()) {
+                        TextButton(
+                            onClick = actions.onDeletePocketBase,
+                            enabled = neuralState.activeDownloadId == null,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Remover")
                         }
                     }
                 }
@@ -524,7 +535,7 @@ fun NeuralOfflineVoicesSection(
                     style = MaterialTheme.typography.labelSmall,
                     color = theme.onSurface.copy(alpha = 0.85f)
                 )
-                listOf("pt", "es", "fr", "de", "it", "nl").forEach { code ->
+                listOf("pt", "es", "fr", "de", "it").forEach { code ->
                     val langReady = code in neuralState.pocketReadyLangs
                     val langDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.pocketLangModelId(code)
                     val label = OfflineNeuralVoiceCatalog.pocketLangLabelPt(code)
@@ -751,7 +762,8 @@ fun NeuralOfflineVoicesSection(
             }
             val narReady = actions.neuralState.let { st ->
                 if (selectedNarrationClone != null) {
-                    st.isPocketBaseReady
+                    val cloneLang = selectedNarrationClone.languageCode.substringBefore('-').lowercase()
+                    if (cloneLang == "en") st.isPocketBaseReady else cloneLang in st.pocketReadyLangs
                 } else {
                     val resolvedId = selectedNarrationPreset?.id ?: preferences.ttsNeuralVoiceId
                     resolvedId in st.downloadedVoiceIds
@@ -765,7 +777,10 @@ fun NeuralOfflineVoicesSection(
             Text(
                 text = when {
                     narReady -> "Pronta para leitura 100% offline com sync por palavra"
-                    selectedNarrationClone != null -> "Instale o motor Kyutai Pocket TTS para usar vozes clonadas"
+                    selectedNarrationClone != null -> {
+                        val langLabel = OfflineNeuralVoiceCatalog.pocketLangLabelPt(selectedNarrationClone.languageCode)
+                        "Instale o modelo Pocket $langLabel para usar esta voz clonada"
+                    }
                     else -> "Pacote ainda não baixado — toque em Escolher Voz para baixar"
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -948,6 +963,8 @@ fun NeuralOfflineVoicesSection(
             isPocketReady = neuralState.isPocketBaseReady,
             pocketReadyLangs = neuralState.pocketReadyLangs,
             activeDownloadId = neuralState.activeDownloadId,
+            activeDownloadProgress = neuralState.activeDownloadProgress,
+            lastError = neuralState.lastError,
             onDownloadKokoroBase = actions.onDownloadKokoroBase,
             onDownloadPocketBase = actions.onDownloadPocketBase,
             onDownloadPocketLanguage = actions.onDownloadPocketLanguage,
@@ -1278,7 +1295,12 @@ private fun NeuralVoicePickerDialog(
                 ) {
                     items(filteredClones, key = { it.id }) { clone ->
                         val isSelected = clone.id == currentVoiceId
-                        val isBaseReady = neuralState.isPocketBaseReady
+                        val cloneLangPrefix = clone.languageCode.substringBefore('-').lowercase()
+                        val isBaseReady = if (cloneLangPrefix == "en") {
+                            neuralState.isPocketBaseReady
+                        } else {
+                            cloneLangPrefix in neuralState.pocketReadyLangs
+                        }
                         Surface(
                             color = if (isSelected) theme.primaryContainer.copy(alpha = 0.5f) else theme.glassSurface,
                             shape = RoundedCornerShape(14.dp),
@@ -1353,14 +1375,25 @@ private fun NeuralVoicePickerDialog(
                                 OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
                             }
                         } else null
+                        val voiceLangPrefix = voice.languageCode.substringBefore('-').lowercase()
+                        val pocketBaseReadyForVoice = voice.isPocketBacked && (
+                            if (voiceLangPrefix == "en") neuralState.isPocketBaseReady
+                            else voiceLangPrefix in neuralState.pocketReadyLangs
+                        )
+                        val pocketLangActionId = if (voice.isPocketBacked) {
+                            if (voiceLangPrefix == "en") OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
+                            else OfflineNeuralVoiceCatalog.pocketLangModelId(voiceLangPrefix)
+                        } else null
                         NeuralPresetVoiceRow(
                             voice = voice,
                             isSelected = voice.id == currentVoiceId || voice.id == resolvedCurrentId,
                             isDownloaded = voice.id in neuralState.downloadedVoiceIds,
                             isPhononBaseReady = voice.isPhononBacked &&
                                 voice.phononModelLang.lowercase() in neuralState.phononReadyLangs,
+                            isPocketBaseReady = pocketBaseReadyForVoice,
                             isDownloadingThis = neuralState.activeDownloadId == voice.id ||
                                 (paradeePackActionId != null && neuralState.activeDownloadId == paradeePackActionId) ||
+                                (pocketLangActionId != null && neuralState.activeDownloadId == pocketLangActionId) ||
                                 (voice.isKokoroBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID),
                             downloadProgress = neuralState.activeDownloadProgress,
                             anyDownloading = neuralState.activeDownloadId != null,
@@ -1382,6 +1415,7 @@ private fun NeuralPresetVoiceRow(
     isSelected: Boolean,
     isDownloaded: Boolean,
     isPhononBaseReady: Boolean = false,
+    isPocketBaseReady: Boolean = false,
     isDownloadingThis: Boolean,
     downloadProgress: Float,
     anyDownloading: Boolean,
@@ -1509,6 +1543,7 @@ private fun NeuralPresetVoiceRow(
                                 isDownloadingThis -> "Baixando..."
                                 voice.isParadeeBacked -> "Baixar Paradee (~${voice.estimatedMb} MB)"
                                 voice.isKokoroBacked -> "Baixar Kokoro FP32"
+                                voice.isPocketBacked && isPocketBaseReady -> "Baixar Prompt (~1 MB)"
                                 voice.isPocketBacked -> "Baixar Prompt + Pocket"
                                 voice.isPhononBacked && isPhononBaseReady -> "Baixar voz (sem token)"
                                 voice.isPhononBacked && voice.phononModelLang.lowercase() == "en" -> "Baixar Phonon EN (sem token)"
@@ -1540,6 +1575,8 @@ fun VoiceCloningStudioDialog(
     isPocketReady: Boolean,
     pocketReadyLangs: Set<String> = emptySet(),
     activeDownloadId: String? = null,
+    activeDownloadProgress: Float = 0f,
+    lastError: String? = null,
     onDownloadKokoroBase: () -> Unit,
     onDownloadPocketBase: () -> Unit,
     onDownloadPocketLanguage: (String) -> Unit = {},
@@ -1559,12 +1596,36 @@ fun VoiceCloningStudioDialog(
     var referenceText by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
     var recordSecondsLeft by remember { mutableIntStateOf(0) }
+    var isCloningPending by remember { mutableStateOf(false) }
+    var lastCloneCount by remember { mutableIntStateOf(clonedVoices.size) }
     var localStatus by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(clonedVoices.size) {
+        if (clonedVoices.size > lastCloneCount) {
+            isCloningPending = false
+            localStatus = "Voz clonada salva e selecionada! Toque em Testar abaixo."
+        }
+        lastCloneCount = clonedVoices.size
+    }
+
+    var hasObservedInitialError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(lastError) {
+        if (!hasObservedInitialError) {
+            hasObservedInitialError = true
+            return@LaunchedEffect
+        }
+        if (!lastError.isNullOrBlank()) {
+            isCloningPending = false
+            localStatus = lastError
+        }
+    }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            isCloningPending = true
             onCloneFromUri(voiceName.ifBlank { "Voz Clonada" }, selectedLang, uri, referenceText)
             localStatus = "Normalizando áudio em 24 kHz mono e extraindo assinatura vocal..."
         }
@@ -1581,6 +1642,7 @@ fun VoiceCloningStudioDialog(
             }
             isRecording = false
             if (captured != null && captured.first.isNotEmpty()) {
+                isCloningPending = true
                 localStatus = "Gerando perfil vocal zero-shot offline..."
                 onCloneFromMic(voiceName.ifBlank { "Voz Gravada" }, selectedLang, captured.first, referenceText)
             } else {
@@ -1602,7 +1664,11 @@ fun VoiceCloningStudioDialog(
     val langChoices = OfflineNeuralVoiceCatalog.SUPPORTED_CLONE_LANGUAGES
     val selectedLangPrefix = selectedLang.substringBefore('-').lowercase()
     val selectedPocketReady = if (selectedLangPrefix == "en") isPocketReady else selectedLangPrefix in pocketReadyLangs
-    val selectedPocketDownloadId = OfflineNeuralVoiceCatalog.pocketLangModelId(selectedLangPrefix)
+    val selectedPocketDownloadId = if (selectedLangPrefix == "en") {
+        OfflineNeuralVoiceCatalog.POCKET_BASE_MODEL_ID
+    } else {
+        OfflineNeuralVoiceCatalog.pocketLangModelId(selectedLangPrefix)
+    }
     val isSelectedPocketDownloading = activeDownloadId == selectedPocketDownloadId
     val selectedPocketLabel = OfflineNeuralVoiceCatalog.pocketLangLabelPt(selectedLangPrefix)
 
@@ -1676,12 +1742,22 @@ fun VoiceCloningStudioDialog(
                                 if (isSelectedPocketDownloading) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Baixando modelo Pocket $selectedPocketLabel...")
+                                    val pct = (activeDownloadProgress.coerceIn(0f, 1f) * 100f).toInt()
+                                    Text("Baixando Pocket $selectedPocketLabel ($pct%)...")
                                 } else {
                                     Text(
                                         "Baixar modelo Pocket $selectedPocketLabel (~${OfflineNeuralVoiceCatalog.pocketLangDownloadMb(selectedLangPrefix)} MB)"
                                     )
                                 }
+                            }
+                            if (isSelectedPocketDownloading) {
+                                LinearProgressIndicator(
+                                    progress = { activeDownloadProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
                             }
                         }
                     }
@@ -1745,11 +1821,12 @@ fun VoiceCloningStudioDialog(
                 ) {
                     Button(
                         onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                        enabled = !isRecording,
+                        enabled = !isRecording && !isCloningPending && selectedPocketReady,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .testTag("clone_import_audio_btn")
                     ) {
                         Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1764,11 +1841,12 @@ fun VoiceCloningStudioDialog(
                             if (granted) startMicRecording()
                             else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         },
-                        enabled = !isRecording,
+                        enabled = !isRecording && !isCloningPending && selectedPocketReady,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .testTag("clone_record_mic_btn")
                     ) {
                         Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1780,10 +1858,11 @@ fun VoiceCloningStudioDialog(
                 }
 
                 if (!localStatus.isNullOrBlank()) {
+                    val isErrorStatus = localStatus == lastError && !lastError.isNullOrBlank()
                     Text(
                         text = localStatus.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = theme.primary
+                        color = if (isErrorStatus) MaterialTheme.colorScheme.error else theme.primary
                     )
                 }
 

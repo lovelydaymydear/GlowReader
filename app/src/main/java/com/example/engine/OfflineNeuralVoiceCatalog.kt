@@ -208,7 +208,7 @@ object OfflineNeuralVoiceCatalog {
     const val HAEX_POCKET_TREE_API =
         "https://huggingface.co/api/models/haex-space/pocket-tts-sherpa-onnx/tree/main"
 
-    val POCKET_SUPPORTED_LANG_PREFIXES: Set<String> = setOf("pt", "en", "es", "fr", "de", "it", "nl")
+    val POCKET_SUPPORTED_LANG_PREFIXES: Set<String> = setOf("pt", "en", "es", "fr", "de", "it")
 
     val SUPPORTED_CLONE_LANGUAGES: List<Pair<String, String>> = listOf(
         "pt-BR" to "Português (Brasil)",
