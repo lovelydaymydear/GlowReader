@@ -9,6 +9,7 @@ import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.DownloadNotificationBridge
+import com.example.engine.GeminiQuotaExceededException
 import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.ResumableBatchChapterTask
 import com.example.engine.TtsAudiobookManager
@@ -564,7 +565,7 @@ internal class BatchAudioExportCoordinator(
         }
 
         try {
-            targets.forEachIndexed { idx, ch ->
+            for ((idx, ch) in targets.withIndex()) {
                 if (activeToken != token) return
                 if (task.skipExisting && !task.forceOverwrite) {
                     val freshPath = withContext(Dispatchers.IO) {
@@ -580,7 +581,7 @@ internal class BatchAudioExportCoordinator(
                         if (targets.size > 1 || task.initialCompletedOffset > 0) {
                             persistProgressCheckpoint()
                         }
-                        return@forEachIndexed
+                        continue
                     }
                 }
 
@@ -646,6 +647,10 @@ internal class BatchAudioExportCoordinator(
                     failedCount++
                     if (firstError == null) {
                         firstError = err.localizedMessage ?: "Falha na síntese de '${ch.title}'."
+                    }
+                    if (err is GeminiQuotaExceededException) {
+                        persistProgressCheckpoint()
+                        break
                     }
                 }
             }

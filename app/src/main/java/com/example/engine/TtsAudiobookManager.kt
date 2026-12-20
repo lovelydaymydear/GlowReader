@@ -1549,6 +1549,7 @@ class TtsAudiobookManager(context: Context) {
             return
         }
         when {
+            useGeminiTts -> return
             useNeuralOffline -> scheduleNeuralPrefetchWindow(
                 chapterId = activeId,
                 fromIndex = nextIdx,
@@ -1627,6 +1628,7 @@ class TtsAudiobookManager(context: Context) {
             if (st.isPlaying && st.activeChapterId != currentChapterId) return@launch
             val nextHorizon = 12
             when {
+                useGeminiTts -> return@launch
                 useNeuralOffline -> scheduleNeuralPrefetchWindow(
                     chapterId = next.chapterId,
                     fromIndex = 0,
@@ -3664,11 +3666,24 @@ class TtsAudiobookManager(context: Context) {
         mediaRanges: List<IntRange> = emptyList(),
         onProgress: (Float) -> Unit = {}
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
-        val usingNeuralOffline = useNeuralOffline
-        val usingRustNative = !usingNeuralOffline && useMicrosoftOnline
+        val usingGeminiTts = useGeminiTts
+        val usingNeuralOffline = !usingGeminiTts && useNeuralOffline
+        val usingRustNative = !usingGeminiTts && !usingNeuralOffline && useMicrosoftOnline
         val engine = tts
         val activeEnginePkg = _state.value.activeEnginePackage
-        if (!usingNeuralOffline && !usingRustNative && engine == null) {
+        if (usingGeminiTts) {
+            if (geminiApiKey.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Adicione a chave exclusiva das vozes Gemini antes de baixar áudio com destaque.")
+                )
+            }
+            if (!isNetworkAvailable()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Sem conexão com a internet para baixar áudio com as Vozes Gemini.")
+                )
+            }
+        }
+        if (!usingGeminiTts && !usingNeuralOffline && !usingRustNative && engine == null) {
             return@withContext Result.failure(IllegalStateException("Motor TTS não inicializado."))
         }
         if (usingNeuralOffline && !neuralEngine.isVoiceReadyForSynthesis(neuralNarrationVoiceId)) {
@@ -3697,6 +3712,7 @@ class TtsAudiobookManager(context: Context) {
                         it.statusMessage
                     } else {
                         when {
+                            usingGeminiTts -> "Gerando audiolivro com destaque via Voz Expressiva Gemini..."
                             usingNeuralOffline -> "Gerando audiolivro com destaque via Voz Neural Offline..."
                             usingRustNative -> "Gerando audiolivro com destaque via Voz Online..."
                             else -> "Sintetizando audiolivro offline com destaque..."
@@ -3709,11 +3725,16 @@ class TtsAudiobookManager(context: Context) {
 
         val tempFiles = java.util.Collections.synchronizedList(mutableListOf<File>())
         try {
-            val segments = segmentText(
+            val baseSegments = segmentText(
                 chapterText,
                 if (readFiguresAndTables) emptyList() else mediaRanges,
                 detectDialogue = true
             ).ifEmpty { segmentText(chapterText, detectDialogue = true) }
+            val segments = if (usingGeminiTts) {
+                groupSegmentsForGeminiDownload(baseSegments, chapterText, maxCharsPerBatch = 1150)
+            } else {
+                baseSegments
+            }
             if (segments.isEmpty()) {
                 error("Nenhum texto encontrado neste capítulo/página. Se for PDF digitalizado, execute o OCR primeiro.")
             }
@@ -3729,7 +3750,88 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
 
-            val synthesizedParts: List<DownloadedSegmentPart> = if (usingRustNative) {
+            val synthesizedParts: List<DownloadedSegmentPart> = if (usingGeminiTts) {
+                val keySnapshot = geminiApiKey
+                val voiceSnapshot = geminiTtsVoice
+                var lastRequestCompletedMs = 0L
+                val minIntervalBetweenCallsMs = 4500L
+                val backoffDelaysMs = longArrayOf(16_000L, 35_000L, 65_000L)
+                segments.mapIndexed { idx, segment ->
+                    val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
+                    tempFiles.add(partFile)
+                    val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+                    var leadingTrimmedMsForSegment = 0L
+                    if (!hasSpeakableContent(spokenMapping.spokenText)) {
+                        writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
+                    } else {
+                        var synthSuccess: GeminiTtsResult.Success? = null
+                        var lastFailure: GeminiTtsResult.Failure? = null
+                        val maxAttempts = backoffDelaysMs.size + 1
+                        for (attempt in 0 until maxAttempts) {
+                            currentCoroutineContext().ensureActive()
+                            if (lastRequestCompletedMs > 0L) {
+                                val elapsedSinceLast = SystemClock.elapsedRealtime() - lastRequestCompletedMs
+                                val paceWaitMs = minIntervalBetweenCallsMs - elapsedSinceLast
+                                if (paceWaitMs > 0L) delay(paceWaitMs)
+                            }
+                            val res = GeminiTtsClient.synthesizeToPcm48k(
+                                text = spokenMapping.spokenText,
+                                apiKey = keySnapshot,
+                                voiceName = voiceSnapshot
+                            )
+                            lastRequestCompletedMs = SystemClock.elapsedRealtime()
+                            when (res) {
+                                is GeminiTtsResult.Success -> {
+                                    synthSuccess = res
+                                    break
+                                }
+                                is GeminiTtsResult.Failure -> {
+                                    lastFailure = res
+                                    if (res.isQuotaExceeded && attempt < backoffDelaysMs.size) {
+                                        val waitMs = backoffDelaysMs[attempt]
+                                        val waitSec = (waitMs / 1000L).toInt()
+                                        withContext(Dispatchers.Main.immediate) {
+                                            _state.update {
+                                                if (!it.isPlaying) {
+                                                    it.copy(
+                                                        statusMessage = "Limite/min do Gemini atingido — aguardando ${waitSec}s para continuar lote ${idx + 1}/$totalSegs..."
+                                                    )
+                                                } else it
+                                            }
+                                        }
+                                        delay(waitMs)
+                                    } else {
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        val ok = synthSuccess
+                        if (ok != null && ok.pcm48kMono.size >= 64) {
+                            writePcm16MonoWavFile(ok.pcm48kMono, NATIVE_PCM_SAMPLE_RATE, partFile)
+                            leadingTrimmedMsForSegment = ok.leadingTrimmedMs
+                        } else if (ok != null) {
+                            writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
+                        } else {
+                            val failMsg = lastFailure?.message ?: "Falha ao sintetizar com Gemini."
+                            if (lastFailure?.isQuotaExceeded == true) {
+                                throw GeminiQuotaExceededException(failMsg)
+                            } else {
+                                error(failMsg)
+                            }
+                        }
+                    }
+                    reportSegDone()
+                    DownloadedSegmentPart(
+                        index = idx,
+                        segment = segment,
+                        partFile = partFile,
+                        spokenMapping = spokenMapping,
+                        exactBoundaries = null,
+                        leadingTrimmedMs = leadingTrimmedMsForSegment
+                    )
+                }
+            } else if (usingRustNative) {
                 val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 4)
                 coroutineScope {
                     segments.mapIndexed { idx, segment ->
@@ -8603,6 +8705,60 @@ class TtsAudiobookManager(context: Context) {
                         out.add(TtsWordSlice((baseOffset + ws) until (baseOffset + we), token))
                     }
                 }
+            }
+            return out
+        }
+
+        internal fun groupSegmentsForGeminiDownload(
+            segments: List<SegmentRange>,
+            chapterText: String,
+            maxCharsPerBatch: Int = 1150
+        ): List<SegmentRange> {
+            if (segments.isEmpty() || chapterText.isEmpty()) return segments
+            val limit = maxCharsPerBatch.coerceAtLeast(160)
+            val textLen = chapterText.length
+            val out = mutableListOf<SegmentRange>()
+            var batchStart = segments.first().startChar.coerceIn(0, textLen)
+            var batchEnd = segments.first().endChar.coerceIn(batchStart, textLen)
+            var batchDialogue = segments.first().isDialogue
+
+            for (i in 1 until segments.size) {
+                val next = segments[i]
+                val nextStart = next.startChar.coerceIn(0, textLen)
+                val nextEnd = next.endChar.coerceIn(nextStart, textLen)
+                val gapOnlyWhitespace = nextStart >= batchEnd &&
+                    (nextStart == batchEnd || chapterText.substring(batchEnd, nextStart).isBlank())
+                val mergedLen = nextEnd - batchStart
+                if (gapOnlyWhitespace && mergedLen <= limit) {
+                    batchEnd = nextEnd
+                    batchDialogue = batchDialogue || next.isDialogue
+                } else {
+                    if (batchEnd > batchStart) {
+                        out.add(
+                            SegmentRange(
+                                index = out.size,
+                                startChar = batchStart,
+                                endChar = batchEnd,
+                                text = chapterText.substring(batchStart, batchEnd),
+                                isDialogue = batchDialogue
+                            )
+                        )
+                    }
+                    batchStart = nextStart
+                    batchEnd = nextEnd
+                    batchDialogue = next.isDialogue
+                }
+            }
+            if (batchEnd > batchStart) {
+                out.add(
+                    SegmentRange(
+                        index = out.size,
+                        startChar = batchStart,
+                        endChar = batchEnd,
+                        text = chapterText.substring(batchStart, batchEnd),
+                        isDialogue = batchDialogue
+                    )
+                )
             }
             return out
         }

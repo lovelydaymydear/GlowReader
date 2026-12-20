@@ -37,6 +37,8 @@ sealed interface GeminiTtsResult {
     ) : GeminiTtsResult
 }
 
+class GeminiQuotaExceededException(message: String) : IllegalStateException(message)
+
 /**
  * Gemini 2.5 Flash Preview TTS client using the user's own API key from AI Settings.
  * Returns 24kHz mono 16-bit PCM resampled cleanly to 48kHz mono PCM with aggressive

@@ -3,6 +3,7 @@ package com.example
 import com.example.engine.GeminiTtsClient
 import com.example.engine.OnlineTranslatorFallback
 import com.example.engine.PortuguesePhonemizer
+import com.example.engine.SegmentRange
 import com.example.engine.TtsAudiobookManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -105,6 +106,39 @@ class HighlightSelectionAndGeminiTest {
         })
         assertEquals(24_000, GeminiTtsClient.INPUT_SAMPLE_RATE)
         assertEquals(48_000, GeminiTtsClient.OUTPUT_SAMPLE_RATE)
+    }
+
+    @Test
+    fun geminiDownloadBatching_mergesSentencesPreservingOffsetsAndMediaGaps() {
+        val sentences = listOf(
+            "Primeira frase curta do livro.",
+            "Segunda frase continua a explicação.",
+            "Terceira frase traz um exemplo.",
+            "TABELA IGNORADA 123",
+            "Quarta frase após a tabela."
+        )
+        val chapterText = sentences.joinToString(" ")
+        var cursor = 0
+        val segments = mutableListOf<SegmentRange>()
+        sentences.forEachIndexed { i, s ->
+            val start = chapterText.indexOf(s, cursor)
+            val end = start + s.length
+            cursor = end
+            if (!s.startsWith("TABELA")) {
+                segments.add(SegmentRange(index = segments.size, startChar = start, endChar = end, text = s))
+            }
+        }
+        val batched = TtsAudiobookManager.groupSegmentsForGeminiDownload(
+            segments = segments,
+            chapterText = chapterText,
+            maxCharsPerBatch = 1150
+        )
+        assertEquals("Should merge first 3 adjacent segments and split around skipped media", 2, batched.size)
+        batched.forEachIndexed { idx, seg ->
+            assertEquals(idx, seg.index)
+            assertEquals(chapterText.substring(seg.startChar, seg.endChar), seg.text)
+            assertFalse("Must not re-include skipped media block", seg.text.contains("TABELA IGNORADA"))
+        }
     }
 
     @Test
