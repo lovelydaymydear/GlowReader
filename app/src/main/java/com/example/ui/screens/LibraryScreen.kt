@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Edit
@@ -83,6 +84,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -169,6 +171,7 @@ fun LibraryScreen(
     onOpenBook: (String) -> Unit,
     onImportFileClick: () -> Unit,
     onImportWebUrl: (String, Boolean?) -> Unit,
+    onImportCopiedText: (String, String) -> Unit = { _, _ -> },
     onCheckUpdatesForBook: (String) -> Unit = {},
     onCheckAllFicsUpdates: () -> Unit = {},
     onToggleAutoUpdate: (String, Boolean) -> Unit = { _, _ -> },
@@ -197,6 +200,7 @@ fun LibraryScreen(
     var isEditMode by remember { mutableStateOf(false) }
     var showImportSheet by remember { mutableStateOf(false) }
     var showWebUrlDialog by remember { mutableStateOf(false) }
+    var showPasteTextDialog by remember { mutableStateOf(false) }
     var showLayoutPickerSheet by remember { mutableStateOf(false) }
     var tagDialogBook by remember { mutableStateOf<BookEntity?>(null) }
     var editDialogBook by remember { mutableStateOf<BookEntity?>(null) }
@@ -535,9 +539,118 @@ fun LibraryScreen(
                     }
                 }
 
+                Card(
+                    onClick = {
+                        showImportSheet = false
+                        showPasteTextDialog = true
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_paste_text_option")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .size(24.dp)
+                            )
+                        }
+                        Column {
+                            Text("Colar texto copiado", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Cole qualquer texto para ler e ouvir com todas as funções",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showPasteTextDialog) {
+        val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+        var pastedTitle by remember { mutableStateOf("") }
+        var pastedBody by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPasteTextDialog = false },
+            title = { Text("Ler texto copiado") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pastedTitle,
+                        onValueChange = { pastedTitle = it },
+                        label = { Text("Título (opcional)") },
+                        placeholder = { Text("Texto colado") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paste_text_title_input")
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val clip = clipboardManager.getText()?.text.orEmpty()
+                            if (clip.isNotBlank()) pastedBody = clip
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paste_from_clipboard_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Colar da área de transferência")
+                    }
+                    OutlinedTextField(
+                        value = pastedBody,
+                        onValueChange = { pastedBody = it },
+                        label = { Text("Texto para ler e narrar") },
+                        minLines = 5,
+                        maxLines = 10,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paste_text_body_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pastedBody.isNotBlank()) {
+                            onImportCopiedText(
+                                pastedTitle.trim().ifBlank { "Texto colado" },
+                                pastedBody.trim()
+                            )
+                            showPasteTextDialog = false
+                        }
+                    },
+                    enabled = pastedBody.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_paste_text_import_button")
+                ) {
+                    Text("Salvar e ler")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteTextDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     if (showWebUrlDialog) {

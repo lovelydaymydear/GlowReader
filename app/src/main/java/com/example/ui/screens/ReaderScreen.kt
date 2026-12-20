@@ -84,8 +84,10 @@ import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,11 +101,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -117,6 +121,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import com.example.ui.sheets.NeuralVoiceActions
+import com.example.ui.sheets.TranslatorSheet
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -357,7 +362,7 @@ private fun buildSelectionForScope(
         }
     }
     val s = range.first.coerceIn(0, text.length)
-    val e = range.last.coerceIn(s, text.length)
+    val e = (range.last + 1).coerceIn(s, text.length)
     if (e <= s) return null
     val selected = text.substring(s, e).trim()
     if (selected.isEmpty()) return null
@@ -388,8 +393,8 @@ private fun expandSelectionByWords(
             while (cursor < text.length && !text[cursor].isLetterOrDigit()) cursor++
             if (cursor >= text.length) break
             val w = expandToWordBounds(text, cursor) ?: break
-            e = w.last
-            cursor = w.last
+            e = (w.last + 1).coerceIn(s, text.length)
+            cursor = e
             remaining--
         }
     } else {
@@ -580,6 +585,14 @@ fun ReaderScreen(
     onSelectAiModel: (AiProviderOption, String) -> Unit = { _, _ -> },
     onSaveAiApiKey: (AiProviderOption, String) -> Unit = { _, _ -> },
     onPreferredTranslatorEngineChange: (String) -> Unit = {},
+    onPreferredWordTranslatorEngineChange: (String) -> Unit = {},
+    onBilingualAutoVoiceChange: (Boolean) -> Unit = {},
+    bookTranslationProgress: Pair<Int, Int>? = null,
+    onTranslateEntireBook: (String) -> Unit = {},
+    onCancelBookTranslation: () -> Unit = {},
+    onListenFromHereOffset: (Int, Int) -> Unit = { off, chIdx -> onTogglePlayPause(off, chIdx) },
+    onEditChapterTextRange: (Int, Int, Int, String) -> Unit = { _, _, _, _ -> },
+    onSkipWordForTts: (String) -> Unit = {},
     onLookupDictionaryWithSource: (String, String, String?) -> Unit = { t, s, _ -> onLookupDictionary(t, s) },
     onTranslateSelectionInline: (String, String) -> Unit = { _, _ -> },
     onExtractPdfPageOcr: (Bitmap, Int, String, Boolean) -> Unit = { bmp, idx, _, _ -> onExtractPdfPageWithGemini(bmp, idx) },
@@ -649,6 +662,9 @@ fun ReaderScreen(
     var showBatchDownloadSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showVoiceSynthesisSheet by remember { mutableStateOf(false) }
+    var showTranslatorSheet by remember { mutableStateOf(false) }
+    var editTextTarget by remember { mutableStateOf<Triple<Int, Pair<Int, Int>, String>?>(null) }
+    var removeTextTarget by remember { mutableStateOf<Triple<Int, Pair<Int, Int>, String>?>(null) }
     var pronunciationTargetWord by remember { mutableStateOf<String?>(null) }
     var googleSearchQuery by remember { mutableStateOf<String?>(null) }
     var activeSelection by remember(book.id) { mutableStateOf<ActiveTextSelection?>(null) }
@@ -1439,6 +1455,17 @@ fun ReaderScreen(
                                         )
                                     }
                                     IconButton(
+                                        onClick = { showTranslatorSheet = true },
+                                        modifier = Modifier.testTag("reader_top_translator_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Translate,
+                                            contentDescription = "Tradutor do capítulo e livro",
+                                            tint = if (showTranslatedChapter) theme.primary else theme.onSurface,
+                                            modifier = Modifier.size(scaledIconSize(21.dp))
+                                        )
+                                    }
+                                    IconButton(
                                         onClick = { showAppearanceSheet = true },
                                         modifier = Modifier.testTag("quick_appearance_button")
                                     ) {
@@ -1516,6 +1543,17 @@ fun ReaderScreen(
                                                     onReadingModeChange(nextMode)
                                                 },
                                                 modifier = Modifier.testTag("quick_reading_mode_toggle")
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Tradutor (Capítulo e Livro)") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.Translate, contentDescription = null, tint = theme.primary)
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    showTranslatorSheet = true
+                                                },
+                                                modifier = Modifier.testTag("reader_overflow_translator_button")
                                             )
                                             DropdownMenuItem(
                                                 text = { Text("Capítulos Inteligentes (IA)") },
@@ -1713,7 +1751,7 @@ fun ReaderScreen(
                                             onAudiobookPlayerModeChange(false)
                                         },
                                         onTogglePlayPause = { onTogglePlayPause(0, playerChapter.chapterIndex) },
-                                        onPlayFromOffset = { offset -> onTogglePlayPause(offset, playerChapter.chapterIndex) },
+                                        onPlayFromOffset = { offset -> onListenFromHereOffset(offset, playerChapter.chapterIndex) },
                                         onSeekFraction = { frac -> onSeekAudioFraction(frac) },
                                         onSkipSegment = { delta -> onSkipSegment(delta) },
                                         onPreviousChapter = {
@@ -1848,7 +1886,16 @@ fun ReaderScreen(
                                         },
                                         onEditPronunciation = { term: String -> pronunciationTargetWord = term },
                                         onListenFromPdfChar = { chIdx: Int, charOff: Int ->
-                                            onTogglePlayPause(charOff, chIdx)
+                                            onListenFromHereOffset(charOff, chIdx)
+                                        },
+                                        onEditPdfText = { chIdx, startOff, endOff, txt ->
+                                            editTextTarget = Triple(chIdx, startOff to endOff, txt)
+                                        },
+                                        onSkipWordForTts = { word ->
+                                            onSkipWordForTts(word)
+                                        },
+                                        onRemovePdfTextRange = { chIdx, startOff, endOff, txt ->
+                                            removeTextTarget = Triple(chIdx, startOff to endOff, txt)
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -2629,10 +2676,24 @@ fun ReaderScreen(
                                     googleSearchQuery = sel.selectedText
                                 },
                                 onListenFromHere = {
-                                    onTogglePlayPause(sel.startOffset, sel.chapterIndex)
+                                    onListenFromHereOffset(sel.startOffset, sel.chapterIndex)
                                 },
                                 onEditPronunciation = {
                                     pronunciationTargetWord = sel.selectedText
+                                },
+                                onEditSelectedText = {
+                                    editTextTarget = Triple(sel.chapterIndex, sel.startOffset to sel.endOffset, sel.selectedText)
+                                },
+                                onSkipWordForTts = {
+                                    onSkipWordForTts(sel.selectedText)
+                                    activeSelection = null
+                                },
+                                onRemoveSelectedText = {
+                                    removeTextTarget = Triple(sel.chapterIndex, sel.startOffset to sel.endOffset, sel.selectedText)
+                                    activeSelection = null
+                                },
+                                onCopySelectedText = {
+                                    clipboardManager.setText(AnnotatedString(sel.selectedText))
                                 },
                                 onListenNoteText = onListenNoteText,
                                 onAddBookmarkHere = {
@@ -2944,7 +3005,7 @@ fun ReaderScreen(
                         onListen = {
                             val sel = selectionFromFloatingMenu(openDictionary = false)
                             if (sel != null) {
-                                onTogglePlayPause(sel.startOffset, sel.chapterIndex)
+                                onListenFromHereOffset(sel.startOffset, sel.chapterIndex)
                             }
                         },
                         onPronunciation = {
@@ -3169,6 +3230,100 @@ fun ReaderScreen(
                 onUpsertPronunciationRule(orig, repl, mc, existingRule?.id)
             },
             onDismiss = { pronunciationTargetWord = null }
+        )
+    }
+    if (showTranslatorSheet) {
+        TranslatorSheet(
+            chapter = displayChapter,
+            totalChapters = chapters.size,
+            preferences = preferences,
+            translationState = translationState,
+            bookTranslationProgress = bookTranslationProgress,
+            showTranslated = showTranslatedChapter,
+            onSelectTargetLang = onTranslationLangChange,
+            onSelectTextEngine = onPreferredTranslatorEngineChange,
+            onSelectWordEngine = onPreferredWordTranslatorEngineChange,
+            onBilingualAutoVoiceChange = onBilingualAutoVoiceChange,
+            onTranslateChapter = onTranslateChapter,
+            onTranslateEntireBook = onTranslateEntireBook,
+            onCancelBookTranslation = onCancelBookTranslation,
+            onToggleTranslatedView = { show ->
+                onToggleTranslatedView(show)
+                showTranslatorSheet = false
+                activeInnerTab = ReaderInnerTab.READ
+            },
+            onListenBilingual = {
+                onAudioNarrationModeChange(AudioNarrationMode.BOTH)
+                showTranslatorSheet = false
+                activeInnerTab = ReaderInnerTab.READ
+                onListenFromHereOffset(0, displayChapter.chapterIndex)
+            },
+            onDismiss = { showTranslatorSheet = false }
+        )
+    }
+    editTextTarget?.let { (chIdx, range, origText) ->
+        var editedValue by remember(chIdx, range, origText) { mutableStateOf(origText) }
+        AlertDialog(
+            onDismissRequest = { editTextTarget = null },
+            title = { Text("Editar trecho do texto") },
+            text = {
+                OutlinedTextField(
+                    value = editedValue,
+                    onValueChange = { editedValue = it },
+                    label = { Text("Texto corrigido") },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_chapter_text_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEditChapterTextRange(chIdx, range.first, range.second, editedValue)
+                        editTextTarget = null
+                        activeSelection = null
+                    },
+                    modifier = Modifier.testTag("edit_chapter_text_save_btn")
+                ) {
+                    Text("Salvar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTextTarget = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+    removeTextTarget?.let { (chIdx, range, origText) ->
+        AlertDialog(
+            onDismissRequest = { removeTextTarget = null },
+            title = { Text("Remover trecho?") },
+            text = {
+                Text(
+                    "O trecho \"${origText.take(80)}${if (origText.length > 80) "…" else ""}\" será removido do capítulo e da narração."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEditChapterTextRange(chIdx, range.first, range.second, "")
+                        removeTextTarget = null
+                        activeSelection = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("remove_chapter_text_confirm_btn")
+                ) {
+                    Text("Remover")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeTextTarget = null }) {
+                    Text("Cancelar")
+                }
+            }
         )
     }
 }

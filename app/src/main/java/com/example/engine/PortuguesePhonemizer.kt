@@ -22,7 +22,10 @@ internal object PortuguesePhonemizer {
             .replaceChar('’', '\'')
             .replaceChar('‘', '\'')
             .replaceLiteral("...", "…")
-            .replace(Regex("\\s*\\(([^()]{1,120})\\)\\s*")) { m -> ", ${m.groupValues[1]}, " }
+            .replaceChar('(', ',')
+            .replaceChar(')', ',')
+            .replace(Regex(",\\s*,+")) { "," }
+            .replace(Regex(",(?=\\p{L})")) { ", " }
 
         // Hours / times: "14h30", "8h", "14h05", "14:30"
         s = s.replace(Regex("\\b(\\d{1,2})h(\\d{2})\\b", RegexOption.IGNORE_CASE)) { m ->
@@ -70,9 +73,9 @@ internal object PortuguesePhonemizer {
             .replace(Regex("\\b[Nn]\\.?[º°]\\s*")) { "número " }
             .replace(Regex("\\betc\\.", RegexOption.IGNORE_CASE)) { "etcétera" }
 
-        // Slashes between short words ("e/ou", "sim/não")
-        s = s.replace(Regex("\\be/ou\\b", RegexOption.IGNORE_CASE)) { "e ou" }
-            .replace(Regex("\\b([\\p{L}]{2,})/([\\p{L}]{2,})\\b")) { m -> "${m.groupValues[1]} ou ${m.groupValues[2]}" }
+        // Slashes between short words ("e/ou", "sim/não") — replace ONLY the slash so each word keeps its own offset
+        s = s.replace(Regex("(?<=\\be)/(?=ou\\b)", RegexOption.IGNORE_CASE)) { " " }
+            .replace(Regex("(?<=[\\p{L}]{2})/(?=[\\p{L}]{2})")) { " ou " }
 
         // Common acronyms / siglas in Portuguese prose
         s = expandPortugueseAcronymsMapped(s)
@@ -116,10 +119,9 @@ internal object PortuguesePhonemizer {
             }
         }
 
-        // Measurement units right after numbers (e.g., "10 km", "250 ml", "50 kg")
-        s = s.replace(Regex("(\\d+(?:\\.\\d{3})*(?:,\\d+)?)\\s*(km|kg|mg|cm|mm|ml|min|seg)\\b", RegexOption.IGNORE_CASE)) { m ->
-            val numToken = m.groupValues[1]
-            val unit = when (m.groupValues[2].lowercase()) {
+        // Measurement units right after numbers — replace only the unit so the number keeps its own highlight offset
+        s = s.replace(Regex("(?<=\\d\\s{0,3})\\b(km|kg|mg|cm|mm|ml|min|seg)\\b", RegexOption.IGNORE_CASE)) { m ->
+            when (m.value.lowercase()) {
                 "km" -> "quilômetros"
                 "kg" -> "quilogramas"
                 "mg" -> "miligramas"
@@ -128,9 +130,8 @@ internal object PortuguesePhonemizer {
                 "ml" -> "mililitros"
                 "min" -> "minutos"
                 "seg" -> "segundos"
-                else -> m.groupValues[2]
+                else -> m.value
             }
-            "$numToken $unit"
         }
 
         // Numbers with thousands separators (e.g. 1.000, 1.250.000, 2.340,50) or plain integers/decimals
@@ -148,6 +149,7 @@ internal object PortuguesePhonemizer {
 
         return s.replace(Regex("\\s+")) { " " }
             .replace(Regex("\\s+([,;:.!?…])")) { m -> m.groupValues[1] }
+            .replace(Regex(",\\s*,+")) { "," }
             .trim()
     }
 

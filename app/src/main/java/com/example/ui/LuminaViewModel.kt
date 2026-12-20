@@ -479,6 +479,10 @@ class LuminaViewModel(
     private val _isRepairingReflow = MutableStateFlow(false)
     val isRepairingReflow: StateFlow<Boolean> = _isRepairingReflow.asStateFlow()
 
+    private val _bookTranslationProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val bookTranslationProgress: StateFlow<Pair<Int, Int>?> = _bookTranslationProgress.asStateFlow()
+    private var bookTranslationJob: Job? = null
+
     init {
         runCatching {
             seedStarterIfEmpty()
@@ -570,6 +574,33 @@ class LuminaViewModel(
         }
         if (previous == null || previous.preferLiveVoiceOnMismatch != prefs.preferLiveVoiceOnMismatch) {
             ttsManager.setPreferLiveVoiceOnMismatch(prefs.preferLiveVoiceOnMismatch)
+        }
+        if (previous == null || previous.skippedTtsWords != prefs.skippedTtsWords) {
+            ttsManager.updateSkippedTtsWords(prefs.skippedTtsWords)
+        }
+        if (previous == null ||
+            previous.bilingualAutoVoice != prefs.bilingualAutoVoice ||
+            previous.translatedMsVoiceShortName != prefs.translatedMsVoiceShortName ||
+            previous.translatedAndroidVoiceName != prefs.translatedAndroidVoiceName
+        ) {
+            ttsManager.updateBilingualVoiceConfig(
+                autoVoice = prefs.bilingualAutoVoice,
+                translatedMsVoiceShortName = prefs.translatedMsVoiceShortName,
+                translatedAndroidVoiceName = prefs.translatedAndroidVoiceName
+            )
+        }
+        val prevGeminiKey = previous?.aiSettings?.apiKeyFor(AiProviderOption.GEMINI_API).orEmpty()
+        val curGeminiKey = prefs.aiSettings.apiKeyFor(AiProviderOption.GEMINI_API)
+        if (previous == null ||
+            previous.ttsUseGeminiExpressive != prefs.ttsUseGeminiExpressive ||
+            previous.ttsGeminiVoiceName != prefs.ttsGeminiVoiceName ||
+            prevGeminiKey != curGeminiKey
+        ) {
+            ttsManager.updateGeminiTtsConfig(
+                enabled = prefs.ttsUseGeminiExpressive,
+                voiceName = prefs.ttsGeminiVoiceName,
+                apiKey = curGeminiKey
+            )
         }
         if (initAndroidIfNeeded) {
             if (!prefs.ttsEnginePackage.isNullOrBlank()) {
@@ -1344,6 +1375,53 @@ class LuminaViewModel(
             } finally {
                 _isImporting.value = false
             }
+        }
+    }
+
+    fun importCopiedText(title: String, body: String) {
+        val cleanBody = body.trim()
+        if (cleanBody.isBlank()) {
+            viewModelScope.launch { _events.emit(AppEvent.ShowMessage("Cole algum texto antes de criar o livro.")) }
+            return
+        }
+        val cleanTitle = title.trim().ifBlank {
+            cleanBody.lineSequence().firstOrNull { it.isNotBlank() }?.take(48)?.trim().orEmpty().ifBlank { "Texto colado" }
+        }
+        viewModelScope.launch {
+            val bookId = "txt_${System.currentTimeMillis()}"
+            val book = BookEntity(
+                id = bookId,
+                title = cleanTitle,
+                author = "Texto colado",
+                format = "TXT",
+                collectionTag = "Textos",
+                totalChapters = 1,
+                currentChapterIndex = 0,
+                currentCharOffset = 0,
+                progressPercent = 0.0,
+                pdfReflowEnabled = true,
+                isOfflineAvailable = true,
+                lastReadAtMillis = System.currentTimeMillis()
+            )
+            val chapter = ChapterEntity(
+                id = "${bookId}_0",
+                bookId = bookId,
+                chapterIndex = 0,
+                title = cleanTitle,
+                contentText = cleanBody
+            )
+            withContext(Dispatchers.IO) {
+                dao.upsertBook(book)
+                dao.upsertChapter(chapter)
+            }
+            if (isCloudSyncEnabled) {
+                syncCloudAction("texto colado") { cloudSync.syncNewBook(book) }
+            }
+            _activeBookId.value = bookId
+            _geminiChatMessages.value = emptyList()
+            _smartIndexState.value = AiTaskState.Idle
+            _events.emit(AppEvent.OpenBookInReader(bookId))
+            _events.emit(AppEvent.ShowMessage("'$cleanTitle' adicionado à biblioteca e aberto!"))
         }
     }
 
@@ -2538,8 +2616,8 @@ class LuminaViewModel(
             val hasAi = aiSettings.provider != AiProviderOption.NONE &&
                 (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
 
-            val tryAiFirst = chosenEngine == "AI" || (chosenEngine != "GOOGLE_WEB" && hasAi)
-            if (tryAiFirst) {
+            val tryAiFirst = chosenEngine == "AI"
+            if (tryAiFirst && hasAi) {
                 try {
                     geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
                         .collect { chunk ->
@@ -2562,17 +2640,19 @@ class LuminaViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (chosenEngine == "AI") {
-                        _translationState.value = AiTaskState.Error(
-                            e.localizedMessage ?: "Falha na tradução com IA."
-                        )
-                        return@launch
-                    }
-                    Log.w("LuminaViewModel", "AI stream translation failed, falling back to Web Translator", e)
+                    _translationState.value = AiTaskState.Error(
+                        e.localizedMessage ?: "Falha na tradução com IA."
+                    )
+                    return@launch
                 }
+            } else if (tryAiFirst && !hasAi) {
+                _translationState.value = AiTaskState.Error(
+                    "Configure um provedor de IA em Definições > IA ou escolha Google/Auto no tradutor."
+                )
+                return@launch
             }
 
-            val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang)
+            val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang, chosenEngine)
             webRes.onSuccess { finalText ->
                 _translationState.value = AiTaskState.Success(finalText)
                 withContext(Dispatchers.IO) {
@@ -2591,6 +2671,88 @@ class LuminaViewModel(
         }
     }
 
+    fun translateEntireBook(targetLang: String) {
+        val chapters = activeChapters.value
+        if (chapters.isEmpty()) return
+        bookTranslationJob?.cancel()
+        bookTranslationJob = viewModelScope.launch {
+            prefsStore.setTranslationLanguage(targetLang)
+            val engine = preferences.value.preferredTranslatorEngine.let { if (it == "AI") "AUTO" else it }
+            val total = chapters.size
+            var done = 0
+            _bookTranslationProgress.value = 0 to total
+            try {
+                for (chapter in chapters) {
+                    if (chapter.contentText.isBlank() ||
+                        (!chapter.translatedText.isNullOrBlank() && chapter.translatedLanguage == targetLang)
+                    ) {
+                        done++
+                        _bookTranslationProgress.value = done to total
+                        continue
+                    }
+                    val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang, engine)
+                    webRes.onSuccess { finalText ->
+                        withContext(Dispatchers.IO) {
+                            dao.upsertChapter(
+                                chapter.copy(
+                                    translatedText = finalText,
+                                    translatedLanguage = targetLang
+                                )
+                            )
+                        }
+                    }
+                    done++
+                    _bookTranslationProgress.value = done to total
+                }
+                _events.emit(AppEvent.ShowMessage("Tradução do livro concluída ($done/$total capítulos)."))
+            } catch (e: CancellationException) {
+                _events.emit(AppEvent.ShowMessage("Tradução do livro cancelada."))
+                throw e
+            } finally {
+                _bookTranslationProgress.value = null
+            }
+        }
+    }
+
+    fun cancelBookTranslation() {
+        bookTranslationJob?.cancel()
+        bookTranslationJob = null
+        _bookTranslationProgress.value = null
+    }
+
+    fun editOrRemoveChapterRange(
+        chapterIndex: Int,
+        startOffset: Int,
+        endOffset: Int,
+        replacement: String
+    ) {
+        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == chapterIndex }
+            ?: activeChapters.value.getOrNull(chapterIndex)
+            ?: return
+        val content = chapter.contentText
+        val safeStart = startOffset.coerceIn(0, content.length)
+        val safeEnd = endOffset.coerceIn(safeStart, content.length)
+        if (safeEnd <= safeStart) return
+        val newText = buildString {
+            append(content.substring(0, safeStart))
+            append(replacement)
+            append(content.substring(safeEnd))
+        }.replace(Regex(" {2,}"), " ")
+        val updated = chapter.copy(
+            contentText = newText,
+            audioFilePath = null,
+            wordTimingsJson = null
+        )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.upsertChapter(updated)
+            }
+            ttsManager.stopAllPlayback()
+            val msg = if (replacement.isEmpty()) "Trecho removido do texto e da narração." else "Texto atualizado com sucesso."
+            _events.emit(AppEvent.ShowMessage(msg))
+        }
+    }
+
     fun toggleTranslationView(showTranslated: Boolean) {
         _showTranslatedChapter.value = showTranslated
     }
@@ -2600,27 +2762,29 @@ class LuminaViewModel(
         if (clean.isBlank()) return
         viewModelScope.launch {
             _dictionaryState.value = AiTaskState.Loading
-            val engine = preferences.value.preferredTranslatorEngine
+            val engine = preferences.value.preferredWordTranslatorEngine
             val aiSettings = preferences.value.aiSettings
             val hasAi = aiSettings.provider != AiProviderOption.NONE &&
                 (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
 
-            val resultText = if (engine == "AI" || (engine != "GOOGLE_WEB" && hasAi)) {
+            val resultText = if (engine == "AI" && hasAi) {
                 val aiRes = runCatching { geminiService.lookupWordOrPhrase(clean, clean, targetLang) }.getOrNull()
                 if (aiRes != null && aiRes.isSuccess) {
                     _dictionaryState.value = AiTaskState.Success(aiRes.getOrThrow())
                     return@launch
                 }
-                OnlineTranslatorFallback.translateText(clean, targetLang)
+                OnlineTranslatorFallback.translateText(clean, targetLang, "AUTO")
             } else {
-                OnlineTranslatorFallback.translateText(clean, targetLang)
+                val webEngine = if (engine == "AI") "AUTO" else engine
+                OnlineTranslatorFallback.translateText(clean, targetLang, webEngine)
             }
 
             resultText.onSuccess { translated ->
+                val engineLabel = OnlineTranslatorFallback.translatorDisplayName(engine)
                 _dictionaryState.value = AiTaskState.Success(
                     DictionaryLookupResult(
                         term = clean,
-                        partOfSpeech = "Tradução ($targetLang)",
+                        partOfSpeech = "$engineLabel ($targetLang)",
                         translation = translated,
                         definitionPt = translated,
                         contextMeaning = "Original: \"$clean\"",
@@ -2977,7 +3141,11 @@ class LuminaViewModel(
                     }
                 }
                 if (translated.isNullOrBlank()) {
-                    val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang)
+                    val webRes = OnlineTranslatorFallback.translateText(
+                        chapter.contentText,
+                        targetLang,
+                        preferences.value.preferredTranslatorEngine.let { if (it == "AI") "AUTO" else it }
+                    )
                     if (webRes.isSuccess) {
                         translated = webRes.getOrThrow()
                     } else {
@@ -4058,6 +4226,45 @@ class LuminaViewModel(
 
     fun setPreferredTranslatorEngine(engine: String) {
         viewModelScope.launch { prefsStore.setPreferredTranslatorEngine(engine) }
+    }
+
+    fun setPreferredWordTranslatorEngine(engine: String) {
+        viewModelScope.launch { prefsStore.setPreferredWordTranslatorEngine(engine) }
+    }
+
+    fun setBilingualAutoVoice(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setBilingualAutoVoice(enabled) }
+    }
+
+    fun setTranslatedMsVoice(shortName: String) {
+        viewModelScope.launch { prefsStore.setTranslatedMsVoice(shortName) }
+    }
+
+    fun setTranslatedAndroidVoice(voiceName: String) {
+        viewModelScope.launch { prefsStore.setTranslatedAndroidVoice(voiceName) }
+    }
+
+    fun addSkippedTtsWord(rawWord: String) {
+        viewModelScope.launch {
+            prefsStore.addSkippedTtsWord(rawWord)
+            _events.emit(AppEvent.ShowMessage("\"${rawWord.trim()}\" será pulada na narração."))
+        }
+    }
+
+    fun removeSkippedTtsWord(rawWord: String) {
+        viewModelScope.launch { prefsStore.removeSkippedTtsWord(rawWord) }
+    }
+
+    fun clearSkippedTtsWords() {
+        viewModelScope.launch { prefsStore.clearSkippedTtsWords() }
+    }
+
+    fun setTtsUseGeminiExpressive(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setTtsUseGeminiExpressive(enabled) }
+    }
+
+    fun setTtsGeminiVoiceName(voiceName: String) {
+        viewModelScope.launch { prefsStore.setTtsGeminiVoiceName(voiceName) }
     }
 
     fun setPreferredDictionarySource(source: String) {

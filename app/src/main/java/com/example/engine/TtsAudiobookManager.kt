@@ -318,14 +318,23 @@ class TtsAudiobookManager(context: Context) {
     }
 
     @Volatile private var currentText: String = ""
+    @Volatile private var baseSegments: List<SegmentRange> = emptyList()
     @Volatile private var currentSegments: List<SegmentRange> = emptyList()
     @Volatile private var currentExcludedMediaRanges: List<IntRange> = emptyList()
     @Volatile private var currentTranslatedSegments: List<SegmentRange> = emptyList()
     @Volatile private var isBilingualActive: Boolean = false
     @Volatile private var currentWordTimings: List<WordTiming> = emptyList()
     @Volatile private var pronunciationRules: List<PronunciationRule> = emptyList()
+    @Volatile private var skippedTtsWords: List<String> = emptyList()
     @Volatile private var activeSpokenSegmentIndex: Int = -1
     @Volatile private var activeSpokenMapping: SpokenTextMapping? = null
+    @Volatile private var observedCharsPerSec: Float = 14.2f
+    @Volatile private var bilingualAutoVoice: Boolean = true
+    @Volatile private var translatedMsVoice: String? = null
+    @Volatile private var translatedAndroidVoice: String? = null
+    @Volatile private var geminiApiKey: String = ""
+    @Volatile private var geminiTtsVoice: String = "Kore"
+    @Volatile private var useGeminiTts: Boolean = false
 
     @Volatile private var useMicrosoftOnline: Boolean = false
     @Volatile private var ttsOnlineBackend: String = "RUST"
@@ -1349,6 +1358,49 @@ class TtsAudiobookManager(context: Context) {
         pronunciationRules = rules
         clearNativePrefetchCache()
         prefetchedMsSegments.clear()
+    }
+
+    fun updateSkippedTtsWords(words: List<String>) {
+        val cleaned = words.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (skippedTtsWords == cleaned) return
+        skippedTtsWords = cleaned
+        clearNativePrefetchCache()
+        prefetchedMsSegments.clear()
+    }
+
+    fun updateBilingualVoiceConfig(
+        autoVoice: Boolean,
+        translatedMsVoiceShortName: String,
+        translatedAndroidVoiceName: String
+    ) {
+        bilingualAutoVoice = autoVoice
+        translatedMsVoice = translatedMsVoiceShortName.trim().takeIf { it.isNotEmpty() }
+        translatedAndroidVoice = translatedAndroidVoiceName.trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun updateGeminiTtsConfig(enabled: Boolean, voiceName: String, apiKey: String) {
+        val cleanVoice = voiceName.trim().ifBlank { "Kore" }
+        val cleanKey = apiKey.trim()
+        val changed = useGeminiTts != enabled || geminiTtsVoice != cleanVoice || geminiApiKey != cleanKey
+        if (!changed) return
+        val wasPlaying = _state.value.isPlaying && !isBilingualActive
+        val curChId = _state.value.activeChapterId
+        val savedOffset = resolveActiveCharOffset()
+        restartForVoiceOrSettingChange(
+            shouldRestart = wasPlaying && (enabled || useGeminiTts),
+            chapterId = curChId,
+            charOffset = savedOffset,
+            resegment = false
+        ) {
+            useGeminiTts = enabled
+            geminiTtsVoice = cleanVoice
+            geminiApiKey = cleanKey
+            if (enabled) {
+                useNeuralOffline = false
+                useMicrosoftOnline = false
+            }
+            _state.update { it.copy(statusMessage = null) }
+        }
     }
 
     fun setEngineSource(microsoftOnline: Boolean) {
@@ -3027,6 +3079,19 @@ class TtsAudiobookManager(context: Context) {
 
         isBilingualActive = false
         currentTranslatedSegments = emptyList()
+        val isJumpInSameChapter = (startCharOffset > 0 || forceStart) && current.activeChapterId == chapterId
+        if (isJumpInSameChapter && baseSegments.isNotEmpty()) {
+            // Always restore clean unsliced segments before jumping so earlier offsets remain reachable.
+            currentSegments = baseSegments
+            playbackGeneration++
+            msPlaybackJob?.cancel()
+            tickerJob?.cancel()
+            fallbackWordJob?.cancel()
+            cancelRangeSyncJobs()
+            stopNativeAudioTrackAndSession()
+            mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
+            runCatching { tts?.stop() }
+        }
         prepareChapter(chapterId, chapterText, mediaRanges)
 
         val safeStartOffset = startCharOffset.coerceIn(0, chapterText.length.coerceAtLeast(0))
@@ -3040,18 +3105,22 @@ class TtsAudiobookManager(context: Context) {
             }
             playOfflineAudio(chapterId, offlineAudioPath!!, timings, safeStartOffset)
         } else {
-            val segIdx = currentSegments.indexOfFirst { safeStartOffset in it.startChar..it.endChar }
+            // Match exact segment using unsliced baseSegments first.
+            val sourceSegs = if (baseSegments.isNotEmpty()) baseSegments else currentSegments
+            val segIdx = sourceSegs.indexOfFirst { safeStartOffset in it.startChar until it.endChar }
                 .takeIf { it >= 0 }
-                ?: currentSegments.indexOfFirst { it.startChar >= safeStartOffset }.takeIf { it >= 0 }
+                ?: sourceSegs.indexOfFirst { safeStartOffset in it.startChar..it.endChar }.takeIf { it >= 0 }
+                ?: sourceSegs.indexOfFirst { it.startChar >= safeStartOffset }.takeIf { it >= 0 }
                 ?: 0
 
-            val baseSeg = currentSegments.getOrNull(segIdx)
+            val baseSeg = sourceSegs.getOrNull(segIdx)
             val effectiveSeg = if (baseSeg != null && safeStartOffset > baseSeg.startChar) {
                 val sliced = sliceSegmentFromCharOffset(baseSeg, safeStartOffset)
-                currentSegments = currentSegments.mapIndexed { idx, s -> if (idx == segIdx) sliced else s }
+                currentSegments = sourceSegs.mapIndexed { idx, s -> if (idx == segIdx) sliced else s }
                 chapterPrefetchCoordinator.invalidateSegment(chapterId, segIdx)
                 sliced
             } else {
+                currentSegments = sourceSegs
                 baseSeg
             }
 
@@ -4299,8 +4368,9 @@ class TtsAudiobookManager(context: Context) {
                 if (readFiguresAndTables) emptyList() else mediaRanges,
                 detectDialogue = true
             ).ifEmpty { segmentText(text, detectDialogue = true) }
+            baseSegments = currentSegments
             val totalChars = currentSegments.sumOf { it.text.length }
-            val estSec = estimateSecondsForChars(totalChars, _state.value.speechRate)
+            val estSec = estimateSecondsForText(text, _state.value.speechRate, sentencePauseMs)
             _state.update {
                 it.copy(
                     activeChapterId = chapterId,
@@ -4316,7 +4386,18 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun estimateSecondsForChars(chars: Int, rate: Float): Int {
-        return ((chars / (14f * rate.coerceAtLeast(0.5f)))).roundToInt().coerceAtLeast(1)
+        val cps = observedCharsPerSec.coerceIn(10.5f, 20.5f)
+        val pauseOverheadFactor = 1f + ((sentencePauseMs.coerceIn(0, 800) / 1000f) * 0.011f)
+        return ((chars / (cps * rate.coerceAtLeast(0.5f))) * pauseOverheadFactor).roundToInt().coerceAtLeast(1)
+    }
+
+    private fun estimateSecondsForText(text: String, rate: Float, pauseMs: Int): Int {
+        if (text.isBlank()) return 1
+        val cps = observedCharsPerSec.coerceIn(10.5f, 20.5f)
+        val baseSec = text.length / (cps * rate.coerceAtLeast(0.5f))
+        val sentences = text.count { it == '.' || it == '!' || it == '?' }
+        val pauseSec = (sentences * pauseMs.coerceIn(0, 800)) / 1000f
+        return (baseSec + pauseSec).roundToInt().coerceAtLeast(1)
     }
 
     private fun computePlaybackClockSec(
@@ -4328,6 +4409,23 @@ class TtsAudiobookManager(context: Context) {
     ): Triple<Int, Int, Int> {
         if (currentSegments.isEmpty()) return Triple(0, 0, 0)
         var elapsedBeforeMs = 0L
+        var measuredCpsSum = 0.0
+        var measuredCpsCount = 0
+        for (i in 0 until currentSegments.size) {
+            val m = segmentMeasuredDurationsMs[i]
+            if (m != null && m > 400L && currentSegments[i].text.length >= 25) {
+                val segCps = (currentSegments[i].text.length * 1000.0) / m.toDouble()
+                val normalizedCps = segCps / rate.coerceAtLeast(0.5f)
+                if (normalizedCps in 8.0..26.0) {
+                    measuredCpsSum += normalizedCps
+                    measuredCpsCount++
+                }
+            }
+        }
+        if (measuredCpsCount > 0) {
+            val blended = ((measuredCpsSum / measuredCpsCount) * 0.65 + observedCharsPerSec * 0.35).toFloat()
+            observedCharsPerSec = blended.coerceIn(10.5f, 20.5f)
+        }
         for (i in 0 until segmentIndex.coerceAtMost(currentSegments.size)) {
             elapsedBeforeMs += segmentMeasuredDurationsMs[i]
                 ?: (estimateSecondsForChars(currentSegments[i].text.length * multiplier, rate) * 1000L)
@@ -4404,6 +4502,20 @@ class TtsAudiobookManager(context: Context) {
         bypassMicrosoft: Boolean = false,
         initialWordOverride: IntRange? = null
     ) {
+        if (useGeminiTts && !isBilingualActive && !bypassMicrosoft) {
+            if (geminiApiKey.isNotBlank() && isNetworkAvailable()) {
+                playGeminiTtsSegment(chapterId, segmentIndex, initialWordOverride = initialWordOverride)
+                return
+            } else {
+                val msg = if (geminiApiKey.isBlank()) {
+                    "Adicione sua chave Gemini gratuita em Definições > IA para usar vozes expressivas. Usando voz padrão."
+                } else {
+                    "Sem internet para vozes Gemini. Usando voz disponível no aparelho."
+                }
+                _state.update { it.copy(statusMessage = msg) }
+                onStatusError?.invoke(msg)
+            }
+        }
         if (useNeuralOffline && !isBilingualActive) {
             playNeuralOfflineSegment(chapterId, segmentIndex)
             return
@@ -6440,6 +6552,31 @@ class TtsAudiobookManager(context: Context) {
         cancelRangeSyncJobs()
 
         applyAndroidVoiceForRole(engine, isDialogue = false)
+        if (phase == "TRANSLATION" && transSeg != null) {
+            val chosenTransVoice = translatedAndroidVoice?.let { findMatchingAndroidVoice(engine, it) }
+            if (chosenTransVoice != null) {
+                runCatching { engine.voice = chosenTransVoice }
+            } else if (bilingualAutoVoice) {
+                // Auto-match a voice for the translated text language if current voice is monolingual.
+                val currentLang = runCatching { engine.voice?.locale?.language?.lowercase() }.getOrNull().orEmpty()
+                val looksEnglish = Regex("\\b(the|and|with|that|from|this|have|will|would|their)\\b", RegexOption.IGNORE_CASE)
+                    .findAll(transSeg.text).count() >= 2
+                val looksSpanish = Regex("\\b(el|la|los|las|que|una|con|por|para|como)\\b", RegexOption.IGNORE_CASE)
+                    .findAll(transSeg.text).count() >= 2
+                val guessedLang = when {
+                    looksEnglish && currentLang != "en" -> "en"
+                    looksSpanish && currentLang != "es" -> "es"
+                    else -> null
+                }
+                if (guessedLang != null) {
+                    val altVoice = runCatching { engine.voices }.getOrNull()
+                        ?.firstOrNull { it.locale?.language.equals(guessedLang, ignoreCase = true) }
+                    if (altVoice != null) {
+                        runCatching { engine.voice = altVoice }
+                    }
+                }
+            }
+        }
 
         val progress = if (currentSegments.size <= 1) 0f
         else segmentIndex.toFloat() / currentSegments.size.coerceAtLeast(1)
@@ -6798,7 +6935,7 @@ class TtsAudiobookManager(context: Context) {
                                     val isBt = runCatching {
                                         audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
                                     }.getOrDefault(false)
-                                    val outputLeadMs = if (isBt) 310L else 215L
+                                    val outputLeadMs = if (isBt) 220L else 115L
                                     val anchorMs = item.receivedElapsedMs + outputLeadMs
                                     var cumMs = 0L
                                     val iSegLen = (item.segment.endChar - item.segment.startChar).coerceAtLeast(1)
@@ -6856,7 +6993,7 @@ class TtsAudiobookManager(context: Context) {
                                 val isBtWatchdog = runCatching {
                                     audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
                                 }.getOrDefault(false)
-                                val watchdogLeadMs = if (isBtWatchdog) 310L else 215L
+                                val watchdogLeadMs = if (isBtWatchdog) 220L else 115L
                                 val emittedDurMs = wordsToEmit.sumOf { wRange ->
                                     val wTxt = currentText.substring(
                                         wRange.first.coerceIn(0, currentText.length),
@@ -7269,8 +7406,8 @@ class TtsAudiobookManager(context: Context) {
             val isBt = runCatching {
                 audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
             }.getOrDefault(false)
-            val audioPipelineLatencyMs = if (isBt) 310L else 215L
-            val graceWaitMs = if (waitForRangeWatchdog) 420L else audioPipelineLatencyMs
+            val audioPipelineLatencyMs = if (isBt) 220L else 120L
+            val graceWaitMs = if (waitForRangeWatchdog) 340L else audioPipelineLatencyMs
 
             val targetStartOffsetsMs = LongArray(words.size)
             var cursorMs = 0L
@@ -7559,6 +7696,34 @@ class TtsAudiobookManager(context: Context) {
         val matches = mutableListOf<Triple<Int, Int, String>>()
         val occupied = BooleanArray(original.length)
 
+        // Strip skipped words/phrases without removing visible text so highlights stay aligned.
+        val sortedSkips = skippedTtsWords
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sortedByDescending { it.length }
+        for (skip in sortedSkips) {
+            val isWordLike = skip.first().isLetterOrDigit() && skip.last().isLetterOrDigit()
+            val pattern = if (isWordLike) {
+                "(?<![\\p{L}\\p{N}_])${Regex.escape(skip)}(?![\\p{L}\\p{N}_])"
+            } else {
+                Regex.escape(skip)
+            }
+            val foundMatches = runCatching { Regex(pattern, setOf(RegexOption.IGNORE_CASE)).findAll(original).toList() }
+                .getOrDefault(emptyList())
+            for (m in foundMatches) {
+                val start = m.range.first
+                val end = m.range.last + 1
+                var overlaps = false
+                for (i in start until end) {
+                    if (occupied[i]) { overlaps = true; break }
+                }
+                if (!overlaps) {
+                    for (i in start until end) occupied[i] = true
+                    matches.add(Triple(start, end, " "))
+                }
+            }
+        }
+
         for (rule in sortedRules) {
             val isWordLike = rule.original.first().isLetterOrDigit() && rule.original.last().isLetterOrDigit()
             val pattern = if (isWordLike) {
@@ -7654,6 +7819,162 @@ class TtsAudiobookManager(context: Context) {
             mapToOriginalStart = startsList.toIntArray(),
             mapToOriginalEnd = endsList.toIntArray()
         )
+    }
+
+    /**
+     * Plays a single chapter segment using Gemini 2.5 Flash Preview TTS with the user's own API key.
+     * Routes PCM directly through the existing AudioTrack + acoustic word ticker pipeline so word
+     * highlights, seek, pause/resume, auto-scroll, and notification clock all work identically.
+     */
+    private fun playGeminiTtsSegment(
+        chapterId: String,
+        segmentIndex: Int,
+        initialWordOverride: IntRange? = null
+    ) {
+        val segment = currentSegments.getOrNull(segmentIndex) ?: run {
+            _state.update { it.copy(isPlaying = false) }
+            return
+        }
+        requestAudioFocus()
+        mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
+        stopPreviewAudio()
+        stopNativeAudioTrackAndSession()
+        playbackGeneration++
+        val gen = playbackGeneration
+        msPlaybackJob?.cancel()
+        tickerJob?.cancel()
+        fallbackWordJob?.cancel()
+        cancelRangeSyncJobs()
+
+        val mapping = applyPronunciationRules(segment.text, pronunciationRules)
+        activeSpokenSegmentIndex = segmentIndex
+        activeSpokenMapping = mapping
+        val firstWord = initialWordOverride ?: findFirstWordInSegment(segment)
+        val totalSegs = currentSegments.size.coerceAtLeast(1)
+        val (elSec, totSec, calcRemSec) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
+
+        _state.update {
+            it.copy(
+                isPlaying = true,
+                isBuffering = true,
+                isOfflineAudioMode = false,
+                activeChapterId = chapterId,
+                currentSegmentIndex = segmentIndex,
+                totalSegments = totalSegs,
+                currentProgressFraction = (segmentIndex.toFloat() / totalSegs).coerceIn(0f, 1f),
+                elapsedDurationSec = elSec,
+                totalDurationSec = totSec,
+                remainingDurationSec = calcRemSec,
+                activeSegmentRange = segment.startChar until segment.endChar,
+                activeWordRange = firstWord,
+                statusMessage = "Gerando voz expressiva Gemini (${geminiTtsVoice})..."
+            )
+        }
+        syncNotificationState()
+
+        val keySnapshot = geminiApiKey
+        val voiceSnapshot = geminiTtsVoice
+        msPlaybackJob = scope.launch {
+            val res = GeminiTtsClient.synthesizeToPcm48k(
+                text = mapping.spokenText.ifBlank { segment.text },
+                apiKey = keySnapshot,
+                voiceName = voiceSnapshot
+            )
+            if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
+            when (res) {
+                is GeminiTtsResult.Failure -> {
+                    _state.update { it.copy(isBuffering = false, statusMessage = res.message) }
+                    onStatusError?.invoke(res.message)
+                    // Seamlessly fall back so narration doesn't stop on quota (429) or transient error.
+                    playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
+                }
+                is GeminiTtsResult.Success -> {
+                    val pcmBytes = res.pcm48kMono
+                    if (pcmBytes.size < 64) {
+                        _state.update { it.copy(isBuffering = false) }
+                        if (segmentIndex + 1 < currentSegments.size) {
+                            playGeminiTtsSegment(chapterId, segmentIndex + 1)
+                        } else {
+                            _state.update { it.copy(isPlaying = false, statusMessage = null) }
+                            onChapterFinishedCallback?.invoke()
+                        }
+                        return@launch
+                    }
+                    val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+                    if (track == null || gen != playbackGeneration || !_state.value.isPlaying) {
+                        runCatching { track?.release() }
+                        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                        return@launch
+                    }
+                    audioTrack = track
+                    bindAudioTrackForTelemetry(track)
+                    runCatching { track.play() }
+                    _state.update { it.copy(isBuffering = false, statusMessage = null) }
+
+                    val writtenPcmBytes = AtomicLong(0L)
+                    val totalMs = ((pcmBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
+                    segmentMeasuredDurationsMs[segmentIndex] = totalMs
+                    val actualDurationMsRef = AtomicLong(totalMs)
+                    val timings = buildAcousticPcmWordTimings(segment, pcmBytes, NATIVE_PCM_SAMPLE_RATE, mapping)
+                    startNativePcmWordTicker(
+                        segment = segment,
+                        initialTimings = timings,
+                        leadingTrimmedMsRef = AtomicLong(res.leadingTrimmedMs),
+                        fullPcmBytes = pcmBytes,
+                        fullPcmRef = null,
+                        boundariesDeferred = null,
+                        spokenMapping = mapping,
+                        actualDurationMsRef = actualDurationMsRef,
+                        writtenPcmBytes = writtenPcmBytes,
+                        track = track,
+                        trackBaseFrames = 0L,
+                        gen = gen,
+                        acousticMapping = mapping
+                    )
+                    val completedOk = withContext(Dispatchers.IO) {
+                        var offset = 0
+                        while (offset < pcmBytes.size && isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                            val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, pcmBytes.size - offset)
+                            val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                track.write(pcmBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                track.write(pcmBytes, offset, sliceLen)
+                            }
+                            if (written <= 0) break
+                            writtenPcmBytes.addAndGet(written.toLong())
+                            offset += written
+                        }
+                        val targetFrames = (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
+                        while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
+                            if (getAccuratePlayedFrames(track) >= targetFrames - 240L) break
+                            delay(25L)
+                        }
+                        isActive && gen == playbackGeneration && _state.value.isPlaying
+                    }
+                    stopNativeAudioTrackAndSession()
+                    if (completedOk) {
+                        if (segmentIndex + 1 < currentSegments.size) {
+                            playGeminiTtsSegment(chapterId, segmentIndex + 1)
+                        } else {
+                            val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
+                            _state.update {
+                                it.copy(
+                                    isPlaying = false,
+                                    currentProgressFraction = 1f,
+                                    elapsedDurationSec = finTot,
+                                    totalDurationSec = finTot,
+                                    remainingDurationSec = 0,
+                                    activeSegmentRange = null,
+                                    activeWordRange = null
+                                )
+                            }
+                            notifyChapterCompletedAndSync()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun trimNativePcmSilenceWithOffset(pcmBytes: ByteArray): Pair<ByteArray, Long> {
@@ -8247,22 +8568,69 @@ class TtsAudiobookManager(context: Context) {
 
         internal data class TtsWordSlice(val range: IntRange, val value: String)
 
+        internal fun isWordSplitDelimiter(ch: Char): Boolean {
+            return isTtsWhitespaceOrInvisible(ch) ||
+                ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
+                ch == '—' || ch == '–' || ch == '/' || ch == '\\' || ch == '|' ||
+                ch == '«' || ch == '»' || ch == '“' || ch == '”' || ch == '"'
+        }
+
         internal fun findSpeakableWordSlices(text: String, baseOffset: Int = 0): List<TtsWordSlice> {
             if (text.isEmpty()) return emptyList()
             val out = mutableListOf<TtsWordSlice>()
             val n = text.length
             var i = 0
             while (i < n) {
-                while (i < n && isTtsWhitespaceOrInvisible(text[i])) i++
+                while (i < n && isWordSplitDelimiter(text[i])) i++
                 if (i >= n) break
                 val start = i
-                while (i < n && !isTtsWhitespaceOrInvisible(text[i])) i++
-                val token = text.substring(start, i)
-                if (token.any { it.isLetterOrDigit() }) {
-                    out.add(TtsWordSlice((baseOffset + start) until (baseOffset + i), token))
+                while (i < n && !isWordSplitDelimiter(text[i])) i++
+                var ws = start
+                var we = i
+                while (ws < we && !text[ws].isLetterOrDigit()) ws++
+                while (we > ws && !text[we - 1].isLetterOrDigit()) we--
+                if (we > ws) {
+                    val token = text.substring(ws, we)
+                    if (token.any { it.isLetterOrDigit() }) {
+                        out.add(TtsWordSlice((baseOffset + ws) until (baseOffset + we), token))
+                    }
                 }
             }
             return out
+        }
+
+        /**
+         * Guarantees a mapped original span never accidentally expands across multiple
+         * unrelated words (e.g. from punctuation or parenthetical normalization).
+         */
+        internal fun clampToSingleWordIfNeeded(
+            segmentText: String,
+            origStartRel: Int,
+            origEndRelExcl: Int,
+            spokenToken: String
+        ): Pair<Int, Int> {
+            val len = segmentText.length
+            if (len == 0) return 0 to 0
+            var s = origStartRel.coerceIn(0, len - 1)
+            var e = origEndRelExcl.coerceIn(s + 1, len)
+            while (s < e && !segmentText[s].isLetterOrDigit()) s++
+            while (e > s && !segmentText[e - 1].isLetterOrDigit()) e--
+            if (e <= s) return origStartRel.coerceIn(0, len - 1) to origEndRelExcl.coerceIn(origStartRel + 1, len)
+            val span = segmentText.substring(s, e)
+            val hasMultiWordBreak = span.any { isWordSplitDelimiter(it) }
+            if (!hasMultiWordBreak) return s to e
+            val normTarget = normalizeTokenForBoundaryMatch(spokenToken)
+            val innerSlices = findSpeakableWordSlices(span, baseOffset = s)
+            if (innerSlices.isEmpty()) return s to e
+            val matched = if (normTarget.isNotEmpty()) {
+                innerSlices.firstOrNull { normalizeTokenForBoundaryMatch(it.value) == normTarget }
+                    ?: innerSlices.firstOrNull {
+                        val nw = normalizeTokenForBoundaryMatch(it.value)
+                        nw.length >= 2 && normTarget.length >= 2 && (nw.startsWith(normTarget) || normTarget.startsWith(nw))
+                    }
+            } else null
+            val chosen = matched ?: innerSlices.first()
+            return chosen.range.first to (chosen.range.last + 1)
         }
 
         internal fun findBoundaryTokenSlices(text: String, baseOffset: Int = 0): List<TtsWordSlice> {
@@ -8481,17 +8849,22 @@ class TtsAudiobookManager(context: Context) {
                 val sMs = maxOf(matchedStarts[i], if (prevStart >= 0L) prevStart + 1L else 0L)
                 val eMs = maxOf(matchedEnds[i], sMs + 45L)
                 prevStart = sMs
-                val origFirst = if (useSpokenMap && spokenMapping != null) {
+                val rawOrigFirst = if (useSpokenMap && spokenMapping != null) {
                     spokenMapping.mapToOriginalStart[m.range.first]
                 } else {
                     m.range.first
                 }
-                val origLastExclusive = if (useSpokenMap && spokenMapping != null) {
+                val rawOrigLastExclusive = if (useSpokenMap && spokenMapping != null) {
                     spokenMapping.mapToOriginalEnd[m.range.last]
                 } else {
                     m.range.last + 1
                 }
-                val safeOrigEnd = maxOf(origLastExclusive, origFirst + 1)
+                val (origFirst, safeOrigEnd) = clampToSingleWordIfNeeded(
+                    segment.text,
+                    rawOrigFirst,
+                    maxOf(rawOrigLastExclusive, rawOrigFirst + 1),
+                    m.value
+                )
                 result.add(
                     WordTiming(
                         startChar = segment.startChar + origFirst,
@@ -8529,12 +8902,16 @@ class TtsAudiobookManager(context: Context) {
             val mapLen = spokenMap?.spokenText?.length ?: 0
 
             fun wordSliceInOriginal(m: TtsWordSlice): IntRange {
-                if (spokenMap == null || mapLen == 0) return m.range
+                if (spokenMap == null || mapLen == 0) {
+                    val (cs, ce) = clampToSingleWordIfNeeded(segment.text, m.range.first, m.range.last + 1, m.value)
+                    return cs until maxOf(ce, cs + 1)
+                }
                 val first = m.range.first.coerceIn(0, mapLen - 1)
                 val last = m.range.last.coerceIn(0, mapLen - 1)
-                val start = spokenMap.mapToOriginalStart[first]
-                val endExcl = spokenMap.mapToOriginalEnd[last].coerceAtLeast(start + 1)
-                return start until endExcl
+                val rawStart = spokenMap.mapToOriginalStart[first]
+                val rawEndExcl = spokenMap.mapToOriginalEnd[last].coerceAtLeast(rawStart + 1)
+                val (cs, ce) = clampToSingleWordIfNeeded(segment.text, rawStart, rawEndExcl, m.value)
+                return cs until maxOf(ce, cs + 1)
             }
 
             val safeRate = sampleRate.coerceAtLeast(8000)

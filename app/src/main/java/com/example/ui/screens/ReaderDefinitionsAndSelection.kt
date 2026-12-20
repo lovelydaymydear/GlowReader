@@ -40,13 +40,16 @@ import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
 import androidx.compose.material.icons.rounded.FormatUnderlined
@@ -180,6 +183,10 @@ fun InReaderSelectionPanel(
     onGoogleSearch: () -> Unit = {},
     onListenFromHere: () -> Unit,
     onEditPronunciation: () -> Unit = {},
+    onEditSelectedText: () -> Unit = {},
+    onSkipWordForTts: () -> Unit = {},
+    onRemoveSelectedText: () -> Unit = {},
+    onCopySelectedText: () -> Unit = {},
     onListenNoteText: (title: String, text: String) -> Unit = { _, _ -> },
     onAddBookmarkHere: () -> Unit,
     onSaveHighlight: (note: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
@@ -497,7 +504,35 @@ fun InReaderSelectionPanel(
                         onDismiss()
                     },
                     leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Ouvir daqui") }
+                    label = { Text("Ouvir daqui") },
+                    modifier = Modifier.testTag("inline_listen_from_here_button")
+                )
+                AssistChip(
+                    onClick = onCopySelectedText,
+                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Copiar") },
+                    modifier = Modifier.testTag("inline_copy_button")
+                )
+                AssistChip(
+                    onClick = onEditSelectedText,
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Editar") },
+                    modifier = Modifier.testTag("inline_edit_text_button")
+                )
+                AssistChip(
+                    onClick = {
+                        onSkipWordForTts()
+                        onDismiss()
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Pular ao ler") },
+                    modifier = Modifier.testTag("inline_skip_word_button")
+                )
+                AssistChip(
+                    onClick = onRemoveSelectedText,
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Remover") },
+                    modifier = Modifier.testTag("inline_remove_text_button")
                 )
                 AssistChip(
                     onClick = onEditPronunciation,

@@ -255,9 +255,13 @@ fun AudiobookPlayerScreen(
         } else if (isThisChapterActive && audioState.remainingDurationSec > 0) {
             (audioState.elapsedDurationSec + audioState.remainingDurationSec).coerceAtLeast(1)
         } else {
-            val words = chapter.contentText.trim().split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-            val rate = preferences.ttsSpeechRate.safeFiniteCoerced(1.0f, 0.6f, 2.5f)
-            (words / (2.55f * rate)).safeRoundToInt(10).coerceAtLeast(10)
+            val rate = preferences.ttsSpeechRate.safeFiniteCoerced(1.0f, 0.5f, 3.0f)
+            com.example.ui.sheets.estimateChapterRealDurationSec(
+                text = chapter.contentText,
+                audioFilePath = chapter.audioFilePath,
+                speechRate = rate,
+                sentencePauseMs = preferences.ttsSentencePauseMs
+            )
         }
     }
     val estimatedElapsedSec = remember(
@@ -290,22 +294,24 @@ fun AudiobookPlayerScreen(
     } else {
         (estimatedTotalSec - estimatedElapsedSec).coerceAtLeast(0)
     }
-    val bookClockTiming = remember(allChapters, chapter.chapterIndex, safeSpeechRate) {
+    val bookClockTiming = remember(allChapters, chapter.chapterIndex, safeSpeechRate, preferences.ttsSentencePauseMs) {
         if (allChapters.size <= 1) {
             0 to 0
         } else {
-            var pastWords = 0L
-            var totalWords = 0L
+            var beforeSec = 0
+            var totalSec = 0
             for (ch in allChapters) {
-                val w = countWordsFastLocal(ch.contentText).coerceAtLeast(1).toLong()
-                totalWords += w
+                val sec = com.example.ui.sheets.estimateChapterRealDurationSec(
+                    text = ch.contentText,
+                    audioFilePath = ch.audioFilePath,
+                    speechRate = safeSpeechRate,
+                    sentencePauseMs = preferences.ttsSentencePauseMs
+                )
+                totalSec += sec
                 if (ch.chapterIndex < chapter.chapterIndex) {
-                    pastWords += w
+                    beforeSec += sec
                 }
             }
-            val wps = (2.583f * safeSpeechRate).coerceAtLeast(0.5f)
-            val beforeSec = (pastWords / wps).safeRoundToInt(0).coerceAtLeast(0)
-            val totalSec = (totalWords / wps).safeRoundToInt(0).coerceAtLeast(beforeSec)
             beforeSec to totalSec
         }
     }
@@ -2009,20 +2015,22 @@ fun PersistentAudioMiniPlayer(
         val chElapsedSec = audioState.elapsedDurationSec.coerceIn(0, chTotalSec.coerceAtLeast(audioState.elapsedDurationSec))
         val (miniElapsedSec, miniTotalSec) = remember(chapters, activeChapter?.id, chElapsedSec, chTotalSec, rate) {
             if (chapters.size > 1 && activeChapter != null) {
-                var pastWords = 0
-                var futureWords = 0
-                var activeWords = 0
+                var pastSec = 0
+                var futureSec = 0
+                var activeEst = 0
                 for (ch in chapters) {
-                    val wc = countWordsFastLocal(ch.contentText).coerceAtLeast(1)
+                    val sec = com.example.ui.sheets.estimateChapterRealDurationSec(
+                        text = ch.contentText,
+                        audioFilePath = ch.audioFilePath,
+                        speechRate = rate
+                    )
                     when {
-                        ch.chapterIndex < activeChapter.chapterIndex -> pastWords += wc
-                        ch.chapterIndex > activeChapter.chapterIndex -> futureWords += wc
-                        else -> activeWords = wc
+                        ch.chapterIndex < activeChapter.chapterIndex -> pastSec += sec
+                        ch.chapterIndex > activeChapter.chapterIndex -> futureSec += sec
+                        else -> activeEst = sec
                     }
                 }
-                val effChTotal = if (chTotalSec > 0) chTotalSec else (activeWords / (2.583f * rate)).roundToInt().coerceAtLeast(1)
-                val pastSec = (pastWords / (2.583f * rate)).roundToInt().coerceAtLeast(0)
-                val futureSec = (futureWords / (2.583f * rate)).roundToInt().coerceAtLeast(0)
+                val effChTotal = if (chTotalSec > 0) chTotalSec else activeEst.coerceAtLeast(1)
                 val totSec = (pastSec + effChTotal + futureSec).coerceAtLeast(pastSec + chElapsedSec)
                 val elSec = (pastSec + chElapsedSec).coerceIn(0, totSec)
                 elSec to totSec

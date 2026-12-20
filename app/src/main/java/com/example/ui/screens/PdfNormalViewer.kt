@@ -39,12 +39,16 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -91,8 +95,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -243,10 +249,14 @@ fun PdfNormalViewer(
     onLookupDictionary: (chapterIndex: Int, startOffset: Int, endOffset: Int, term: String, sentence: String) -> Unit,
     onEditPronunciation: (String) -> Unit,
     onListenFromPdfChar: (chapterIndex: Int, charOffset: Int) -> Unit,
+    onEditPdfText: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String) -> Unit = { _, _, _, _ -> },
+    onSkipWordForTts: (String) -> Unit = {},
+    onRemovePdfTextRange: (chapterIndex: Int, startOffset: Int, endOffset: Int, selectedText: String) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
     val haptic = LocalHapticFeedback.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val session = remember(pdfPath) { PdfRenderSession(pdfPath) }
@@ -803,6 +813,35 @@ fun PdfNormalViewer(
                             onListenFromPdfChar(sel.chapterIndex, sel.startChar)
                             pdfSelection = null
                         },
+                        onCopy = {
+                            clipboardManager.setText(AnnotatedString(sel.selectedText))
+                            pdfSelection = null
+                        },
+                        onSelectAll = {
+                            val ch = selChapter
+                            if (ch != null && selWordBoxes.isNotEmpty()) {
+                                pdfSelection = buildPdfSelection(
+                                    chapter = ch,
+                                    pageIndex = sel.pageIndex,
+                                    boxes = selWordBoxes,
+                                    startIdx = 0,
+                                    endIdx = selWordBoxes.lastIndex,
+                                    fallbackText = ch.contentText
+                                )
+                            }
+                        },
+                        onEditText = {
+                            onEditPdfText(sel.chapterIndex, sel.startChar, sel.endChar, sel.selectedText)
+                            pdfSelection = null
+                        },
+                        onSkipWord = {
+                            onSkipWordForTts(sel.selectedText)
+                            pdfSelection = null
+                        },
+                        onRemoveText = {
+                            onRemovePdfTextRange(sel.chapterIndex, sel.startChar, sel.endChar, sel.selectedText)
+                            pdfSelection = null
+                        },
                         onPronunciation = {
                             onEditPronunciation(sel.selectedText)
                             pdfSelection = null
@@ -1058,6 +1097,7 @@ private fun PdfRenderedPageItem(
                     }
                     .pointerInput(pageIndex, pageChapter?.id) {
                         var anchorIdx = -1
+                        var lastCurIdx = -1
                         detectDragGesturesAfterLongPress(
                             onDragStart = { startOffset ->
                                 val boxes = currentWordBoxes
@@ -1066,6 +1106,7 @@ private fun PdfRenderedPageItem(
                                 val nx = (startOffset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                 val ny = (startOffset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                 anchorIdx = findNearestWordBoxIndex(boxes, nx, ny)
+                                lastCurIdx = anchorIdx
                                 if (anchorIdx >= 0) {
                                     currentOnSelectWordRange(
                                         buildPdfSelection(
@@ -1087,7 +1128,8 @@ private fun PdfRenderedPageItem(
                                     val nx = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     val ny = (change.position.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     val curIdx = findNearestWordBoxIndex(boxes, nx, ny)
-                                    if (curIdx >= 0) {
+                                    if (curIdx >= 0 && curIdx != lastCurIdx) {
+                                        lastCurIdx = curIdx
                                         val sIdx = minOf(anchorIdx, curIdx)
                                         val eIdx = maxOf(anchorIdx, curIdx)
                                         currentOnSelectWordRange(
@@ -1103,8 +1145,14 @@ private fun PdfRenderedPageItem(
                                     }
                                 }
                             },
-                            onDragEnd = { anchorIdx = -1 },
-                            onDragCancel = { anchorIdx = -1 }
+                            onDragEnd = {
+                                anchorIdx = -1
+                                lastCurIdx = -1
+                            },
+                            onDragCancel = {
+                                anchorIdx = -1
+                                lastCurIdx = -1
+                            }
                         )
                     }
             ) {
@@ -1165,12 +1213,29 @@ private fun PdfRenderedPageItem(
                     }
                 }
 
-                // 3. Active TTS Word Pill
+                // 3. Active TTS Word Pill (strict single-word match so neighbors never light up together)
                 if (activeAudioWord != null) {
-                    wordBoxes.filter { wb ->
-                        wb.chapterCharStart <= activeAudioWord.last && wb.chapterCharEnd > activeAudioWord.first &&
+                    val wordStart = activeAudioWord.first
+                    val wordEndExcl = activeAudioWord.last + 1
+                    val matchingBoxes = wordBoxes.filter { wb ->
+                        wb.chapterCharStart < wordEndExcl && wb.chapterCharEnd > wordStart &&
                             wb.text.any { it.isLetterOrDigit() }
-                    }.forEach { wb ->
+                    }
+                    val targetBoxes = if (matchingBoxes.size <= 1) {
+                        matchingBoxes
+                    } else {
+                        // Pick the box with maximum overlap; only keep 2 boxes if genuinely split across a hyphenated line break.
+                        val sorted = matchingBoxes.sortedByDescending { wb ->
+                            minOf(wb.chapterCharEnd, wordEndExcl) - maxOf(wb.chapterCharStart, wordStart)
+                        }
+                        val best = sorted.first()
+                        val second = sorted.getOrNull(1)
+                        val isLineWrap = second != null &&
+                            kotlin.math.abs(best.topNorm - second.topNorm) > 0.01f &&
+                            (best.text.endsWith("-") || second.text.endsWith("-"))
+                        if (isLineWrap && second != null) listOf(best, second) else listOf(best)
+                    }
+                    targetBoxes.forEach { wb ->
                         val l = wb.leftNorm * canvasW - 3f
                         val t = wb.topNorm * canvasH - 2f
                         val w = ((wb.rightNorm - wb.leftNorm) * canvasW + 6f).coerceAtLeast(6f)
@@ -1214,9 +1279,16 @@ private fun PdfRenderedPageItem(
 }
 
 private fun findNearestWordBoxIndex(boxes: List<PdfWordBox>, nx: Float, ny: Float): Int {
+    // 1. Exact hit inside box bounds first (no horizontal bleed onto adjacent words).
+    val exact = boxes.indexOfFirst { wb ->
+        nx in wb.leftNorm..wb.rightNorm && ny in wb.topNorm..wb.bottomNorm
+    }
+    if (exact >= 0) return exact
+
+    // 2. Tiny forgiving vertical tolerance for line tapping without overlapping neighbor boxes horizontally.
     val direct = boxes.indexOfFirst { wb ->
-        nx in (wb.leftNorm - 0.008f)..(wb.rightNorm + 0.008f) &&
-            ny in (wb.topNorm - 0.006f)..(wb.bottomNorm + 0.006f)
+        nx in (wb.leftNorm - 0.0025f)..(wb.rightNorm + 0.0025f) &&
+            ny in (wb.topNorm - 0.005f)..(wb.bottomNorm + 0.005f)
     }
     if (direct >= 0) return direct
 
@@ -1233,8 +1305,8 @@ private fun findNearestWordBoxIndex(boxes: List<PdfWordBox>, nx: Float, ny: Floa
             ny > wb.bottomNorm -> ny - wb.bottomNorm
             else -> 0f
         }
-        if (dx <= 0.022f && dy <= 0.015f) {
-            val d = dx + dy * 1.8f
+        if (dx <= 0.020f && dy <= 0.014f) {
+            val d = dx + dy * 2.0f
             if (d < bestDist) {
                 bestDist = d
                 bestIdx = idx
@@ -1257,10 +1329,18 @@ private fun buildPdfSelection(
     val slice = boxes.subList(sIdx, eIdx + 1)
     val startChar = slice.minOf { it.chapterCharStart }.coerceIn(0, chapter.contentText.length)
     val endChar = slice.maxOf { it.chapterCharEnd }.coerceIn(startChar, chapter.contentText.length)
-    val selected = if (endChar > startChar && chapter.contentText.isNotEmpty()) {
-        chapter.contentText.substring(startChar, endChar).trim()
-    } else {
-        slice.joinToString(" ") { it.text }.trim().ifBlank { fallbackText }
+    val boxesJoined = slice.joinToString(" ") { it.text }.replace(Regex("\\s+"), " ").trim()
+    val substringText = if (endChar > startChar && chapter.contentText.isNotEmpty()) {
+        chapter.contentText.substring(startChar, endChar).replace(Regex("\\s+"), " ").trim()
+    } else ""
+    // Prefer exact box text when OCR offsets drift or disagree with the number of visually selected words.
+    val selected = when {
+        substringText.isNotBlank() && boxesJoined.isNotBlank() &&
+            kotlin.math.abs(substringText.length - boxesJoined.length) <= 4 &&
+            substringText.count { it == ' ' } == boxesJoined.count { it == ' ' } -> substringText
+        boxesJoined.isNotBlank() -> boxesJoined
+        substringText.isNotBlank() -> substringText
+        else -> fallbackText
     }
     val ctxSentence = extractSentenceAround(chapter.contentText, startChar)
         .ifBlank { selected }
@@ -1342,6 +1422,11 @@ private fun PdfSelectionFloatingBar(
     onSearchInBook: () -> Unit,
     onGoogleSearch: () -> Unit,
     onListenFromHere: () -> Unit,
+    onCopy: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onEditText: () -> Unit = {},
+    onSkipWord: () -> Unit = {},
+    onRemoveText: () -> Unit = {},
     onPronunciation: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1385,7 +1470,7 @@ private fun PdfSelectionFloatingBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Fechar seleção PDF", modifier = Modifier.size(18.dp))
                 }
             }
@@ -1478,9 +1563,22 @@ private fun PdfSelectionFloatingBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AssistChip(
+                    onClick = onCopy,
+                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Copiar") },
+                    modifier = Modifier.testTag("pdf_copy_selection_chip")
+                )
+                AssistChip(
+                    onClick = onSelectAll,
+                    leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Selecionar tudo") },
+                    modifier = Modifier.testTag("pdf_select_all_chip")
+                )
+                AssistChip(
                     onClick = onListenFromHere,
                     leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    label = { Text("Ouvir daqui") }
+                    label = { Text("Ouvir daqui") },
+                    modifier = Modifier.testTag("pdf_listen_from_here_chip")
                 )
                 AssistChip(
                     onClick = onDictionary,
@@ -1491,6 +1589,24 @@ private fun PdfSelectionFloatingBar(
                     onClick = onTranslate,
                     leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Traduzir") }
+                )
+                AssistChip(
+                    onClick = onEditText,
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Editar") },
+                    modifier = Modifier.testTag("pdf_edit_text_chip")
+                )
+                AssistChip(
+                    onClick = onSkipWord,
+                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Pular ao ler") },
+                    modifier = Modifier.testTag("pdf_skip_word_chip")
+                )
+                AssistChip(
+                    onClick = onRemoveText,
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Remover") },
+                    modifier = Modifier.testTag("pdf_remove_text_chip")
                 )
                 AssistChip(
                     onClick = onNote,

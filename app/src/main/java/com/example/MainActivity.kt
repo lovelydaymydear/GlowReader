@@ -1813,6 +1813,7 @@ private fun LibraryTabHost(
         onOpenBook = { id -> viewModel.openBook(id) },
         onImportFileClick = onImportFileClick,
         onImportWebUrl = { url, autoUpdate -> viewModel.importWebUrl(url, autoUpdate) },
+        onImportCopiedText = { title, body -> viewModel.importCopiedText(title, body) },
         onCheckUpdatesForBook = { id -> viewModel.checkUpdatesForBook(id, silentIfNone = false) },
         onCheckAllFicsUpdates = { viewModel.checkAllAutoUpdateFics(silentIfNone = false) },
         onToggleAutoUpdate = { id, enabled -> viewModel.toggleAutoUpdateChapters(id, enabled) },
@@ -1882,6 +1883,7 @@ private fun ReaderTabHost(
     onGoToLibrary: () -> Unit
 ) {
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
+    val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
     val currentVoiceSig = remember(
         preferences.ttsNeuralOfflineEnabled,
         preferences.ttsNeuralVoiceId,
@@ -2048,6 +2050,18 @@ private fun ReaderTabHost(
         onSelectAiModel = { provider, model -> viewModel.setAiModelOverride(provider, model) },
         onSaveAiApiKey = { provider, key -> viewModel.setAiApiKey(provider, key) },
         onPreferredTranslatorEngineChange = { eng -> viewModel.setPreferredTranslatorEngine(eng) },
+        onPreferredWordTranslatorEngineChange = { eng -> viewModel.setPreferredWordTranslatorEngine(eng) },
+        onBilingualAutoVoiceChange = { enabled -> viewModel.setBilingualAutoVoice(enabled) },
+        bookTranslationProgress = bookTranslationProgress,
+        onTranslateEntireBook = { lang -> viewModel.translateEntireBook(lang) },
+        onCancelBookTranslation = { viewModel.cancelBookTranslation() },
+        onListenFromHereOffset = { offset, chIdx ->
+            viewModel.togglePlayCurrentChapter(offset, chIdx, forceStart = true)
+        },
+        onEditChapterTextRange = { chIdx, startOff, endOff, replacement ->
+            viewModel.editOrRemoveChapterRange(chIdx, startOff, endOff, replacement)
+        },
+        onSkipWordForTts = { word -> viewModel.addSkippedTtsWord(word) },
         onLookupDictionaryWithSource = { term, sentence, src -> viewModel.lookupWordOrPhrase(term, sentence, src) },
         onTranslateSelectionInline = { text, lang -> viewModel.translateQuickSelection(text, lang) },
         onExtractPdfPageOcr = { bmp, pageIdx, lang, useAi ->
@@ -2200,6 +2214,14 @@ private fun SettingsTabHost(
         onStartSleepMinutes = { mins -> viewModel.startSleepTimerMinutes(mins) },
         onStartSleepChapters = { chs -> viewModel.startSleepTimerChapters(chs) },
         onCancelSleepTimer = { viewModel.cancelSleepTimer() },
+        onPreferredTranslatorEngineChange = { eng -> viewModel.setPreferredTranslatorEngine(eng) },
+        onPreferredWordTranslatorEngineChange = { eng -> viewModel.setPreferredWordTranslatorEngine(eng) },
+        onBilingualAutoVoiceChange = { enabled -> viewModel.setBilingualAutoVoice(enabled) },
+        onAddSkippedTtsWord = { word -> viewModel.addSkippedTtsWord(word) },
+        onRemoveSkippedTtsWord = { word -> viewModel.removeSkippedTtsWord(word) },
+        onClearSkippedTtsWords = { viewModel.clearSkippedTtsWords() },
+        onTtsUseGeminiExpressiveChange = { enabled -> viewModel.setTtsUseGeminiExpressive(enabled) },
+        onTtsGeminiVoiceNameChange = { voice -> viewModel.setTtsGeminiVoiceName(voice) },
         onSignInClick = onRequestSignIn,
         onSignOut = onSignOut
     )

@@ -37,7 +37,9 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CollectionsBookmark
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewDay
 import androidx.compose.material.icons.rounded.ViewStream
@@ -118,6 +121,7 @@ import com.example.data.local.ReaderTextAlign
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.GeminiTtsClient
 import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
@@ -240,6 +244,14 @@ fun SettingsScreen(
     onStartSleepMinutes: (Int) -> Unit = {},
     onStartSleepChapters: (Int) -> Unit = {},
     onCancelSleepTimer: () -> Unit = {},
+    onPreferredTranslatorEngineChange: (String) -> Unit = {},
+    onPreferredWordTranslatorEngineChange: (String) -> Unit = {},
+    onBilingualAutoVoiceChange: (Boolean) -> Unit = {},
+    onAddSkippedTtsWord: (String) -> Unit = {},
+    onRemoveSkippedTtsWord: (String) -> Unit = {},
+    onClearSkippedTtsWords: () -> Unit = {},
+    onTtsUseGeminiExpressiveChange: (Boolean) -> Unit = {},
+    onTtsGeminiVoiceNameChange: (String) -> Unit = {},
     onSignInClick: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -1753,6 +1765,284 @@ fun SettingsScreen(
                             }
                         }
                     )
+                }
+            }
+
+            // Gemini Expressive Voices card (uses user's free Gemini API key)
+            item {
+                val geminiApiKey = preferences.aiSettings.apiKeyFor(AiProviderOption.GEMINI_API)
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    modifier = Modifier.testTag("settings_gemini_tts_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Vozes Expressivas Gemini",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        SettingsSwitchRow(
+                            title = "Ativar vozes expressivas do Gemini",
+                            subtitle = if (geminiApiKey.isBlank()) {
+                                "Configure sua chave gratuita do Gemini abaixo na seção Inteligência Artificial"
+                            } else {
+                                "Chave Gemini detectada • Corte automático de silêncio e fallback sem interrupção se atingir a cota"
+                            },
+                            checked = preferences.ttsUseGeminiExpressive,
+                            onCheckedChange = onTtsUseGeminiExpressiveChange,
+                            tag = "settings_switch_gemini_tts"
+                        )
+                        if (preferences.ttsUseGeminiExpressive) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GeminiTtsClient.VOICES.forEach { voice ->
+                                    FilterChip(
+                                        selected = preferences.ttsGeminiVoiceName.equals(voice.name, ignoreCase = true),
+                                        onClick = { onTtsGeminiVoiceNameChange(voice.name) },
+                                        label = { Text("${voice.name} · ${voice.tone}", maxLines = 1) },
+                                        modifier = Modifier.testTag("settings_gemini_voice_${voice.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            if (geminiApiKey.isBlank()) {
+                                Text(
+                                    text = "Sem chave configurada, o leitor continua automaticamente com a voz local/online selecionada acima.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Skipped TTS Words card
+            item {
+                var newSkippedWord by remember { mutableStateOf("") }
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    modifier = Modifier.testTag("settings_skipped_words_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Block,
+                                    contentDescription = null,
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Palavras puladas na narração (${preferences.skippedTtsWords.size})",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                            if (preferences.skippedTtsWords.isNotEmpty()) {
+                                TextButton(
+                                    onClick = onClearSkippedTtsWords,
+                                    modifier = Modifier.testTag("settings_clear_skipped_words_btn")
+                                ) {
+                                    Text("Limpar")
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Palavras ou siglas listadas aqui serão ignoradas pelo sintetizador sem quebrar o destaque do restante da frase.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newSkippedWord,
+                                onValueChange = { newSkippedWord = it },
+                                label = { Text("Ex.: i.e., Fig., pág.") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_skipped_word_input")
+                            )
+                            Button(
+                                onClick = {
+                                    val clean = newSkippedWord.trim()
+                                    if (clean.isNotEmpty()) {
+                                        onAddSkippedTtsWord(clean)
+                                        newSkippedWord = ""
+                                    }
+                                },
+                                enabled = newSkippedWord.isNotBlank(),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_add_skipped_word_btn")
+                            ) {
+                                Text("Adicionar")
+                            }
+                        }
+                        if (preferences.skippedTtsWords.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                preferences.skippedTtsWords.forEach { word ->
+                                    AssistChip(
+                                        onClick = { onRemoveSkippedTtsWord(word) },
+                                        label = { Text(word, maxLines = 1) },
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Remover $word",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("settings_skipped_chip_${word.lowercase().replace(" ", "_")}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Standalone Translator card (separate from AI)
+            item {
+                val translatorEngines = listOf(
+                    "AUTO" to "Auto",
+                    "GOOGLE_WEB" to "Google",
+                    "MYMEMORY" to "MyMemory",
+                    "LIBRETRANSLATE" to "LibreTranslate",
+                    "AI" to "IA"
+                )
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    modifier = Modifier.testTag("settings_translator_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Tradutor",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        Text(
+                            text = "Configure o tradutor separado da IA para capítulos inteiros e para palavras selecionadas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Idioma de destino padrão",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            languages.forEach { lang ->
+                                FilterChip(
+                                    selected = preferences.translationTargetLang == lang,
+                                    onClick = { onTranslationLangChange(lang) },
+                                    label = { Text(lang, maxLines = 1) },
+                                    modifier = Modifier.testTag("settings_trans_lang_$lang")
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Tradutor para capítulos / texto",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            translatorEngines.forEach { (id, label) ->
+                                FilterChip(
+                                    selected = preferences.preferredTranslatorEngine == id,
+                                    onClick = { onPreferredTranslatorEngineChange(id) },
+                                    label = { Text(label, maxLines = 1) },
+                                    modifier = Modifier.testTag("settings_text_translator_$id")
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Tradutor para palavras selecionadas",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            translatorEngines.forEach { (id, label) ->
+                                FilterChip(
+                                    selected = preferences.preferredWordTranslatorEngine == id,
+                                    onClick = { onPreferredWordTranslatorEngineChange(id) },
+                                    label = { Text(label, maxLines = 1) },
+                                    modifier = Modifier.testTag("settings_word_translator_$id")
+                                )
+                            }
+                        }
+                        SettingsSwitchRow(
+                            title = "Voz automática no modo bilíngue",
+                            subtitle = "Seleciona automaticamente uma voz no idioma da tradução ao ler Original + Tradução",
+                            checked = preferences.bilingualAutoVoice,
+                            onCheckedChange = onBilingualAutoVoiceChange,
+                            tag = "settings_switch_bilingual_auto_voice"
+                        )
+                    }
                 }
             }
 

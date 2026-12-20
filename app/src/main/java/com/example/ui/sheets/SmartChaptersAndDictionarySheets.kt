@@ -1352,7 +1352,11 @@ fun SmartIndexAndChaptersSheet(
     }
     val chapterDurationsSec = remember(chapters, speechRate) {
         chapters.associate { ch ->
-            ch.chapterIndex to estimateChapterTtsSeconds(ch.contentText, speechRate)
+            ch.chapterIndex to estimateChapterRealDurationSec(
+                text = ch.contentText,
+                audioFilePath = ch.audioFilePath,
+                speechRate = speechRate
+            )
         }
     }
     val totalBookTtsSec = remember(chapterDurationsSec) {
@@ -1872,28 +1876,62 @@ fun SmartIndexAndChaptersSheet(
     }
 }
 
-internal fun estimateChapterTtsSeconds(text: String, speechRate: Float): Int {
-    if (text.isEmpty()) return 15
-    var nonWsChars = 0
-    var wordCount = 0
-    var inWord = false
-    for (i in 0 until text.length) {
-        val ws = text[i].isWhitespace()
-        if (!ws) {
-            nonWsChars++
-            if (!inWord) {
-                wordCount++
-                inWord = true
-            }
-        } else {
-            inWord = false
+internal fun estimateChapterRealDurationSec(
+    text: String,
+    audioFilePath: String?,
+    speechRate: Float,
+    sentencePauseMs: Int = 160
+): Int {
+    val safeRate = speechRate.coerceIn(0.5f, 3.0f)
+    if (!audioFilePath.isNullOrBlank()) {
+        val wavSec = readWavDurationSecondsFast(audioFilePath)
+        if (wavSec > 0) {
+            return (wavSec / safeRate).roundToInt().coerceAtLeast(1)
         }
     }
-    if (nonWsChars == 0) return 15
-    val charBasedWords = (nonWsChars / 5.5f).roundToInt().coerceAtLeast(1)
-    val effectiveWords = wordCount.coerceAtMost((charBasedWords * 1.2f).roundToInt().coerceAtLeast(16))
+    return estimateChapterTtsSeconds(text, safeRate, sentencePauseMs)
+}
+
+internal fun readWavDurationSecondsFast(filePath: String): Float {
+    return try {
+        val f = File(filePath)
+        if (!f.exists() || f.length() <= 44L) return 0f
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            val header = ByteArray(44)
+            if (raf.read(header) < 44) return 0f
+            val riff = String(header, 0, 4, Charsets.US_ASCII)
+            val wave = String(header, 8, 4, Charsets.US_ASCII)
+            if (riff != "RIFF" || wave != "WAVE") return 0f
+            val byteRate = (header[28].toInt() and 0xFF) or
+                ((header[29].toInt() and 0xFF) shl 8) or
+                ((header[30].toInt() and 0xFF) shl 16) or
+                ((header[31].toInt() and 0xFF) shl 24)
+            if (byteRate <= 0) return 0f
+            val dataBytes = (f.length() - 44L).coerceAtLeast(0L)
+            dataBytes.toFloat() / byteRate.toFloat()
+        }
+    } catch (_: Exception) {
+        0f
+    }
+}
+
+internal fun estimateChapterTtsSeconds(text: String, speechRate: Float, sentencePauseMs: Int = 160): Int {
+    if (text.isBlank()) return 15
+    var chars = 0
+    var sentences = 0
+    for (i in 0 until text.length) {
+        val ch = text[i]
+        if (!ch.isWhitespace()) {
+            chars++
+            if (ch == '.' || ch == '!' || ch == '?') sentences++
+        }
+    }
+    if (chars == 0) return 15
     val safeRate = speechRate.coerceIn(0.5f, 3.0f)
-    return (effectiveWords / (2.583f * safeRate)).roundToInt().coerceAtLeast(15)
+    // Calibrated Portuguese TTS speed (~12.4 non-whitespace chars/sec ≈ 14.2 raw chars/sec) plus sentence pauses.
+    val speechSec = chars / (12.4f * safeRate)
+    val pauseSec = (sentences * sentencePauseMs.coerceIn(0, 800)) / 1000f
+    return (speechSec + pauseSec).roundToInt().coerceAtLeast(5)
 }
 
 private fun formatTtsDurationPt(seconds: Int): String {

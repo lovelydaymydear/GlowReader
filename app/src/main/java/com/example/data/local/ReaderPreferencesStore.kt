@@ -323,7 +323,14 @@ data class ReaderPreferences(
     val pdfNaturalScrollVertical: Boolean = true,
     val ocrLanguage: String = "Português",
     val preferredTranslatorEngine: String = "AUTO",
+    val preferredWordTranslatorEngine: String = "AUTO",
     val preferredDictionarySource: String = "AUTO",
+    val bilingualAutoVoice: Boolean = true,
+    val translatedMsVoiceShortName: String = "",
+    val translatedAndroidVoiceName: String = "",
+    val skippedTtsWords: List<String> = emptyList(),
+    val ttsUseGeminiExpressive: Boolean = false,
+    val ttsGeminiVoiceName: String = "Kore",
     val aiSettings: UserAiSettings = UserAiSettings(),
     val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap(),
     val bookVoiceProfiles: Map<String, BookVoiceProfile> = emptyMap()
@@ -407,7 +414,14 @@ class ReaderPreferencesStore(private val context: Context) {
         val PDF_NATURAL_SCROLL_VERTICAL = booleanPreferencesKey("pdf_natural_scroll_vertical")
         val OCR_LANGUAGE = stringPreferencesKey("ocr_language")
         val PREFERRED_TRANSLATOR_ENGINE = stringPreferencesKey("preferred_translator_engine")
+        val PREFERRED_WORD_TRANSLATOR_ENGINE = stringPreferencesKey("preferred_word_translator_engine")
         val PREFERRED_DICTIONARY_SOURCE = stringPreferencesKey("preferred_dictionary_source")
+        val BILINGUAL_AUTO_VOICE = booleanPreferencesKey("bilingual_auto_voice")
+        val TRANSLATED_MS_VOICE = stringPreferencesKey("translated_ms_voice_short_name")
+        val TRANSLATED_ANDROID_VOICE = stringPreferencesKey("translated_android_voice_name")
+        val SKIPPED_TTS_WORDS_JSON = stringPreferencesKey("skipped_tts_words_json")
+        val TTS_USE_GEMINI_EXPRESSIVE = booleanPreferencesKey("tts_use_gemini_expressive")
+        val TTS_GEMINI_VOICE_NAME = stringPreferencesKey("tts_gemini_voice_name")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
@@ -573,7 +587,14 @@ class ReaderPreferencesStore(private val context: Context) {
             pdfNaturalScrollVertical = prefs[Keys.PDF_NATURAL_SCROLL_VERTICAL] ?: true,
             ocrLanguage = prefs[Keys.OCR_LANGUAGE]?.takeIf { it.isNotBlank() } ?: "Português",
             preferredTranslatorEngine = prefs[Keys.PREFERRED_TRANSLATOR_ENGINE]?.takeIf { it.isNotBlank() } ?: "AUTO",
+            preferredWordTranslatorEngine = prefs[Keys.PREFERRED_WORD_TRANSLATOR_ENGINE]?.takeIf { it.isNotBlank() } ?: "AUTO",
             preferredDictionarySource = prefs[Keys.PREFERRED_DICTIONARY_SOURCE]?.takeIf { it.isNotBlank() } ?: "AUTO",
+            bilingualAutoVoice = prefs[Keys.BILINGUAL_AUTO_VOICE] ?: true,
+            translatedMsVoiceShortName = prefs[Keys.TRANSLATED_MS_VOICE].orEmpty(),
+            translatedAndroidVoiceName = prefs[Keys.TRANSLATED_ANDROID_VOICE].orEmpty(),
+            skippedTtsWords = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]),
+            ttsUseGeminiExpressive = prefs[Keys.TTS_USE_GEMINI_EXPRESSIVE] ?: false,
+            ttsGeminiVoiceName = prefs[Keys.TTS_GEMINI_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: "Kore",
             aiSettings = aiSettings,
             lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
             bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
@@ -962,8 +983,77 @@ class ReaderPreferencesStore(private val context: Context) {
         context.readerDataStore.edit { it[Keys.PREFERRED_TRANSLATOR_ENGINE] = engine.trim().ifBlank { "AUTO" } }
     }
 
+    suspend fun setPreferredWordTranslatorEngine(engine: String) {
+        context.readerDataStore.edit { it[Keys.PREFERRED_WORD_TRANSLATOR_ENGINE] = engine.trim().ifBlank { "AUTO" } }
+    }
+
     suspend fun setPreferredDictionarySource(source: String) {
         context.readerDataStore.edit { it[Keys.PREFERRED_DICTIONARY_SOURCE] = source.trim().ifBlank { "AUTO" } }
+    }
+
+    suspend fun setBilingualAutoVoice(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.BILINGUAL_AUTO_VOICE] = enabled }
+    }
+
+    suspend fun setTranslatedMsVoice(shortName: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_MS_VOICE] = shortName.trim() }
+    }
+
+    suspend fun setTranslatedAndroidVoice(voiceName: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_ANDROID_VOICE] = voiceName.trim() }
+    }
+
+    suspend fun addSkippedTtsWord(rawWord: String) {
+        val clean = rawWord.trim()
+        if (clean.isEmpty()) return
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]).toMutableList()
+            if (current.none { it.equals(clean, ignoreCase = true) }) {
+                current.add(clean)
+                prefs[Keys.SKIPPED_TTS_WORDS_JSON] = encodeStringListJson(current)
+            }
+        }
+    }
+
+    suspend fun removeSkippedTtsWord(rawWord: String) {
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON])
+                .filterNot { it.equals(rawWord.trim(), ignoreCase = true) }
+            prefs[Keys.SKIPPED_TTS_WORDS_JSON] = encodeStringListJson(current)
+        }
+    }
+
+    suspend fun clearSkippedTtsWords() {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.SKIPPED_TTS_WORDS_JSON] = "[]"
+        }
+    }
+
+    suspend fun setTtsUseGeminiExpressive(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_USE_GEMINI_EXPRESSIVE] = enabled }
+    }
+
+    suspend fun setTtsGeminiVoiceName(voiceName: String) {
+        context.readerDataStore.edit { it[Keys.TTS_GEMINI_VOICE_NAME] = voiceName.trim().ifBlank { "Kore" } }
+    }
+
+    private fun parseStringListJson(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i).trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeStringListJson(list: List<String>): String {
+        val arr = org.json.JSONArray()
+        list.forEach { if (it.isNotBlank()) arr.put(it.trim()) }
+        return arr.toString()
     }
 
     suspend fun setAiProvider(provider: AiProviderOption) {

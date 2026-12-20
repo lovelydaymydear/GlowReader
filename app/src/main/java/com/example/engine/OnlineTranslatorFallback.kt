@@ -4,8 +4,10 @@ import android.util.Log
 import com.example.data.remote.DictionaryLookupResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -42,11 +44,17 @@ object OnlineTranslatorFallback {
     }
 
     /**
-     * Translates arbitrary text into the target language using Google's public translation endpoint.
+     * Translates arbitrary text into the target language using the chosen web engine.
+     * Supported engines: AUTO, GOOGLE_WEB, MYMEMORY, LIBRETRANSLATE.
      */
-    suspend fun translateText(text: String, targetLang: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun translateText(
+        text: String,
+        targetLang: String,
+        engine: String = "AUTO"
+    ): Result<String> = withContext(Dispatchers.IO) {
         if (text.isBlank()) return@withContext Result.success("")
         val langCode = mapLanguageToCode(targetLang)
+        val normEngine = engine.uppercase().trim().ifBlank { "AUTO" }
 
         val paragraphs = text.split("\n\n")
         val translatedParagraphs = mutableListOf<String>()
@@ -60,15 +68,14 @@ object OnlineTranslatorFallback {
                 }
 
                 if (trimmed.length <= 1400) {
-                    val translatedChunk = translateSingleChunk(trimmed, langCode)
-                    translatedParagraphs.add(translatedChunk)
+                    translatedParagraphs.add(translateChunkWithEngine(trimmed, langCode, normEngine))
                 } else {
                     val sentences = trimmed.split(Regex("(?<=[.!?])\\s+"))
                     val subBuilder = StringBuilder()
                     val batch = StringBuilder()
                     for (sentence in sentences) {
-                        if (batch.length + sentence.length > 1200 && batch.isNotEmpty()) {
-                            val subTr = translateSingleChunk(batch.toString(), langCode)
+                        if (batch.length + sentence.length > 1000 && batch.isNotEmpty()) {
+                            val subTr = translateChunkWithEngine(batch.toString(), langCode, normEngine)
                             if (subBuilder.isNotEmpty()) subBuilder.append(" ")
                             subBuilder.append(subTr)
                             batch.clear()
@@ -77,7 +84,7 @@ object OnlineTranslatorFallback {
                         batch.append(sentence)
                     }
                     if (batch.isNotEmpty()) {
-                        val subTr = translateSingleChunk(batch.toString(), langCode)
+                        val subTr = translateChunkWithEngine(batch.toString(), langCode, normEngine)
                         if (subBuilder.isNotEmpty()) subBuilder.append(" ")
                         subBuilder.append(subTr)
                     }
@@ -92,9 +99,37 @@ object OnlineTranslatorFallback {
                 Result.failure(IllegalStateException("Tradução vazia."))
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Web translation error", e)
+            Log.e(TAG, "Web translation error ($normEngine)", e)
             Result.failure(e)
         }
+    }
+
+    internal fun translatorDisplayName(engineKey: String): String = when (engineKey.uppercase().trim()) {
+        "GOOGLE_WEB", "GOOGLE" -> "Google Tradutor"
+        "MYMEMORY" -> "MyMemory"
+        "LIBRETRANSLATE" -> "LibreTranslate"
+        "AI" -> "IA Configurada"
+        else -> "Automático"
+    }
+
+    private fun translateChunkWithEngine(chunk: String, targetLangCode: String, engine: String): String {
+        val order = when (engine) {
+            "MYMEMORY" -> listOf("MYMEMORY", "GOOGLE_WEB")
+            "LIBRETRANSLATE" -> listOf("LIBRETRANSLATE", "GOOGLE_WEB")
+            "GOOGLE_WEB", "GOOGLE" -> listOf("GOOGLE_WEB")
+            else -> listOf("GOOGLE_WEB", "MYMEMORY", "LIBRETRANSLATE")
+        }
+        for (provider in order) {
+            val attempt = when (provider) {
+                "MYMEMORY" -> runCatching { translateWithMyMemory(chunk, targetLangCode) }.getOrNull()
+                "LIBRETRANSLATE" -> runCatching { translateWithLibreTranslate(chunk, targetLangCode) }.getOrNull()
+                else -> runCatching { translateSingleChunk(chunk, targetLangCode) }.getOrNull()
+            }
+            if (!attempt.isNullOrBlank() && !attempt.equals(chunk, ignoreCase = false)) {
+                return attempt
+            }
+        }
+        return chunk
     }
 
     private fun translateSingleChunk(chunk: String, targetLangCode: String): String {
@@ -106,10 +141,10 @@ object OnlineTranslatorFallback {
             .build()
 
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return chunk
-            val body = response.body?.string() ?: return chunk
+            if (!response.isSuccessful) return ""
+            val body = response.body?.string() ?: return ""
             val jsonArray = JSONArray(body)
-            val sentences = jsonArray.optJSONArray(0) ?: return chunk
+            val sentences = jsonArray.optJSONArray(0) ?: return ""
             val out = StringBuilder()
             for (i in 0 until sentences.length()) {
                 val item = sentences.optJSONArray(i)
@@ -118,7 +153,46 @@ object OnlineTranslatorFallback {
                     out.append(segment)
                 }
             }
-            return out.toString().ifBlank { chunk }
+            return out.toString().trim()
+        }
+    }
+
+    private fun translateWithMyMemory(chunk: String, targetLangCode: String): String {
+        val clipped = chunk.take(480)
+        val encoded = URLEncoder.encode(clipped, "UTF-8")
+        // MyMemory requires explicit source pair; auto-fallback to en->target when source differs.
+        val sourceGuess = if (targetLangCode == "en") "pt" else "en"
+        val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=$sourceGuess|$targetLangCode"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "GlowReader/2.0 (Android)")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return ""
+            val body = response.body?.string() ?: return ""
+            val root = JSONObject(body)
+            val translated = root.optJSONObject("responseData")?.optString("translatedText").orEmpty().trim()
+            return if (translated.isNotBlank() && !translated.contains("MYMEMORY WARNING", ignoreCase = true)) translated else ""
+        }
+    }
+
+    private fun translateWithLibreTranslate(chunk: String, targetLangCode: String): String {
+        val payload = JSONObject().apply {
+            put("q", chunk.take(1200))
+            put("source", "auto")
+            put("target", targetLangCode)
+            put("format", "text")
+        }
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url("https://libretranslate.com/translate")
+            .post(body)
+            .header("User-Agent", "GlowReader/2.0 (Android)")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return ""
+            val respBody = response.body?.string() ?: return ""
+            return JSONObject(respBody).optString("translatedText").trim()
         }
     }
 
