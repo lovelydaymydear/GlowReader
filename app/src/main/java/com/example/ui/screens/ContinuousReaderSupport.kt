@@ -3,6 +3,7 @@ package com.example.ui.screens
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ChapterHeading
 import com.example.data.local.ChapterMediaBlock
+import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.parseChapterMediaBlocksJson
 
 internal sealed interface ContinuousReaderRow {
@@ -27,6 +28,19 @@ internal sealed interface ContinuousReaderRow {
         val isTranslated: Boolean,
         val startOffset: Int,
         val endOffset: Int
+    ) : ContinuousReaderRow {
+        override val approxCharOffset: Int get() = startOffset
+    }
+
+    data class BilingualBlock(
+        override val stableKey: String,
+        override val chapterListIdx: Int,
+        override val chapter: ChapterEntity,
+        val originalFullText: String,
+        val startOffset: Int,
+        val endOffset: Int,
+        val translatedText: String,
+        val pairIndex: Int
     ) : ContinuousReaderRow {
         override val approxCharOffset: Int get() = startOffset
     }
@@ -216,7 +230,12 @@ internal fun buildContinuousReaderRows(
     chapters: List<ChapterEntity>,
     showTranslatedChapter: Boolean,
     maxTextChunkChars: Int = 2200,
-    mediaProvider: (ChapterEntity) -> List<ChapterMediaBlock> = { parseChapterMediaBlocksJson(it.mediaBlocksJson) }
+    mediaProvider: (ChapterEntity) -> List<ChapterMediaBlock> = { parseChapterMediaBlocksJson(it.mediaBlocksJson) },
+    translationDisplayMode: TranslationDisplayMode = if (showTranslatedChapter) {
+        TranslationDisplayMode.TRANSLATED
+    } else {
+        TranslationDisplayMode.ORIGINAL
+    }
 ): List<ContinuousReaderRow> {
     if (chapters.isEmpty()) return emptyList()
     val rows = ArrayList<ContinuousReaderRow>(chapters.size * 3)
@@ -224,7 +243,9 @@ internal fun buildContinuousReaderRows(
 
     chapters.forEachIndexed { chListIdx, ch ->
         val translated = ch.translatedText
-        val isTranslated = showTranslatedChapter && !translated.isNullOrBlank()
+        val hasTranslated = !translated.isNullOrBlank()
+        val isBilingual = translationDisplayMode == TranslationDisplayMode.BILINGUAL && hasTranslated
+        val isTranslated = !isBilingual && translationDisplayMode == TranslationDisplayMode.TRANSLATED && hasTranslated
         val chText = if (isTranslated) translated.orEmpty() else ch.contentText
         val bodyStartOffset = if (isTranslated) {
             0
@@ -295,7 +316,58 @@ internal fun buildContinuousReaderRows(
             }
         }
 
-        if (mediaBlocks.isEmpty()) {
+        if (isBilingual) {
+            val pairs = alignBilingualParagraphs(
+                originalText = ch.contentText,
+                translatedText = translated.orEmpty(),
+                originalStartOffset = bodyStartOffset
+            )
+            var mediaIdxCursor = 0
+            pairs.forEach { pair ->
+                while (mediaIdxCursor < mediaBlocks.size &&
+                    mediaBlocks[mediaIdxCursor].anchorCharStart <= pair.originalStartOffset
+                ) {
+                    val block = mediaBlocks[mediaIdxCursor]
+                    rows.add(
+                        ContinuousReaderRow.MediaBlockRow(
+                            stableKey = "med_${ch.id}_${chListIdx}_${block.id}_$mediaIdxCursor",
+                            chapterListIdx = chListIdx,
+                            chapter = ch,
+                            fullText = ch.contentText,
+                            mediaIndex = mediaIdxCursor,
+                            block = block
+                        )
+                    )
+                    mediaIdxCursor++
+                }
+                rows.add(
+                    ContinuousReaderRow.BilingualBlock(
+                        stableKey = "bil_${ch.id}_${chListIdx}_${pair.index}_${pair.originalStartOffset}",
+                        chapterListIdx = chListIdx,
+                        chapter = ch,
+                        originalFullText = ch.contentText,
+                        startOffset = pair.originalStartOffset,
+                        endOffset = pair.originalEndOffset,
+                        translatedText = pair.translatedText,
+                        pairIndex = pair.index
+                    )
+                )
+            }
+            while (mediaIdxCursor < mediaBlocks.size) {
+                val block = mediaBlocks[mediaIdxCursor]
+                rows.add(
+                    ContinuousReaderRow.MediaBlockRow(
+                        stableKey = "med_${ch.id}_${chListIdx}_${block.id}_$mediaIdxCursor",
+                        chapterListIdx = chListIdx,
+                        chapter = ch,
+                        fullText = ch.contentText,
+                        mediaIndex = mediaIdxCursor,
+                        block = block
+                    )
+                )
+                mediaIdxCursor++
+            }
+        } else if (mediaBlocks.isEmpty()) {
             appendSubChunks(bodyStartOffset, chText.length)
         } else {
             val firstMediaStart = mediaBlocks.first().anchorCharStart
@@ -360,6 +432,10 @@ internal fun findContinuousRowIndexForChapter(
                 if (charOffset in row.startOffset until row.endOffset) return i
                 if (row.startOffset <= charOffset) bestIdx = i
             }
+            is ContinuousReaderRow.BilingualBlock -> {
+                if (charOffset in row.startOffset until row.endOffset) return i
+                if (row.startOffset <= charOffset) bestIdx = i
+            }
             is ContinuousReaderRow.MediaBlockRow -> {
                 val s = row.block.anchorCharStart
                 val e = row.block.anchorCharEnd.coerceAtLeast(s + 1)
@@ -387,6 +463,10 @@ internal fun findContinuousRowIndexForAudio(
         if (row.chapter.id != chapterId) break
         when (row) {
             is ContinuousReaderRow.TextChunk -> {
+                if (audioCharOffset in row.startOffset until row.endOffset) return i
+                if (row.startOffset <= audioCharOffset) bestIdx = i
+            }
+            is ContinuousReaderRow.BilingualBlock -> {
                 if (audioCharOffset in row.startOffset until row.endOffset) return i
                 if (row.startOffset <= audioCharOffset) bestIdx = i
             }

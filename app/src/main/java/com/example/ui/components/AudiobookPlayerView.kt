@@ -104,12 +104,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.AudioNarrationMode
 import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferences
+import com.example.data.local.TranslationDisplayMode
 import com.example.engine.OfflineAudioMeta
 import com.example.engine.OfflineAudioMetadataStore
+import com.example.ui.screens.alignBilingualParagraphs
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import com.example.engine.AudioExportEngine
@@ -138,7 +141,8 @@ private data class TranscriptParagraphChunk(
     val index: Int,
     val startOffset: Int,
     val endOffset: Int,
-    val text: String
+    val text: String,
+    val translatedText: String? = null
 )
 
 private fun splitChapterIntoTranscriptParagraphs(text: String): List<TranscriptParagraphChunk> {
@@ -244,8 +248,34 @@ fun AudiobookPlayerScreen(
     val activeSegRange = if (isThisChapterActive) audioState.activeSegmentRange else null
     val activeWordRange = if (isThisChapterActive) audioState.activeWordRange else null
 
-    val paragraphs = remember(chapter.id, chapter.contentText) {
-        splitChapterIntoTranscriptParagraphs(chapter.contentText)
+    val activeBilingualPhase = if (isThisChapterActive) audioState.activeBilingualPhase else null
+    val effectivePlayerDisplayMode = remember(preferences.translationDisplayMode, preferences.audioNarrationMode) {
+        when {
+            preferences.translationDisplayMode == TranslationDisplayMode.BILINGUAL -> TranslationDisplayMode.BILINGUAL
+            preferences.audioNarrationMode == AudioNarrationMode.BOTH -> TranslationDisplayMode.BILINGUAL
+            else -> preferences.translationDisplayMode
+        }
+    }
+
+    val paragraphs = remember(chapter.id, chapter.contentText, chapter.translatedText, effectivePlayerDisplayMode) {
+        val trans = chapter.translatedText.orEmpty()
+        when {
+            effectivePlayerDisplayMode == TranslationDisplayMode.BILINGUAL && trans.isNotBlank() -> {
+                alignBilingualParagraphs(chapter.contentText, trans).map { pair ->
+                    TranscriptParagraphChunk(
+                        index = pair.index,
+                        startOffset = pair.originalStartOffset,
+                        endOffset = pair.originalEndOffset,
+                        text = pair.originalText,
+                        translatedText = pair.translatedText
+                    )
+                }
+            }
+            effectivePlayerDisplayMode == TranslationDisplayMode.TRANSLATED && trans.isNotBlank() -> {
+                splitChapterIntoTranscriptParagraphs(trans)
+            }
+            else -> splitChapterIntoTranscriptParagraphs(chapter.contentText)
+        }
     }
 
     val estimatedTotalSec = remember(
@@ -668,6 +698,7 @@ fun AudiobookPlayerScreen(
                     paragraphs = paragraphs,
                     activeSegmentRange = activeSegRange,
                     activeWordRange = activeWordRange,
+                    activeBilingualPhase = activeBilingualPhase,
                     showText = showText,
                     isPlaying = isPlaying,
                     progressFraction = progressFraction,
@@ -766,6 +797,7 @@ fun AudiobookPlayerScreen(
                 paragraphs = paragraphs,
                 activeSegmentRange = activeSegRange,
                 activeWordRange = activeWordRange,
+                activeBilingualPhase = activeBilingualPhase,
                 onPlayFromOffset = onPlayFromOffset,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -981,6 +1013,7 @@ private fun LyricStagePlayerSection(
     paragraphs: List<TranscriptParagraphChunk>,
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
+    activeBilingualPhase: String? = null,
     showText: Boolean,
     isPlaying: Boolean,
     progressFraction: Float,
@@ -1050,6 +1083,7 @@ private fun LyricStagePlayerSection(
                 paragraphs = paragraphs,
                 activeSegmentRange = activeSegmentRange,
                 activeWordRange = activeWordRange,
+                activeBilingualPhase = activeBilingualPhase,
                 onPlayFromOffset = onPlayFromOffset,
                 prominentMode = true,
                 modifier = Modifier
@@ -1824,6 +1858,7 @@ private fun SyncedTranscriptCard(
     paragraphs: List<TranscriptParagraphChunk>,
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
+    activeBilingualPhase: String? = null,
     onPlayFromOffset: (Int) -> Unit,
     prominentMode: Boolean = false,
     modifier: Modifier = Modifier
@@ -1996,26 +2031,54 @@ private fun SyncedTranscriptCard(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onPlayFromOffset(chunk.startOffset) }
                     ) {
-                        Text(
-                            text = annotated,
-                            style = (if (prominentMode) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
-                                .copy(lineHeight = if (prominentMode) 26.sp else 22.sp),
-                            color = if (isActivePara) theme.onSurface else theme.onSurfaceVariant,
-                            onTextLayout = { result ->
-                                if (isActivePara) {
-                                    activeTextLayout = result
-                                    activeTextParaIdx = idx
-                                }
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                                .onGloballyPositioned { coords ->
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = annotated,
+                                style = (if (prominentMode) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
+                                    .copy(lineHeight = if (prominentMode) 26.sp else 22.sp),
+                                color = if (isActivePara) theme.onSurface else theme.onSurfaceVariant,
+                                onTextLayout = { result ->
                                     if (isActivePara) {
-                                        activeTextCoords = coords
+                                        activeTextLayout = result
                                         activeTextParaIdx = idx
                                     }
+                                },
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        if (isActivePara) {
+                                            activeTextCoords = coords
+                                            activeTextParaIdx = idx
+                                        }
+                                    }
+                            )
+                            val pairedTrans = chunk.translatedText?.takeIf { it.isNotBlank() }
+                            if (pairedTrans != null) {
+                                val speakingTransHere = isActivePara && activeBilingualPhase == "TRANSLATION"
+                                Surface(
+                                    color = theme.primaryContainer.copy(alpha = if (speakingTransHere) 0.45f else 0.18f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(
+                                        width = if (speakingTransHere) 1.dp else 0.6.dp,
+                                        color = theme.primary.copy(alpha = if (speakingTransHere) 0.72f else 0.25f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = pairedTrans,
+                                        style = (if (prominentMode) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall)
+                                            .copy(
+                                                lineHeight = if (prominentMode) 23.sp else 19.sp,
+                                                fontWeight = if (speakingTransHere) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                        color = theme.onSurface.copy(alpha = if (speakingTransHere) 1f else 0.85f),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
                                 }
-                        )
+                            }
+                        }
                     }
                 }
             }

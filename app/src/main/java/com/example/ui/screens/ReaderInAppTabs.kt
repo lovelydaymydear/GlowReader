@@ -87,6 +87,7 @@ import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
+import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.UserAiSettings
 import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.SmartBookmarkSuggestion
@@ -383,7 +384,15 @@ fun ReaderGeminiTab(
     onAnalyzeChapter: () -> Unit,
     onSaveSmartBookmark: (SmartBookmarkSuggestion) -> Unit,
     onTranslateChapter: (String) -> Unit,
-    onToggleTranslatedView: (Boolean) -> Unit
+    onToggleTranslatedView: (Boolean) -> Unit,
+    translationDisplayMode: TranslationDisplayMode = if (showTranslated) {
+        TranslationDisplayMode.TRANSLATED
+    } else {
+        TranslationDisplayMode.ORIGINAL
+    },
+    onSelectTranslationDisplayMode: (TranslationDisplayMode) -> Unit = { mode ->
+        onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
+    }
 ) {
     val theme = LocalReaderTheme.current
     var promptDraft by remember { mutableStateOf("") }
@@ -539,11 +548,22 @@ fun ReaderGeminiTab(
                         }
 
                         if (!chapter.translatedText.isNullOrBlank() || translationState is AiTaskState.Success) {
-                            OutlinedButton(
-                                onClick = { onToggleTranslatedView(!showTranslated) },
-                                modifier = Modifier.fillMaxWidth()
+                            Text(
+                                "Exibir na aba Leitura:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = theme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(if (showTranslated) "Alternar para Texto Original na aba Leitura" else "Ver Tradução na aba Leitura")
+                                TranslationDisplayMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = translationDisplayMode == mode,
+                                        onClick = { onSelectTranslationDisplayMode(mode) },
+                                        label = { Text(mode.shortLabel) }
+                                    )
+                                }
                             }
                         }
 

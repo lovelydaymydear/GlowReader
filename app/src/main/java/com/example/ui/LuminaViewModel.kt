@@ -25,6 +25,7 @@ import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderPreferencesStore
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.data.local.UserAiSettings
@@ -1168,7 +1169,7 @@ class LuminaViewModel(
             }
             preloadedBookChapters = bookId to chapters
             _activeBookId.value = bookId
-            _showTranslatedChapter.value = false
+            _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = AiTaskState.Idle
             _events.emit(AppEvent.OpenBookInReader(bookId))
@@ -1942,7 +1943,7 @@ class LuminaViewModel(
             ttsManager.stopAllPlayback()
         }
         if (!returningToActiveAudioChapter) {
-            _showTranslatedChapter.value = false
+            _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = AiTaskState.Idle
         }
@@ -2617,7 +2618,16 @@ class LuminaViewModel(
             if (engineOverride != null) {
                 prefsStore.setPreferredTranslatorEngine(engineOverride)
             }
-            _showTranslatedChapter.value = true
+            val currentDisplayMode = preferences.value.translationDisplayMode
+            val targetDisplayMode = if (currentDisplayMode == TranslationDisplayMode.ORIGINAL) {
+                TranslationDisplayMode.BILINGUAL
+            } else {
+                currentDisplayMode
+            }
+            if (targetDisplayMode != currentDisplayMode) {
+                prefsStore.setTranslationDisplayMode(targetDisplayMode)
+            }
+            _showTranslatedChapter.value = (targetDisplayMode == TranslationDisplayMode.TRANSLATED)
             _translationState.value = AiTaskState.Loading
             val accumulated = StringBuilder()
 
@@ -2764,7 +2774,14 @@ class LuminaViewModel(
     }
 
     fun toggleTranslationView(showTranslated: Boolean) {
-        _showTranslatedChapter.value = showTranslated
+        setTranslationDisplayMode(
+            if (showTranslated) TranslationDisplayMode.TRANSLATED else TranslationDisplayMode.ORIGINAL
+        )
+    }
+
+    fun setTranslationDisplayMode(mode: TranslationDisplayMode) {
+        _showTranslatedChapter.value = (mode == TranslationDisplayMode.TRANSLATED)
+        viewModelScope.launch { prefsStore.setTranslationDisplayMode(mode) }
     }
 
     fun translateQuickSelection(text: String, targetLang: String = preferences.value.translationTargetLang) {
@@ -3294,6 +3311,9 @@ class LuminaViewModel(
             val safeTranslated = translated ?: return@launch
             if (mode == AudioNarrationMode.TRANSLATION) {
                 _showTranslatedChapter.value = true
+                if (preferences.value.translationDisplayMode != TranslationDisplayMode.TRANSLATED) {
+                    prefsStore.setTranslationDisplayMode(TranslationDisplayMode.TRANSLATED)
+                }
                 ttsManager.togglePlayPause(
                     chapterId = chapter.id,
                     chapterText = safeTranslated,
@@ -3306,6 +3326,9 @@ class LuminaViewModel(
                 )
             } else {
                 _showTranslatedChapter.value = false
+                if (preferences.value.translationDisplayMode != TranslationDisplayMode.BILINGUAL) {
+                    prefsStore.setTranslationDisplayMode(TranslationDisplayMode.BILINGUAL)
+                }
                 ttsManager.togglePlayBilingual(
                     chapterId = chapter.id,
                     originalText = chapter.contentText,
@@ -3330,7 +3353,7 @@ class LuminaViewModel(
         chapters.firstOrNull { it.chapterIndex == nextIdx } ?: return
         val progress = ((nextIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
         val now = System.currentTimeMillis()
-        _showTranslatedChapter.value = false
+        _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
         _smartInsightState.value = AiTaskState.Idle
         _translationState.value = AiTaskState.Idle
         // Start next chapter playback immediately so page/chapter transitions don't stall on disk or cloud sync.
@@ -4332,7 +4355,16 @@ class LuminaViewModel(
     }
 
     fun setAudioNarrationMode(mode: AudioNarrationMode) {
-        viewModelScope.launch { prefsStore.setAudioNarrationMode(mode) }
+        viewModelScope.launch {
+            prefsStore.setAudioNarrationMode(mode)
+            if (mode == AudioNarrationMode.BOTH) {
+                _showTranslatedChapter.value = false
+                prefsStore.setTranslationDisplayMode(TranslationDisplayMode.BILINGUAL)
+            } else if (mode == AudioNarrationMode.TRANSLATION) {
+                _showTranslatedChapter.value = true
+                prefsStore.setTranslationDisplayMode(TranslationDisplayMode.TRANSLATED)
+            }
+        }
     }
 
     fun setTranslationLanguage(lang: String) {

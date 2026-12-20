@@ -29,6 +29,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferences
+import com.example.data.local.TranslationDisplayMode
 import com.example.ui.AiTaskState
 import com.example.ui.theme.LocalReaderTheme
 
@@ -69,6 +73,9 @@ fun TranslatorSheet(
     onTranslateEntireBook: (String) -> Unit,
     onCancelBookTranslation: () -> Unit,
     onToggleTranslatedView: (Boolean) -> Unit,
+    onSelectTranslationDisplayMode: (TranslationDisplayMode) -> Unit = { mode ->
+        onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
+    },
     onListenBilingual: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -286,26 +293,39 @@ fun TranslatorSheet(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Mostrar tradução no leitor", style = MaterialTheme.typography.bodyMedium, color = theme.onSurface)
-                            Text(
-                                text = if (hasTranslation) "Capítulo já traduzido (${chapter.translatedLanguage ?: selectedLang})"
-                                else "Traduza o capítulo primeiro para alternar.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = theme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = showTranslated && hasTranslation,
-                            enabled = hasTranslation,
-                            onCheckedChange = onToggleTranslatedView,
-                            modifier = Modifier.testTag("toggle_translated_view_switch")
+                        Text(
+                            "Exibição no leitor",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = theme.onSurface
                         )
+                        Text(
+                            text = if (hasTranslation) {
+                                "Escolha Original, Bilíngue (Original + Tradução juntos) ou Apenas Tradução (${chapter.translatedLanguage ?: selectedLang})."
+                            } else {
+                                "Traduza o capítulo primeiro para ver o Original + Tradução juntos."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurfaceVariant
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            TranslationDisplayMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = preferences.translationDisplayMode == mode,
+                                    onClick = { onSelectTranslationDisplayMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        idx,
+                                        TranslationDisplayMode.entries.size
+                                    ),
+                                    modifier = Modifier.testTag("translator_display_mode_${mode.name.lowercase()}")
+                                ) {
+                                    Text(mode.shortLabel, maxLines = 1)
+                                }
+                            }
+                        }
                     }
 
                     Row(

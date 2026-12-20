@@ -175,6 +175,7 @@ import com.example.data.local.HighlightEntity
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
+import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.data.local.parseChapterHeadingsJson
@@ -582,6 +583,9 @@ fun ReaderScreen(
     onSaveSmartBookmark: (SmartBookmarkSuggestion) -> Unit,
     onTranslateChapter: (String) -> Unit,
     onToggleTranslatedView: (Boolean) -> Unit,
+    onTranslationDisplayModeChange: (TranslationDisplayMode) -> Unit = { mode ->
+        onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
+    },
     onLookupDictionary: (String, String) -> Unit,
     onBookSearchQueryChange: (String) -> Unit,
     onSelectSearchMatch: (ChapterSearchMatch) -> Unit,
@@ -714,21 +718,35 @@ fun ReaderScreen(
             grouped
         }
     }
-    val displayedText = remember(currentChapter, showTranslatedChapter, translationState) {
+    val resolvedDisplayMode = remember(preferences.translationDisplayMode, showTranslatedChapter) {
         when {
-            showTranslatedChapter && translationState is AiTaskState.Streaming -> translationState.partialText
-            showTranslatedChapter && !currentChapter.translatedText.isNullOrBlank() -> currentChapter.translatedText
-            else -> currentChapter.contentText
+            preferences.translationDisplayMode == TranslationDisplayMode.BILINGUAL -> TranslationDisplayMode.BILINGUAL
+            showTranslatedChapter || preferences.translationDisplayMode == TranslationDisplayMode.TRANSLATED -> TranslationDisplayMode.TRANSLATED
+            else -> TranslationDisplayMode.ORIGINAL
         }
+    }
+    val currentTranslatedText = remember(currentChapter, resolvedDisplayMode, translationState) {
+        when {
+            resolvedDisplayMode != TranslationDisplayMode.ORIGINAL && translationState is AiTaskState.Streaming -> translationState.partialText
+            else -> currentChapter.translatedText.orEmpty()
+        }
+    }
+    val isBilingualCurrent = resolvedDisplayMode == TranslationDisplayMode.BILINGUAL &&
+        (currentTranslatedText.isNotBlank() || translationState is AiTaskState.Streaming)
+    val isTranslatedOnlyCurrent = resolvedDisplayMode == TranslationDisplayMode.TRANSLATED &&
+        (currentTranslatedText.isNotBlank() || translationState is AiTaskState.Streaming)
+    val displayedText = remember(currentChapter, isTranslatedOnlyCurrent, currentTranslatedText) {
+        if (isTranslatedOnlyCurrent) currentTranslatedText else currentChapter.contentText
     }
     val isPdfNormalMode = book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()
     val isContinuousMode = preferences.readingMode == ReaderReadingMode.CONTINUOUS_VERTICAL && !isPdfNormalMode
-    val continuousRows = remember(isContinuousMode, chapters, showTranslatedChapter) {
+    val continuousRows = remember(isContinuousMode, chapters, showTranslatedChapter, resolvedDisplayMode) {
         if (isContinuousMode) {
             buildContinuousReaderRows(
                 chapters = chapters,
                 showTranslatedChapter = showTranslatedChapter,
-                maxTextChunkChars = 2200
+                maxTextChunkChars = 2200,
+                translationDisplayMode = resolvedDisplayMode
             )
         } else {
             emptyList()
@@ -1057,6 +1075,10 @@ fun ReaderScreen(
             } else 0f
             when (row) {
                 is ContinuousReaderRow.TextChunk -> {
+                    val span = (row.endOffset - row.startOffset).coerceAtLeast(0)
+                    (row.startOffset + (span * sub).roundToInt()).coerceAtLeast(0)
+                }
+                is ContinuousReaderRow.BilingualBlock -> {
                     val span = (row.endOffset - row.startOffset).coerceAtLeast(0)
                     (row.startOffset + (span * sub).roundToInt()).coerceAtLeast(0)
                 }
@@ -1469,7 +1491,7 @@ fun ReaderScreen(
                                         Icon(
                                             Icons.Rounded.Translate,
                                             contentDescription = "Tradutor do capítulo e livro",
-                                            tint = if (showTranslatedChapter) theme.primary else theme.onSurface,
+                                            tint = if (resolvedDisplayMode != TranslationDisplayMode.ORIGINAL) theme.primary else theme.onSurface,
                                             modifier = Modifier.size(scaledIconSize(21.dp))
                                         )
                                     }
@@ -1696,44 +1718,25 @@ fun ReaderScreen(
                                         }
                                     }
                             ) {
-                                if (!isContinuousMode && (showTranslatedChapter || !currentChapter.translatedText.isNullOrBlank())) {
-                                    Surface(
-                                        color = theme.primaryContainer.copy(alpha = 0.85f),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.Translate,
-                                                    contentDescription = null,
-                                                    tint = theme.onPrimaryContainer,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = if (showTranslatedChapter) {
-                                                        "Traduzido (${currentChapter.translatedLanguage ?: preferences.translationTargetLang})"
-                                                    } else {
-                                                        "Tradução salva disponível offline"
-                                                    },
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = theme.onPrimaryContainer
-                                                )
-                                            }
-                                            AssistChip(
-                                                onClick = { onToggleTranslatedView(!showTranslatedChapter) },
-                                                label = { Text(if (showTranslatedChapter) "Ver Original" else "Ver Tradução") }
-                                            )
-                                        }
-                                    }
+                                val activeBannerChapter = if (isContinuousMode) displayChapter else currentChapter
+                                val bannerHasTranslation = !activeBannerChapter.translatedText.isNullOrBlank() ||
+                                    (isContinuousMode && chapters.any { !it.translatedText.isNullOrBlank() })
+                                val isStreamingNow = translationState is AiTaskState.Streaming
+                                if (!preferences.audiobookPlayerMode &&
+                                    (resolvedDisplayMode != TranslationDisplayMode.ORIGINAL ||
+                                        bannerHasTranslation ||
+                                        isStreamingNow ||
+                                        preferences.audioNarrationMode == AudioNarrationMode.BOTH)
+                                ) {
+                                    BilingualTranslationModeBanner(
+                                        displayMode = resolvedDisplayMode,
+                                        hasTranslatedText = bannerHasTranslation,
+                                        isStreaming = isStreamingNow,
+                                        targetLang = activeBannerChapter.translatedLanguage?.takeIf { it.isNotBlank() }
+                                            ?: preferences.translationTargetLang,
+                                        onSelectDisplayMode = onTranslationDisplayModeChange,
+                                        onOpenTranslatorSheet = { showTranslatorSheet = true }
+                                    )
                                 }
 
                                 if (preferences.audiobookPlayerMode) {
@@ -1908,6 +1911,26 @@ fun ReaderScreen(
                                             removeTextTarget = Triple(chIdx, startOff to endOff, txt)
                                         },
                                         modifier = Modifier.weight(1f)
+                                    )
+                                    val pdfPageCh = chapters.firstOrNull { it.pdfPageIndex == pdfCurrentPageIdx }
+                                        ?: chapters.getOrNull(pdfCurrentPageIdx)
+                                        ?: currentChapter
+                                    val pdfPaneTrans = if (pdfPageCh.id == currentChapter.id && translationState is AiTaskState.Streaming) {
+                                        translationState.partialText
+                                    } else {
+                                        pdfPageCh.translatedText.orEmpty()
+                                    }
+                                    PdfTranslationCompanionPane(
+                                        chapter = pdfPageCh,
+                                        displayMode = resolvedDisplayMode,
+                                        translatedText = pdfPaneTrans,
+                                        activeSegmentRange = if (audioState.activeChapterId == pdfPageCh.id) {
+                                            audioState.activeSegmentRange
+                                        } else null,
+                                        activeBilingualPhase = if (audioState.activeChapterId == pdfPageCh.id) {
+                                            audioState.activeBilingualPhase
+                                        } else null,
+                                        preferences = preferences
                                     )
                                 } else if (isContinuousMode) {
                                     Box(
@@ -2113,6 +2136,156 @@ fun ReaderScreen(
                                                             }
                                                         }
                                                     }
+                                                    is ContinuousReaderRow.BilingualBlock -> {
+                                                        val chItem = row.chapter
+                                                        val chText = row.originalFullText
+                                                        val safeStart = row.startOffset.coerceIn(0, chText.length)
+                                                        val safeEnd = row.endOffset.coerceIn(safeStart, chText.length)
+                                                        if (safeEnd > safeStart) {
+                                                            val sliceText = chText.substring(safeStart, safeEnd)
+                                                            val chHighlights = highlightsByChapter[chItem.chapterIndex].orEmpty()
+                                                            val chHeadings = remember(chItem.id, chItem.headingsJson) {
+                                                                parseChapterHeadingsJson(chItem.headingsJson)
+                                                            }
+                                                            val isSliceAudioActive = audioState.activeChapterId == chItem.id &&
+                                                                activeAudioChar != null &&
+                                                                activeAudioChar in safeStart until safeEnd
+                                                            val isSpeakingTranslation = audioState.activeChapterId == chItem.id &&
+                                                                audioState.activeBilingualPhase == "TRANSLATION" &&
+                                                                audioState.activeSegmentRange != null &&
+                                                                audioState.activeSegmentRange.first < safeEnd &&
+                                                                audioState.activeSegmentRange.last >= safeStart
+                                                            val activeSelForCh = floatingMenuState
+                                                                ?.takeIf { it.chapterIndex == chItem.chapterIndex }
+                                                                ?.let { it.startOffset until it.endOffset }
+                                                                ?: activeSelection
+                                                                    ?.takeIf { it.chapterIndex == chItem.chapterIndex }
+                                                                    ?.let { it.startOffset until it.endOffset }
+                                                            Column(
+                                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .padding(horizontal = rowHorizontalPad, vertical = 4.dp)
+                                                            ) {
+                                                                ChapterSelectableTextBlock(
+                                                                    text = sliceText,
+                                                                    globalCharOffset = safeStart,
+                                                                    highlights = chHighlights,
+                                                                    headings = chHeadings,
+                                                                    activeSelectionRange = activeSelForCh,
+                                                                    activeSegmentRange = if (audioState.activeChapterId == chItem.id) {
+                                                                        audioState.activeSegmentRange
+                                                                    } else null,
+                                                                    activeWordRange = if (audioState.activeChapterId == chItem.id) {
+                                                                        audioState.activeWordRange
+                                                                    } else null,
+                                                                    preferences = preferences,
+                                                                    hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                                    isReaderChromeHidden = isReaderChromeHidden,
+                                                                    onShowCustomMenu = { rect, localS, localE ->
+                                                                        val gS = (safeStart + localS).coerceIn(0, chText.length)
+                                                                        val gE = (safeStart + localE).coerceIn(gS, chText.length)
+                                                                        val sub = chText.substring(gS, gE)
+                                                                        if (sub.isNotBlank()) {
+                                                                            activeSelection = null
+                                                                            floatingMenuState = FloatingSelectionMenuState(
+                                                                                rect = rect,
+                                                                                chapterIndex = chItem.chapterIndex,
+                                                                                chapterText = chText,
+                                                                                startOffset = gS,
+                                                                                endOffset = gE,
+                                                                                selectedText = sub
+                                                                            )
+                                                                        }
+                                                                    },
+                                                                    onClearSelection = {
+                                                                        floatingMenuState = null
+                                                                        activeSelection = null
+                                                                    },
+                                                                    onWordTapped = { localOffset ->
+                                                                        val hasGlyphHit = localOffset >= 0
+                                                                        val offset = if (hasGlyphHit) {
+                                                                            (safeStart + localOffset).coerceIn(0, (chText.length - 1).coerceAtLeast(0))
+                                                                        } else -1
+                                                                        val hitHighlight = if (hasGlyphHit) {
+                                                                            chHighlights.firstOrNull { hl ->
+                                                                                offset in hl.startOffset until hl.endOffset
+                                                                            }
+                                                                        } else null
+                                                                        when (
+                                                                            resolveReaderTextTapOutcome(
+                                                                                hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                                                autoHideTabsOnRead = preferences.autoHideTabsOnRead,
+                                                                                isReaderChromeHidden = isReaderChromeHidden,
+                                                                                tapWordQuickMenuEnabled = preferences.tapWordQuickMenuEnabled,
+                                                                                hasHitHighlight = hitHighlight != null,
+                                                                                hasHitWordOrGlyph = hasGlyphHit
+                                                                            )
+                                                                        ) {
+                                                                            ReaderTextTapOutcome.DISMISS_SELECTION -> {
+                                                                                floatingMenuState = null
+                                                                                activeSelection = null
+                                                                            }
+                                                                            ReaderTextTapOutcome.REVEAL_CHROME -> {
+                                                                                isReaderChromeHidden = false
+                                                                            }
+                                                                            ReaderTextTapOutcome.HIDE_CHROME -> {
+                                                                                isReaderChromeHidden = true
+                                                                            }
+                                                                            ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU -> {
+                                                                                if (hitHighlight != null) {
+                                                                                    val s = hitHighlight.startOffset.coerceIn(0, chText.length)
+                                                                                    val e = hitHighlight.endOffset.coerceIn(s, chText.length)
+                                                                                    if (e > s) {
+                                                                                        activeSelection = ActiveTextSelection(
+                                                                                            chapterIndex = chItem.chapterIndex,
+                                                                                            chapterText = chText,
+                                                                                            selectedText = chText.substring(s, e),
+                                                                                            contextSentence = extractSentenceAround(chText, s),
+                                                                                            startOffset = s,
+                                                                                            endOffset = e,
+                                                                                            anchorOffset = s,
+                                                                                            scopeMode = SelectionScopeMode.SENTENCE
+                                                                                        )
+                                                                                    }
+                                                                                } else if (hasGlyphHit) {
+                                                                                    val sel = buildSelectionForScope(
+                                                                                        chapterIndex = chItem.chapterIndex,
+                                                                                        text = chText,
+                                                                                        offset = offset,
+                                                                                        mode = SelectionScopeMode.WORD
+                                                                                    )
+                                                                                    if (sel != null) {
+                                                                                        activeSelection = sel
+                                                                                    } else if (preferences.autoHideTabsOnRead) {
+                                                                                        isReaderChromeHidden = !isReaderChromeHidden
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                            ReaderTextTapOutcome.NO_OP -> Unit
+                                                                        }
+                                                                    },
+                                                                    onTtsTextLayoutUpdate = if (isSliceAudioActive) {
+                                                                        { layout, coords, localDelta ->
+                                                                            activeTtsMediaCoords = null
+                                                                            activeTtsTextLayout = layout
+                                                                            activeTtsLayoutCoords = coords
+                                                                            activeTtsLayoutChapterId = chItem.id
+                                                                            activeTtsGlobalOffset = safeStart + localDelta
+                                                                        }
+                                                                    } else null
+                                                                )
+                                                                BilingualTranslatedBlockCard(
+                                                                    translatedText = row.translatedText,
+                                                                    targetLang = chItem.translatedLanguage?.takeIf { it.isNotBlank() }
+                                                                        ?: preferences.translationTargetLang,
+                                                                    isSpeakingTranslation = isSpeakingTranslation,
+                                                                    showLanguageLabel = row.pairIndex == 0,
+                                                                    preferences = preferences
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                     is ContinuousReaderRow.MediaBlockRow -> {
                                                         val chItem = row.chapter
                                                         val chText = row.fullText
@@ -2222,7 +2395,7 @@ fun ReaderScreen(
                                                             vertical = 20.dp
                                                         )
                                                 ) {
-                                                    val isTranslatedCurrent = showTranslatedChapter && !currentChapter.translatedText.isNullOrBlank()
+                                                    val isTranslatedCurrent = isTranslatedOnlyCurrent
                                                     val cleanDisplayTitle = remember(currentChapter.id, currentChapter.title) {
                                                         cleanChapterDisplayTitle(currentChapter.title)
                                                     }
@@ -2249,136 +2422,182 @@ fun ReaderScreen(
                                                         }
                                                     )
                                                     Spacer(modifier = Modifier.height(16.dp))
-                                                    val chapterHighlights = if (showTranslatedChapter) emptyList() else highlights
+                                                    val chapterHighlights = if (isTranslatedOnlyCurrent) emptyList() else highlights
                                                     val chHeadings = remember(currentChapter.id, currentChapter.headingsJson, isTranslatedCurrent) {
                                                         if (isTranslatedCurrent) emptyList() else parseChapterHeadingsJson(currentChapter.headingsJson)
                                                     }
                                                     val chMedia = remember(currentChapter.id, currentChapter.mediaBlocksJson, isTranslatedCurrent) {
                                                         if (isTranslatedCurrent) emptyList() else parseChapterMediaBlocksJson(currentChapter.mediaBlocksJson)
                                                     }
-                                                    ChapterBodyWithMedia(
-                                                        text = displayedText,
-                                                        bodyStartOffset = bodyStartOffset,
-                                                        highlights = chapterHighlights,
-                                                        headings = chHeadings,
-                                                        mediaBlocks = chMedia,
-                                                        describingMediaId = describingMediaId,
-                                                        activeSelectionRange = floatingMenuState
+                                                    val activeSelRange = floatingMenuState
+                                                        ?.takeIf { it.chapterIndex == currentChapter.chapterIndex }
+                                                        ?.let { it.startOffset until it.endOffset }
+                                                        ?: activeSelection
                                                             ?.takeIf { it.chapterIndex == currentChapter.chapterIndex }
                                                             ?.let { it.startOffset until it.endOffset }
-                                                            ?: activeSelection
-                                                                ?.takeIf { it.chapterIndex == currentChapter.chapterIndex }
-                                                                ?.let { it.startOffset until it.endOffset },
-                                                        activeSegmentRange = if (audioState.activeChapterId == currentChapter.id) {
-                                                            audioState.activeSegmentRange
-                                                        } else null,
-                                                        activeWordRange = if (audioState.activeChapterId == currentChapter.id) {
-                                                            audioState.activeWordRange
-                                                        } else null,
-                                                        preferences = preferences,
-                                                        hasOpenSelection = floatingMenuState != null || activeSelection != null,
-                                                        isReaderChromeHidden = isReaderChromeHidden,
-                                                        onShowCustomMenu = { rect, sOff, eOff ->
-                                                            val safeS = sOff.coerceIn(0, displayedText.length)
-                                                            val safeE = eOff.coerceIn(safeS, displayedText.length)
-                                                            val sub = displayedText.substring(safeS, safeE)
-                                                            if (sub.isNotBlank()) {
-                                                                activeSelection = null
-                                                                floatingMenuState = FloatingSelectionMenuState(
-                                                                    rect = rect,
-                                                                    chapterIndex = currentChapter.chapterIndex,
-                                                                    chapterText = displayedText,
-                                                                    startOffset = safeS,
-                                                                    endOffset = safeE,
-                                                                    selectedText = sub
-                                                                )
-                                                            }
-                                                        },
-                                                        onClearSelection = {
-                                                            floatingMenuState = null
+                                                    val activeSegForCh = if (audioState.activeChapterId == currentChapter.id) {
+                                                        audioState.activeSegmentRange
+                                                    } else null
+                                                    val activeWordForCh = if (audioState.activeChapterId == currentChapter.id) {
+                                                        audioState.activeWordRange
+                                                    } else null
+                                                    val onCustomMenuChapter: (Rect, Int, Int) -> Unit = { rect, sOff, eOff ->
+                                                        val safeS = sOff.coerceIn(0, displayedText.length)
+                                                        val safeE = eOff.coerceIn(safeS, displayedText.length)
+                                                        val sub = displayedText.substring(safeS, safeE)
+                                                        if (sub.isNotBlank()) {
                                                             activeSelection = null
-                                                        },
-                                                        onWordTapped = { offset ->
-                                                            val hasGlyphHit = offset >= 0
-                                                            val hitHighlight = if (hasGlyphHit) {
-                                                                chapterHighlights.firstOrNull { hl ->
-                                                                    offset in hl.startOffset until hl.endOffset
-                                                                }
-                                                            } else null
-                                                            when (
-                                                                resolveReaderTextTapOutcome(
-                                                                    hasOpenSelection = floatingMenuState != null || activeSelection != null,
-                                                                    autoHideTabsOnRead = preferences.autoHideTabsOnRead,
-                                                                    isReaderChromeHidden = isReaderChromeHidden,
-                                                                    tapWordQuickMenuEnabled = preferences.tapWordQuickMenuEnabled,
-                                                                    hasHitHighlight = hitHighlight != null,
-                                                                    hasHitWordOrGlyph = hasGlyphHit
-                                                                )
-                                                            ) {
-                                                                ReaderTextTapOutcome.DISMISS_SELECTION -> {
-                                                                    floatingMenuState = null
-                                                                    activeSelection = null
-                                                                }
-                                                                ReaderTextTapOutcome.REVEAL_CHROME -> {
-                                                                    isReaderChromeHidden = false
-                                                                }
-                                                                ReaderTextTapOutcome.HIDE_CHROME -> {
-                                                                    isReaderChromeHidden = true
-                                                                }
-                                                                ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU -> {
-                                                                    if (hitHighlight != null) {
-                                                                        val s = hitHighlight.startOffset.coerceIn(0, displayedText.length)
-                                                                        val e = hitHighlight.endOffset.coerceIn(s, displayedText.length)
-                                                                        if (e > s) {
-                                                                            activeSelection = ActiveTextSelection(
-                                                                                chapterIndex = currentChapter.chapterIndex,
-                                                                                chapterText = displayedText,
-                                                                                selectedText = displayedText.substring(s, e),
-                                                                                contextSentence = extractSentenceAround(displayedText, s),
-                                                                                startOffset = s,
-                                                                                endOffset = e,
-                                                                                anchorOffset = s,
-                                                                                scopeMode = SelectionScopeMode.SENTENCE
-                                                                            )
-                                                                        }
-                                                                    } else if (hasGlyphHit) {
-                                                                        val sel = buildSelectionForScope(
+                                                            floatingMenuState = FloatingSelectionMenuState(
+                                                                rect = rect,
+                                                                chapterIndex = currentChapter.chapterIndex,
+                                                                chapterText = displayedText,
+                                                                startOffset = safeS,
+                                                                endOffset = safeE,
+                                                                selectedText = sub
+                                                            )
+                                                        }
+                                                    }
+                                                    val onWordTappedChapter: (Int) -> Unit = { offset ->
+                                                        val hasGlyphHit = offset >= 0
+                                                        val hitHighlight = if (hasGlyphHit) {
+                                                            chapterHighlights.firstOrNull { hl ->
+                                                                offset in hl.startOffset until hl.endOffset
+                                                            }
+                                                        } else null
+                                                        when (
+                                                            resolveReaderTextTapOutcome(
+                                                                hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                                autoHideTabsOnRead = preferences.autoHideTabsOnRead,
+                                                                isReaderChromeHidden = isReaderChromeHidden,
+                                                                tapWordQuickMenuEnabled = preferences.tapWordQuickMenuEnabled,
+                                                                hasHitHighlight = hitHighlight != null,
+                                                                hasHitWordOrGlyph = hasGlyphHit
+                                                            )
+                                                        ) {
+                                                            ReaderTextTapOutcome.DISMISS_SELECTION -> {
+                                                                floatingMenuState = null
+                                                                activeSelection = null
+                                                            }
+                                                            ReaderTextTapOutcome.REVEAL_CHROME -> {
+                                                                isReaderChromeHidden = false
+                                                            }
+                                                            ReaderTextTapOutcome.HIDE_CHROME -> {
+                                                                isReaderChromeHidden = true
+                                                            }
+                                                            ReaderTextTapOutcome.OPEN_HIGHLIGHT_OR_WORD_MENU -> {
+                                                                if (hitHighlight != null) {
+                                                                    val s = hitHighlight.startOffset.coerceIn(0, displayedText.length)
+                                                                    val e = hitHighlight.endOffset.coerceIn(s, displayedText.length)
+                                                                    if (e > s) {
+                                                                        activeSelection = ActiveTextSelection(
                                                                             chapterIndex = currentChapter.chapterIndex,
-                                                                            text = displayedText,
-                                                                            offset = offset,
-                                                                            mode = SelectionScopeMode.WORD
+                                                                            chapterText = displayedText,
+                                                                            selectedText = displayedText.substring(s, e),
+                                                                            contextSentence = extractSentenceAround(displayedText, s),
+                                                                            startOffset = s,
+                                                                            endOffset = e,
+                                                                            anchorOffset = s,
+                                                                            scopeMode = SelectionScopeMode.SENTENCE
                                                                         )
-                                                                        if (sel != null) {
-                                                                            activeSelection = sel
-                                                                        } else if (preferences.autoHideTabsOnRead) {
-                                                                            isReaderChromeHidden = !isReaderChromeHidden
-                                                                        }
+                                                                    }
+                                                                } else if (hasGlyphHit) {
+                                                                    val sel = buildSelectionForScope(
+                                                                        chapterIndex = currentChapter.chapterIndex,
+                                                                        text = displayedText,
+                                                                        offset = offset,
+                                                                        mode = SelectionScopeMode.WORD
+                                                                    )
+                                                                    if (sel != null) {
+                                                                        activeSelection = sel
+                                                                    } else if (preferences.autoHideTabsOnRead) {
+                                                                        isReaderChromeHidden = !isReaderChromeHidden
                                                                     }
                                                                 }
-                                                                ReaderTextTapOutcome.NO_OP -> Unit
                                                             }
-                                                        },
-                                                        onDescribeMedia = { mediaId ->
-                                                            onDescribeChapterMedia(currentChapter.id, mediaId)
-                                                        },
-                                                        onListenMedia = { mediaId ->
-                                                            onListenChapterMedia(currentChapter.id, mediaId)
-                                                        },
-                                                        onTtsTextLayoutUpdate = if (audioState.activeChapterId == currentChapter.id) {
+                                                            ReaderTextTapOutcome.NO_OP -> Unit
+                                                        }
+                                                    }
+                                                    val onTtsLayoutCh: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? =
+                                                        if (audioState.activeChapterId == currentChapter.id) {
                                                             { layout, coords, globalOffset ->
                                                                 activeTtsTextLayout = layout
                                                                 activeTtsLayoutCoords = coords
                                                                 activeTtsLayoutChapterId = currentChapter.id
                                                                 activeTtsGlobalOffset = globalOffset
                                                             }
-                                                        } else null,
-                                                        onTtsMediaCoordsUpdate = if (audioState.activeChapterId == currentChapter.id) {
+                                                        } else null
+                                                    val onTtsMediaCh: ((LayoutCoordinates?) -> Unit)? =
+                                                        if (audioState.activeChapterId == currentChapter.id) {
                                                             { coords ->
                                                                 activeTtsMediaCoords = coords
                                                                 activeTtsLayoutChapterId = currentChapter.id
                                                             }
                                                         } else null
-                                                    )
+                                                    if (isBilingualCurrent) {
+                                                        BilingualChapterBody(
+                                                            originalText = currentChapter.contentText,
+                                                            translatedText = currentTranslatedText,
+                                                            targetLang = currentChapter.translatedLanguage?.takeIf { it.isNotBlank() }
+                                                                ?: preferences.translationTargetLang,
+                                                            bodyStartOffset = bodyStartOffset,
+                                                            highlights = chapterHighlights,
+                                                            headings = chHeadings,
+                                                            mediaBlocks = chMedia,
+                                                            describingMediaId = describingMediaId,
+                                                            activeSelectionRange = activeSelRange,
+                                                            activeSegmentRange = activeSegForCh,
+                                                            activeWordRange = activeWordForCh,
+                                                            activeBilingualPhase = if (audioState.activeChapterId == currentChapter.id) {
+                                                                audioState.activeBilingualPhase
+                                                            } else null,
+                                                            preferences = preferences,
+                                                            hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                            isReaderChromeHidden = isReaderChromeHidden,
+                                                            onShowCustomMenu = onCustomMenuChapter,
+                                                            onClearSelection = {
+                                                                floatingMenuState = null
+                                                                activeSelection = null
+                                                            },
+                                                            onWordTapped = onWordTappedChapter,
+                                                            onDescribeMedia = { mediaId ->
+                                                                onDescribeChapterMedia(currentChapter.id, mediaId)
+                                                            },
+                                                            onListenMedia = { mediaId ->
+                                                                onListenChapterMedia(currentChapter.id, mediaId)
+                                                            },
+                                                            onTtsTextLayoutUpdate = onTtsLayoutCh,
+                                                            onTtsMediaCoordsUpdate = onTtsMediaCh
+                                                        )
+                                                    } else {
+                                                        ChapterBodyWithMedia(
+                                                            text = displayedText,
+                                                            bodyStartOffset = bodyStartOffset,
+                                                            highlights = chapterHighlights,
+                                                            headings = chHeadings,
+                                                            mediaBlocks = chMedia,
+                                                            describingMediaId = describingMediaId,
+                                                            activeSelectionRange = activeSelRange,
+                                                            activeSegmentRange = activeSegForCh,
+                                                            activeWordRange = activeWordForCh,
+                                                            preferences = preferences,
+                                                            hasOpenSelection = floatingMenuState != null || activeSelection != null,
+                                                            isReaderChromeHidden = isReaderChromeHidden,
+                                                            onShowCustomMenu = onCustomMenuChapter,
+                                                            onClearSelection = {
+                                                                floatingMenuState = null
+                                                                activeSelection = null
+                                                            },
+                                                            onWordTapped = onWordTappedChapter,
+                                                            onDescribeMedia = { mediaId ->
+                                                                onDescribeChapterMedia(currentChapter.id, mediaId)
+                                                            },
+                                                            onListenMedia = { mediaId ->
+                                                                onListenChapterMedia(currentChapter.id, mediaId)
+                                                            },
+                                                            onTtsTextLayoutUpdate = onTtsLayoutCh,
+                                                            onTtsMediaCoordsUpdate = onTtsMediaCh
+                                                        )
+                                                    }
                                                     Spacer(modifier = Modifier.height(28.dp))
                                                     val prevChapter = chapters.getOrNull(currentChapterListIdx - 1)
                                                     val nextChapter = chapters.getOrNull(currentChapterListIdx + 1)
@@ -2468,6 +2687,11 @@ fun ReaderScreen(
                                 onTranslateChapter = onTranslateChapter,
                                 onToggleTranslatedView = { show ->
                                     onToggleTranslatedView(show)
+                                    activeInnerTab = ReaderInnerTab.READ
+                                },
+                                translationDisplayMode = resolvedDisplayMode,
+                                onSelectTranslationDisplayMode = { mode ->
+                                    onTranslationDisplayModeChange(mode)
                                     activeInnerTab = ReaderInnerTab.READ
                                 }
                             )
@@ -3160,6 +3384,11 @@ fun ReaderScreen(
             onSaveSmartBookmark = onSaveSmartBookmark,
             onTranslateChapter = onTranslateChapter,
             onToggleTranslatedView = onToggleTranslatedView,
+            translationDisplayMode = resolvedDisplayMode,
+            onSelectTranslationDisplayMode = { mode ->
+                onTranslationDisplayModeChange(mode)
+                activeInnerTab = ReaderInnerTab.READ
+            },
             onDismiss = { showSmartSheet = false }
         )
     }
@@ -3291,7 +3520,13 @@ fun ReaderScreen(
                 showTranslatorSheet = false
                 activeInnerTab = ReaderInnerTab.READ
             },
+            onSelectTranslationDisplayMode = { mode ->
+                onTranslationDisplayModeChange(mode)
+                showTranslatorSheet = false
+                activeInnerTab = ReaderInnerTab.READ
+            },
             onListenBilingual = {
+                onTranslationDisplayModeChange(TranslationDisplayMode.BILINGUAL)
                 onAudioNarrationModeChange(AudioNarrationMode.BOTH)
                 showTranslatorSheet = false
                 activeInnerTab = ReaderInnerTab.READ
@@ -3689,6 +3924,159 @@ private fun ChapterBodyWithMedia(
                     { layout, coords, localDelta -> cb(layout, coords, tailStart + localDelta) }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun BilingualChapterBody(
+    originalText: String,
+    translatedText: String,
+    targetLang: String,
+    bodyStartOffset: Int,
+    highlights: List<HighlightEntity>,
+    headings: List<ChapterHeading>,
+    mediaBlocks: List<ChapterMediaBlock>,
+    describingMediaId: String?,
+    activeSelectionRange: IntRange?,
+    activeSegmentRange: IntRange?,
+    activeWordRange: IntRange?,
+    activeBilingualPhase: String?,
+    preferences: ReaderPreferences,
+    hasOpenSelection: Boolean,
+    isReaderChromeHidden: Boolean = false,
+    onShowCustomMenu: (Rect, Int, Int) -> Unit,
+    onClearSelection: () -> Unit,
+    onWordTapped: (Int) -> Unit,
+    onDescribeMedia: (String) -> Unit,
+    onListenMedia: (String) -> Unit,
+    onTtsTextLayoutUpdate: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)?,
+    onTtsMediaCoordsUpdate: ((LayoutCoordinates?) -> Unit)?
+) {
+    val start = bodyStartOffset.coerceIn(0, originalText.length)
+    val pairs = remember(originalText, translatedText, start) {
+        alignBilingualParagraphs(
+            originalText = originalText,
+            translatedText = translatedText,
+            originalStartOffset = start
+        )
+    }
+    val sortedMedia = remember(mediaBlocks, start, originalText.length) {
+        mediaBlocks
+            .filter { it.anchorCharEnd > start }
+            .sortedBy { it.anchorCharStart }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        var mediaIdx = 0
+        pairs.forEachIndexed { idx, pair ->
+            while (mediaIdx < sortedMedia.size && sortedMedia[mediaIdx].anchorCharStart <= pair.originalStartOffset) {
+                val block = sortedMedia[mediaIdx]
+                val bStart = block.anchorCharStart.coerceIn(0, originalText.length)
+                val bEnd = block.anchorCharEnd.coerceIn(bStart, originalText.length)
+                val anchorSlice = if (bEnd > bStart) originalText.substring(bStart, bEnd) else ""
+                val isSpeakingBlock = (activeSegmentRange != null && bEnd > bStart &&
+                    activeSegmentRange.first < bEnd && activeSegmentRange.last >= bStart) ||
+                    (activeWordRange != null && bEnd > bStart &&
+                        activeWordRange.first < bEnd && activeWordRange.last >= bStart)
+                if (block.type == ChapterMediaType.TABLE) {
+                    ChapterMediaTableCard(
+                        block = block,
+                        anchorTextSlice = anchorSlice,
+                        anchorGlobalStart = bStart,
+                        activeSegmentRange = if (isSpeakingBlock) activeSegmentRange else null,
+                        activeWordRange = if (isSpeakingBlock) activeWordRange else null,
+                        isTtsActive = isSpeakingBlock,
+                        onListen = { onListenMedia(block.id) },
+                        onTtsTextLayoutUpdate = if (isSpeakingBlock) onTtsTextLayoutUpdate else null,
+                        onTtsMediaCoordsUpdate = if (isSpeakingBlock) onTtsMediaCoordsUpdate else null
+                    )
+                } else {
+                    ChapterMediaImageCard(
+                        block = block,
+                        anchorTextSlice = anchorSlice,
+                        anchorGlobalStart = bStart,
+                        activeSegmentRange = if (isSpeakingBlock) activeSegmentRange else null,
+                        activeWordRange = if (isSpeakingBlock) activeWordRange else null,
+                        isTtsActive = isSpeakingBlock,
+                        isDescribing = describingMediaId == block.id,
+                        onDescribeWithAi = { onDescribeMedia(block.id) },
+                        onListen = { onListenMedia(block.id) },
+                        onTtsTextLayoutUpdate = if (isSpeakingBlock) onTtsTextLayoutUpdate else null,
+                        onTtsMediaCoordsUpdate = if (isSpeakingBlock) onTtsMediaCoordsUpdate else null
+                    )
+                }
+                mediaIdx++
+            }
+            val pStart = pair.originalStartOffset.coerceIn(0, originalText.length)
+            val isSpeakingTranslation = activeBilingualPhase == "TRANSLATION" &&
+                activeSegmentRange != null &&
+                activeSegmentRange.first < pair.originalEndOffset &&
+                activeSegmentRange.last >= pair.originalStartOffset
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChapterSelectableTextBlock(
+                    text = pair.originalText,
+                    globalCharOffset = pStart,
+                    highlights = highlights,
+                    headings = headings,
+                    activeSelectionRange = activeSelectionRange,
+                    activeSegmentRange = activeSegmentRange,
+                    activeWordRange = activeWordRange,
+                    preferences = preferences,
+                    hasOpenSelection = hasOpenSelection,
+                    isReaderChromeHidden = isReaderChromeHidden,
+                    onShowCustomMenu = { rect, s, e -> onShowCustomMenu(rect, pStart + s, pStart + e) },
+                    onClearSelection = onClearSelection,
+                    onWordTapped = { localOff -> if (localOff < 0) onWordTapped(-1) else onWordTapped(pStart + localOff) },
+                    onTtsTextLayoutUpdate = onTtsTextLayoutUpdate?.let { cb ->
+                        { layout, coords, localDelta -> cb(layout, coords, pStart + localDelta) }
+                    }
+                )
+                BilingualTranslatedBlockCard(
+                    translatedText = pair.translatedText,
+                    targetLang = targetLang,
+                    isSpeakingTranslation = isSpeakingTranslation,
+                    showLanguageLabel = idx == 0,
+                    preferences = preferences
+                )
+            }
+        }
+        while (mediaIdx < sortedMedia.size) {
+            val block = sortedMedia[mediaIdx]
+            val bStart = block.anchorCharStart.coerceIn(0, originalText.length)
+            val bEnd = block.anchorCharEnd.coerceIn(bStart, originalText.length)
+            val anchorSlice = if (bEnd > bStart) originalText.substring(bStart, bEnd) else ""
+            val isSpeakingBlock = (activeSegmentRange != null && bEnd > bStart &&
+                activeSegmentRange.first < bEnd && activeSegmentRange.last >= bStart) ||
+                (activeWordRange != null && bEnd > bStart &&
+                    activeWordRange.first < bEnd && activeWordRange.last >= bStart)
+            if (block.type == ChapterMediaType.TABLE) {
+                ChapterMediaTableCard(
+                    block = block,
+                    anchorTextSlice = anchorSlice,
+                    anchorGlobalStart = bStart,
+                    activeSegmentRange = if (isSpeakingBlock) activeSegmentRange else null,
+                    activeWordRange = if (isSpeakingBlock) activeWordRange else null,
+                    isTtsActive = isSpeakingBlock,
+                    onListen = { onListenMedia(block.id) },
+                    onTtsTextLayoutUpdate = if (isSpeakingBlock) onTtsTextLayoutUpdate else null,
+                    onTtsMediaCoordsUpdate = if (isSpeakingBlock) onTtsMediaCoordsUpdate else null
+                )
+            } else {
+                ChapterMediaImageCard(
+                    block = block,
+                    anchorTextSlice = anchorSlice,
+                    anchorGlobalStart = bStart,
+                    activeSegmentRange = if (isSpeakingBlock) activeSegmentRange else null,
+                    activeWordRange = if (isSpeakingBlock) activeWordRange else null,
+                    isTtsActive = isSpeakingBlock,
+                    isDescribing = describingMediaId == block.id,
+                    onDescribeWithAi = { onDescribeMedia(block.id) },
+                    onListen = { onListenMedia(block.id) },
+                    onTtsTextLayoutUpdate = if (isSpeakingBlock) onTtsTextLayoutUpdate else null,
+                    onTtsMediaCoordsUpdate = if (isSpeakingBlock) onTtsMediaCoordsUpdate else null
+                )
+            }
+            mediaIdx++
         }
     }
 }

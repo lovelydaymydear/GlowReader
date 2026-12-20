@@ -45,6 +45,12 @@ enum class AudioNarrationMode(val labelPt: String, val shortLabel: String) {
     BOTH("Ambos (Original + Tradução)", "Ambos")
 }
 
+enum class TranslationDisplayMode(val labelPt: String, val shortLabel: String) {
+    ORIGINAL("Apenas Original", "Original"),
+    BILINGUAL("Original + Tradução", "Bilíngue"),
+    TRANSLATED("Apenas Tradução", "Tradução")
+}
+
 enum class ReaderReadingMode(val labelPt: String, val descriptionPt: String) {
     BY_CHAPTER("Por Capítulo", "Lê um capítulo de cada vez com botões de avançar"),
     CONTINUOUS_VERTICAL("Vertical Contínuo", "Todo o livro em rolagem vertical contínua")
@@ -264,6 +270,7 @@ data class ReaderPreferences(
     val isBoldText: Boolean = false,
     val autoScrollSpeed: Float = 1.0f,
     val audioNarrationMode: AudioNarrationMode = AudioNarrationMode.ORIGINAL,
+    val translationDisplayMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL,
     val readingMode: ReaderReadingMode = ReaderReadingMode.BY_CHAPTER,
     val readerLayoutStyle: ReaderLayoutStyle = ReaderLayoutStyle.GLOW_GLASS,
     val appTabPosition: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
@@ -408,6 +415,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val OFFLINE_AUDIO_RETENTION_DAYS = intPreferencesKey("offline_audio_retention_days")
         val PREFER_LIVE_VOICE_ON_MISMATCH = booleanPreferencesKey("prefer_live_voice_on_mismatch")
         val TRANSLATION_LANG = stringPreferencesKey("translation_lang")
+        val TRANSLATION_DISPLAY_MODE = stringPreferencesKey("translation_display_mode")
         val PRONUNCIATION_RULES = stringPreferencesKey("pronunciation_rules_json")
         val TTS_NOTIFICATION_ENABLED = booleanPreferencesKey("tts_notification_enabled")
         val AUTO_CHECK_FICS_ON_STARTUP = booleanPreferencesKey("auto_check_fics_on_startup")
@@ -455,6 +463,13 @@ class ReaderPreferencesStore(private val context: Context) {
         val narrationMode = AudioNarrationMode.entries.firstOrNull {
             it.name == prefs[Keys.NARRATION_MODE]
         } ?: AudioNarrationMode.ORIGINAL
+        val translationDisplayMode = TranslationDisplayMode.entries.firstOrNull {
+            it.name == prefs[Keys.TRANSLATION_DISPLAY_MODE]
+        } ?: if (narrationMode == AudioNarrationMode.BOTH) {
+            TranslationDisplayMode.BILINGUAL
+        } else {
+            TranslationDisplayMode.ORIGINAL
+        }
         val readingMode = ReaderReadingMode.entries.firstOrNull {
             it.name == prefs[Keys.READING_MODE]
         } ?: ReaderReadingMode.BY_CHAPTER
@@ -521,6 +536,7 @@ class ReaderPreferencesStore(private val context: Context) {
             isBoldText = prefs[Keys.BOLD_TEXT] ?: false,
             autoScrollSpeed = prefs[Keys.AUTOSCROLL_SPEED].safeFiniteCoerced(1.0f, 0.4f, 3.0f),
             audioNarrationMode = narrationMode,
+            translationDisplayMode = translationDisplayMode,
             readingMode = readingMode,
             readerLayoutStyle = readerLayoutStyle,
             appTabPosition = appTabPosition,
@@ -650,6 +666,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setAudioNarrationMode(mode: AudioNarrationMode) {
         context.readerDataStore.edit { it[Keys.NARRATION_MODE] = mode.name }
+    }
+
+    suspend fun setTranslationDisplayMode(mode: TranslationDisplayMode) {
+        context.readerDataStore.edit { it[Keys.TRANSLATION_DISPLAY_MODE] = mode.name }
     }
 
     suspend fun setReadingMode(mode: ReaderReadingMode) {

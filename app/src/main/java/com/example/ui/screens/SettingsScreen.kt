@@ -118,6 +118,7 @@ import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
@@ -190,6 +191,7 @@ fun SettingsScreen(
     onBoldTextChange: (Boolean) -> Unit,
     onAutoScrollSpeedChange: (Float) -> Unit,
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
+    onTranslationDisplayModeChange: (TranslationDisplayMode) -> Unit = {},
     onTranslationLangChange: (String) -> Unit,
     onAiProviderChange: (AiProviderOption) -> Unit = {},
     onAiApiKeyChange: (AiProviderOption, String) -> Unit = { _, _ -> },
@@ -2070,6 +2072,25 @@ fun SettingsScreen(
                                     label = { Text(label, maxLines = 1) },
                                     modifier = Modifier.testTag("settings_word_translator_$id")
                                 )
+                            }
+                        }
+                        Text(
+                            text = "Exibição traduzida no leitor",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            TranslationDisplayMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = preferences.translationDisplayMode == mode,
+                                    onClick = { onTranslationDisplayModeChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        idx,
+                                        TranslationDisplayMode.entries.size
+                                    ),
+                                    modifier = Modifier.testTag("settings_translation_display_${mode.name.lowercase()}")
+                                ) {
+                                    Text(mode.shortLabel, maxLines = 1)
+                                }
                             }
                         }
                         SettingsSwitchRow(

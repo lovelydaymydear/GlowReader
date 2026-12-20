@@ -1886,6 +1886,9 @@ private fun ReaderTabHost(
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
     val currentVoiceSig = rememberCurrentVoiceSignature(preferences, audioState, viewModel)
     val chapterRepeatActions = rememberChapterRepeatActions(viewModel)
+    val bindings = remember(viewModel, onRequestNotifPermission) {
+        ReaderHostBindings(viewModel, onRequestNotifPermission)
+    }
     ReaderScreen(
         book = book,
         chapters = chapters,
@@ -1914,179 +1917,318 @@ private fun ReaderTabHost(
         pendingScrollRatio = pendingScrollRatio,
         pendingScrollTarget = pendingScrollTarget,
         geminiChatMessages = geminiChatMessages,
-        onSelectChapter = { idx -> viewModel.selectChapter(idx) },
-        onContinuousVisibleChapter = viewModel::updateContinuousVisibleChapter,
-        onSaveReadingPosition = viewModel::saveReadingPosition,
-        onJumpToLocation = viewModel::jumpToLocation,
-        onTogglePdfReflow = viewModel::togglePdfReflow,
-        onExtractPdfPageWithGemini = { bmp, pageIdx -> viewModel.extractPdfPageWithGemini(bmp, pageIdx) },
-        onConvertPdfToEpub = { viewModel.convertActivePdfToEpub() },
-        onRepairReflowWithAi = { viewModel.repairCurrentChapterWithAi() },
-        onDescribeChapterMedia = viewModel::describeChapterMediaWithAi,
-        onListenChapterMedia = viewModel::speakChapterMediaBlock,
-        onTogglePlayPause = { offset, chIdx -> viewModel.togglePlayCurrentChapter(offset, chIdx) },
-        onSeekAudioFraction = viewModel::seekAudioToFraction,
-        onSkipSegment = viewModel::skipAudioSegment,
-        onDownloadCurrentChapterAudio = { viewModel.downloadCurrentChapterAudio() },
-        onDownloadChaptersAudio = { indices -> viewModel.downloadChaptersAudio(indices) },
-        onRedownloadChaptersWithCurrentVoice = { indices -> viewModel.downloadChaptersAudio(indices, forceOverwrite = true) },
-        onDownloadEntireBookAudio = viewModel::downloadEntireBookAudio,
+        onSelectChapter = bindings.selectChapter,
+        onContinuousVisibleChapter = bindings.continuousVisibleChapter,
+        onSaveReadingPosition = bindings.saveReadingPosition,
+        onJumpToLocation = bindings.jumpToLocation,
+        onTogglePdfReflow = bindings.togglePdfReflow,
+        onExtractPdfPageWithGemini = bindings.extractPdfPageWithGemini,
+        onConvertPdfToEpub = bindings.convertPdfToEpub,
+        onRepairReflowWithAi = bindings.repairReflowWithAi,
+        onDescribeChapterMedia = bindings.describeChapterMedia,
+        onListenChapterMedia = bindings.listenChapterMedia,
+        onTogglePlayPause = bindings.togglePlayPause,
+        onSeekAudioFraction = bindings.seekAudioFraction,
+        onSkipSegment = bindings.skipSegment,
+        onDownloadCurrentChapterAudio = bindings.downloadCurrentChapterAudio,
+        onDownloadChaptersAudio = bindings.downloadChaptersAudio,
+        onRedownloadChaptersWithCurrentVoice = bindings.redownloadChaptersWithCurrentVoice,
+        onDownloadEntireBookAudio = bindings.downloadEntireBookAudio,
         currentVoiceKey = currentVoiceSig.voiceKey,
         currentVoiceLabel = currentVoiceSig.displayName,
         offlineAudioMetaByChapterId = offlineAudioMetaByChapterId,
-        onOfflineAudioRetentionDaysChange = viewModel::setOfflineAudioRetentionDays,
-        onPreferLiveVoiceOnMismatchChange = viewModel::setPreferLiveVoiceOnMismatch,
-        onDeleteChaptersOfflineAudio = viewModel::deleteChaptersOfflineAudio,
-        onDeleteBookOfflineAudio = viewModel::deleteBookOfflineAudio,
+        onOfflineAudioRetentionDaysChange = bindings.offlineAudioRetentionDaysChange,
+        onPreferLiveVoiceOnMismatchChange = bindings.preferLiveVoiceOnMismatchChange,
+        onDeleteChaptersOfflineAudio = bindings.deleteChaptersOfflineAudio,
+        onDeleteBookOfflineAudio = bindings.deleteBookOfflineAudio,
         onExportChaptersAudio = onExportChaptersAudio,
         onExportChaptersAudioToFolder = onExportChaptersAudioToFolder,
-        onCancelBatchDownload = viewModel::cancelBatchAudioDownload,
-        onResumePausedBatchDownload = viewModel::resumePausedBatchAudioDownload,
-        onDiscardPausedBatchDownload = viewModel::discardPausedBatchAudioDownload,
-        onCycleSpeechRate = {
-            val nextRate = when {
-                preferences.ttsSpeechRate < 1.0f -> 1.0f
-                preferences.ttsSpeechRate < 1.25f -> 1.25f
-                preferences.ttsSpeechRate < 1.5f -> 1.5f
-                preferences.ttsSpeechRate < 1.8f -> 1.8f
-                else -> 0.85f
-            }
-            viewModel.setTtsRate(nextRate)
-        },
-        onSwitchTtsEngine = viewModel::switchTtsEngine,
-        onTtsUseMicrosoftOnlineChange = viewModel::setTtsUseMicrosoftOnline,
-        onTtsOnlineBackendChange = viewModel::setTtsOnlineBackend,
-        onTtsNeuralOfflineChange = viewModel::setTtsNeuralOfflineEnabled,
+        onCancelBatchDownload = bindings.cancelBatchDownload,
+        onResumePausedBatchDownload = bindings.resumePausedBatchDownload,
+        onDiscardPausedBatchDownload = bindings.discardPausedBatchDownload,
+        onCycleSpeechRate = { bindings.cycleSpeechRate(preferences.ttsSpeechRate) },
+        onSwitchTtsEngine = bindings.switchTtsEngine,
+        onTtsUseMicrosoftOnlineChange = bindings.ttsUseMicrosoftOnlineChange,
+        onTtsOnlineBackendChange = bindings.ttsOnlineBackendChange,
+        onTtsNeuralOfflineChange = bindings.ttsNeuralOfflineChange,
         neuralVoiceActions = neuralVoiceActions,
-        onSelectTtsVoice = viewModel::selectTtsVoice,
-        onSelectAndroidDialogueVoice = viewModel::setAndroidDialogueVoice,
-        onSelectMsNarrationVoice = viewModel::setMsNarrationVoice,
-        onSelectMsDialogueVoice = viewModel::setMsDialogueVoice,
-        onTtsDialogueVoiceEnabledChange = viewModel::setTtsDialogueVoiceEnabled,
-        onRefreshMsVoices = viewModel::refreshMicrosoftVoices,
-        onPreviewVoice = viewModel::previewTtsVoice,
-        onPreviewMsVoice = viewModel::previewMsVoice,
-        onSpeechRateChange = viewModel::setTtsRate,
-        onPitchChange = viewModel::setTtsPitch,
-        onTtsNotificationChange = viewModel::setTtsNotificationEnabled,
-        onTtsReadFiguresAndTablesChange = viewModel::setTtsReadFiguresAndTables,
-        onTtsVoiceQualityChange = viewModel::setTtsVoiceQuality,
-        onTtsExpressivenessChange = viewModel::setTtsExpressiveness,
-        onTtsSentencePauseMsChange = viewModel::setTtsSentencePauseMs,
-        onTtsPreloadChaptersChange = { enabled ->
-            if (enabled) onRequestNotifPermission()
-            viewModel.setTtsPreloadChapters(enabled)
-        },
-        onTtsPrefetchThreadsChange = viewModel::setTtsPrefetchThreads,
-        onTtsUseGeminiExpressiveChange = viewModel::setTtsUseGeminiExpressive,
-        onTtsGeminiVoiceNameChange = viewModel::setTtsGeminiVoiceName,
-        onTtsGeminiApiKeyChange = viewModel::setTtsGeminiApiKey,
-        onUpsertPronunciationRule = viewModel::upsertPronunciationRule,
-        onRemovePronunciationRule = viewModel::removePronunciationRule,
-        onPreviewPronunciation = viewModel::previewPronunciation,
-        onStartSleepMinutes = viewModel::startSleepTimerMinutes,
-        onStartSleepChapters = viewModel::startSleepTimerChapters,
-        onCancelSleepTimer = viewModel::cancelSleepTimer,
-        onListenBookNotes = { viewModel.listenHighlightNotes(startHighlightId = null, chapterOnly = false) },
-        onListenNoteText = viewModel::listenNoteText,
-        onToggleNotesAudioPlayPause = viewModel::toggleNotesAudioPlayPause,
-        onSkipNoteAudio = viewModel::skipNoteAudio,
-        onStopNotesAudio = viewModel::stopNotesAudio,
-        onReadingModeChange = viewModel::setReadingMode,
-        onReaderLayoutStyleChange = viewModel::setReaderLayoutStyle,
-        onAppTabPositionChange = viewModel::setAppTabPosition,
-        onAppIconPackChange = viewModel::setAppIconPack,
-        onPlayerVisualStyleChange = viewModel::setPlayerVisualStyle,
-        onAudiobookPlayerModeChange = viewModel::setAudiobookPlayerMode,
-        onAudiobookPlayerShowTextChange = viewModel::setAudiobookPlayerShowText,
-        onAudiobookPlayerLayoutChange = viewModel::setAudiobookPlayerLayout,
+        onSelectTtsVoice = bindings.selectTtsVoice,
+        onSelectAndroidDialogueVoice = bindings.selectAndroidDialogueVoice,
+        onSelectMsNarrationVoice = bindings.selectMsNarrationVoice,
+        onSelectMsDialogueVoice = bindings.selectMsDialogueVoice,
+        onTtsDialogueVoiceEnabledChange = bindings.ttsDialogueVoiceEnabledChange,
+        onRefreshMsVoices = bindings.refreshMsVoices,
+        onPreviewVoice = bindings.previewVoice,
+        onPreviewMsVoice = bindings.previewMsVoice,
+        onSpeechRateChange = bindings.speechRateChange,
+        onPitchChange = bindings.pitchChange,
+        onTtsNotificationChange = bindings.ttsNotificationChange,
+        onTtsReadFiguresAndTablesChange = bindings.ttsReadFiguresAndTablesChange,
+        onTtsVoiceQualityChange = bindings.ttsVoiceQualityChange,
+        onTtsExpressivenessChange = bindings.ttsExpressivenessChange,
+        onTtsSentencePauseMsChange = bindings.ttsSentencePauseMsChange,
+        onTtsPreloadChaptersChange = bindings.ttsPreloadChaptersChange,
+        onTtsPrefetchThreadsChange = bindings.ttsPrefetchThreadsChange,
+        onTtsUseGeminiExpressiveChange = bindings.ttsUseGeminiExpressiveChange,
+        onTtsGeminiVoiceNameChange = bindings.ttsGeminiVoiceNameChange,
+        onTtsGeminiApiKeyChange = bindings.ttsGeminiApiKeyChange,
+        onUpsertPronunciationRule = bindings.upsertPronunciationRule,
+        onRemovePronunciationRule = bindings.removePronunciationRule,
+        onPreviewPronunciation = bindings.previewPronunciation,
+        onStartSleepMinutes = bindings.startSleepMinutes,
+        onStartSleepChapters = bindings.startSleepChapters,
+        onCancelSleepTimer = bindings.cancelSleepTimer,
+        onListenBookNotes = bindings.listenBookNotes,
+        onListenNoteText = bindings.listenNoteText,
+        onToggleNotesAudioPlayPause = bindings.toggleNotesAudioPlayPause,
+        onSkipNoteAudio = bindings.skipNoteAudio,
+        onStopNotesAudio = bindings.stopNotesAudio,
+        onReadingModeChange = bindings.readingModeChange,
+        onReaderLayoutStyleChange = bindings.readerLayoutStyleChange,
+        onAppTabPositionChange = bindings.appTabPositionChange,
+        onAppIconPackChange = bindings.appIconPackChange,
+        onPlayerVisualStyleChange = bindings.playerVisualStyleChange,
+        onAudiobookPlayerModeChange = bindings.audiobookPlayerModeChange,
+        onAudiobookPlayerShowTextChange = bindings.audiobookPlayerShowTextChange,
+        onAudiobookPlayerLayoutChange = bindings.audiobookPlayerLayoutChange,
         isAudiobookFullscreen = isAudiobookFullscreen,
         onAudiobookFullscreenChange = onAudiobookFullscreenChange,
-        onAutoHideTabsOnReadChange = viewModel::setAutoHideTabsOnRead,
-        onTapWordQuickMenuChange = viewModel::setTapWordQuickMenuEnabled,
-        onShowPageFrameChange = viewModel::setShowPageFrame,
+        onAutoHideTabsOnReadChange = bindings.autoHideTabsOnReadChange,
+        onTapWordQuickMenuChange = bindings.tapWordQuickMenuChange,
+        onShowPageFrameChange = bindings.showPageFrameChange,
         hasOuterBottomBar = hasOuterBottomBar,
-        onSelectTheme = viewModel::setThemeMode,
-        onSelectAccentColor = viewModel::setAccentColor,
-        onDefaultHighlightStyleChange = viewModel::setDefaultHighlightStyle,
-        onHighlightOpacityChange = viewModel::setHighlightOpacity,
-        onAddCustomHighlightColor = viewModel::addCustomHighlightColor,
-        onRemoveCustomHighlightColor = viewModel::removeCustomHighlightColor,
-        onSelectFont = viewModel::setFontOption,
-        onFontSizeChange = viewModel::setFontSize,
-        onLineHeightChange = viewModel::setLineHeight,
-        onLetterSpacingChange = viewModel::setLetterSpacing,
-        onParagraphSpacingChange = viewModel::setParagraphSpacing,
-        onHorizontalPaddingChange = viewModel::setHorizontalPadding,
-        onTextAlignChange = viewModel::setTextAlign,
-        onBoldTextChange = viewModel::setBoldText,
-        onAutoScrollSpeedChange = viewModel::setAutoScrollSpeed,
-        onAudioNarrationModeChange = viewModel::setAudioNarrationMode,
-        onTranslationLangChange = viewModel::setTranslationLanguage,
-        onAnalyzeChapter = viewModel::analyzeCurrentChapterSmart,
-        onGenerateSmartIndex = viewModel::generateSmartIndexForActiveBook,
+        onSelectTheme = bindings.selectTheme,
+        onSelectAccentColor = bindings.selectAccentColor,
+        onDefaultHighlightStyleChange = bindings.defaultHighlightStyleChange,
+        onHighlightOpacityChange = bindings.highlightOpacityChange,
+        onAddCustomHighlightColor = bindings.addCustomHighlightColor,
+        onRemoveCustomHighlightColor = bindings.removeCustomHighlightColor,
+        onSelectFont = bindings.selectFont,
+        onFontSizeChange = bindings.fontSizeChange,
+        onLineHeightChange = bindings.lineHeightChange,
+        onLetterSpacingChange = bindings.letterSpacingChange,
+        onParagraphSpacingChange = bindings.paragraphSpacingChange,
+        onHorizontalPaddingChange = bindings.horizontalPaddingChange,
+        onTextAlignChange = bindings.textAlignChange,
+        onBoldTextChange = bindings.boldTextChange,
+        onAutoScrollSpeedChange = bindings.autoScrollSpeedChange,
+        onAudioNarrationModeChange = bindings.audioNarrationModeChange,
+        onTranslationLangChange = bindings.translationLangChange,
+        onAnalyzeChapter = bindings.analyzeChapter,
+        onGenerateSmartIndex = bindings.generateSmartIndex,
         onCheckBookUpdates = { book?.id?.let { viewModel.checkUpdatesForBook(it, silentIfNone = false) } },
-        onSaveSmartBookmark = viewModel::saveSmartBookmarkSuggestion,
-        onTranslateChapter = viewModel::translateCurrentChapter,
-        onToggleTranslatedView = viewModel::toggleTranslationView,
-        onLookupDictionary = { term, sentence -> viewModel.lookupWordOrPhrase(term, sentence) },
-        onBookSearchQueryChange = viewModel::updateBookSearchQuery,
-        onSelectSearchMatch = viewModel::jumpToSearchMatch,
-        onConsumePendingScrollRatio = viewModel::consumePendingScrollRatio,
-        onSendGeminiMessage = viewModel::sendGeminiReaderMessage,
-        onClearGeminiChat = viewModel::clearGeminiChat,
-        onSelectAiProvider = viewModel::setAiProvider,
-        onSelectAiModel = viewModel::setAiModelOverride,
-        onSaveAiApiKey = viewModel::setAiApiKey,
-        onPreferredTranslatorEngineChange = viewModel::setPreferredTranslatorEngine,
-        onPreferredWordTranslatorEngineChange = viewModel::setPreferredWordTranslatorEngine,
-        onBilingualAutoVoiceChange = viewModel::setBilingualAutoVoice,
+        onSaveSmartBookmark = bindings.saveSmartBookmark,
+        onTranslateChapter = bindings.translateChapter,
+        onToggleTranslatedView = bindings.toggleTranslatedView,
+        onTranslationDisplayModeChange = bindings.translationDisplayModeChange,
+        onLookupDictionary = bindings.lookupDictionary,
+        onBookSearchQueryChange = bindings.bookSearchQueryChange,
+        onSelectSearchMatch = bindings.selectSearchMatch,
+        onConsumePendingScrollRatio = bindings.consumePendingScrollRatio,
+        onSendGeminiMessage = bindings.sendGeminiMessage,
+        onClearGeminiChat = bindings.clearGeminiChat,
+        onSelectAiProvider = bindings.selectAiProvider,
+        onSelectAiModel = bindings.selectAiModel,
+        onSaveAiApiKey = bindings.saveAiApiKey,
+        onPreferredTranslatorEngineChange = bindings.preferredTranslatorEngineChange,
+        onPreferredWordTranslatorEngineChange = bindings.preferredWordTranslatorEngineChange,
+        onBilingualAutoVoiceChange = bindings.bilingualAutoVoiceChange,
         bookTranslationProgress = bookTranslationProgress,
-        onTranslateEntireBook = viewModel::translateEntireBook,
-        onCancelBookTranslation = viewModel::cancelBookTranslation,
-        onListenFromHereOffset = { offset, chIdx ->
-            viewModel.togglePlayCurrentChapter(offset, chIdx, forceStart = true)
-        },
-        onEditChapterTextRange = viewModel::editOrRemoveChapterRange,
-        onSkipWordForTts = viewModel::addSkippedTtsWord,
-        onLookupDictionaryWithSource = { term, sentence, src -> viewModel.lookupWordOrPhrase(term, sentence, src) },
-        onTranslateSelectionInline = viewModel::translateQuickSelection,
-        onExtractPdfPageOcr = { bmp, pageIdx, lang, useAi ->
-            viewModel.extractPdfPageOcr(
-                bitmap = bmp,
-                pageNumber = pageIdx,
-                ocrLanguage = lang,
-                useAiVision = useAi
-            )
-        },
-        onCalibratePdfPageBoxes = { bmp, pageIdx, lang ->
-            viewModel.calibratePdfPageBoxes(
-                bitmap = bmp,
-                pageNumber = pageIdx,
-                ocrLanguage = lang
-            )
-        },
-        onPdfNaturalScrollVerticalChange = viewModel::setPdfNaturalScrollVertical,
-        onOcrLanguageChange = viewModel::setOcrLanguage,
+        onTranslateEntireBook = bindings.translateEntireBook,
+        onCancelBookTranslation = bindings.cancelBookTranslation,
+        onListenFromHereOffset = bindings.listenFromHereOffset,
+        onEditChapterTextRange = bindings.editChapterTextRange,
+        onSkipWordForTts = bindings.skipWordForTts,
+        onLookupDictionaryWithSource = bindings.lookupDictionaryWithSource,
+        onTranslateSelectionInline = bindings.translateSelectionInline,
+        onExtractPdfPageOcr = bindings.extractPdfPageOcr,
+        onCalibratePdfPageBoxes = bindings.calibratePdfPageBoxes,
+        onPdfNaturalScrollVerticalChange = bindings.pdfNaturalScrollVerticalChange,
+        onOcrLanguageChange = bindings.ocrLanguageChange,
         onOpenAiSettings = onOpenAiSettings,
-        onSaveHighlight = { s, e, txt, note, color, markStyle, chIdx ->
-            viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)
-        },
-        onUpdateExistingHighlight = { id, note, color, markStyle, s, e, txt ->
-            viewModel.updateHighlight(id, note, color, markStyle, s, e, txt)
-        },
-        onRemoveHighlightsInRange = viewModel::deleteHighlightsInRange,
-        onAddBookmark = { title, snippet, offset, chIdx ->
-            viewModel.addManualBookmark(title, snippet, offset, chIdx)
-        },
+        onSaveHighlight = bindings.saveHighlight,
+        onUpdateExistingHighlight = bindings.updateExistingHighlight,
+        onRemoveHighlightsInRange = bindings.removeHighlightsInRange,
+        onAddBookmark = bindings.addBookmark,
         onExportEpub = onExportEpub,
         onExportPdf = onExportPdf,
         onExportMarkdown = onExportMarkdown,
         onExportTxt = onExportTxt,
         onExportAllEpisodesToFolder = onExportAllEpisodesToFolder,
-        onOpenExternalReader = { preferPdf -> viewModel.openInExternalReader(preferPdf) },
+        onOpenExternalReader = bindings.openExternalReader,
         onGoToLibrary = onGoToLibrary
     )
+}
+
+private class ReaderHostBindings(
+    private val viewModel: LuminaViewModel,
+    private val onRequestNotifPermission: () -> Unit
+) {
+    val selectChapter: (Int) -> Unit = { idx -> viewModel.selectChapter(idx) }
+    val continuousVisibleChapter: (Int) -> Unit = viewModel::updateContinuousVisibleChapter
+    val saveReadingPosition: (Int, Int) -> Unit = viewModel::saveReadingPosition
+    val jumpToLocation: (Int, Int) -> Unit = viewModel::jumpToLocation
+    val togglePdfReflow: (Boolean) -> Unit = viewModel::togglePdfReflow
+    val extractPdfPageWithGemini: (android.graphics.Bitmap, Int) -> Unit = { bmp, pageIdx ->
+        viewModel.extractPdfPageWithGemini(bmp, pageIdx)
+    }
+    val convertPdfToEpub: () -> Unit = { viewModel.convertActivePdfToEpub() }
+    val repairReflowWithAi: () -> Unit = { viewModel.repairCurrentChapterWithAi() }
+    val describeChapterMedia: (String, String) -> Unit = viewModel::describeChapterMediaWithAi
+    val listenChapterMedia: (String, String) -> Unit = viewModel::speakChapterMediaBlock
+    val togglePlayPause: (Int, Int?) -> Unit = { offset, chIdx ->
+        viewModel.togglePlayCurrentChapter(offset, chIdx)
+    }
+    val seekAudioFraction: (Float) -> Unit = viewModel::seekAudioToFraction
+    val skipSegment: (Int) -> Unit = viewModel::skipAudioSegment
+    val downloadCurrentChapterAudio: () -> Unit = { viewModel.downloadCurrentChapterAudio() }
+    val downloadChaptersAudio: (List<Int>) -> Unit = { indices -> viewModel.downloadChaptersAudio(indices) }
+    val redownloadChaptersWithCurrentVoice: (List<Int>) -> Unit = { indices ->
+        viewModel.downloadChaptersAudio(indices, forceOverwrite = true)
+    }
+    val downloadEntireBookAudio: () -> Unit = viewModel::downloadEntireBookAudio
+    val offlineAudioRetentionDaysChange: (Int) -> Unit = viewModel::setOfflineAudioRetentionDays
+    val preferLiveVoiceOnMismatchChange: (Boolean) -> Unit = viewModel::setPreferLiveVoiceOnMismatch
+    val deleteChaptersOfflineAudio: (List<Int>) -> Unit = viewModel::deleteChaptersOfflineAudio
+    val deleteBookOfflineAudio: () -> Unit = viewModel::deleteBookOfflineAudio
+    val cancelBatchDownload: () -> Unit = viewModel::cancelBatchAudioDownload
+    val resumePausedBatchDownload: () -> Unit = viewModel::resumePausedBatchAudioDownload
+    val discardPausedBatchDownload: () -> Unit = viewModel::discardPausedBatchAudioDownload
+    fun cycleSpeechRate(currentRate: Float) {
+        val nextRate = when {
+            currentRate < 1.0f -> 1.0f
+            currentRate < 1.25f -> 1.25f
+            currentRate < 1.5f -> 1.5f
+            currentRate < 1.8f -> 1.8f
+            else -> 0.85f
+        }
+        viewModel.setTtsRate(nextRate)
+    }
+    val switchTtsEngine: (String) -> Unit = viewModel::switchTtsEngine
+    val ttsUseMicrosoftOnlineChange: (Boolean) -> Unit = viewModel::setTtsUseMicrosoftOnline
+    val ttsOnlineBackendChange: (String) -> Unit = viewModel::setTtsOnlineBackend
+    val ttsNeuralOfflineChange: (Boolean) -> Unit = viewModel::setTtsNeuralOfflineEnabled
+    val selectTtsVoice: (String) -> Unit = viewModel::selectTtsVoice
+    val selectAndroidDialogueVoice: (String) -> Unit = viewModel::setAndroidDialogueVoice
+    val selectMsNarrationVoice: (String) -> Unit = viewModel::setMsNarrationVoice
+    val selectMsDialogueVoice: (String) -> Unit = viewModel::setMsDialogueVoice
+    val ttsDialogueVoiceEnabledChange: (Boolean) -> Unit = viewModel::setTtsDialogueVoiceEnabled
+    val refreshMsVoices: () -> Unit = viewModel::refreshMicrosoftVoices
+    val previewVoice: (Boolean) -> Unit = viewModel::previewTtsVoice
+    val previewMsVoice: (String, String) -> Unit = viewModel::previewMsVoice
+    val speechRateChange: (Float) -> Unit = viewModel::setTtsRate
+    val pitchChange: (Float) -> Unit = viewModel::setTtsPitch
+    val ttsNotificationChange: (Boolean) -> Unit = viewModel::setTtsNotificationEnabled
+    val ttsReadFiguresAndTablesChange: (Boolean) -> Unit = viewModel::setTtsReadFiguresAndTables
+    val ttsVoiceQualityChange: (com.example.data.local.TtsVoiceQuality) -> Unit = viewModel::setTtsVoiceQuality
+    val ttsExpressivenessChange: (com.example.data.local.TtsExpressiveness) -> Unit = viewModel::setTtsExpressiveness
+    val ttsSentencePauseMsChange: (Int) -> Unit = viewModel::setTtsSentencePauseMs
+    val ttsPreloadChaptersChange: (Boolean) -> Unit = { enabled ->
+        if (enabled) onRequestNotifPermission()
+        viewModel.setTtsPreloadChapters(enabled)
+    }
+    val ttsPrefetchThreadsChange: (Int) -> Unit = viewModel::setTtsPrefetchThreads
+    val ttsUseGeminiExpressiveChange: (Boolean) -> Unit = viewModel::setTtsUseGeminiExpressive
+    val ttsGeminiVoiceNameChange: (String) -> Unit = viewModel::setTtsGeminiVoiceName
+    val ttsGeminiApiKeyChange: (String) -> Unit = viewModel::setTtsGeminiApiKey
+    val upsertPronunciationRule: (String, String, Boolean, String?) -> Unit = viewModel::upsertPronunciationRule
+    val removePronunciationRule: (String) -> Unit = viewModel::removePronunciationRule
+    val previewPronunciation: (String) -> Unit = viewModel::previewPronunciation
+    val startSleepMinutes: (Int) -> Unit = viewModel::startSleepTimerMinutes
+    val startSleepChapters: (Int) -> Unit = viewModel::startSleepTimerChapters
+    val cancelSleepTimer: () -> Unit = viewModel::cancelSleepTimer
+    val listenBookNotes: () -> Unit = {
+        viewModel.listenHighlightNotes(startHighlightId = null, chapterOnly = false)
+    }
+    val listenNoteText: (String, String) -> Unit = viewModel::listenNoteText
+    val toggleNotesAudioPlayPause: () -> Unit = viewModel::toggleNotesAudioPlayPause
+    val skipNoteAudio: (Int) -> Unit = viewModel::skipNoteAudio
+    val stopNotesAudio: () -> Unit = viewModel::stopNotesAudio
+    val readingModeChange: (com.example.data.local.ReaderReadingMode) -> Unit = viewModel::setReadingMode
+    val readerLayoutStyleChange: (com.example.data.local.ReaderLayoutStyle) -> Unit = viewModel::setReaderLayoutStyle
+    val appTabPositionChange: (com.example.ui.theme.AppTabPosition) -> Unit = viewModel::setAppTabPosition
+    val appIconPackChange: (com.example.ui.theme.AppIconPack) -> Unit = viewModel::setAppIconPack
+    val playerVisualStyleChange: (com.example.ui.theme.PlayerVisualStyle) -> Unit = viewModel::setPlayerVisualStyle
+    val audiobookPlayerModeChange: (Boolean) -> Unit = viewModel::setAudiobookPlayerMode
+    val audiobookPlayerShowTextChange: (Boolean) -> Unit = viewModel::setAudiobookPlayerShowText
+    val audiobookPlayerLayoutChange: (com.example.data.local.AudiobookPlayerLayout) -> Unit = viewModel::setAudiobookPlayerLayout
+    val autoHideTabsOnReadChange: (Boolean) -> Unit = viewModel::setAutoHideTabsOnRead
+    val tapWordQuickMenuChange: (Boolean) -> Unit = viewModel::setTapWordQuickMenuEnabled
+    val showPageFrameChange: (Boolean) -> Unit = viewModel::setShowPageFrame
+    val selectTheme: (com.example.ui.theme.ReaderThemeMode) -> Unit = viewModel::setThemeMode
+    val selectAccentColor: (com.example.ui.theme.AccentColorOption) -> Unit = viewModel::setAccentColor
+    val defaultHighlightStyleChange: (com.example.ui.theme.HighlightMarkStyle) -> Unit = viewModel::setDefaultHighlightStyle
+    val highlightOpacityChange: (Float) -> Unit = viewModel::setHighlightOpacity
+    val addCustomHighlightColor: (String, String) -> Unit = viewModel::addCustomHighlightColor
+    val removeCustomHighlightColor: (String) -> Unit = viewModel::removeCustomHighlightColor
+    val selectFont: (com.example.ui.theme.ReaderFontOption) -> Unit = viewModel::setFontOption
+    val fontSizeChange: (Float) -> Unit = viewModel::setFontSize
+    val lineHeightChange: (Float) -> Unit = viewModel::setLineHeight
+    val letterSpacingChange: (Float) -> Unit = viewModel::setLetterSpacing
+    val paragraphSpacingChange: (Float) -> Unit = viewModel::setParagraphSpacing
+    val horizontalPaddingChange: (Float) -> Unit = viewModel::setHorizontalPadding
+    val textAlignChange: (com.example.data.local.ReaderTextAlign) -> Unit = viewModel::setTextAlign
+    val boldTextChange: (Boolean) -> Unit = viewModel::setBoldText
+    val autoScrollSpeedChange: (Float) -> Unit = viewModel::setAutoScrollSpeed
+    val audioNarrationModeChange: (com.example.data.local.AudioNarrationMode) -> Unit = viewModel::setAudioNarrationMode
+    val translationLangChange: (String) -> Unit = viewModel::setTranslationLanguage
+    val analyzeChapter: () -> Unit = viewModel::analyzeCurrentChapterSmart
+    val generateSmartIndex: () -> Unit = viewModel::generateSmartIndexForActiveBook
+    val saveSmartBookmark: (com.example.data.remote.SmartBookmarkSuggestion) -> Unit = viewModel::saveSmartBookmarkSuggestion
+    val translateChapter: (String) -> Unit = viewModel::translateCurrentChapter
+    val toggleTranslatedView: (Boolean) -> Unit = viewModel::toggleTranslationView
+    val translationDisplayModeChange: (com.example.data.local.TranslationDisplayMode) -> Unit = viewModel::setTranslationDisplayMode
+    val lookupDictionary: (String, String) -> Unit = { term, sentence -> viewModel.lookupWordOrPhrase(term, sentence) }
+    val bookSearchQueryChange: (String) -> Unit = viewModel::updateBookSearchQuery
+    val selectSearchMatch: (com.example.ui.ChapterSearchMatch) -> Unit = viewModel::jumpToSearchMatch
+    val consumePendingScrollRatio: () -> Unit = viewModel::consumePendingScrollRatio
+    val sendGeminiMessage: (String) -> Unit = viewModel::sendGeminiReaderMessage
+    val clearGeminiChat: () -> Unit = viewModel::clearGeminiChat
+    val selectAiProvider: (com.example.data.local.AiProviderOption) -> Unit = viewModel::setAiProvider
+    val selectAiModel: (com.example.data.local.AiProviderOption, String) -> Unit = viewModel::setAiModelOverride
+    val saveAiApiKey: (com.example.data.local.AiProviderOption, String) -> Unit = viewModel::setAiApiKey
+    val preferredTranslatorEngineChange: (String) -> Unit = viewModel::setPreferredTranslatorEngine
+    val preferredWordTranslatorEngineChange: (String) -> Unit = viewModel::setPreferredWordTranslatorEngine
+    val bilingualAutoVoiceChange: (Boolean) -> Unit = viewModel::setBilingualAutoVoice
+    val translateEntireBook: (String) -> Unit = viewModel::translateEntireBook
+    val cancelBookTranslation: () -> Unit = viewModel::cancelBookTranslation
+    val listenFromHereOffset: (Int, Int) -> Unit = { offset, chIdx ->
+        viewModel.togglePlayCurrentChapter(offset, chIdx, forceStart = true)
+    }
+    val editChapterTextRange: (Int, Int, Int, String) -> Unit = viewModel::editOrRemoveChapterRange
+    val skipWordForTts: (String) -> Unit = viewModel::addSkippedTtsWord
+    val lookupDictionaryWithSource: (String, String, String?) -> Unit = { term, sentence, src ->
+        viewModel.lookupWordOrPhrase(term, sentence, src)
+    }
+    val translateSelectionInline: (String, String) -> Unit = viewModel::translateQuickSelection
+    val extractPdfPageOcr: (android.graphics.Bitmap, Int, String, Boolean) -> Unit = { bmp, pageIdx, lang, useAi ->
+        viewModel.extractPdfPageOcr(
+            bitmap = bmp,
+            pageNumber = pageIdx,
+            ocrLanguage = lang,
+            useAiVision = useAi
+        )
+    }
+    val calibratePdfPageBoxes: (android.graphics.Bitmap, Int, String) -> Unit = { bmp, pageIdx, lang ->
+        viewModel.calibratePdfPageBoxes(
+            bitmap = bmp,
+            pageNumber = pageIdx,
+            ocrLanguage = lang
+        )
+    }
+    val pdfNaturalScrollVerticalChange: (Boolean) -> Unit = viewModel::setPdfNaturalScrollVertical
+    val ocrLanguageChange: (String) -> Unit = viewModel::setOcrLanguage
+    val saveHighlight: (Int, Int, String, String, String, com.example.ui.theme.HighlightMarkStyle, Int?) -> Unit = { s, e, txt, note, color, markStyle, chIdx ->
+        viewModel.addHighlight(s, e, txt, note, color, markStyle, chIdx)
+    }
+    val updateExistingHighlight: (String, String, String, com.example.ui.theme.HighlightMarkStyle?, Int?, Int?, String?) -> Unit = { id, note, color, markStyle, s, e, txt ->
+        viewModel.updateHighlight(id, note, color, markStyle, s, e, txt)
+    }
+    val removeHighlightsInRange: (Int, Int, Int) -> Unit = viewModel::deleteHighlightsInRange
+    val addBookmark: (String, String, Int, Int?) -> Unit = { title, snippet, offset, chIdx ->
+        viewModel.addManualBookmark(title, snippet, offset, chIdx)
+    }
+    val openExternalReader: (Boolean) -> Unit = { preferPdf -> viewModel.openInExternalReader(preferPdf) }
 }
 
 @Composable
@@ -2176,7 +2318,8 @@ private fun SettingsTabHost(
         onHorizontalPaddingChange = { dp -> viewModel.setHorizontalPadding(dp) },
         onBoldTextChange = { bold -> viewModel.setBoldText(bold) },
         onAutoScrollSpeedChange = { speed -> viewModel.setAutoScrollSpeed(speed) },
-        onAudioNarrationModeChange = { mode -> viewModel.setAudioNarrationMode(mode) },
+        onAudioNarrationModeChange = viewModel::setAudioNarrationMode,
+        onTranslationDisplayModeChange = viewModel::setTranslationDisplayMode,
         onTranslationLangChange = { lang -> viewModel.setTranslationLanguage(lang) },
         onAiProviderChange = { provider -> viewModel.setAiProvider(provider) },
         onAiApiKeyChange = { provider, key -> viewModel.setAiApiKey(provider, key) },

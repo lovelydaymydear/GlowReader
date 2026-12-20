@@ -103,6 +103,7 @@ import com.example.R
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.PronunciationRule
+import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.parseChapterHeadingsJson
 import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.SmartBookmarkSuggestion
@@ -131,6 +132,14 @@ fun SmartChaptersSheet(
     onSaveSmartBookmark: (SmartBookmarkSuggestion) -> Unit,
     onTranslateChapter: (String) -> Unit,
     onToggleTranslatedView: (Boolean) -> Unit,
+    translationDisplayMode: TranslationDisplayMode = if (showTranslated) {
+        TranslationDisplayMode.TRANSLATED
+    } else {
+        TranslationDisplayMode.ORIGINAL
+    },
+    onSelectTranslationDisplayMode: (TranslationDisplayMode) -> Unit = { mode ->
+        onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
+    },
     onDismiss: () -> Unit
 ) {
     val languages = listOf("Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano", "Japonês")
@@ -335,14 +344,20 @@ fun SmartChaptersSheet(
                 ) {
                     Text("Traduzir Capítulo")
                 }
-                if (!chapter.translatedText.isNullOrBlank() || translationState is AiTaskState.Success) {
-                    OutlinedButton(
-                        onClick = {
-                            onToggleTranslatedView(!showTranslated)
-                            onDismiss()
+            }
+            if (!chapter.translatedText.isNullOrBlank() || translationState is AiTaskState.Success) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    TranslationDisplayMode.entries.forEachIndexed { idx, mode ->
+                        SegmentedButton(
+                            selected = translationDisplayMode == mode,
+                            onClick = {
+                                onSelectTranslationDisplayMode(mode)
+                                onDismiss()
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(idx, TranslationDisplayMode.entries.size)
+                        ) {
+                            Text(mode.shortLabel, maxLines = 1)
                         }
-                    ) {
-                        Text(if (showTranslated) "Ver Original" else "Ver Tradução")
                     }
                 }
             }
