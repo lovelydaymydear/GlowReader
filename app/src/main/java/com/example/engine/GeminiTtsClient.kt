@@ -40,15 +40,34 @@ sealed interface GeminiTtsResult {
 class GeminiQuotaExceededException(message: String) : IllegalStateException(message)
 
 /**
- * Gemini 2.5 Flash Preview TTS client using the user's own API key from AI Settings.
+ * Gemini expressive TTS client using the user's Gemini TTS API key.
+ * Defaults to current Gemini 3.8 Flash-Lite TTS and falls back automatically across
+ * compatible Gemini TTS models on HTTP 404 / retirement responses.
  * Returns 24kHz mono 16-bit PCM resampled cleanly to 48kHz mono PCM with aggressive
  * leading/trailing silence trimming so playback never pauses in dead silence.
  */
 object GeminiTtsClient {
 
-    const val MODEL_ID = "gemini-2.5-flash-preview-tts"
+    const val MODEL_ID = "gemini-3.8-flash-lite-tts"
+    val FALLBACK_MODELS: List<String> = listOf(
+        MODEL_ID,
+        "gemini-3.8-flash-tts",
+        "gemini-2.5-flash-preview-tts"
+    )
     const val INPUT_SAMPLE_RATE = 24_000
     const val OUTPUT_SAMPLE_RATE = 48_000
+
+    @Volatile
+    private var preferredWorkingModel: String? = null
+
+    internal fun candidateModels(): List<String> {
+        val cached = preferredWorkingModel
+        return if (cached != null) {
+            (listOf(cached) + FALLBACK_MODELS).distinct()
+        } else {
+            FALLBACK_MODELS
+        }
+    }
 
     val VOICES: List<GeminiTtsVoice> = listOf(
         GeminiTtsVoice("Kore", "Kore", "Firme e natural"),
@@ -80,7 +99,7 @@ object GeminiTtsClient {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext GeminiTtsResult.Failure(
-                message = "Configure sua chave gratuita da API Gemini em Definições > IA para usar as vozes expressivas.",
+                message = "Configure sua chave gratuita da API Gemini para vozes nas Definições de Voz / Leitor.",
                 isMissingKey = true
             )
         }
@@ -96,53 +115,86 @@ object GeminiTtsClient {
         }
 
         val payload = buildRequestPayload(promptText, voiceName.ifBlank { "Kore" })
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_ID:generateContent?key=$cleanKey"
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val request = Request.Builder()
-            .url(url)
-            .post(payload.toRequestBody(mediaType))
-            .build()
+        val body = payload.toRequestBody(mediaType)
 
-        return@withContext try {
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.code == 429) {
-                    return@use GeminiTtsResult.Failure(
-                        message = "Cota gratuita do Gemini atingida no momento (HTTP 429). Alternando para outra voz.",
-                        isQuotaExceeded = true
-                    )
-                }
-                if (response.code == 400 || response.code == 401 || response.code == 403) {
+        var lastFailure: GeminiTtsResult.Failure? = null
+        for (modelId in candidateModels()) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+            val request = Request.Builder()
+                .url(url)
+                .header("x-goog-api-key", cleanKey)
+                .post(body)
+                .build()
+
+            val attempt = try {
+                client.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (response.code == 429) {
+                        return@use GeminiTtsResult.Failure(
+                            message = "Cota gratuita do Gemini TTS atingida no momento (HTTP 429). Alternando para outra voz.",
+                            isQuotaExceeded = true
+                        )
+                    }
+                    if (response.code == 401 || response.code == 403) {
+                        val apiMsg = runCatching {
+                            JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
+                        }.getOrDefault("")
+                        return@use GeminiTtsResult.Failure(
+                            message = "Chave Gemini TTS recusada (${response.code}). ${apiMsg.take(120)}".trim(),
+                            isMissingKey = true
+                        )
+                    }
                     val apiMsg = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+                        JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
                     }.getOrDefault("")
-                    return@use GeminiTtsResult.Failure(
-                        message = "Chave Gemini recusada (${response.code}). ${apiMsg.take(120)}".trim(),
-                        isMissingKey = response.code == 401 || response.code == 403
+                    val isModelUnavailable = response.code == 404 ||
+                        apiMsg.contains("no longer available", ignoreCase = true) ||
+                        apiMsg.contains("is not found", ignoreCase = true) ||
+                        apiMsg.contains("deprecated", ignoreCase = true)
+                    if (isModelUnavailable) {
+                        lastFailure = GeminiTtsResult.Failure(
+                            "Modelo Gemini TTS ($modelId) indisponível (HTTP ${response.code})."
+                        )
+                        return@use null
+                    }
+                    if (response.code == 400) {
+                        return@use GeminiTtsResult.Failure(
+                            message = "Chave ou requisição Gemini TTS inválida (400). ${apiMsg.take(120)}".trim(),
+                            isMissingKey = false
+                        )
+                    }
+                    if (!response.isSuccessful) {
+                        return@use GeminiTtsResult.Failure(
+                            "Erro Gemini TTS (HTTP ${response.code}): ${apiMsg.take(120)}".trim()
+                        )
+                    }
+
+                    val base64Audio = extractInlineAudioBase64(rawBody)
+                        ?: return@use GeminiTtsResult.Failure("A resposta do Gemini não retornou áudio.")
+                    val rawPcm24k = Base64.decode(base64Audio, Base64.DEFAULT)
+                    if (rawPcm24k.size < 4) {
+                        return@use GeminiTtsResult.Failure("Áudio Gemini vazio ou inválido.")
+                    }
+
+                    preferredWorkingModel = modelId
+                    val (trimmed24k, trimmedMs) = trimPcmSilence(rawPcm24k, INPUT_SAMPLE_RATE)
+                    val pcm48k = upsample24kTo48kLinear(trimmed24k)
+                    GeminiTtsResult.Success(
+                        pcm48kMono = pcm48k,
+                        rawSampleRate = INPUT_SAMPLE_RATE,
+                        leadingTrimmedMs = trimmedMs
                     )
                 }
-                if (!response.isSuccessful) {
-                    return@use GeminiTtsResult.Failure("Erro Gemini TTS (HTTP ${response.code}).")
-                }
-
-                val base64Audio = extractInlineAudioBase64(body)
-                    ?: return@use GeminiTtsResult.Failure("A resposta do Gemini não retornou áudio.")
-                val rawPcm24k = Base64.decode(base64Audio, Base64.DEFAULT)
-                if (rawPcm24k.size < 4) {
-                    return@use GeminiTtsResult.Failure("Áudio Gemini vazio ou inválido.")
-                }
-
-                val (trimmed24k, trimmedMs) = trimPcmSilence(rawPcm24k, INPUT_SAMPLE_RATE)
-                val pcm48k = upsample24kTo48kLinear(trimmed24k)
-                GeminiTtsResult.Success(
-                    pcm48kMono = pcm48k,
-                    rawSampleRate = INPUT_SAMPLE_RATE,
-                    leadingTrimmedMs = trimmedMs
-                )
+            } catch (e: Exception) {
+                GeminiTtsResult.Failure(e.localizedMessage ?: "Falha de rede ao gerar áudio Gemini.")
             }
-        } catch (e: Exception) {
-            GeminiTtsResult.Failure(e.localizedMessage ?: "Falha de rede ao gerar áudio Gemini.")
+
+            if (attempt != null) {
+                return@withContext attempt
+            }
         }
+        return@withContext lastFailure ?: GeminiTtsResult.Failure("Nenhum modelo Gemini TTS disponível no momento.")
     }
 
     internal fun buildRequestPayload(promptText: String, voiceName: String): String {

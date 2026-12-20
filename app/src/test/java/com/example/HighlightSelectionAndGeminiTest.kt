@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.local.AiProviderOption
+import com.example.data.remote.GeminiReaderService
 import com.example.engine.GeminiTtsClient
 import com.example.engine.OnlineTranslatorFallback
 import com.example.engine.PortuguesePhonemizer
@@ -148,5 +150,56 @@ class HighlightSelectionAndGeminiTest {
         assertEquals("MyMemory", OnlineTranslatorFallback.translatorDisplayName("MYMEMORY"))
         assertEquals("LibreTranslate", OnlineTranslatorFallback.translatorDisplayName("LIBRETRANSLATE"))
         assertEquals("IA Configurada", OnlineTranslatorFallback.translatorDisplayName("AI"))
+    }
+
+    @Test
+    fun geminiModels_defaultToActive3xSeriesAndFallbackCleanlyOn404() {
+        assertEquals("gemini-3.5-flash-lite", AiProviderOption.GEMINI_API.defaultModel)
+        assertEquals("gemini-3.5-flash-lite", AiProviderOption.FIREBASE_GEMINI.defaultModel)
+        assertEquals("gemini-3.8-flash-lite-tts", GeminiTtsClient.MODEL_ID)
+
+        val candidatesFromLegacy = GeminiReaderService.buildGeminiFallbackModels("models/gemini-2.5-flash")
+        assertEquals("gemini-2.5-flash", candidatesFromLegacy.first())
+        assertTrue(candidatesFromLegacy.contains("gemini-3.5-flash-lite"))
+        assertTrue(candidatesFromLegacy.contains("gemini-3.6-flash"))
+        assertEquals(candidatesFromLegacy.distinct().size, candidatesFromLegacy.size)
+
+        assertTrue(GeminiReaderService.isGeminiModelUnavailableError(404, ""))
+        assertTrue(
+            GeminiReaderService.isGeminiModelUnavailableError(
+                400,
+                "This model models/gemini-2.5-flash is no longer available to new users."
+            )
+        )
+        assertFalse(GeminiReaderService.isGeminiModelUnavailableError(429, "Quota exceeded"))
+        assertFalse(GeminiReaderService.isGeminiModelUnavailableError(401, "API key invalid"))
+
+        val ttsModels = GeminiTtsClient.FALLBACK_MODELS
+        assertEquals("gemini-3.8-flash-lite-tts", ttsModels.first())
+        assertTrue(ttsModels.contains("gemini-3.8-flash-tts"))
+        assertEquals(ttsModels.distinct().size, ttsModels.size)
+
+        val activeFallbacks = GeminiReaderService.buildGeminiFallbackModels("gemini-3.5-flash-lite")
+        assertFalse(activeFallbacks.contains("gemini-2.5-flash"))
+        assertTrue(activeFallbacks.contains("gemini-3.8-flash-lite"))
+
+        val suggested = GeminiReaderService.extractSuggestedGeminiModel(
+            "This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features."
+        )
+        assertEquals("gemini-3.5-flash-lite", suggested)
+
+        val listJson = """
+            {
+              "models": [
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash-lite-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+        val ranked = GeminiReaderService.parseAndRankDiscoveredGeminiModels(listJson)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"), ranked)
     }
 }

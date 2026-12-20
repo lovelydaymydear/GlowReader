@@ -79,6 +79,11 @@ class GeminiReaderService {
     @Volatile
     var userAiSettings: UserAiSettings = UserAiSettings()
 
+    @Volatile
+    private var resolvedGeminiFallbackTriple: Triple<Int, String, String>? = null
+
+    private val discoveredModelsByKey = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(25, TimeUnit.SECONDS)
@@ -88,7 +93,23 @@ class GeminiReaderService {
     }
 
     private fun resolveFirebaseGeminiModelName(): String =
-        userAiSettings.modelFor(AiProviderOption.FIREBASE_GEMINI).ifBlank { "gemini-2.5-flash" }
+        userAiSettings.modelFor(AiProviderOption.FIREBASE_GEMINI)
+            .trim()
+            .removePrefix("models/")
+            .ifBlank { DEFAULT_GEMINI_MODEL }
+
+    private fun effectiveGeminiApiModel(requested: String, apiKey: String = ""): String {
+        val clean = requested.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+        val cached = resolvedGeminiFallbackTriple
+        return if (cached != null &&
+            cached.first == apiKey.hashCode() &&
+            cached.second.equals(clean, ignoreCase = true)
+        ) {
+            cached.third
+        } else {
+            clean
+        }
+    }
 
     private fun generalModel() =
         Firebase.ai.generativeModel(resolveFirebaseGeminiModelName())
@@ -178,10 +199,26 @@ class GeminiReaderService {
         return try {
             ensureProviderSelected(settings)
             val reply = if (settings.provider == AiProviderOption.FIREBASE_GEMINI) {
+                val fbModel = settings.modelFor(AiProviderOption.FIREBASE_GEMINI)
+                    .trim()
+                    .removePrefix("models/")
+                    .ifBlank { DEFAULT_GEMINI_MODEL }
                 withTimeout(30_000L) {
-                    Firebase.ai.generativeModel(settings.modelFor(AiProviderOption.FIREBASE_GEMINI).ifBlank { "gemini-2.5-flash" })
-                        .generateContent("Responda apenas: Conexão OK.")
-                        .text.orEmpty()
+                    try {
+                        Firebase.ai.generativeModel(fbModel)
+                            .generateContent("Responda apenas: Conexão OK.")
+                            .text.orEmpty()
+                    } catch (e: Exception) {
+                        if (isGeminiModelUnavailableMessage(e.message.orEmpty()) &&
+                            !fbModel.equals(DEFAULT_GEMINI_MODEL, ignoreCase = true)
+                        ) {
+                            Firebase.ai.generativeModel(DEFAULT_GEMINI_MODEL)
+                                .generateContent("Responda apenas: Conexão OK.")
+                                .text.orEmpty()
+                        } else {
+                            throw e
+                        }
+                    }
                 }
             } else {
                 requestCustomProviderText(
@@ -748,32 +785,77 @@ class GeminiReaderService {
 
         when (provider) {
             AiProviderOption.GEMINI_API -> {
-                val url = "${settings.baseUrlFor()}/models/$model:generateContent"
-                val bodyObj = JSONObject().apply {
-                    put("contents", JSONArray().put(
-                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                    ))
-                    if (expectJson) {
-                        put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+                val baseUrl = settings.baseUrlFor()
+                val requestedClean = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+                val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, apiKey)))
+                val tried = LinkedHashSet<String>()
+                var discoveredFetched = false
+                var firstErrMsg: String? = null
+                var lastErrMsg = "Modelo Gemini indisponível."
+                while (queue.isNotEmpty() || !discoveredFetched) {
+                    if (queue.isEmpty()) {
+                        discoveredFetched = true
+                        discoverGeminiGenerateContentModels(baseUrl, apiKey).forEach { discovered ->
+                            if (tried.none { it.equals(discovered, ignoreCase = true) } &&
+                                queue.none { it.equals(discovered, ignoreCase = true) }
+                            ) {
+                                queue.addLast(discovered)
+                            }
+                        }
+                        if (queue.isEmpty()) break
+                    }
+                    val candidateModel = queue.removeFirst()
+                    if (!tried.add(candidateModel.lowercase())) continue
+                    val url = "$baseUrl/models/$candidateModel:generateContent"
+                    val bodyObj = JSONObject().apply {
+                        put("contents", JSONArray().put(
+                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                        ))
+                        if (expectJson) {
+                            put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+                        }
+                    }
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", apiKey)
+                        .post(bodyObj.toString().toRequestBody(jsonMedia))
+                        .build()
+                    val attempt = httpClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            resolvedGeminiFallbackTriple = Triple(apiKey.hashCode(), requestedClean, candidateModel)
+                            val obj = JSONObject(raw)
+                            val text = obj.optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                                ?.optJSONObject(0)
+                                ?.optString("text")
+                                .orEmpty()
+                            Result.success(text)
+                        } else {
+                            val errMsg = "Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}"
+                            if (isGeminiModelUnavailableError(resp.code, raw)) {
+                                if (firstErrMsg == null) firstErrMsg = errMsg
+                                lastErrMsg = errMsg
+                                val suggested = extractSuggestedGeminiModel(raw)
+                                if (suggested != null &&
+                                    tried.none { it.equals(suggested, ignoreCase = true) } &&
+                                    queue.none { it.equals(suggested, ignoreCase = true) }
+                                ) {
+                                    queue.addFirst(suggested)
+                                }
+                                null
+                            } else {
+                                Result.failure(IllegalStateException(errMsg))
+                            }
+                        }
+                    }
+                    if (attempt != null) {
+                        return@withContext attempt.getOrThrow()
                     }
                 }
-                val req = Request.Builder()
-                    .url(url)
-                    .header("x-goog-api-key", apiKey)
-                    .post(bodyObj.toString().toRequestBody(jsonMedia))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}")
-                    val obj = JSONObject(raw)
-                    obj.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        .orEmpty()
-                }
+                error(firstErrMsg ?: lastErrMsg)
             }
 
             AiProviderOption.ANTHROPIC -> {
@@ -867,33 +949,78 @@ class GeminiReaderService {
 
         when (provider) {
             AiProviderOption.GEMINI_API -> {
-                val url = "${settings.baseUrlFor()}/models/$model:generateContent"
-                val parts = JSONArray()
-                    .put(JSONObject().put("inlineData", JSONObject().apply {
-                        put("mimeType", "image/jpeg")
-                        put("data", b64)
-                    }))
-                    .put(JSONObject().put("text", prompt))
-                val bodyObj = JSONObject().put(
-                    "contents",
-                    JSONArray().put(JSONObject().put("parts", parts))
-                )
-                val req = Request.Builder()
-                    .url(url)
-                    .header("x-goog-api-key", apiKey)
-                    .post(bodyObj.toString().toRequestBody(jsonMedia))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}")
-                    JSONObject(raw).optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        .orEmpty()
+                val baseUrl = settings.baseUrlFor()
+                val requestedClean = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+                val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, apiKey)))
+                val tried = LinkedHashSet<String>()
+                var discoveredFetched = false
+                var firstErrMsg: String? = null
+                var lastErrMsg = "Modelo Gemini indisponível."
+                while (queue.isNotEmpty() || !discoveredFetched) {
+                    if (queue.isEmpty()) {
+                        discoveredFetched = true
+                        discoverGeminiGenerateContentModels(baseUrl, apiKey).forEach { discovered ->
+                            if (tried.none { it.equals(discovered, ignoreCase = true) } &&
+                                queue.none { it.equals(discovered, ignoreCase = true) }
+                            ) {
+                                queue.addLast(discovered)
+                            }
+                        }
+                        if (queue.isEmpty()) break
+                    }
+                    val candidateModel = queue.removeFirst()
+                    if (!tried.add(candidateModel.lowercase())) continue
+                    val url = "$baseUrl/models/$candidateModel:generateContent"
+                    val parts = JSONArray()
+                        .put(JSONObject().put("inlineData", JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", b64)
+                        }))
+                        .put(JSONObject().put("text", prompt))
+                    val bodyObj = JSONObject().put(
+                        "contents",
+                        JSONArray().put(JSONObject().put("parts", parts))
+                    )
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", apiKey)
+                        .post(bodyObj.toString().toRequestBody(jsonMedia))
+                        .build()
+                    val attempt = httpClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            resolvedGeminiFallbackTriple = Triple(apiKey.hashCode(), requestedClean, candidateModel)
+                            val text = JSONObject(raw).optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                                ?.optJSONObject(0)
+                                ?.optString("text")
+                                .orEmpty()
+                            Result.success(text)
+                        } else {
+                            val errMsg = "Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}"
+                            if (isGeminiModelUnavailableError(resp.code, raw)) {
+                                if (firstErrMsg == null) firstErrMsg = errMsg
+                                lastErrMsg = errMsg
+                                val suggested = extractSuggestedGeminiModel(raw)
+                                if (suggested != null &&
+                                    tried.none { it.equals(suggested, ignoreCase = true) } &&
+                                    queue.none { it.equals(suggested, ignoreCase = true) }
+                                ) {
+                                    queue.addFirst(suggested)
+                                }
+                                null
+                            } else {
+                                Result.failure(IllegalStateException(errMsg))
+                            }
+                        }
+                    }
+                    if (attempt != null) {
+                        return@withContext attempt.getOrThrow()
+                    }
                 }
+                error(firstErrMsg ?: lastErrMsg)
             }
 
             AiProviderOption.ANTHROPIC -> {
@@ -1018,20 +1145,91 @@ class GeminiReaderService {
         val model = settings.modelFor()
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-        val request = when (provider) {
-            AiProviderOption.GEMINI_API -> {
-                val url = "${settings.baseUrlFor()}/models/$model:streamGenerateContent?alt=sse"
+        if (provider == AiProviderOption.GEMINI_API) {
+            val baseUrl = settings.baseUrlFor()
+            val requestedClean = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+            val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, apiKey)))
+            val tried = LinkedHashSet<String>()
+            var discoveredFetched = false
+            var firstErrMsg: String? = null
+            var lastErrMsg = "Modelo Gemini indisponível."
+            var completed = false
+            while (queue.isNotEmpty() || !discoveredFetched) {
+                if (queue.isEmpty()) {
+                    discoveredFetched = true
+                    discoverGeminiGenerateContentModels(baseUrl, apiKey).forEach { discovered ->
+                        if (tried.none { it.equals(discovered, ignoreCase = true) } &&
+                            queue.none { it.equals(discovered, ignoreCase = true) }
+                        ) {
+                            queue.addLast(discovered)
+                        }
+                    }
+                    if (queue.isEmpty()) break
+                }
+                val candidateModel = queue.removeFirst()
+                if (!tried.add(candidateModel.lowercase())) continue
+                val url = "$baseUrl/models/$candidateModel:streamGenerateContent?alt=sse"
                 val bodyObj = JSONObject().apply {
                     put("contents", JSONArray().put(
                         JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                     ))
                 }
-                Request.Builder()
+                val req = Request.Builder()
                     .url(url)
                     .header("x-goog-api-key", apiKey)
                     .post(bodyObj.toString().toRequestBody(jsonMedia))
                     .build()
+                var retryNextModel = false
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = resp.body?.string().orEmpty()
+                        val errMsg = "Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(errBody)}"
+                        if (isGeminiModelUnavailableError(resp.code, errBody)) {
+                            if (firstErrMsg == null) firstErrMsg = errMsg
+                            lastErrMsg = errMsg
+                            val suggested = extractSuggestedGeminiModel(errBody)
+                            if (suggested != null &&
+                                tried.none { it.equals(suggested, ignoreCase = true) } &&
+                                queue.none { it.equals(suggested, ignoreCase = true) }
+                            ) {
+                                queue.addFirst(suggested)
+                            }
+                            retryNextModel = true
+                            return@use
+                        }
+                        error(errMsg)
+                    }
+                    resolvedGeminiFallbackTriple = Triple(apiKey.hashCode(), requestedClean, candidateModel)
+                    val source = resp.body?.source() ?: error("Stream vazio do provedor.")
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload.isEmpty() || payload == "[DONE]") continue
+                        val chunkText = runCatching {
+                            JSONObject(payload).optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                                ?.optJSONObject(0)
+                                ?.optString("text")
+                                .orEmpty()
+                        }.getOrDefault("")
+                        if (chunkText.isNotEmpty()) {
+                            emit(chunkText)
+                        }
+                    }
+                    completed = true
+                }
+                if (completed) return@flow
+                if (!retryNextModel) break
             }
+            if (!completed) error(firstErrMsg ?: lastErrMsg)
+            return@flow
+        }
+
+        val request = when (provider) {
+            AiProviderOption.GEMINI_API -> error("Unreachable")
             AiProviderOption.ANTHROPIC -> {
                 val url = "${settings.baseUrlFor()}/messages"
                 val bodyObj = JSONObject().apply {
@@ -1144,8 +1342,150 @@ class GeminiReaderService {
         }.getOrDefault(raw.take(180))
     }
 
+    private fun discoverGeminiGenerateContentModels(baseUrl: String, apiKey: String): List<String> {
+        val cacheKey = "${baseUrl.trimEnd('/')}:${apiKey.hashCode()}"
+        discoveredModelsByKey[cacheKey]?.let { return it }
+        val discovered = runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/models")
+                .header("x-goog-api-key", apiKey)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                parseAndRankDiscoveredGeminiModels(resp.body?.string().orEmpty())
+            }
+        }.getOrDefault(emptyList())
+        if (discovered.isNotEmpty()) {
+            discoveredModelsByKey[cacheKey] = discovered
+        }
+        return discovered
+    }
+
     companion object {
         private const val TAG = "GeminiReaderService"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+        fun buildGeminiFallbackModels(requestedModel: String): List<String> {
+            val primary = requestedModel.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+            val candidates = listOf(
+                primary,
+                DEFAULT_GEMINI_MODEL,
+                "gemini-3.8-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-3-flash-preview",
+                "gemini-2.5-flash-lite"
+            )
+            return candidates.distinctBy { it.lowercase() }
+        }
+
+        fun extractSuggestedGeminiModel(rawBody: String): String? {
+            if (rawBody.isBlank()) return null
+            val match = Regex(
+                """(?:use|try|switch to|update.*?to)\s+(?:models/)?(gemini-[a-z0-9._-]+)""",
+                RegexOption.IGNORE_CASE
+            ).find(rawBody) ?: Regex(
+                """models/(gemini-[a-z0-9._-]+)""",
+                RegexOption.IGNORE_CASE
+            ).findAll(rawBody).lastOrNull()
+            return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        fun parseAndRankDiscoveredGeminiModels(rawJson: String): List<String> {
+            if (rawJson.isBlank()) return emptyList()
+            val excludedFragments = listOf(
+                "-tts", "embedding", "imagen", "veo", "aqa",
+                "robotics", "native-audio", "dialog", "computer-use", "deep-research"
+            )
+            val modelObjects = mutableListOf<String>()
+            val modelsKeyIdx = rawJson.indexOf("\"models\"")
+            val arrayStart = if (modelsKeyIdx >= 0) rawJson.indexOf('[', modelsKeyIdx) else rawJson.indexOf('[')
+            if (arrayStart >= 0) {
+                var inStr = false
+                var escaped = false
+                var objDepth = 0
+                var objStart = -1
+                for (i in (arrayStart + 1) until rawJson.length) {
+                    val ch = rawJson[i]
+                    if (escaped) {
+                        escaped = false
+                        continue
+                    }
+                    if (ch == '\\' && inStr) {
+                        escaped = true
+                        continue
+                    }
+                    if (ch == '"') {
+                        inStr = !inStr
+                        continue
+                    }
+                    if (inStr) continue
+                    when (ch) {
+                        '{' -> {
+                            if (objDepth == 0) objStart = i
+                            objDepth++
+                        }
+                        '}' -> {
+                            if (objDepth > 0) objDepth--
+                            if (objDepth == 0 && objStart >= 0) {
+                                modelObjects.add(rawJson.substring(objStart, i + 1))
+                                objStart = -1
+                            }
+                        }
+                        ']' -> if (objDepth == 0) break
+                    }
+                }
+            }
+            val nameRegex = Regex(""""name"\s*:\s*"([^"]+)"""")
+            val methodsRegex = Regex(""""supportedGenerationMethods"\s*:\s*\[([^\]]*)\]""")
+            val usable = buildList {
+                for (objStr in modelObjects) {
+                    val rawName = nameRegex.find(objStr)?.groupValues?.getOrNull(1)
+                        ?.trim()?.removePrefix("models/") ?: continue
+                    if (!rawName.startsWith("gemini-", ignoreCase = true)) continue
+                    val lowerName = rawName.lowercase()
+                    if (excludedFragments.any { lowerName.contains(it) }) continue
+                    val methodsBlock = methodsRegex.find(objStr)?.groupValues?.getOrNull(1).orEmpty()
+                    if (!methodsBlock.contains("\"generateContent\"", ignoreCase = true)) continue
+                    add(rawName)
+                }
+            }.distinctBy { it.lowercase() }
+
+            fun rank(id: String): Int {
+                val l = id.lowercase()
+                return when {
+                    l == "gemini-3.5-flash-lite" -> 0
+                    l == "gemini-3.8-flash-lite" -> 1
+                    l == "gemini-3.8-flash" -> 2
+                    l == "gemini-3.6-flash" -> 3
+                    l.startsWith("gemini-3") && l.contains("flash-lite") -> 4
+                    l.startsWith("gemini-3") && l.contains("flash") -> 5
+                    l.startsWith("gemini-3") -> 6
+                    l == "gemini-2.5-flash-lite" -> 7
+                    l.contains("flash") && !l.contains("2.5-flash") && !l.contains("2.0") && !l.contains("1.5") -> 8
+                    l.contains("pro") && !l.contains("2.5") && !l.contains("1.5") -> 9
+                    l.contains("2.5-flash-lite") -> 10
+                    else -> 20
+                }
+            }
+            return usable.sortedBy(::rank)
+        }
+
+        fun isGeminiModelUnavailableError(httpCode: Int, rawBody: String): Boolean {
+            if (httpCode == 404) return true
+            return isGeminiModelUnavailableMessage(rawBody)
+        }
+
+        fun isGeminiModelUnavailableMessage(message: String): Boolean {
+            if (message.isBlank()) return false
+            val lower = message.lowercase()
+            return lower.contains("no longer available") ||
+                lower.contains("is not found for api version") ||
+                lower.contains("not supported for generatecontent") ||
+                lower.contains("model not found") ||
+                lower.contains("deprecated")
+        }
 
         private fun normalizeForIndexMatch(raw: String): String {
             if (raw.isBlank()) return ""

@@ -182,7 +182,7 @@ enum class AiProviderOption(
     FIREBASE_GEMINI(
         labelPt = "Gemini Integrado (Sem chave)",
         shortLabel = "Gemini App",
-        defaultModel = "gemini-2.5-flash",
+        defaultModel = "gemini-3.5-flash-lite",
         defaultBaseUrl = "",
         requiresApiKey = false,
         keyHint = "Sem chave necessária"
@@ -190,7 +190,7 @@ enum class AiProviderOption(
     GEMINI_API(
         labelPt = "Google Gemini (Chave Própria)",
         shortLabel = "Gemini API",
-        defaultModel = "gemini-2.5-flash",
+        defaultModel = "gemini-3.5-flash-lite",
         defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
         requiresApiKey = true,
         keyHint = "AIza..."
@@ -505,7 +505,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val aiSettings = UserAiSettings(
             provider = aiProvider,
             apiKeys = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]),
-            modelOverrides = parseStringMapJson(prefs[Keys.AI_MODEL_OVERRIDES_JSON]),
+            modelOverrides = normalizeLegacyGeminiModelOverrides(parseStringMapJson(prefs[Keys.AI_MODEL_OVERRIDES_JSON])),
             customBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL].orEmpty()
         )
 
@@ -1234,6 +1234,30 @@ class ReaderPreferencesStore(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyMap())
+    }
+
+    private fun normalizeLegacyGeminiModelOverrides(overrides: Map<String, String>): Map<String, String> {
+        if (overrides.isEmpty()) return overrides
+        val retiredGeminiModels = setOf(
+            "gemini-2.5-flash",
+            "models/gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "models/gemini-2.5-pro",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro"
+        )
+        return overrides.mapValues { (providerName, modelId) ->
+            if ((providerName == AiProviderOption.GEMINI_API.name ||
+                    providerName == AiProviderOption.FIREBASE_GEMINI.name) &&
+                retiredGeminiModels.contains(modelId.trim().lowercase())
+            ) {
+                "gemini-3.5-flash-lite"
+            } else {
+                modelId
+            }
+        }
     }
 
     suspend fun setLastListenedPosition(

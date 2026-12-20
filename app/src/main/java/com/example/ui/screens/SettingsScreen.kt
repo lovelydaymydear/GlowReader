@@ -2226,12 +2226,10 @@ fun SettingsScreen(
                                     color = theme.onSurfaceVariant
                                 )
                                 val geminiPresets = listOf(
-                                    "gemini-2.5-flash" to "Gemini 2.5 Flash",
-                                    "gemini-2.5-pro" to "Gemini 2.5 Pro",
-                                    "gemini-2.0-flash" to "Gemini 2.0 Flash",
-                                    "gemini-2.0-flash-lite" to "Gemini 2.0 Lite",
-                                    "gemini-1.5-pro" to "Gemini 1.5 Pro",
-                                    "gemini-1.5-flash" to "Gemini 1.5 Flash"
+                                    "gemini-3.5-flash-lite" to "Gemini 3.5 Lite",
+                                    "gemini-3.8-flash-lite" to "Gemini 3.8 Lite",
+                                    "gemini-3.8-flash" to "Gemini 3.8 Flash",
+                                    "gemini-3.6-flash" to "Gemini 3.6 Flash"
                                 )
                                 Row(
                                     modifier = Modifier
@@ -2263,7 +2261,7 @@ fun SettingsScreen(
                                     "deepseek/deepseek-chat" to "DeepSeek V3",
                                     "meta-llama/llama-3.3-70b-instruct" to "Llama 3.3",
                                     "qwen/qwen-2.5-72b-instruct" to "Qwen 2.5",
-                                    "google/gemini-2.5-flash" to "Gemini 2.5"
+                                    "google/gemini-3.5-flash-lite" to "Gemini 3.5"
                                 )
                                 Row(
                                     modifier = Modifier
