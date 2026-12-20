@@ -185,6 +185,8 @@ import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.SmartIndexEntry
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.ChapterRepeatActions
+import com.example.engine.ChapterRepeatState
 import com.example.engine.EpisodeExportFormat
 import com.example.engine.NotesAudioUiState
 import com.example.engine.OfflineAudioMeta
@@ -202,6 +204,7 @@ import com.example.ui.components.computeSpanLineBounds
 import com.example.ui.components.drawHighlightBackgroundOrUnderline
 import com.example.ui.components.drawHighlightForegroundOverlay
 import com.example.ui.components.icon
+import com.example.ui.sheets.ChapterRepeatSheet
 import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.InAppGoogleSearchSheet
 import com.example.ui.sheets.PlayerSpeechSynthesisSheet
@@ -456,6 +459,7 @@ fun ReaderScreen(
     preferences: ReaderPreferences,
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
+    chapterRepeatActions: ChapterRepeatActions = ChapterRepeatActions(),
     notesAudioState: NotesAudioUiState = NotesAudioUiState(),
     sleepTimerExpiredEvent: Flow<Unit> = emptyFlow(),
     batchDownloadState: BatchDownloadState,
@@ -664,6 +668,7 @@ fun ReaderScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showBatchDownloadSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showChapterRepeatSheet by remember { mutableStateOf(false) }
     var showVoiceSynthesisSheet by remember { mutableStateOf(false) }
     var showTranslatorSheet by remember { mutableStateOf(false) }
     var editTextTarget by remember { mutableStateOf<Triple<Int, Pair<Int, Int>, String>?>(null) }
@@ -1778,6 +1783,8 @@ fun ReaderScreen(
                                         onOpenDownloadSheet = { showBatchDownloadSheet = true },
                                         onOpenSleepTimer = { showSleepTimerSheet = true },
                                         onOpenChaptersSheet = { showChaptersSheet = true },
+                                        repeatState = chapterRepeatActions.state,
+                                        onOpenRepeatSheet = { showChapterRepeatSheet = true },
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else if (book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()) {
@@ -2814,7 +2821,9 @@ fun ReaderScreen(
                                 },
                                 onOpenSleepTimer = { showSleepTimerSheet = true },
                                 onOpenDownloadSheet = { showBatchDownloadSheet = true },
-                                onCycleRate = onCycleSpeechRate
+                                onCycleRate = onCycleSpeechRate,
+                                repeatState = chapterRepeatActions.state,
+                                onOpenRepeatSheet = { showChapterRepeatSheet = true }
                             )
                         }
                     }
@@ -3185,6 +3194,26 @@ fun ReaderScreen(
             onStartChapters = onStartSleepChapters,
             onCancelTimer = onCancelSleepTimer,
             onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+    if (showChapterRepeatSheet) {
+        ChapterRepeatSheet(
+            chapters = chapters,
+            currentChapterIndex = displayChapter.chapterIndex,
+            repeatState = chapterRepeatActions.state,
+            speechRate = preferences.ttsSpeechRate,
+            sentencePauseMs = preferences.ttsSentencePauseMs,
+            onApplyRepeat = { scope, selectedIndices, maxPasses, startNow ->
+                chapterRepeatActions.onConfigure(
+                    scope,
+                    selectedIndices,
+                    maxPasses,
+                    startNow,
+                    displayChapter.chapterIndex
+                )
+            },
+            onDisableRepeat = chapterRepeatActions.onClear,
+            onDismiss = { showChapterRepeatSheet = false }
         )
     }
     if (showVoiceSynthesisSheet) {
@@ -5006,7 +5035,9 @@ private fun AudiobookAndProgressDock(
     onSkipNext: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenDownloadSheet: () -> Unit,
-    onCycleRate: () -> Unit
+    onCycleRate: () -> Unit,
+    repeatState: ChapterRepeatState = ChapterRepeatState(),
+    onOpenRepeatSheet: () -> Unit = {}
 ) {
     ModernAudiobookDock(
         chapter = chapter,
@@ -5030,7 +5061,9 @@ private fun AudiobookAndProgressDock(
         onSkipNext = onSkipNext,
         onOpenSleepTimer = onOpenSleepTimer,
         onOpenDownloadSheet = onOpenDownloadSheet,
-        onCycleRate = onCycleRate
+        onCycleRate = onCycleRate,
+        repeatState = repeatState,
+        onOpenRepeatSheet = onOpenRepeatSheet
     )
 }
 

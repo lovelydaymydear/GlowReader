@@ -52,6 +52,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -112,6 +114,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.ChapterRepeatScope
+import com.example.engine.ChapterRepeatState
 import com.example.engine.NotesAudioUiState
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
@@ -220,6 +224,8 @@ fun AudiobookPlayerScreen(
     onOpenDownloadSheet: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenChaptersSheet: () -> Unit = {},
+    repeatState: ChapterRepeatState = ChapterRepeatState(),
+    onOpenRepeatSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
@@ -400,6 +406,23 @@ fun AudiobookPlayerScreen(
                 }
 
                 IconButton(
+                    onClick = onOpenRepeatSheet,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("audiobook_repeat_btn")
+                ) {
+                    Icon(
+                        imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                            Icons.Rounded.RepeatOne
+                        } else {
+                            Icons.Rounded.Repeat
+                        },
+                        contentDescription = "Repetição de capítulos",
+                        tint = if (repeatState.isActive) theme.primary else theme.onSurfaceVariant
+                    )
+                }
+
+                IconButton(
                     onClick = onOpenSleepTimer,
                     modifier = Modifier
                         .size(48.dp)
@@ -504,6 +527,34 @@ fun AudiobookPlayerScreen(
                 },
                 label = { Text(activeVoiceSummary, maxLines = 1) },
                 modifier = Modifier.testTag("audiobook_voice_synthesis_chip")
+            )
+
+            FilterChip(
+                selected = repeatState.isActive,
+                onClick = onOpenRepeatSheet,
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                            Icons.Rounded.RepeatOne
+                        } else {
+                            Icons.Rounded.Repeat
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = repeatState.compactBadgeLabel()?.let { "Loop: $it" } ?: "Repetir",
+                        maxLines = 1
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = theme.primaryContainer,
+                    selectedLabelColor = theme.onPrimaryContainer,
+                    selectedLeadingIconColor = theme.primary
+                ),
+                modifier = Modifier.testTag("audiobook_repeat_chip")
             )
 
             if (audioState.isPlaying || audioState.isOfflineAudioMode || hasOfflineAudio) {

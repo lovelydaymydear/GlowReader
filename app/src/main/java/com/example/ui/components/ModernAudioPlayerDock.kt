@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -64,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ChapterEntity
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.ChapterRepeatScope
+import com.example.engine.ChapterRepeatState
 import com.example.engine.SleepTimerUiState
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.BatchDownloadState
@@ -337,6 +341,8 @@ fun ModernAudiobookDock(
     onOpenSleepTimer: () -> Unit,
     onOpenDownloadSheet: () -> Unit,
     onCycleRate: () -> Unit,
+    repeatState: ChapterRepeatState = ChapterRepeatState(),
+    onOpenRepeatSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
@@ -418,6 +424,37 @@ fun ModernAudiobookDock(
         bg: Color = theme.primary.copy(alpha = 0.16f),
         fg: Color = theme.primary
     ) {
+        val repeatBadgeText = repeatState.compactBadgeLabel()
+        if (repeatBadgeText != null) {
+            Surface(
+                color = bg,
+                shape = RoundedCornerShape(7.dp),
+                modifier = Modifier.testTag("dock_repeat_active_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = if (repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                            Icons.Rounded.RepeatOne
+                        } else {
+                            Icons.Rounded.Repeat
+                        },
+                        contentDescription = repeatState.readableSummary(),
+                        tint = fg,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = repeatBadgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = fg,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
         if (isOfflineReady && !batchDownloadState.isDownloading && !audioState.isDownloadingAudio) {
             Surface(
                 color = bg,
@@ -501,6 +538,21 @@ fun ModernAudiobookDock(
     @Composable
     fun SleepAndDownloadIcons(tintColor: Color = theme.onSurfaceVariant) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onOpenRepeatSheet,
+                modifier = Modifier.testTag("dock_repeat_chapters_btn")
+            ) {
+                Icon(
+                    imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                        Icons.Rounded.RepeatOne
+                    } else {
+                        Icons.Rounded.Repeat
+                    },
+                    contentDescription = "Repetição de capítulos",
+                    tint = if (repeatState.isActive) theme.primary else tintColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             IconButton(
                 onClick = onOpenSleepTimer,
                 modifier = Modifier

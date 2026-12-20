@@ -3156,12 +3156,13 @@ class TtsAudiobookManager(context: Context) {
         translatedText: String,
         startCharOffset: Int = 0,
         mediaRanges: List<IntRange> = emptyList(),
+        forceStart: Boolean = false,
         onChapterCompleted: () -> Unit = {}
     ) {
         onChapterFinishedCallback = onChapterCompleted
         val current = _state.value
 
-        if (current.isPlaying && current.activeChapterId == chapterId && isBilingualActive) {
+        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && isBilingualActive) {
             pausePlayback()
             return
         }
@@ -6769,8 +6770,10 @@ class TtsAudiobookManager(context: Context) {
         currentWordTimings = timings
 
         runCatching {
+            mediaPlayer?.setOnCompletionListener(null)
             mediaPlayer?.release()
         }
+        mediaPlayer = null
         val preparedMp = runCatching {
             MediaPlayer().apply {
                 setAudioAttributes(speechAudioAttributes)
@@ -8006,7 +8009,7 @@ class TtsAudiobookManager(context: Context) {
                             playGeminiTtsSegment(chapterId, segmentIndex + 1)
                         } else {
                             _state.update { it.copy(isPlaying = false, statusMessage = null) }
-                            onChapterFinishedCallback?.invoke()
+                            notifyChapterCompletedAndSync()
                         }
                         return@launch
                     }

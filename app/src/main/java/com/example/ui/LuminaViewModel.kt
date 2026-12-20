@@ -43,6 +43,10 @@ import com.example.data.remote.SmartIndexEntry
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.ChapterRepeatEngine
+import com.example.engine.ChapterRepeatScope
+import com.example.engine.ChapterRepeatState
+import com.example.engine.ChapterRepeatTransition
 import com.example.engine.OfflineAudioMeta
 import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.VoiceSignature
@@ -246,6 +250,9 @@ class LuminaViewModel(
     val neuralEngineState: StateFlow<NeuralEngineUiState> = ttsManager.neuralState
     val sleepTimerState: StateFlow<SleepTimerUiState> = ttsManager.sleepTimerState
     val notesAudioState: StateFlow<NotesAudioUiState> = ttsManager.notesAudioState
+
+    private val _chapterRepeatState = MutableStateFlow(ChapterRepeatState())
+    val chapterRepeatState: StateFlow<ChapterRepeatState> = _chapterRepeatState.asStateFlow()
 
     private val _sleepTimerExpiredEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val sleepTimerExpiredEvent: SharedFlow<Unit> = _sleepTimerExpiredEvent.asSharedFlow()
@@ -1040,6 +1047,9 @@ class LuminaViewModel(
 
     fun openBook(bookId: String, targetChapter: Int? = null, targetCharOffset: Int? = null) {
         viewModelScope.launch {
+            if (_chapterRepeatState.value.bookId != null && _chapterRepeatState.value.bookId != bookId) {
+                _chapterRepeatState.value = ChapterRepeatState()
+            }
             val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             var chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
             if (chapters.isEmpty() && !book.sourceUrl.isNullOrBlank()) {
@@ -2912,6 +2922,85 @@ class LuminaViewModel(
         ttsManager.pausePlayback()
     }
 
+    fun clearChapterRepeat() {
+        _chapterRepeatState.value = ChapterRepeatState()
+        viewModelScope.launch {
+            _events.emit(AppEvent.ShowMessage("Repetição de capítulos desativada."))
+        }
+    }
+
+    fun configureChapterRepeat(
+        scope: ChapterRepeatScope,
+        selectedChapterIndices: List<Int>,
+        maxPasses: Int?,
+        startPlaybackNow: Boolean = false,
+        currentDisplayChapterIndex: Int? = null
+    ) {
+        val book = activeBook.value
+        val chapters = activeChapters.value
+        val validIndices = chapters.map { it.chapterIndex }
+        if (scope == ChapterRepeatScope.OFF || chapters.isEmpty()) {
+            _chapterRepeatState.value = ChapterRepeatState()
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Repetição de capítulos desativada."))
+            }
+            return
+        }
+
+        val normalizedMax = maxPasses?.coerceIn(1, 99)
+        val normalizedSelection = when (scope) {
+            ChapterRepeatScope.OFF -> emptyList()
+            ChapterRepeatScope.CURRENT_CHAPTER -> {
+                val activeChIdx = ttsManager.state.value.activeChapterId?.let { chId ->
+                    chapters.firstOrNull { it.id == chId }?.chapterIndex
+                }
+                val fallbackIdx = currentDisplayChapterIndex ?: activeChIdx ?: book?.currentChapterIndex
+                listOfNotNull(fallbackIdx?.takeIf { it in validIndices } ?: validIndices.firstOrNull())
+            }
+            ChapterRepeatScope.SELECTED_CHAPTERS -> {
+                ChapterRepeatEngine.normalizeSelection(selectedChapterIndices, validIndices)
+            }
+        }
+        if (normalizedSelection.isEmpty()) {
+            _chapterRepeatState.value = ChapterRepeatState()
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Selecione pelo menos 1 capítulo para repetir."))
+            }
+            return
+        }
+
+        val newState = ChapterRepeatState(
+            scope = scope,
+            bookId = book?.id,
+            selectedChapterIndices = normalizedSelection,
+            maxPasses = normalizedMax,
+            currentPass = 1
+        )
+        _chapterRepeatState.value = newState
+
+        if (startPlaybackNow) {
+            val activeChIdx = ttsManager.state.value.activeChapterId?.let { chId ->
+                chapters.firstOrNull { it.id == chId }?.chapterIndex
+            } ?: currentDisplayChapterIndex ?: book?.currentChapterIndex ?: validIndices.first()
+            val startIdx = ChapterRepeatEngine.resolveInitialChapterToPlay(
+                state = newState,
+                currentChapterIndex = activeChIdx,
+                allChapterIndices = validIndices
+            )
+            if (book != null && startIdx != book.currentChapterIndex) {
+                val progress = ((startIdx + 1).toDouble() / chapters.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+                viewModelScope.launch(Dispatchers.IO) {
+                    dao.updateProgress(book.id, startIdx, 0, progress, System.currentTimeMillis())
+                }
+            }
+            togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = startIdx, forceStart = true)
+        } else {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Repetição configurada: ${newState.readableSummary()}"))
+            }
+        }
+    }
+
     fun togglePlayCurrentChapter(
         startCharOffset: Int = 0,
         chapterIndexOverride: Int? = null,
@@ -2934,9 +3023,34 @@ class LuminaViewModel(
         val onChapterDone: () -> Unit = {
             val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
             if (!stopForTimer) {
-                val nextIdx = chapter.chapterIndex + 1
-                if (nextIdx < activeChapters.value.size) {
-                    advanceToNextChapterAndContinueAudio(nextIdx)
+                val allIndices = activeChapters.value.map { it.chapterIndex }
+                when (
+                    val transition = ChapterRepeatEngine.resolveNextOnChapterCompleted(
+                        state = _chapterRepeatState.value,
+                        finishedChapterIndex = chapter.chapterIndex,
+                        allChapterIndices = allIndices
+                    )
+                ) {
+                    is ChapterRepeatTransition.PlayChapter -> {
+                        _chapterRepeatState.value = transition.updatedState
+                        advanceToNextChapterAndContinueAudio(transition.chapterIndex)
+                    }
+                    is ChapterRepeatTransition.CompletedAllPasses -> {
+                        _chapterRepeatState.value = transition.updatedState
+                        viewModelScope.launch {
+                            _events.emit(
+                                AppEvent.ShowMessage(
+                                    "Repetição concluída (${transition.completedPasses}x)!"
+                                )
+                            )
+                        }
+                    }
+                    ChapterRepeatTransition.FallThroughDefault -> {
+                        val nextIdx = chapter.chapterIndex + 1
+                        if (nextIdx < activeChapters.value.size) {
+                            advanceToNextChapterAndContinueAudio(nextIdx)
+                        }
+                    }
                 }
             }
         }
@@ -3088,7 +3202,14 @@ class LuminaViewModel(
                 forceStart = forceStart,
                 onChapterCompleted = onChapterDone
             )
-            val nextChapter = activeChapters.value.firstOrNull { it.chapterIndex == chapter.chapterIndex + 1 }
+            val preloadTargetIdx = ChapterRepeatEngine.peekNextPreloadChapterIndex(
+                state = _chapterRepeatState.value,
+                currentChapterIndex = chapter.chapterIndex,
+                allChapterIndices = activeChapters.value.map { it.chapterIndex }
+            )
+            val nextChapter = preloadTargetIdx?.let { idx ->
+                activeChapters.value.firstOrNull { it.chapterIndex == idx }
+            }
             if (
                 ttsManager.state.value.isPlaying &&
                 nextChapter != null &&
@@ -3180,6 +3301,7 @@ class LuminaViewModel(
                     wordTimingsJson = null,
                     startCharOffset = startCharOffset,
                     mediaRanges = emptyList(),
+                    forceStart = forceStart,
                     onChapterCompleted = onChapterDone
                 )
             } else {
@@ -3190,6 +3312,7 @@ class LuminaViewModel(
                     translatedText = safeTranslated,
                     startCharOffset = startCharOffset,
                     mediaRanges = mediaRanges,
+                    forceStart = forceStart,
                     onChapterCompleted = onChapterDone
                 )
             }
