@@ -2233,6 +2233,14 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun currentVoiceSignature(): VoiceSignature = when {
+        useGeminiTts -> {
+            VoiceSignature(
+                voiceKey = "GEMINI|$geminiTtsVoice",
+                displayName = "Gemini $geminiTtsVoice",
+                engineLabel = "Gemini Expressiva",
+                stamp = "GEMINI|$geminiTtsVoice"
+            )
+        }
         useNeuralOffline -> {
             val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
             val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(neuralNarrationVoiceId)
@@ -4508,7 +4516,7 @@ class TtsAudiobookManager(context: Context) {
                 return
             } else {
                 val msg = if (geminiApiKey.isBlank()) {
-                    "Adicione sua chave Gemini gratuita em Definições > IA para usar vozes expressivas. Usando voz padrão."
+                    "Adicione a chave exclusiva das vozes Gemini em Vozes ou Definições > Vozes Expressivas Gemini."
                 } else {
                     "Sem internet para vozes Gemini. Usando voz disponível no aparelho."
                 }

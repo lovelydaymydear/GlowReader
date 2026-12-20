@@ -527,6 +527,9 @@ fun ReaderScreen(
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onTtsPrefetchThreadsChange: (Int) -> Unit = {},
+    onTtsUseGeminiExpressiveChange: (Boolean) -> Unit = {},
+    onTtsGeminiVoiceNameChange: (String) -> Unit = {},
+    onTtsGeminiApiKeyChange: (String) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -2738,18 +2741,22 @@ fun ReaderScreen(
                         }
                         if (!preferences.audiobookPlayerMode) {
                             val dockVoiceChipLabel = remember(
+                                preferences.ttsUseGeminiExpressive,
+                                preferences.ttsGeminiVoiceName,
                                 preferences.ttsUseMicrosoftOnline,
                                 preferences.ttsOnlineBackend,
                                 preferences.msNarrationVoiceShortName,
                                 audioState.availableMsVoices
                             ) {
-                                if (preferences.ttsUseMicrosoftOnline) {
-                                    val fallbackName = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS Sync" else "Rust"
-                                    audioState.availableMsVoices.firstOrNull {
-                                        it.shortName == preferences.msNarrationVoiceShortName
-                                    }?.displayName?.substringBefore(' ')?.take(9) ?: fallbackName
-                                } else {
-                                    "Voz"
+                                when {
+                                    preferences.ttsUseGeminiExpressive -> preferences.ttsGeminiVoiceName.take(9).ifBlank { "Gemini" }
+                                    preferences.ttsUseMicrosoftOnline -> {
+                                        val fallbackName = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS Sync" else "Rust"
+                                        audioState.availableMsVoices.firstOrNull {
+                                            it.shortName == preferences.msNarrationVoiceShortName
+                                        }?.displayName?.substringBefore(' ')?.take(9) ?: fallbackName
+                                    }
+                                    else -> "Voz"
                                 }
                             }
                             AudiobookAndProgressDock(
@@ -3205,6 +3212,9 @@ fun ReaderScreen(
             onTtsSentencePauseMsChange = onTtsSentencePauseMsChange,
             onTtsPreloadChaptersChange = onTtsPreloadChaptersChange,
             onTtsPrefetchThreadsChange = onTtsPrefetchThreadsChange,
+            onTtsUseGeminiExpressiveChange = onTtsUseGeminiExpressiveChange,
+            onTtsGeminiVoiceNameChange = onTtsGeminiVoiceNameChange,
+            onTtsGeminiApiKeyChange = onTtsGeminiApiKeyChange,
             onDismiss = { showVoiceSynthesisSheet = false }
         )
     }

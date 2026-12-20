@@ -331,6 +331,7 @@ data class ReaderPreferences(
     val skippedTtsWords: List<String> = emptyList(),
     val ttsUseGeminiExpressive: Boolean = false,
     val ttsGeminiVoiceName: String = "Kore",
+    val ttsGeminiApiKey: String = "",
     val aiSettings: UserAiSettings = UserAiSettings(),
     val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap(),
     val bookVoiceProfiles: Map<String, BookVoiceProfile> = emptyMap()
@@ -422,6 +423,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val SKIPPED_TTS_WORDS_JSON = stringPreferencesKey("skipped_tts_words_json")
         val TTS_USE_GEMINI_EXPRESSIVE = booleanPreferencesKey("tts_use_gemini_expressive")
         val TTS_GEMINI_VOICE_NAME = stringPreferencesKey("tts_gemini_voice_name")
+        val TTS_GEMINI_API_KEY = stringPreferencesKey("tts_gemini_api_key")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
@@ -595,6 +597,7 @@ class ReaderPreferencesStore(private val context: Context) {
             skippedTtsWords = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]),
             ttsUseGeminiExpressive = prefs[Keys.TTS_USE_GEMINI_EXPRESSIVE] ?: false,
             ttsGeminiVoiceName = prefs[Keys.TTS_GEMINI_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: "Kore",
+            ttsGeminiApiKey = prefs[Keys.TTS_GEMINI_API_KEY].orEmpty(),
             aiSettings = aiSettings,
             lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
             bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
@@ -1035,6 +1038,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsGeminiVoiceName(voiceName: String) {
         context.readerDataStore.edit { it[Keys.TTS_GEMINI_VOICE_NAME] = voiceName.trim().ifBlank { "Kore" } }
+    }
+
+    suspend fun setTtsGeminiApiKey(apiKey: String) {
+        context.readerDataStore.edit { it[Keys.TTS_GEMINI_API_KEY] = apiKey.trim() }
     }
 
     private fun parseStringListJson(raw: String?): List<String> {

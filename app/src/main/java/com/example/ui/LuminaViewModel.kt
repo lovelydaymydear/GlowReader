@@ -589,8 +589,8 @@ class LuminaViewModel(
                 translatedAndroidVoiceName = prefs.translatedAndroidVoiceName
             )
         }
-        val prevGeminiKey = previous?.aiSettings?.apiKeyFor(AiProviderOption.GEMINI_API).orEmpty()
-        val curGeminiKey = prefs.aiSettings.apiKeyFor(AiProviderOption.GEMINI_API)
+        val prevGeminiKey = previous?.ttsGeminiApiKey.orEmpty()
+        val curGeminiKey = prefs.ttsGeminiApiKey
         if (previous == null ||
             previous.ttsUseGeminiExpressive != prefs.ttsUseGeminiExpressive ||
             previous.ttsGeminiVoiceName != prefs.ttsGeminiVoiceName ||
@@ -4265,6 +4265,10 @@ class LuminaViewModel(
 
     fun setTtsGeminiVoiceName(voiceName: String) {
         viewModelScope.launch { prefsStore.setTtsGeminiVoiceName(voiceName) }
+    }
+
+    fun setTtsGeminiApiKey(apiKey: String) {
+        viewModelScope.launch { prefsStore.setTtsGeminiApiKey(apiKey) }
     }
 
     fun setPreferredDictionarySource(source: String) {

@@ -252,6 +252,7 @@ fun SettingsScreen(
     onClearSkippedTtsWords: () -> Unit = {},
     onTtsUseGeminiExpressiveChange: (Boolean) -> Unit = {},
     onTtsGeminiVoiceNameChange: (String) -> Unit = {},
+    onTtsGeminiApiKeyChange: (String) -> Unit = {},
     onSignInClick: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -1768,9 +1769,11 @@ fun SettingsScreen(
                 }
             }
 
-            // Gemini Expressive Voices card (uses user's free Gemini API key)
+            // Gemini Expressive Voices card (dedicated API key separate from AI/Translation)
             item {
-                val geminiApiKey = preferences.aiSettings.apiKeyFor(AiProviderOption.GEMINI_API)
+                val geminiTtsKey = preferences.ttsGeminiApiKey
+                var ttsKeyDraft by remember(geminiTtsKey) { mutableStateOf(geminiTtsKey) }
+                var showTtsGeminiKey by remember { mutableStateOf(false) }
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -1798,10 +1801,10 @@ fun SettingsScreen(
                         }
                         SettingsSwitchRow(
                             title = "Ativar vozes expressivas do Gemini",
-                            subtitle = if (geminiApiKey.isBlank()) {
-                                "Configure sua chave gratuita do Gemini abaixo na seção Inteligência Artificial"
+                            subtitle = if (geminiTtsKey.isBlank()) {
+                                "Usa chave exclusiva só para as vozes (separada da chave de IA/tradução)"
                             } else {
-                                "Chave Gemini detectada • Corte automático de silêncio e fallback sem interrupção se atingir a cota"
+                                "Chave exclusiva das vozes salva • Corte automático de silêncio e fallback se atingir a cota"
                             },
                             checked = preferences.ttsUseGeminiExpressive,
                             onCheckedChange = onTtsUseGeminiExpressiveChange,
@@ -1823,12 +1826,46 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            if (geminiApiKey.isBlank()) {
+                            OutlinedTextField(
+                                value = ttsKeyDraft,
+                                onValueChange = { ttsKeyDraft = it },
+                                label = { Text("Chave API Gemini exclusiva para Vozes") },
+                                placeholder = { Text("AIza...") },
+                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                                trailingIcon = {
+                                    IconButton(onClick = { showTtsGeminiKey = !showTtsGeminiKey }) {
+                                        Icon(
+                                            imageVector = if (showTtsGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showTtsGeminiKey) "Ocultar chave" else "Mostrar chave"
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (showTtsGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_gemini_tts_api_key_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "Sem chave configurada, o leitor continua automaticamente com a voz local/online selecionada acima.",
+                                    text = "Separada da chave de tradução e chat de IA para não misturar cotas.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = theme.onSurfaceVariant
+                                    color = theme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = { onTtsGeminiApiKeyChange(ttsKeyDraft) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_gemini_tts_api_key_save_btn")
+                                ) {
+                                    Text("Salvar chave")
+                                }
                             }
                         }
                     }

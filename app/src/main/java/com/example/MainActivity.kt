@@ -1885,6 +1885,8 @@ private fun ReaderTabHost(
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
     val currentVoiceSig = remember(
+        preferences.ttsUseGeminiExpressive,
+        preferences.ttsGeminiVoiceName,
         preferences.ttsNeuralOfflineEnabled,
         preferences.ttsNeuralVoiceId,
         preferences.ttsNeuralDialogueVoiceId,
@@ -1990,6 +1992,9 @@ private fun ReaderTabHost(
             viewModel.setTtsPreloadChapters(enabled)
         },
         onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
+        onTtsUseGeminiExpressiveChange = { enabled -> viewModel.setTtsUseGeminiExpressive(enabled) },
+        onTtsGeminiVoiceNameChange = { voice -> viewModel.setTtsGeminiVoiceName(voice) },
+        onTtsGeminiApiKeyChange = { key -> viewModel.setTtsGeminiApiKey(key) },
         onUpsertPronunciationRule = { orig, repl, mc, editId ->
             viewModel.upsertPronunciationRule(orig, repl, mc, editId)
         },
@@ -2222,6 +2227,7 @@ private fun SettingsTabHost(
         onClearSkippedTtsWords = { viewModel.clearSkippedTtsWords() },
         onTtsUseGeminiExpressiveChange = { enabled -> viewModel.setTtsUseGeminiExpressive(enabled) },
         onTtsGeminiVoiceNameChange = { voice -> viewModel.setTtsGeminiVoiceName(voice) },
+        onTtsGeminiApiKeyChange = { key -> viewModel.setTtsGeminiApiKey(key) },
         onSignInClick = onRequestSignIn,
         onSignOut = onSignOut
     )
