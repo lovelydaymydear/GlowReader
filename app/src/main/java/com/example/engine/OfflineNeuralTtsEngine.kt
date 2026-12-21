@@ -1924,7 +1924,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
         expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
         sentencePauseMs: Int = 160,
-        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, speechDurationMs: Long, totalChunkMs: Long) -> Unit)? = null,
+        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, speechDurationMs: Long, totalChunkMs: Long, clausePcm48k: ByteArray) -> Unit)? = null,
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
@@ -1945,15 +1945,17 @@ class OfflineNeuralTtsEngine(context: Context) {
                     isBackgroundDownload = false
                 ).getOrThrow()
                 if (single.first.isNotEmpty()) {
-                    onChunk48k(single.first, single.second)
                     val leadShift = text.indexOf(rawText).coerceAtLeast(0)
                     val durMs = ((single.first.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                    // Publish clause timing BEFORE onChunk48k (which blocks on AudioTrack.write).
                     onClauseTiming?.invoke(
                         leadShift,
                         leadShift + rawText.length,
                         durMs,
-                        durMs
+                        durMs,
+                        single.first
                     )
+                    onChunk48k(single.first, single.second)
                 }
                 Result.success(Unit)
             } catch (ce: CancellationException) {
@@ -2058,7 +2060,6 @@ class OfflineNeuralTtsEngine(context: Context) {
                             }
                             if (emitBytes.isNotEmpty()) {
                                 emittedAny = true
-                                onChunk48k(emitBytes, leadTrimMs)
                                 val normRange = clauseRanges.getOrNull(clauseIdx)
                                 if (onClauseTiming != null && normRange != null) {
                                     val mapLen = inferenceMapping.text.length
@@ -2071,8 +2072,10 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     } else {
                                         totalChunkMs
                                     }
-                                    onClauseTiming.invoke(inStart, inEnd, speechMs, totalChunkMs)
+                                    // Publish real clause timings BEFORE AudioTrack.write blocks for the clause duration.
+                                    onClauseTiming.invoke(inStart, inEnd, speechMs, totalChunkMs, emitBytes)
                                 }
+                                onChunk48k(emitBytes, leadTrimMs)
                             }
                         }
 
@@ -2292,7 +2295,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         pitch: Float,
         expressiveness: TtsExpressiveness,
         safePauseMs: Int,
-        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, speechDurationMs: Long, totalChunkMs: Long) -> Unit)?,
+        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, speechDurationMs: Long, totalChunkMs: Long, clausePcm48k: ByteArray) -> Unit)?,
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
         val modelFile = preset.paradeeModelFile?.takeIf { it.isNotBlank() }
@@ -2347,7 +2350,6 @@ class OfflineNeuralTtsEngine(context: Context) {
             }
             if (emitBytes.isNotEmpty()) {
                 emittedAny = true
-                onChunk48k(emitBytes, leadTrimMs)
                 if (onClauseTiming != null && mapLen > 0) {
                     val inStart = inferenceMapping.mapToOriginalStart[clause.textRange.first.coerceIn(0, mapLen - 1)]
                     val inEnd = inferenceMapping.mapToOriginalEnd[clause.textRange.last.coerceIn(0, mapLen - 1)]
@@ -2358,8 +2360,10 @@ class OfflineNeuralTtsEngine(context: Context) {
                     } else {
                         totalChunkMs
                     }
-                    onClauseTiming.invoke(inStart, inEnd, speechMs, totalChunkMs)
+                    // Publish Paradee clause timings BEFORE AudioTrack.write blocks for the clause duration.
+                    onClauseTiming.invoke(inStart, inEnd, speechMs, totalChunkMs, emitBytes)
                 }
+                onChunk48k(emitBytes, leadTrimMs)
             }
         }
         if (!emittedAny) {
@@ -2384,8 +2388,10 @@ class OfflineNeuralTtsEngine(context: Context) {
         instance
     }
 
-    private fun kittenTimingKey(normalizedText: String, voiceId: String, speechRate: Float, pitch: Float): String =
-        "$voiceId|${normalizedText.length}|${normalizedText.hashCode()}|$speechRate|$pitch"
+    private fun kittenTimingKey(normalizedText: String, voiceId: String, speechRate: Float, pitch: Float): String {
+        val canonicalId = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)?.id ?: voiceId
+        return "$canonicalId|${normalizedText.length}|${normalizedText.hashCode()}|$speechRate|$pitch"
+    }
 
     internal fun takeKittenWordTimings(
         normalizedText: String,

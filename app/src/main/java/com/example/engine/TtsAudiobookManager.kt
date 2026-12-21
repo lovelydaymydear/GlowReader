@@ -5444,7 +5444,7 @@ class TtsAudiobookManager(context: Context) {
                     voiceQuality = voiceQuality,
                     expressiveness = expressiveness,
                     sentencePauseMs = sentencePauseMs,
-                    onClauseTiming = { inStart, inEnd, speechMs, totalChunkMs ->
+                    onClauseTiming = { inStart, inEnd, _, totalChunkMs, clausePcm48k ->
                         if (spokenLen > 0 && inStart >= 0 && inEnd > inStart) {
                             val safeStart = inStart.coerceIn(0, spokenLen - 1)
                             val safeEnd = inEnd.coerceIn(safeStart + 1, spokenLen)
@@ -5454,52 +5454,58 @@ class TtsAudiobookManager(context: Context) {
                                 .coerceAtLeast(relStart + 1)
                                 .coerceIn(relStart, segment.text.length)
                             if (relEnd > relStart) {
-                                val clauseSlices = findSpeakableWordSlices(
-                                    segment.text.substring(relStart, relEnd),
-                                    baseOffset = segment.startChar + relStart
+                                val clauseOrigText = segment.text.substring(relStart, relEnd)
+                                val clauseSeg = SegmentRange(
+                                    index = segment.index,
+                                    startChar = segment.startChar + relStart,
+                                    endChar = segment.startChar + relEnd,
+                                    text = clauseOrigText,
+                                    isDialogue = segment.isDialogue
                                 )
-                                if (clauseSlices.isNotEmpty()) {
-                                    val weights = clauseSlices.map { estimateWordEffectiveWeight(it.value) }
-                                    val totalWeight = weights.sum().coerceAtLeast(0.01f)
-                                    val clauseSpeechMs = speechMs.coerceIn(45L, totalChunkMs.coerceAtLeast(45L))
-                                    var cursorMs = streamedAudioMs
-                                    val clauseList = ArrayList<WordTiming>(clauseSlices.size)
-                                    for ((wIdx, slice) in clauseSlices.withIndex()) {
-                                        val dur = if (wIdx == clauseSlices.lastIndex) {
-                                            (streamedAudioMs + clauseSpeechMs - cursorMs).coerceAtLeast(45L)
-                                        } else {
-                                            (clauseSpeechMs * (weights[wIdx] / totalWeight)).roundToInt().toLong().coerceAtLeast(45L)
+                                // Slice timingMapping for this clause when available so expanded numbers/abbreviations map accurately.
+                                val clauseMapping = if (
+                                    timingMapping.spokenText.isNotEmpty() &&
+                                    timingMapping.mapToOriginalStart.size >= timingMapping.spokenText.length &&
+                                    timingMapping.mapToOriginalEnd.size >= timingMapping.spokenText.length
+                                ) {
+                                    val tLen = timingMapping.spokenText.length
+                                    val tFirst = (0 until tLen).firstOrNull { timingMapping.mapToOriginalEnd[it] > relStart }
+                                    val tLast = (tLen - 1 downTo 0).firstOrNull { timingMapping.mapToOriginalStart[it] < relEnd }
+                                    if (tFirst != null && tLast != null && tLast >= tFirst) {
+                                        val subText = timingMapping.spokenText.substring(tFirst, tLast + 1)
+                                        val subStart = IntArray(subText.length) { k ->
+                                            (timingMapping.mapToOriginalStart[tFirst + k] - relStart).coerceIn(0, clauseOrigText.length)
                                         }
-                                        var ws = slice.range.first
-                                        var we = slice.range.last + 1
-                                        while (ws < we && !segment.text[ws - segment.startChar].isLetterOrDigit()) ws++
-                                        while (we > ws && !segment.text[we - 1 - segment.startChar].isLetterOrDigit()) we--
-                                        if (we <= ws) {
-                                            ws = slice.range.first
-                                            we = slice.range.last + 1
+                                        val subEnd = IntArray(subText.length) { k ->
+                                            (timingMapping.mapToOriginalEnd[tFirst + k] - relStart)
+                                                .coerceAtLeast(subStart[k] + 1)
+                                                .coerceIn(subStart[k], clauseOrigText.length)
                                         }
-                                        clauseList.add(
-                                            WordTiming(
-                                                startChar = ws,
-                                                endChar = we,
-                                                segmentStartChar = segment.startChar,
-                                                segmentEndChar = segment.endChar,
-                                                startMs = cursorMs,
-                                                endMs = cursorMs + dur
-                                            )
+                                        SpokenTextMapping(subText, subStart, subEnd)
+                                    } else null
+                                } else null
+
+                                val clauseTimings = buildAcousticPcmWordTimings(
+                                    segment = clauseSeg,
+                                    pcmBytes = clausePcm48k,
+                                    sampleRate = NATIVE_PCM_SAMPLE_RATE,
+                                    spokenMapping = clauseMapping
+                                )
+                                if (clauseTimings.isNotEmpty()) {
+                                    val shifted = clauseTimings.map { wt ->
+                                        wt.copy(
+                                            segmentStartChar = segment.startChar,
+                                            segmentEndChar = segment.endChar,
+                                            startMs = streamedAudioMs + wt.startMs,
+                                            endMs = streamedAudioMs + wt.endMs
                                         )
-                                        cursorMs += dur
                                     }
-                                    accumulatedTimings.addAll(clauseList)
-                                    streamedAudioMs += totalChunkMs
+                                    accumulatedTimings.addAll(shifted)
                                     progressiveTimingsRef.set(ArrayList(accumulatedTimings))
-                                } else {
-                                    streamedAudioMs += totalChunkMs
                                 }
-                            } else {
-                                streamedAudioMs += totalChunkMs
                             }
                         }
+                        streamedAudioMs += totalChunkMs
                     }
                 ) { chunkBytes, leadTrimMs ->
                     if (!isActive || gen != playbackGeneration || !_state.value.isPlaying) {
@@ -6560,6 +6566,7 @@ class TtsAudiobookManager(context: Context) {
             var timings = initialTimings
             var hasExactMsBounds = initialTimings.isNotEmpty() && boundariesDeferred == null && fullPcmRef == null && fullPcmBytes != null
             var appliedAcousticRef = fullPcmBytes != null
+            var appliedProgressiveRef = false
             var recalibratedWithFullPcm = fullPcmBytes != null
             var fetchedMsBounds: List<MsWordBoundary>? = null
             var announcedSegmentActive = false
@@ -6625,6 +6632,10 @@ class TtsAudiobookManager(context: Context) {
 
                     val progressiveTimings = progressiveTimingsRef?.get()
                     if (!progressiveTimings.isNullOrEmpty()) {
+                        if (!appliedProgressiveRef) {
+                            appliedProgressiveRef = true
+                            lastEmittedWordRange = null
+                        }
                         timings = progressiveTimings
                     }
 
@@ -9250,11 +9261,20 @@ class TtsAudiobookManager(context: Context) {
 
             val pauseAfterWordIndices = mutableListOf<Int>()
             for (idx in 0 until wordMatches.lastIndex) {
-                val token = wordMatches[idx].value
-                if (token.none { it.isLetterOrDigit() }) continue
-                val stripped = token.trimEnd('"', '”', '’', '\'', ')', ']', '»')
-                val ch = stripped.lastOrNull()
-                if (ch == ',' || ch == ';' || ch == ':' || ch == '—' || ch == '–' || stripped.endsWith("...") || stripped.endsWith("…")) {
+                val gapStart = (wordMatches[idx].range.last + 1).coerceIn(0, matchText.length)
+                val gapEnd = wordMatches[idx + 1].range.first.coerceIn(gapStart, matchText.length)
+                if (gapEnd <= gapStart) continue
+                var hasPausePunct = false
+                for (cIdx in gapStart until gapEnd) {
+                    val ch = matchText[cIdx]
+                    if (ch == ',' || ch == ';' || ch == ':' || ch == '.' || ch == '!' || ch == '?' ||
+                        ch == '—' || ch == '–' || ch == '…' || ch == '\n'
+                    ) {
+                        hasPausePunct = true
+                        break
+                    }
+                }
+                if (hasPausePunct) {
                     pauseAfterWordIndices.add(idx)
                 }
             }
