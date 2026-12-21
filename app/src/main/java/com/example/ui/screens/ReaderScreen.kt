@@ -108,6 +108,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -532,9 +533,6 @@ fun ReaderScreen(
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onTtsPrefetchThreadsChange: (Int) -> Unit = {},
-    onTtsUseGeminiExpressiveChange: (Boolean) -> Unit = {},
-    onTtsGeminiVoiceNameChange: (String) -> Unit = {},
-    onTtsGeminiApiKeyChange: (String) -> Unit = {},
     onUpsertPronunciationRule: (String, String, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onRemovePronunciationRule: (String) -> Unit = {},
     onPreviewPronunciation: (String) -> Unit = {},
@@ -595,6 +593,7 @@ fun ReaderScreen(
     onSelectAiProvider: (AiProviderOption) -> Unit = {},
     onSelectAiModel: (AiProviderOption, String) -> Unit = { _, _ -> },
     onSaveAiApiKey: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onSelectActiveGeminiApiKey: (String) -> Unit = {},
     onPreferredTranslatorEngineChange: (String) -> Unit = {},
     onPreferredWordTranslatorEngineChange: (String) -> Unit = {},
     onBilingualAutoVoiceChange: (Boolean) -> Unit = {},
@@ -1364,7 +1363,8 @@ fun ReaderScreen(
                     rootPositionInWindow = coords.positionInRoot()
                 }
         ) {
-            val containerWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+            val availableWidthDp = maxWidth
+            val containerWidthPx = with(LocalDensity.current) { availableWidthDp.toPx() }
             val containerHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
             Column(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
@@ -1387,15 +1387,19 @@ fun ReaderScreen(
                         Column(
                             modifier = if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier
                         ) {
+                            val hasPdfToggle = book.format == "PDF" && !book.localFilePath.isNullOrBlank()
+                            val showInlineChapters = availableWidthDp >= 410.dp || !hasPdfToggle || !preferences.autoHideTabsOnRead
+                            val showInlinePalette = availableWidthDp >= 460.dp || (!hasPdfToggle && !preferences.autoHideTabsOnRead && availableWidthDp >= 390.dp)
+                            val useCompactTopChips = availableWidthDp < 430.dp
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(
-                                        horizontal = if (isCompactFocus) 8.dp else 12.dp,
+                                        horizontal = if (isCompactFocus || useCompactTopChips) 6.dp else 12.dp,
                                         vertical = if (isCompactFocus) 4.dp else 8.dp
                                     ),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 if (preferences.autoHideTabsOnRead) {
                                     IconButton(
@@ -1410,10 +1414,14 @@ fun ReaderScreen(
                                         )
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 4.dp)
+                                ) {
                                     Text(
                                         text = book.title,
-                                        style = if (isCompactFocus) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                                        style = if (isCompactFocus || useCompactTopChips) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                                         color = theme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1431,36 +1439,70 @@ fun ReaderScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(if (useCompactTopChips) 4.dp else 2.dp)
                                 ) {
-                                    if (book.format == "PDF" && !book.localFilePath.isNullOrBlank()) {
-                                        FilterChip(
-                                            selected = book.pdfReflowEnabled,
-                                            onClick = { onTogglePdfReflow(!book.pdfReflowEnabled) },
-                                            label = { Text(if (book.pdfReflowEnabled) "Ajustar" else "PDF") },
-                                            leadingIcon = {
+                                    if (hasPdfToggle) {
+                                        val pdfLabel = if (book.pdfReflowEnabled) "Ajustar" else "PDF"
+                                        Surface(
+                                            color = if (book.pdfReflowEnabled) theme.primaryContainer else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (book.pdfReflowEnabled) theme.primary else theme.outline.copy(alpha = 0.55f)
+                                            ),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onTogglePdfReflow(!book.pdfReflowEnabled) }
+                                                .testTag("pdf_mode_toggle")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(
+                                                    horizontal = if (useCompactTopChips) 8.dp else 10.dp,
+                                                    vertical = 6.dp
+                                                )
+                                            ) {
                                                 Icon(
                                                     if (book.pdfReflowEnabled) Icons.Rounded.ViewStream else Icons.Rounded.PictureAsPdf,
                                                     contentDescription = null,
-                                                    modifier = Modifier.size(scaledIconSize(16.dp))
+                                                    tint = if (book.pdfReflowEnabled) theme.onPrimaryContainer else theme.onSurface,
+                                                    modifier = Modifier.size(scaledIconSize(15.dp))
                                                 )
-                                            },
-                                            modifier = Modifier.testTag("pdf_mode_toggle")
-                                        )
+                                                Text(
+                                                    text = pdfLabel,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                    color = if (book.pdfReflowEnabled) theme.onPrimaryContainer else theme.onSurface,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
-                                    FilterChip(
-                                        selected = preferences.audiobookPlayerMode,
-                                        onClick = {
-                                            activeInnerTab = ReaderInnerTab.READ
-                                            onAudiobookPlayerModeChange(!preferences.audiobookPlayerMode)
-                                        },
-                                        label = {
-                                            Text(
-                                                text = if (preferences.audiobookPlayerMode) "Texto" else "Ouvir",
-                                                maxLines = 1
+                                    Surface(
+                                        color = if (preferences.audiobookPlayerMode) theme.primaryContainer else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (preferences.audiobookPlayerMode) theme.primary else theme.outline.copy(alpha = 0.55f)
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                activeInnerTab = ReaderInnerTab.READ
+                                                onAudiobookPlayerModeChange(!preferences.audiobookPlayerMode)
+                                            }
+                                            .testTag("audiobook_player_mode_toggle")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(
+                                                horizontal = if (useCompactTopChips) 8.dp else 10.dp,
+                                                vertical = 6.dp
                                             )
-                                        },
-                                        leadingIcon = {
+                                        ) {
                                             Icon(
                                                 imageVector = if (preferences.audiobookPlayerMode) {
                                                     Icons.AutoMirrored.Rounded.MenuBook
@@ -1472,17 +1514,25 @@ fun ReaderScreen(
                                                 } else {
                                                     "Mudar para modo player de música"
                                                 },
-                                                modifier = Modifier.size(scaledIconSize(16.dp))
+                                                tint = if (preferences.audiobookPlayerMode) theme.onPrimaryContainer else theme.onSurface,
+                                                modifier = Modifier.size(scaledIconSize(15.dp))
                                             )
-                                        },
-                                        modifier = Modifier.testTag("audiobook_player_mode_toggle")
-                                    )
-                                    IconButton(onClick = { showChaptersSheet = true }) {
-                                        Icon(
-                                            Icons.AutoMirrored.Rounded.FormatListBulleted,
-                                            contentDescription = "Índice e capítulos",
-                                            modifier = Modifier.size(scaledIconSize(22.dp))
-                                        )
+                                            Text(
+                                                text = if (preferences.audiobookPlayerMode) "Texto" else "Ouvir",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = if (preferences.audiobookPlayerMode) theme.onPrimaryContainer else theme.onSurface,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    if (showInlineChapters) {
+                                        IconButton(onClick = { showChaptersSheet = true }) {
+                                            Icon(
+                                                Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                                contentDescription = "Índice e capítulos",
+                                                modifier = Modifier.size(scaledIconSize(22.dp))
+                                            )
+                                        }
                                     }
                                     IconButton(
                                         onClick = { showTranslatorSheet = true },
@@ -1495,15 +1545,17 @@ fun ReaderScreen(
                                             modifier = Modifier.size(scaledIconSize(21.dp))
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { showAppearanceSheet = true },
-                                        modifier = Modifier.testTag("quick_appearance_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Palette,
-                                            contentDescription = "Fontes, temas e player",
-                                            modifier = Modifier.size(scaledIconSize(22.dp))
-                                        )
+                                    if (showInlinePalette) {
+                                        IconButton(
+                                            onClick = { showAppearanceSheet = true },
+                                            modifier = Modifier.testTag("quick_appearance_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Palette,
+                                                contentDescription = "Fontes, temas e player",
+                                                modifier = Modifier.size(scaledIconSize(22.dp))
+                                            )
+                                        }
                                     }
                                     Box {
                                         IconButton(
@@ -1524,6 +1576,32 @@ fun ReaderScreen(
                                             expanded = showTopOverflowMenu,
                                             onDismissRequest = { showTopOverflowMenu = false }
                                         ) {
+                                            if (!showInlineChapters) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Índice e capítulos") },
+                                                    leadingIcon = {
+                                                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = null, tint = theme.primary)
+                                                    },
+                                                    onClick = {
+                                                        showTopOverflowMenu = false
+                                                        showChaptersSheet = true
+                                                    },
+                                                    modifier = Modifier.testTag("reader_overflow_chapters_button")
+                                                )
+                                            }
+                                            if (!showInlinePalette) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Fontes, temas e player") },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = theme.primary)
+                                                    },
+                                                    onClick = {
+                                                        showTopOverflowMenu = false
+                                                        showAppearanceSheet = true
+                                                    },
+                                                    modifier = Modifier.testTag("reader_overflow_appearance_button")
+                                                )
+                                            }
                                             if (!(book.format == "PDF" && !book.pdfReflowEnabled)) {
                                                 DropdownMenuItem(
                                                     text = {
@@ -2678,6 +2756,7 @@ fun ReaderScreen(
                                 onSelectAiProvider = onSelectAiProvider,
                                 onSelectAiModel = onSelectAiModel,
                                 onSaveAiApiKey = onSaveAiApiKey,
+                                onSelectActiveGeminiApiKey = onSelectActiveGeminiApiKey,
                                 onPreferredTranslatorEngineChange = onPreferredTranslatorEngineChange,
                                 onOpenAiSettings = onOpenAiSettings,
                                 onSendMessage = onSendGeminiMessage,
@@ -2972,15 +3051,12 @@ fun ReaderScreen(
                         }
                         if (!preferences.audiobookPlayerMode) {
                             val dockVoiceChipLabel = remember(
-                                preferences.ttsUseGeminiExpressive,
-                                preferences.ttsGeminiVoiceName,
                                 preferences.ttsUseMicrosoftOnline,
                                 preferences.ttsOnlineBackend,
                                 preferences.msNarrationVoiceShortName,
                                 audioState.availableMsVoices
                             ) {
                                 when {
-                                    preferences.ttsUseGeminiExpressive -> preferences.ttsGeminiVoiceName.take(9).ifBlank { "Gemini" }
                                     preferences.ttsUseMicrosoftOnline -> {
                                         val fallbackName = if (preferences.ttsOnlineBackend == "MICROSOFT") "MS Sync" else "Rust"
                                         audioState.availableMsVoices.firstOrNull {
@@ -3470,9 +3546,6 @@ fun ReaderScreen(
             onTtsSentencePauseMsChange = onTtsSentencePauseMsChange,
             onTtsPreloadChaptersChange = onTtsPreloadChaptersChange,
             onTtsPrefetchThreadsChange = onTtsPrefetchThreadsChange,
-            onTtsUseGeminiExpressiveChange = onTtsUseGeminiExpressiveChange,
-            onTtsGeminiVoiceNameChange = onTtsGeminiVoiceNameChange,
-            onTtsGeminiApiKeyChange = onTtsGeminiApiKeyChange,
             onDismiss = { showVoiceSynthesisSheet = false }
         )
     }

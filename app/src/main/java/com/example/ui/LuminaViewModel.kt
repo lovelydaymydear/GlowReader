@@ -177,6 +177,19 @@ class LuminaViewModel(
     private val isCloudSyncEnabled: Boolean
         get() = !currentUserId.isNullOrBlank()
 
+    private val canSyncBooks: Boolean
+        get() = isCloudSyncEnabled && preferences.value.cloudSyncBooksEnabled
+
+    private val canSyncProgress: Boolean
+        get() = isCloudSyncEnabled && preferences.value.cloudSyncProgressEnabled
+
+    private val canSyncHighlights: Boolean
+        get() = isCloudSyncEnabled && preferences.value.cloudSyncHighlightsEnabled
+
+    private var booksSyncJob: Job? = null
+    private var highlightsSyncJob: Job? = null
+    private var bookmarksSyncJob: Job? = null
+
     private val _events = MutableSharedFlow<AppEvent>(
         extraBufferCapacity = 16,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -188,7 +201,8 @@ class LuminaViewModel(
             dao = dao,
             prefsStore = prefsStore,
             cloudSync = cloudSync,
-            isCloudSyncEnabled = { isCloudSyncEnabled },
+            isHighlightsSyncEnabled = { canSyncHighlights },
+            isBookmarksSyncEnabled = { canSyncProgress },
             syncCloudAction = { label, block -> syncCloudAction(label, block) },
             emitMessage = { msg -> _events.emit(AppEvent.ShowMessage(msg)) }
         )
@@ -494,10 +508,6 @@ class LuminaViewModel(
     init {
         runCatching {
             seedStarterIfEmpty()
-            if (isCloudSyncEnabled) {
-                pushLocalGuestItemsToCloud()
-                startCloudSyncListeners()
-            }
             setupTtsCallbacksAndMetadata()
             refreshTotalOfflineStorageBytesAsync()
             if (!LuminaApplication.isSafeStartupMode) {
@@ -597,19 +607,6 @@ class LuminaViewModel(
                 translatedAndroidVoiceName = prefs.translatedAndroidVoiceName
             )
         }
-        val prevGeminiKey = previous?.ttsGeminiApiKey.orEmpty()
-        val curGeminiKey = prefs.ttsGeminiApiKey
-        if (previous == null ||
-            previous.ttsUseGeminiExpressive != prefs.ttsUseGeminiExpressive ||
-            previous.ttsGeminiVoiceName != prefs.ttsGeminiVoiceName ||
-            prevGeminiKey != curGeminiKey
-        ) {
-            ttsManager.updateGeminiTtsConfig(
-                enabled = prefs.ttsUseGeminiExpressive,
-                voiceName = prefs.ttsGeminiVoiceName,
-                apiKey = curGeminiKey
-            )
-        }
         if (initAndroidIfNeeded) {
             if (!prefs.ttsEnginePackage.isNullOrBlank()) {
                 ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
@@ -648,6 +645,16 @@ class LuminaViewModel(
                     _events.emit(AppEvent.ShowMessage(msg))
                 }
             }
+            geminiService.onGeminiActiveKeyAutoSwitched = { nextEntry ->
+                viewModelScope.launch {
+                    prefsStore.selectActiveGeminiApiKey(nextEntry.id)
+                    _events.tryEmit(
+                        AppEvent.ShowMessage(
+                            "Cota atingida — alternado automaticamente para ${nextEntry.label} (${nextEntry.maskedKey()})."
+                        )
+                    )
+                }
+            }
         }.onFailure { err ->
             Log.w(TAG, "TTS callbacks setup warning", err)
         }
@@ -658,6 +665,13 @@ class LuminaViewModel(
                     val prev = lastAppliedPrefs
                     if (prev == null || prev.aiSettings != prefs.aiSettings) {
                         geminiService.userAiSettings = prefs.aiSettings
+                    }
+                    if (prev == null ||
+                        prev.cloudSyncBooksEnabled != prefs.cloudSyncBooksEnabled ||
+                        prev.cloudSyncProgressEnabled != prefs.cloudSyncProgressEnabled ||
+                        prev.cloudSyncHighlightsEnabled != prefs.cloudSyncHighlightsEnabled
+                    ) {
+                        applyCloudSyncListenerStates(prefs, prev)
                     }
                     applyPrefsToTtsManager(
                         prefs = prefs,
@@ -816,7 +830,7 @@ class LuminaViewModel(
                         starter.chapters.chunked(20).forEach { dao.upsertChapters(it) }
                     }
                     _activeBookId.value = starter.book.id
-                    if (isCloudSyncEnabled) {
+                    if (canSyncBooks) {
                         syncCloudAction("novo livro") { cloudSync.syncNewBook(starter.book) }
                     }
                 } else if (_activeBookId.value == null) {
@@ -883,157 +897,226 @@ class LuminaViewModel(
         }
     }
 
-    private fun pushLocalGuestItemsToCloud() {
-        if (!isCloudSyncEnabled) return
+    private fun applyCloudSyncListenerStates(
+        prefs: ReaderPreferences,
+        previous: ReaderPreferences?
+    ) {
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: run {
+            booksSyncJob?.cancel()
+            highlightsSyncJob?.cancel()
+            bookmarksSyncJob?.cancel()
+            return
+        }
+
+        val syncBooksOrProgress = prefs.cloudSyncBooksEnabled || prefs.cloudSyncProgressEnabled
+        if (syncBooksOrProgress) {
+            if (booksSyncJob?.isActive != true) {
+                booksSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudBooks(uid)
+                        .map<List<CloudBook>, Result<List<CloudBook>>> { Result.success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Cloud books sync warning", root)
+                            _cloudSyncError.value = root.localizedMessage
+                            emit(Result.failure(root))
+                        }
+                        .collect { result ->
+                            result.getOrNull()?.let { cloudBooks ->
+                                _cloudSyncError.value = null
+                                reconcileCloudBooks(cloudBooks)
+                            }
+                        }
+                }
+            }
+            if (prefs.cloudSyncBooksEnabled && (previous == null || !previous.cloudSyncBooksEnabled)) {
+                pushLocalBooksToCloud()
+            }
+        } else {
+            booksSyncJob?.cancel()
+            booksSyncJob = null
+        }
+
+        if (prefs.cloudSyncHighlightsEnabled) {
+            if (highlightsSyncJob?.isActive != true) {
+                highlightsSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudHighlights(uid)
+                        .map<List<CloudHighlight>, Result<List<CloudHighlight>>> { Result.success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Cloud highlights sync warning", root)
+                            _cloudSyncError.value = root.localizedMessage
+                            emit(Result.failure(root))
+                        }
+                        .collect { result ->
+                            result.getOrNull()?.forEach { ch ->
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        dao.upsertHighlight(
+                                            HighlightEntity(
+                                                id = ch.id,
+                                                bookId = ch.bookId,
+                                                bookTitle = ch.bookTitle,
+                                                chapterIndex = ch.chapterIndex.toInt(),
+                                                chapterTitle = ch.chapterTitle,
+                                                startOffset = ch.startOffset.toInt(),
+                                                endOffset = ch.endOffset.toInt(),
+                                                selectedText = ch.selectedText,
+                                                noteText = ch.noteText,
+                                                colorKey = ch.colorKey,
+                                                createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                            )
+                                        )
+                                    }.onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        Log.w(TAG, "Failed to reconcile cloud highlight ${ch.id}", err)
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+            if (previous == null || !previous.cloudSyncHighlightsEnabled) {
+                pushLocalHighlightsToCloud()
+            }
+        } else {
+            highlightsSyncJob?.cancel()
+            highlightsSyncJob = null
+        }
+
+        if (prefs.cloudSyncProgressEnabled) {
+            if (bookmarksSyncJob?.isActive != true) {
+                bookmarksSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudBookmarks(uid)
+                        .map<List<CloudBookmark>, Result<List<CloudBookmark>>> { Result.success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Cloud bookmarks sync warning", root)
+                            _cloudSyncError.value = root.localizedMessage
+                            emit(Result.failure(root))
+                        }
+                        .collect { result ->
+                            result.getOrNull()?.forEach { cb ->
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        dao.upsertBookmark(
+                                            BookmarkEntity(
+                                                id = cb.id,
+                                                bookId = cb.bookId,
+                                                chapterIndex = cb.chapterIndex.toInt(),
+                                                charOffset = cb.charOffset.toInt(),
+                                                title = cb.title,
+                                                snippet = cb.snippet,
+                                                smart = cb.smart,
+                                                createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                            )
+                                        )
+                                    }.onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        Log.w(TAG, "Failed to reconcile cloud bookmark ${cb.id}", err)
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+            if (previous == null || !previous.cloudSyncProgressEnabled) {
+                pushLocalBookmarksToCloud()
+            }
+        } else {
+            bookmarksSyncJob?.cancel()
+            bookmarksSyncJob = null
+        }
+    }
+
+    private fun pushLocalBooksToCloud() {
+        if (!canSyncBooks) return
         viewModelScope.launch {
             runCatching {
                 val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                 for (b in localBooks) {
+                    if (!canSyncBooks) break
                     syncCloudAction("livro") { cloudSync.syncNewBook(b) }
-                }
-                val localHighlights = withContext(Dispatchers.IO) { dao.observeAllHighlights().first() }
-                for (hl in localHighlights) {
-                    syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }
-                }
-                val localBookmarks = withContext(Dispatchers.IO) { dao.observeAllBookmarks().first() }
-                for (bm in localBookmarks) {
-                    syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                Log.w(TAG, "Initial local-to-cloud sync skipped/partial", err)
+                Log.w(TAG, "Local books cloud sync skipped/partial", err)
             }
         }
     }
 
-    private fun startCloudSyncListeners() {
-        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
-
+    private fun pushLocalHighlightsToCloud() {
+        if (!canSyncHighlights) return
         viewModelScope.launch {
-            cloudSync.observeCloudBooks(uid)
-                .map<List<CloudBook>, Result<List<CloudBook>>> { Result.success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    Log.w(TAG, "Cloud books sync warning", root)
-                    _cloudSyncError.value = root.localizedMessage
-                    emit(Result.failure(root))
+            runCatching {
+                val localHighlights = withContext(Dispatchers.IO) { dao.observeAllHighlights().first() }
+                for (hl in localHighlights) {
+                    if (!canSyncHighlights) break
+                    syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }
                 }
-                .collect { result ->
-                    result.getOrNull()?.let { cloudBooks ->
-                        _cloudSyncError.value = null
-                        reconcileCloudBooks(cloudBooks)
-                    }
-                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Local highlights cloud sync skipped/partial", err)
+            }
         }
+    }
 
+    private fun pushLocalBookmarksToCloud() {
+        if (!canSyncProgress) return
         viewModelScope.launch {
-            cloudSync.observeCloudHighlights(uid)
-                .map<List<CloudHighlight>, Result<List<CloudHighlight>>> { Result.success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    Log.w(TAG, "Cloud highlights sync warning", root)
-                    _cloudSyncError.value = root.localizedMessage
-                    emit(Result.failure(root))
+            runCatching {
+                val localBookmarks = withContext(Dispatchers.IO) { dao.observeAllBookmarks().first() }
+                for (bm in localBookmarks) {
+                    if (!canSyncProgress) break
+                    syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }
                 }
-                .collect { result ->
-                    result.getOrNull()?.forEach { ch ->
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                dao.upsertHighlight(
-                                    HighlightEntity(
-                                        id = ch.id,
-                                        bookId = ch.bookId,
-                                        bookTitle = ch.bookTitle,
-                                        chapterIndex = ch.chapterIndex.toInt(),
-                                        chapterTitle = ch.chapterTitle,
-                                        startOffset = ch.startOffset.toInt(),
-                                        endOffset = ch.endOffset.toInt(),
-                                        selectedText = ch.selectedText,
-                                        noteText = ch.noteText,
-                                        colorKey = ch.colorKey,
-                                        createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
-                                    )
-                                )
-                            }.onFailure { err ->
-                                if (err is CancellationException) throw err
-                                Log.w(TAG, "Failed to reconcile cloud highlight ${ch.id}", err)
-                            }
-                        }
-                    }
-                }
-        }
-
-        viewModelScope.launch {
-            cloudSync.observeCloudBookmarks(uid)
-                .map<List<CloudBookmark>, Result<List<CloudBookmark>>> { Result.success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    Log.w(TAG, "Cloud bookmarks sync warning", root)
-                    _cloudSyncError.value = root.localizedMessage
-                    emit(Result.failure(root))
-                }
-                .collect { result ->
-                    result.getOrNull()?.forEach { cb ->
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                dao.upsertBookmark(
-                                    BookmarkEntity(
-                                        id = cb.id,
-                                        bookId = cb.bookId,
-                                        chapterIndex = cb.chapterIndex.toInt(),
-                                        charOffset = cb.charOffset.toInt(),
-                                        title = cb.title,
-                                        snippet = cb.snippet,
-                                        smart = cb.smart,
-                                        createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
-                                    )
-                                )
-                            }.onFailure { err ->
-                                if (err is CancellationException) throw err
-                                Log.w(TAG, "Failed to reconcile cloud bookmark ${cb.id}", err)
-                            }
-                        }
-                    }
-                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Local bookmarks cloud sync skipped/partial", err)
+            }
         }
     }
 
     private suspend fun reconcileCloudBooks(cloudBooks: List<CloudBook>) {
+        val allowBooks = canSyncBooks
+        val allowProgress = canSyncProgress
+        if (!allowBooks && !allowProgress) return
         withContext(Dispatchers.IO) {
             for (cb in cloudBooks) {
                 val local = dao.getBookById(cb.id)
                 val cloudLastRead = cb.lastReadAt?.toDate()?.time ?: 0L
                 if (local == null) {
-                    dao.upsertBook(
-                        BookEntity(
-                            id = cb.id,
-                            title = cb.title,
-                            author = cb.author,
-                            format = cb.format,
-                            coverColorHex = cb.coverColorHex,
-                            sourceUrl = cb.sourceUrl,
-                            collectionTag = cb.collectionTag,
-                            totalChapters = cb.totalChapters.toInt().coerceAtLeast(1),
-                            currentChapterIndex = cb.currentChapterIndex.toInt(),
-                            currentCharOffset = cb.currentCharOffset.toInt(),
-                            progressPercent = if (cb.progressPercent.isFinite()) cb.progressPercent.coerceIn(0.0, 1.0) else 0.0,
-                            isOfflineAvailable = false,
-                            lastReadAtMillis = cloudLastRead
+                    if (allowBooks) {
+                        dao.upsertBook(
+                            BookEntity(
+                                id = cb.id,
+                                title = cb.title,
+                                author = cb.author,
+                                format = cb.format,
+                                coverColorHex = cb.coverColorHex,
+                                sourceUrl = cb.sourceUrl,
+                                collectionTag = cb.collectionTag,
+                                totalChapters = cb.totalChapters.toInt().coerceAtLeast(1),
+                                currentChapterIndex = cb.currentChapterIndex.toInt(),
+                                currentCharOffset = cb.currentCharOffset.toInt(),
+                                progressPercent = if (cb.progressPercent.isFinite()) cb.progressPercent.coerceIn(0.0, 1.0) else 0.0,
+                                isOfflineAvailable = false,
+                                lastReadAtMillis = cloudLastRead
+                            )
                         )
-                    )
-                } else if (cloudLastRead > local.lastReadAtMillis + 2000L) {
+                    }
+                } else if (allowProgress && cloudLastRead > local.lastReadAtMillis + 2000L) {
                     dao.updateProgress(
                         bookId = local.id,
                         chapterIndex = cb.currentChapterIndex.toInt().coerceIn(0, (local.totalChapters - 1).coerceAtLeast(0)),
@@ -1109,7 +1192,7 @@ class LuminaViewModel(
                 withContext(Dispatchers.IO) {
                     dao.updateProgress(bookId, resolvedChapterIdx, resolvedOffset, progress, System.currentTimeMillis())
                 }
-                if (isCloudSyncEnabled) {
+                if (canSyncProgress) {
                     syncCloudAction("progresso") {
                         cloudSync.updateReadingProgress(bookId, resolvedChapterIdx, resolvedOffset, progress)
                     }
@@ -1260,7 +1343,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) {
                 dao.updateProgress(book.id, targetChapter.chapterIndex, safeOffset, progress, now)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncProgress) {
                 syncCloudAction("progresso") {
                     cloudSync.updateReadingProgress(book.id, targetChapter.chapterIndex, safeOffset, progress)
                 }
@@ -1355,7 +1438,7 @@ class LuminaViewModel(
                             dao.upsertChapters(batch)
                         }
                     }
-                    if (isCloudSyncEnabled) {
+                    if (canSyncBooks) {
                         syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
                     }
                     preloadedBookChapters = savedBook.id to bundle.chapters
@@ -1425,7 +1508,7 @@ class LuminaViewModel(
                 dao.upsertBook(book)
                 dao.upsertChapter(chapter)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncBooks) {
                 syncCloudAction("texto colado") { cloudSync.syncNewBook(book) }
             }
             _activeBookId.value = bookId
@@ -1487,7 +1570,7 @@ class LuminaViewModel(
                     dao.upsertBook(bundle.book)
                     bundle.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
-                if (isCloudSyncEnabled) {
+                if (canSyncBooks) {
                     syncCloudAction("link web") { cloudSync.syncNewBook(bundle.book) }
                 }
                 val isUserListeningElsewhere = ttsManager.state.value.isPlaying ||
@@ -1871,7 +1954,7 @@ class LuminaViewModel(
     fun updateBookCollection(bookId: String, tag: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { dao.updateCollectionTag(bookId, tag) }
-            if (isCloudSyncEnabled) {
+            if (canSyncBooks) {
                 syncCloudAction("coleção") { cloudSync.updateBookCollection(bookId, tag) }
             }
         }
@@ -1889,7 +1972,7 @@ class LuminaViewModel(
                 dao.deleteChaptersForBook(bookId)
                 dao.deleteBookById(bookId)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncBooks) {
                 syncCloudAction("exclusão de livro") { cloudSync.deleteBook(bookId) }
             }
             _events.emit(AppEvent.ShowMessage("Livro removido da biblioteca."))
@@ -1911,7 +1994,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) {
                 dao.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncBooks) {
                 syncCloudAction("detalhes do livro") {
                     cloudSync.updateBookDetails(bookId, cleanTitle, cleanAuthor, cleanTag, cleanHex)
                 }
@@ -1954,7 +2037,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) {
                 dao.updateProgress(book.id, resolvedIdx, safeOffset, progress, now)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncProgress) {
                 syncCloudAction("capítulo") {
                     cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress)
                 }
@@ -1979,7 +2062,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) {
                 dao.updateProgress(book.id, resolvedIdx, 0, progress, now)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncProgress) {
                 syncCloudAction("capítulo contínuo") {
                     cloudSync.updateReadingProgress(book.id, resolvedIdx, 0, progress)
                 }
@@ -2197,7 +2280,7 @@ class LuminaViewModel(
                     dao.deleteChaptersForBook(book.id)
                     converted.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
-                if (isCloudSyncEnabled) {
+                if (canSyncBooks) {
                     syncCloudAction("conversão PDF") { cloudSync.syncNewBook(converted.book) }
                 }
                 _events.emit(AppEvent.ShowMessage("PDF convertido para Reflow com ${converted.chapters.size} páginas e imagens preservadas!"))
@@ -3362,7 +3445,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) {
                 dao.updateProgress(book.id, nextIdx, 0, progress, now)
             }
-            if (isCloudSyncEnabled) {
+            if (canSyncProgress) {
                 syncCloudAction("avanço de capítulo") {
                     cloudSync.updateReadingProgress(book.id, nextIdx, 0, progress)
                 }
@@ -4414,20 +4497,48 @@ class LuminaViewModel(
         viewModelScope.launch { prefsStore.clearSkippedTtsWords() }
     }
 
-    fun setTtsUseGeminiExpressive(enabled: Boolean) {
-        viewModelScope.launch { prefsStore.setTtsUseGeminiExpressive(enabled) }
-    }
-
-    fun setTtsGeminiVoiceName(voiceName: String) {
-        viewModelScope.launch { prefsStore.setTtsGeminiVoiceName(voiceName) }
-    }
-
-    fun setTtsGeminiApiKey(apiKey: String) {
-        viewModelScope.launch { prefsStore.setTtsGeminiApiKey(apiKey) }
-    }
-
     fun setPreferredDictionarySource(source: String) {
         viewModelScope.launch { prefsStore.setPreferredDictionarySource(source) }
+    }
+
+    fun setCloudSyncBooksEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setCloudSyncBooksEnabled(enabled)
+        }
+    }
+
+    fun setCloudSyncProgressEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setCloudSyncProgressEnabled(enabled)
+        }
+    }
+
+    fun setCloudSyncHighlightsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setCloudSyncHighlightsEnabled(enabled)
+        }
+    }
+
+    fun deleteGoogleAccount(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            booksSyncJob?.cancel()
+            highlightsSyncJob?.cancel()
+            bookmarksSyncJob?.cancel()
+            val res = withContext(Dispatchers.IO) {
+                cloudSync.deleteUserCloudDataAndAccount()
+            }
+            res.onSuccess {
+                _cloudSyncError.value = null
+                _events.emit(AppEvent.ShowMessage("Conta Google e dados na nuvem eliminados com sucesso."))
+                onDeleted()
+            }.onFailure { err ->
+                _events.emit(
+                    AppEvent.ShowMessage(
+                        err.localizedMessage ?: "Não foi possível eliminar a conta Google."
+                    )
+                )
+            }
+        }
     }
 
     fun setAiProvider(provider: AiProviderOption) {
@@ -4439,6 +4550,28 @@ class LuminaViewModel(
     fun setAiApiKey(provider: AiProviderOption, key: String) {
         viewModelScope.launch {
             prefsStore.setAiApiKey(provider, key)
+        }
+    }
+
+    fun addGeminiApiKey(label: String, key: String, selectAsActive: Boolean = true) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty()) return
+        viewModelScope.launch {
+            prefsStore.addGeminiApiKey(label, cleanKey, selectAsActive)
+            _events.emit(AppEvent.ShowMessage("Chave Gemini adicionada (${if (cleanKey.length > 4) "...${cleanKey.takeLast(4)}" else "••••"})."))
+        }
+    }
+
+    fun selectActiveGeminiApiKey(entryId: String) {
+        viewModelScope.launch {
+            prefsStore.selectActiveGeminiApiKey(entryId)
+        }
+    }
+
+    fun removeGeminiApiKey(entryId: String) {
+        viewModelScope.launch {
+            prefsStore.removeGeminiApiKey(entryId)
+            _events.emit(AppEvent.ShowMessage("Chave Gemini removida."))
         }
     }
 

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
 import com.example.data.local.AiProviderOption
+import com.example.data.local.GeminiApiKeyEntry
 import com.example.data.local.PdfWordBox
 import com.example.data.local.UserAiSettings
 import com.google.firebase.Firebase
@@ -22,10 +23,13 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import com.squareup.moshi.JsonReader
+import com.squareup.moshi.JsonWriter
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -76,8 +80,16 @@ data class AiChapterRepairResult(
 
 class GeminiReaderService {
 
+    private class GeminiKeyQuotaExceededException(message: String) : Exception(message)
+
     @Volatile
     var userAiSettings: UserAiSettings = UserAiSettings()
+
+    @Volatile
+    var onGeminiActiveKeyAutoSwitched: ((GeminiApiKeyEntry) -> Unit)? = null
+
+    @Volatile
+    internal var geminiBaseUrlOverride: String? = null
 
     @Volatile
     private var resolvedGeminiFallbackTriple: Triple<Int, String, String>? = null
@@ -785,77 +797,102 @@ class GeminiReaderService {
 
         when (provider) {
             AiProviderOption.GEMINI_API -> {
-                val baseUrl = settings.baseUrlFor()
+                val baseUrl = geminiBaseUrlOverride?.trimEnd('/') ?: settings.baseUrlFor()
                 val requestedClean = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
-                val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, apiKey)))
-                val tried = LinkedHashSet<String>()
-                var discoveredFetched = false
-                var firstErrMsg: String? = null
-                var lastErrMsg = "Modelo Gemini indisponível."
-                while (queue.isNotEmpty() || !discoveredFetched) {
-                    if (queue.isEmpty()) {
-                        discoveredFetched = true
-                        discoverGeminiGenerateContentModels(baseUrl, apiKey).forEach { discovered ->
-                            if (tried.none { it.equals(discovered, ignoreCase = true) } &&
-                                queue.none { it.equals(discovered, ignoreCase = true) }
-                            ) {
-                                queue.addLast(discovered)
-                            }
-                        }
-                        if (queue.isEmpty()) break
-                    }
-                    val candidateModel = queue.removeFirst()
-                    if (!tried.add(candidateModel.lowercase())) continue
-                    val url = "$baseUrl/models/$candidateModel:generateContent"
-                    val bodyObj = JSONObject().apply {
-                        put("contents", JSONArray().put(
-                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                        ))
-                        if (expectJson) {
-                            put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-                        }
-                    }
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("x-goog-api-key", apiKey)
-                        .post(bodyObj.toString().toRequestBody(jsonMedia))
-                        .build()
-                    val attempt = httpClient.newCall(req).execute().use { resp ->
-                        val raw = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) {
-                            resolvedGeminiFallbackTriple = Triple(apiKey.hashCode(), requestedClean, candidateModel)
-                            val obj = JSONObject(raw)
-                            val text = obj.optJSONArray("candidates")
-                                ?.optJSONObject(0)
-                                ?.optJSONObject("content")
-                                ?.optJSONArray("parts")
-                                ?.optJSONObject(0)
-                                ?.optString("text")
-                                .orEmpty()
-                            Result.success(text)
-                        } else {
-                            val errMsg = "Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}"
-                            if (isGeminiModelUnavailableError(resp.code, raw)) {
-                                if (firstErrMsg == null) firstErrMsg = errMsg
-                                lastErrMsg = errMsg
-                                val suggested = extractSuggestedGeminiModel(raw)
-                                if (suggested != null &&
-                                    tried.none { it.equals(suggested, ignoreCase = true) } &&
-                                    queue.none { it.equals(suggested, ignoreCase = true) }
-                                ) {
-                                    queue.addFirst(suggested)
-                                }
-                                null
-                            } else {
-                                Result.failure(IllegalStateException(errMsg))
-                            }
-                        }
-                    }
-                    if (attempt != null) {
-                        return@withContext attempt.getOrThrow()
-                    }
+                val keyEntries = settings.resolvedGeminiKeys()
+                if (keyEntries.isEmpty()) {
+                    error("Configure sua chave API para ${provider.labelPt} nas Definições.")
                 }
-                error(firstErrMsg ?: lastErrMsg)
+                var allQuotaErrMsg: String? = null
+                for ((keyIdx, keyEntry) in keyEntries.withIndex()) {
+                    val keyValue = keyEntry.key
+                    val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, keyValue)))
+                    val tried = LinkedHashSet<String>()
+                    var discoveredFetched = false
+                    var firstErrMsg: String? = null
+                    var lastErrMsg = "Modelo Gemini indisponível."
+                    var quotaExceededOnKey = false
+                    try {
+                        while (queue.isNotEmpty() || !discoveredFetched) {
+                            if (queue.isEmpty()) {
+                                discoveredFetched = true
+                                discoverGeminiGenerateContentModels(baseUrl, keyValue).forEach { discovered ->
+                                    if (tried.none { it.equals(discovered, ignoreCase = true) } &&
+                                        queue.none { it.equals(discovered, ignoreCase = true) }
+                                    ) {
+                                        queue.addLast(discovered)
+                                    }
+                                }
+                                if (queue.isEmpty()) break
+                            }
+                            val candidateModel = queue.removeFirst()
+                            if (!tried.add(candidateModel.lowercase())) continue
+                            val url = "$baseUrl/models/$candidateModel:generateContent"
+                            val payloadJson = buildGeminiTextRequestBodyJson(prompt = prompt, expectJson = expectJson)
+                            val req = Request.Builder()
+                                .url(url)
+                                .header("x-goog-api-key", keyValue)
+                                .post(payloadJson.toRequestBody(jsonMedia))
+                                .build()
+                            val attempt = httpClient.newCall(req).execute().use { resp ->
+                                val raw = resp.body?.string().orEmpty()
+                                if (resp.isSuccessful) {
+                                    resolvedGeminiFallbackTriple = Triple(keyValue.hashCode(), requestedClean, candidateModel)
+                                    val text = extractGeminiCandidateText(raw)
+                                    Result.success(text)
+                                } else {
+                                    val errMsg = "Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}"
+                                    when {
+                                        isGeminiQuotaExceeded(resp.code, raw) -> {
+                                            Result.failure(GeminiKeyQuotaExceededException(errMsg))
+                                        }
+                                        isGeminiModelUnavailableError(resp.code, raw) -> {
+                                            if (firstErrMsg == null) firstErrMsg = errMsg
+                                            lastErrMsg = errMsg
+                                            val suggested = extractSuggestedGeminiModel(raw)
+                                            if (suggested != null &&
+                                                tried.none { it.equals(suggested, ignoreCase = true) } &&
+                                                queue.none { it.equals(suggested, ignoreCase = true) }
+                                            ) {
+                                                queue.addFirst(suggested)
+                                            }
+                                            null
+                                        }
+                                        else -> Result.failure(IllegalStateException(errMsg))
+                                    }
+                                }
+                            }
+                            if (attempt != null) {
+                                val ex = attempt.exceptionOrNull()
+                                if (ex is GeminiKeyQuotaExceededException) {
+                                    quotaExceededOnKey = true
+                                    allQuotaErrMsg = ex.message
+                                    break
+                                }
+                                return@withContext attempt.getOrThrow()
+                            }
+                        }
+                    } catch (q: GeminiKeyQuotaExceededException) {
+                        quotaExceededOnKey = true
+                        allQuotaErrMsg = q.message
+                    }
+                    if (quotaExceededOnKey) {
+                        if (keyIdx < keyEntries.lastIndex) {
+                            val nextEntry = keyEntries[keyIdx + 1]
+                            resolvedGeminiFallbackTriple = null
+                            onGeminiActiveKeyAutoSwitched?.invoke(nextEntry)
+                            continue
+                        }
+                        error(
+                            "Cota diária atingida (HTTP 429) em todas as ${keyEntries.size} chave(s) Gemini salvas. A cota terminou por hoje — tente novamente mais tarde ou adicione outra chave nas Definições."
+                        )
+                    }
+                    error(firstErrMsg ?: lastErrMsg)
+                }
+                error(
+                    allQuotaErrMsg
+                        ?: "Cota diária atingida (HTTP 429) em todas as ${keyEntries.size} chave(s) Gemini salvas."
+                )
             }
 
             AiProviderOption.ANTHROPIC -> {
@@ -949,78 +986,117 @@ class GeminiReaderService {
 
         when (provider) {
             AiProviderOption.GEMINI_API -> {
-                val baseUrl = settings.baseUrlFor()
+                val baseUrl = geminiBaseUrlOverride?.trimEnd('/') ?: settings.baseUrlFor()
                 val requestedClean = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
-                val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, apiKey)))
-                val tried = LinkedHashSet<String>()
-                var discoveredFetched = false
-                var firstErrMsg: String? = null
-                var lastErrMsg = "Modelo Gemini indisponível."
-                while (queue.isNotEmpty() || !discoveredFetched) {
-                    if (queue.isEmpty()) {
-                        discoveredFetched = true
-                        discoverGeminiGenerateContentModels(baseUrl, apiKey).forEach { discovered ->
-                            if (tried.none { it.equals(discovered, ignoreCase = true) } &&
-                                queue.none { it.equals(discovered, ignoreCase = true) }
-                            ) {
-                                queue.addLast(discovered)
-                            }
-                        }
-                        if (queue.isEmpty()) break
-                    }
-                    val candidateModel = queue.removeFirst()
-                    if (!tried.add(candidateModel.lowercase())) continue
-                    val url = "$baseUrl/models/$candidateModel:generateContent"
-                    val parts = JSONArray()
-                        .put(JSONObject().put("inlineData", JSONObject().apply {
-                            put("mimeType", "image/jpeg")
-                            put("data", b64)
-                        }))
-                        .put(JSONObject().put("text", prompt))
-                    val bodyObj = JSONObject().put(
-                        "contents",
-                        JSONArray().put(JSONObject().put("parts", parts))
-                    )
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("x-goog-api-key", apiKey)
-                        .post(bodyObj.toString().toRequestBody(jsonMedia))
-                        .build()
-                    val attempt = httpClient.newCall(req).execute().use { resp ->
-                        val raw = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) {
-                            resolvedGeminiFallbackTriple = Triple(apiKey.hashCode(), requestedClean, candidateModel)
-                            val text = JSONObject(raw).optJSONArray("candidates")
-                                ?.optJSONObject(0)
-                                ?.optJSONObject("content")
-                                ?.optJSONArray("parts")
-                                ?.optJSONObject(0)
-                                ?.optString("text")
-                                .orEmpty()
-                            Result.success(text)
-                        } else {
-                            val errMsg = "Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}"
-                            if (isGeminiModelUnavailableError(resp.code, raw)) {
-                                if (firstErrMsg == null) firstErrMsg = errMsg
-                                lastErrMsg = errMsg
-                                val suggested = extractSuggestedGeminiModel(raw)
-                                if (suggested != null &&
-                                    tried.none { it.equals(suggested, ignoreCase = true) } &&
-                                    queue.none { it.equals(suggested, ignoreCase = true) }
-                                ) {
-                                    queue.addFirst(suggested)
-                                }
-                                null
-                            } else {
-                                Result.failure(IllegalStateException(errMsg))
-                            }
-                        }
-                    }
-                    if (attempt != null) {
-                        return@withContext attempt.getOrThrow()
-                    }
+                val keyEntries = settings.resolvedGeminiKeys()
+                if (keyEntries.isEmpty()) {
+                    error("Configure sua chave API para ${provider.labelPt} nas Definições.")
                 }
-                error(firstErrMsg ?: lastErrMsg)
+                var allQuotaErrMsg: String? = null
+                for ((keyIdx, keyEntry) in keyEntries.withIndex()) {
+                    val keyValue = keyEntry.key
+                    val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, keyValue)))
+                    val tried = LinkedHashSet<String>()
+                    var discoveredFetched = false
+                    var firstErrMsg: String? = null
+                    var lastErrMsg = "Modelo Gemini indisponível."
+                    var quotaExceededOnKey = false
+                    try {
+                        while (queue.isNotEmpty() || !discoveredFetched) {
+                            if (queue.isEmpty()) {
+                                discoveredFetched = true
+                                discoverGeminiGenerateContentModels(baseUrl, keyValue).forEach { discovered ->
+                                    if (tried.none { it.equals(discovered, ignoreCase = true) } &&
+                                        queue.none { it.equals(discovered, ignoreCase = true) }
+                                    ) {
+                                        queue.addLast(discovered)
+                                    }
+                                }
+                                if (queue.isEmpty()) break
+                            }
+                            val candidateModel = queue.removeFirst()
+                            if (!tried.add(candidateModel.lowercase())) continue
+                            val url = "$baseUrl/models/$candidateModel:generateContent"
+                            val parts = JSONArray()
+                                .put(JSONObject().put("inlineData", JSONObject().apply {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", b64)
+                                }))
+                                .put(JSONObject().put("text", prompt))
+                            val bodyObj = JSONObject().put(
+                                "contents",
+                                JSONArray().put(JSONObject().put("parts", parts))
+                            )
+                            val req = Request.Builder()
+                                .url(url)
+                                .header("x-goog-api-key", keyValue)
+                                .post(bodyObj.toString().toRequestBody(jsonMedia))
+                                .build()
+                            val attempt = httpClient.newCall(req).execute().use { resp ->
+                                val raw = resp.body?.string().orEmpty()
+                                if (resp.isSuccessful) {
+                                    resolvedGeminiFallbackTriple = Triple(keyValue.hashCode(), requestedClean, candidateModel)
+                                    val text = JSONObject(raw).optJSONArray("candidates")
+                                        ?.optJSONObject(0)
+                                        ?.optJSONObject("content")
+                                        ?.optJSONArray("parts")
+                                        ?.optJSONObject(0)
+                                        ?.optString("text")
+                                        .orEmpty()
+                                    Result.success(text)
+                                } else {
+                                    val errMsg = "Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}"
+                                    when {
+                                        isGeminiQuotaExceeded(resp.code, raw) -> {
+                                            Result.failure(GeminiKeyQuotaExceededException(errMsg))
+                                        }
+                                        isGeminiModelUnavailableError(resp.code, raw) -> {
+                                            if (firstErrMsg == null) firstErrMsg = errMsg
+                                            lastErrMsg = errMsg
+                                            val suggested = extractSuggestedGeminiModel(raw)
+                                            if (suggested != null &&
+                                                tried.none { it.equals(suggested, ignoreCase = true) } &&
+                                                queue.none { it.equals(suggested, ignoreCase = true) }
+                                            ) {
+                                                queue.addFirst(suggested)
+                                            }
+                                            null
+                                        }
+                                        else -> Result.failure(IllegalStateException(errMsg))
+                                    }
+                                }
+                            }
+                            if (attempt != null) {
+                                val ex = attempt.exceptionOrNull()
+                                if (ex is GeminiKeyQuotaExceededException) {
+                                    quotaExceededOnKey = true
+                                    allQuotaErrMsg = ex.message
+                                    break
+                                }
+                                return@withContext attempt.getOrThrow()
+                            }
+                        }
+                    } catch (q: GeminiKeyQuotaExceededException) {
+                        quotaExceededOnKey = true
+                        allQuotaErrMsg = q.message
+                    }
+                    if (quotaExceededOnKey) {
+                        if (keyIdx < keyEntries.lastIndex) {
+                            val nextEntry = keyEntries[keyIdx + 1]
+                            resolvedGeminiFallbackTriple = null
+                            onGeminiActiveKeyAutoSwitched?.invoke(nextEntry)
+                            continue
+                        }
+                        error(
+                            "Cota diária atingida (HTTP 429) em todas as ${keyEntries.size} chave(s) Gemini salvas. A cota terminou por hoje — tente novamente mais tarde ou adicione outra chave nas Definições."
+                        )
+                    }
+                    error(firstErrMsg ?: lastErrMsg)
+                }
+                error(
+                    allQuotaErrMsg
+                        ?: "Cota diária atingida (HTTP 429) em todas as ${keyEntries.size} chave(s) Gemini salvas."
+                )
             }
 
             AiProviderOption.ANTHROPIC -> {
@@ -1146,86 +1222,128 @@ class GeminiReaderService {
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
         if (provider == AiProviderOption.GEMINI_API) {
-            val baseUrl = settings.baseUrlFor()
+            val baseUrl = geminiBaseUrlOverride?.trimEnd('/') ?: settings.baseUrlFor()
             val requestedClean = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
-            val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, apiKey)))
-            val tried = LinkedHashSet<String>()
-            var discoveredFetched = false
-            var firstErrMsg: String? = null
-            var lastErrMsg = "Modelo Gemini indisponível."
-            var completed = false
-            while (queue.isNotEmpty() || !discoveredFetched) {
-                if (queue.isEmpty()) {
-                    discoveredFetched = true
-                    discoverGeminiGenerateContentModels(baseUrl, apiKey).forEach { discovered ->
-                        if (tried.none { it.equals(discovered, ignoreCase = true) } &&
-                            queue.none { it.equals(discovered, ignoreCase = true) }
-                        ) {
-                            queue.addLast(discovered)
-                        }
-                    }
-                    if (queue.isEmpty()) break
-                }
-                val candidateModel = queue.removeFirst()
-                if (!tried.add(candidateModel.lowercase())) continue
-                val url = "$baseUrl/models/$candidateModel:streamGenerateContent?alt=sse"
-                val bodyObj = JSONObject().apply {
-                    put("contents", JSONArray().put(
-                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                    ))
-                }
-                val req = Request.Builder()
-                    .url(url)
-                    .header("x-goog-api-key", apiKey)
-                    .post(bodyObj.toString().toRequestBody(jsonMedia))
-                    .build()
-                var retryNextModel = false
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val errBody = resp.body?.string().orEmpty()
-                        val errMsg = "Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(errBody)}"
-                        if (isGeminiModelUnavailableError(resp.code, errBody)) {
-                            if (firstErrMsg == null) firstErrMsg = errMsg
-                            lastErrMsg = errMsg
-                            val suggested = extractSuggestedGeminiModel(errBody)
-                            if (suggested != null &&
-                                tried.none { it.equals(suggested, ignoreCase = true) } &&
-                                queue.none { it.equals(suggested, ignoreCase = true) }
-                            ) {
-                                queue.addFirst(suggested)
-                            }
-                            retryNextModel = true
-                            return@use
-                        }
-                        error(errMsg)
-                    }
-                    resolvedGeminiFallbackTriple = Triple(apiKey.hashCode(), requestedClean, candidateModel)
-                    val source = resp.body?.source() ?: error("Stream vazio do provedor.")
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val payload = line.removePrefix("data:").trim()
-                        if (payload.isEmpty() || payload == "[DONE]") continue
-                        val chunkText = runCatching {
-                            JSONObject(payload).optJSONArray("candidates")
-                                ?.optJSONObject(0)
-                                ?.optJSONObject("content")
-                                ?.optJSONArray("parts")
-                                ?.optJSONObject(0)
-                                ?.optString("text")
-                                .orEmpty()
-                        }.getOrDefault("")
-                        if (chunkText.isNotEmpty()) {
-                            emit(chunkText)
-                        }
-                    }
-                    completed = true
-                }
-                if (completed) return@flow
-                if (!retryNextModel) break
+            val keyEntries = settings.resolvedGeminiKeys()
+            if (keyEntries.isEmpty()) {
+                error("Configure sua chave API para ${provider.labelPt} nas Definições.")
             }
-            if (!completed) error(firstErrMsg ?: lastErrMsg)
-            return@flow
+            var allQuotaErrMsg: String? = null
+            for ((keyIdx, keyEntry) in keyEntries.withIndex()) {
+                val keyValue = keyEntry.key
+                val queue = ArrayDeque(buildGeminiFallbackModels(effectiveGeminiApiModel(requestedClean, keyValue)))
+                val tried = LinkedHashSet<String>()
+                var discoveredFetched = false
+                var firstErrMsg: String? = null
+                var lastErrMsg = "Modelo Gemini indisponível."
+                var completed = false
+                var quotaExceededOnKey = false
+                var emittedAnyChunk = false
+                try {
+                    while (queue.isNotEmpty() || !discoveredFetched) {
+                        if (queue.isEmpty()) {
+                            discoveredFetched = true
+                            discoverGeminiGenerateContentModels(baseUrl, keyValue).forEach { discovered ->
+                                if (tried.none { it.equals(discovered, ignoreCase = true) } &&
+                                    queue.none { it.equals(discovered, ignoreCase = true) }
+                                ) {
+                                    queue.addLast(discovered)
+                                }
+                            }
+                            if (queue.isEmpty()) break
+                        }
+                        val candidateModel = queue.removeFirst()
+                        if (!tried.add(candidateModel.lowercase())) continue
+                        val url = "$baseUrl/models/$candidateModel:streamGenerateContent?alt=sse"
+                        val bodyObj = JSONObject().apply {
+                            put("contents", JSONArray().put(
+                                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                            ))
+                        }
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("x-goog-api-key", keyValue)
+                            .post(bodyObj.toString().toRequestBody(jsonMedia))
+                            .build()
+                        var retryNextModel = false
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                val errBody = resp.body?.string().orEmpty()
+                                val errMsg = "Erro ${provider.shortLabel} (${resp.code}): ${extractErrorMessage(errBody)}"
+                                when {
+                                    isGeminiQuotaExceeded(resp.code, errBody) && !emittedAnyChunk -> {
+                                        quotaExceededOnKey = true
+                                        allQuotaErrMsg = errMsg
+                                        return@use
+                                    }
+                                    isGeminiModelUnavailableError(resp.code, errBody) -> {
+                                        if (firstErrMsg == null) firstErrMsg = errMsg
+                                        lastErrMsg = errMsg
+                                        val suggested = extractSuggestedGeminiModel(errBody)
+                                        if (suggested != null &&
+                                            tried.none { it.equals(suggested, ignoreCase = true) } &&
+                                            queue.none { it.equals(suggested, ignoreCase = true) }
+                                        ) {
+                                            queue.addFirst(suggested)
+                                        }
+                                        retryNextModel = true
+                                        return@use
+                                    }
+                                    else -> error(errMsg)
+                                }
+                            }
+                            resolvedGeminiFallbackTriple = Triple(keyValue.hashCode(), requestedClean, candidateModel)
+                            val source = resp.body?.source() ?: error("Stream vazio do provedor.")
+                            while (!source.exhausted()) {
+                                val line = source.readUtf8Line() ?: break
+                                if (!line.startsWith("data:")) continue
+                                val payload = line.removePrefix("data:").trim()
+                                if (payload.isEmpty() || payload == "[DONE]") continue
+                                val chunkText = runCatching {
+                                    JSONObject(payload).optJSONArray("candidates")
+                                        ?.optJSONObject(0)
+                                        ?.optJSONObject("content")
+                                        ?.optJSONArray("parts")
+                                        ?.optJSONObject(0)
+                                        ?.optString("text")
+                                        .orEmpty()
+                                }.getOrDefault("")
+                                if (chunkText.isNotEmpty()) {
+                                    emittedAnyChunk = true
+                                    emit(chunkText)
+                                }
+                            }
+                            completed = true
+                        }
+                        if (quotaExceededOnKey) break
+                        if (completed) return@flow
+                        if (!retryNextModel) break
+                    }
+                } catch (q: GeminiKeyQuotaExceededException) {
+                    if (!emittedAnyChunk) {
+                        quotaExceededOnKey = true
+                        allQuotaErrMsg = q.message
+                    } else {
+                        throw q
+                    }
+                }
+                if (quotaExceededOnKey) {
+                    if (keyIdx < keyEntries.lastIndex) {
+                        val nextEntry = keyEntries[keyIdx + 1]
+                        resolvedGeminiFallbackTriple = null
+                        onGeminiActiveKeyAutoSwitched?.invoke(nextEntry)
+                        continue
+                    }
+                    error(
+                        "Cota diária atingida (HTTP 429) em todas as ${keyEntries.size} chave(s) Gemini salvas. A cota terminou por hoje — tente novamente mais tarde ou adicione outra chave nas Definições."
+                    )
+                }
+                if (!completed) error(firstErrMsg ?: lastErrMsg)
+            }
+            error(
+                allQuotaErrMsg
+                    ?: "Cota diária atingida (HTTP 429) em todas as ${keyEntries.size} chave(s) Gemini salvas."
+            )
         }
 
         val request = when (provider) {
@@ -1331,13 +1449,120 @@ class GeminiReaderService {
         return if (first in 0 until last) trimmed.substring(first, last + 1) else trimmed
     }
 
+    private fun buildGeminiTextRequestBodyJson(prompt: String, expectJson: Boolean): String {
+        val buf = Buffer()
+        JsonWriter.of(buf).use { w ->
+            w.beginObject()
+            w.name("contents").beginArray()
+            w.beginObject()
+            w.name("parts").beginArray()
+            w.beginObject()
+            w.name("text").value(prompt)
+            w.endObject()
+            w.endArray()
+            w.endObject()
+            w.endArray()
+            if (expectJson) {
+                w.name("generationConfig").beginObject()
+                w.name("responseMimeType").value("application/json")
+                w.endObject()
+            }
+            w.endObject()
+        }
+        return buf.readUtf8()
+    }
+
+    private fun extractGeminiCandidateText(raw: String): String {
+        if (raw.isBlank()) return ""
+        return runCatching {
+            val reader = JsonReader.of(Buffer().writeUtf8(raw)).apply { isLenient = true }
+            reader.use { r ->
+                if (r.peek() != JsonReader.Token.BEGIN_OBJECT) return@runCatching ""
+                r.beginObject()
+                while (r.hasNext()) {
+                    if (r.nextName() == "candidates" && r.peek() == JsonReader.Token.BEGIN_ARRAY) {
+                        r.beginArray()
+                        if (r.hasNext() && r.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                            r.beginObject()
+                            while (r.hasNext()) {
+                                if (r.nextName() == "content" && r.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                                    r.beginObject()
+                                    while (r.hasNext()) {
+                                        if (r.nextName() == "parts" && r.peek() == JsonReader.Token.BEGIN_ARRAY) {
+                                            r.beginArray()
+                                            while (r.hasNext()) {
+                                                if (r.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                                                    r.beginObject()
+                                                    while (r.hasNext()) {
+                                                        if (r.nextName() == "text" && r.peek() == JsonReader.Token.STRING) {
+                                                            return@runCatching r.nextString()
+                                                        } else {
+                                                            r.skipValue()
+                                                        }
+                                                    }
+                                                    r.endObject()
+                                                } else {
+                                                    r.skipValue()
+                                                }
+                                            }
+                                            r.endArray()
+                                        } else {
+                                            r.skipValue()
+                                        }
+                                    }
+                                    r.endObject()
+                                } else {
+                                    r.skipValue()
+                                }
+                            }
+                            r.endObject()
+                        }
+                    } else {
+                        r.skipValue()
+                    }
+                }
+                ""
+            }
+        }.getOrDefault("")
+    }
+
     private fun extractErrorMessage(raw: String): String {
         if (raw.isBlank()) return "resposta vazia."
         return runCatching {
-            val obj = JSONObject(raw)
-            obj.optJSONObject("error")?.optString("message")
-                ?.takeIf { it.isNotBlank() }
-                ?: obj.optString("message").takeIf { it.isNotBlank() }
+            val reader = JsonReader.of(Buffer().writeUtf8(raw)).apply { isLenient = true }
+            var nestedMsg: String? = null
+            var topMsg: String? = null
+            reader.use { r ->
+                if (r.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                    r.beginObject()
+                    while (r.hasNext()) {
+                        when (r.nextName()) {
+                            "error" -> if (r.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                                r.beginObject()
+                                while (r.hasNext()) {
+                                    if (r.nextName() == "message" && r.peek() == JsonReader.Token.STRING) {
+                                        nestedMsg = r.nextString()
+                                    } else {
+                                        r.skipValue()
+                                    }
+                                }
+                                r.endObject()
+                            } else {
+                                r.skipValue()
+                            }
+                            "message" -> if (r.peek() == JsonReader.Token.STRING) {
+                                topMsg = r.nextString()
+                            } else {
+                                r.skipValue()
+                            }
+                            else -> r.skipValue()
+                        }
+                    }
+                    r.endObject()
+                }
+            }
+            nestedMsg?.takeIf { it.isNotBlank() }
+                ?: topMsg?.takeIf { it.isNotBlank() }
                 ?: raw.take(180)
         }.getOrDefault(raw.take(180))
     }
@@ -1345,17 +1570,19 @@ class GeminiReaderService {
     private fun discoverGeminiGenerateContentModels(baseUrl: String, apiKey: String): List<String> {
         val cacheKey = "${baseUrl.trimEnd('/')}:${apiKey.hashCode()}"
         discoveredModelsByKey[cacheKey]?.let { return it }
-        val discovered = runCatching {
-            val req = Request.Builder()
-                .url("${baseUrl.trimEnd('/')}/models")
-                .header("x-goog-api-key", apiKey)
-                .get()
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                parseAndRankDiscoveredGeminiModels(resp.body?.string().orEmpty())
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/models")
+            .header("x-goog-api-key", apiKey)
+            .get()
+            .build()
+        val discovered = httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (isGeminiQuotaExceeded(resp.code, raw)) {
+                throw GeminiKeyQuotaExceededException("Erro Gemini API (${resp.code}): ${extractErrorMessage(raw)}")
             }
-        }.getOrDefault(emptyList())
+            if (!resp.isSuccessful) emptyList()
+            else parseAndRankDiscoveredGeminiModels(raw)
+        }
         if (discovered.isNotEmpty()) {
             discoveredModelsByKey[cacheKey] = discovered
         }
@@ -1470,6 +1697,16 @@ class GeminiReaderService {
                 }
             }
             return usable.sortedBy(::rank)
+        }
+
+        fun isGeminiQuotaExceeded(httpCode: Int, rawBody: String): Boolean {
+            if (httpCode == 429) return true
+            val lower = rawBody.lowercase()
+            return httpCode in listOf(403, 429) && (
+                lower.contains("resource_exhausted") ||
+                    lower.contains("quota exceeded") ||
+                    lower.contains("rate limit")
+                )
         }
 
         fun isGeminiModelUnavailableError(httpCode: Int, rawBody: String): Boolean {

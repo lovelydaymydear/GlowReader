@@ -77,82 +77,89 @@ object OcrPdfEngine {
             )
         }
 
-        // Order blocks intelligently: detect 2-column magazine/book spreads vs single column
-        val orderedBlocks = orderBlocksInReadingFlow(rawBlocks, bitmapWidth)
+        val lineEntries = extractSplitOcrLines(rawBlocks, bitmapWidth, bitmapHeight)
+        val orderedLines = orderPositionedLinesInTwoColumnFlow(lineEntries, bitmapWidth)
 
         val textBuilder = StringBuilder()
         val wordBoxes = mutableListOf<PdfWordBox>()
+        var prevEntry: OcrLineEntry? = null
 
-        for (block in orderedBlocks) {
-            val lines = block.lines.sortedBy { it.boundingBox?.top ?: 0 }
-            if (lines.isEmpty()) continue
-
-            if (textBuilder.isNotEmpty()) {
-                textBuilder.append("\n\n")
-            }
-
-            for ((lineIdx, line) in lines.withIndex()) {
-                val sortedElements = line.elements.sortedBy { it.boundingBox?.left ?: 0 }
-                val endsWithHyphen = sortedElements.lastOrNull()?.text?.let {
-                    it.length >= 2 && (it.endsWith("-") || it.endsWith("\u00AD"))
-                } ?: false
-
-                val nextLineFirstStartsLower = lines.getOrNull(lineIdx + 1)
-                    ?.elements
-                    ?.firstOrNull()
-                    ?.text
-                    ?.firstOrNull()
-                    ?.isLowerCase() == true
-
-                for ((elemIdx, element) in sortedElements.withIndex()) {
-                    var token = element.text.trim()
-                    if (token.isEmpty()) continue
-
-                    val isLastOnLine = elemIdx == sortedElements.lastIndex
-                    val shouldJoinHyphen = isLastOnLine && endsWithHyphen && nextLineFirstStartsLower
-                    if (shouldJoinHyphen) {
-                        token = token.dropLast(1)
+        for (entry in orderedLines) {
+            if (textBuilder.isNotEmpty() && prevEntry != null) {
+                val prev = prevEntry
+                val lineHeight = max(prev.heightPx, entry.heightPx).coerceAtLeast(10f)
+                val dy = entry.topPx - prev.topPx
+                val jumpedColumn = prev.columnSide != entry.columnSide || dy < -lineHeight * 1.8f
+                val prevEndsHyphen = prev.endsWithHyphen && entry.startsLowerCase && !jumpedColumn
+                val isParagraphBreak = when {
+                    prevEndsHyphen -> false
+                    jumpedColumn -> {
+                        val lastCh = textBuilder.lastOrNull { !it.isWhitespace() }
+                        lastCh == null || lastCh in setOf('.', '!', '?', ':', '…', '»', '"', '\'', ')')
                     }
-
-                    if (textBuilder.isNotEmpty()) {
-                        val lastCh = textBuilder[textBuilder.length - 1]
-                        val prevJoined = lineIdx > 0 && textBuilder.length >= 1 && lastCh == '\u0000'
-                        if (prevJoined) {
-                            textBuilder.deleteCharAt(textBuilder.length - 1)
-                        } else if (lastCh != '\n' && !token.matches(Regex("^[,.;:!?%\\)\\]]$"))) {
-                            textBuilder.append(' ')
-                        }
+                    entry.blockIndex != prev.blockIndex -> true
+                    dy > lineHeight * 1.6f -> true
+                    else -> false
+                }
+                if (prevEndsHyphen && textBuilder.endsWith('\u0000')) {
+                    // keep sentinel to strip trailing hyphen right before next word
+                } else {
+                    if (textBuilder.endsWith('\u0000')) {
+                        textBuilder.deleteCharAt(textBuilder.length - 1)
                     }
-
-                    val charStart = textBuilder.length
-                    textBuilder.append(token)
-                    val charEnd = textBuilder.length
-
-                    val rect = element.boundingBox
-                    if (rect != null && charEnd > charStart) {
-                        val leftNorm = (rect.left / bitmapWidth).coerceIn(0f, 1f)
-                        val topNorm = (rect.top / bitmapHeight).coerceIn(0f, 1f)
-                        val rightNorm = (max(rect.right, rect.left + 2) / bitmapWidth).coerceIn(leftNorm, 1f)
-                        val bottomNorm = (max(rect.bottom, rect.top + 2) / bitmapHeight).coerceIn(topNorm, 1f)
-                        wordBoxes.add(
-                            PdfWordBox(
-                                text = token,
-                                leftNorm = leftNorm,
-                                topNorm = topNorm,
-                                rightNorm = rightNorm,
-                                bottomNorm = bottomNorm,
-                                chapterCharStart = charStart,
-                                chapterCharEnd = charEnd
-                            )
-                        )
-                    }
-
-                    if (shouldJoinHyphen) {
-                        // Sentinel char removed immediately before first element of next line
-                        textBuilder.append('\u0000')
-                    }
+                    textBuilder.append(if (isParagraphBreak) "\n\n" else "\n")
                 }
             }
+
+            val elements = entry.elements
+            for ((elemIdx, element) in elements.withIndex()) {
+                var token = element.text.trim()
+                if (token.isEmpty()) continue
+
+                val isLastOnLine = elemIdx == elements.lastIndex
+                val shouldJoinHyphen = isLastOnLine && entry.endsWithHyphen
+                if (shouldJoinHyphen) {
+                    token = token.dropLast(1)
+                }
+
+                if (textBuilder.isNotEmpty()) {
+                    val lastCh = textBuilder[textBuilder.length - 1]
+                    if (lastCh == '\u0000') {
+                        textBuilder.deleteCharAt(textBuilder.length - 1)
+                    } else if (lastCh != '\n' && !token.matches(Regex("^[,.;:!?%\\)\\]]$"))) {
+                        textBuilder.append(' ')
+                    }
+                }
+
+                val charStart = textBuilder.length
+                textBuilder.append(token)
+                val charEnd = textBuilder.length
+
+                val rect = element.boundingBox
+                if (rect != null && charEnd > charStart) {
+                    val leftNorm = (rect.left / bitmapWidth).coerceIn(0f, 1f)
+                    val topNorm = (rect.top / bitmapHeight).coerceIn(0f, 1f)
+                    val rightNorm = (max(rect.right, rect.left + 2) / bitmapWidth).coerceIn(leftNorm, 1f)
+                    val bottomNorm = (max(rect.bottom, rect.top + 2) / bitmapHeight).coerceIn(topNorm, 1f)
+                    wordBoxes.add(
+                        PdfWordBox(
+                            text = token,
+                            leftNorm = leftNorm,
+                            topNorm = topNorm,
+                            rightNorm = rightNorm,
+                            bottomNorm = bottomNorm,
+                            chapterCharStart = charStart,
+                            chapterCharEnd = charEnd,
+                            calibrated = true
+                        )
+                    )
+                }
+
+                if (shouldJoinHyphen) {
+                    textBuilder.append('\u0000')
+                }
+            }
+            prevEntry = entry
         }
 
         val cleaned = textBuilder.toString()
@@ -165,7 +172,6 @@ object OcrPdfEngine {
             return PdfAiStructuredPage(cleanText = "", wordBoxes = emptyList())
         }
 
-        // Align wordBox offsets accurately if normalization trimmed leading/collapsed spaces
         val alignedBoxes = alignWordBoxesToCleanedText(wordBoxes, cleaned)
         return PdfAiStructuredPage(
             cleanText = cleaned,
@@ -173,33 +179,219 @@ object OcrPdfEngine {
         )
     }
 
-    private fun orderBlocksInReadingFlow(
-        blocks: List<Text.TextBlock>,
-        pageWidth: Float
-    ): List<Text.TextBlock> {
-        val withBoxes = blocks.filter { it.boundingBox != null }
-        if (withBoxes.size < 2) return blocks
+    private data class OcrLineEntry(
+        val blockIndex: Int,
+        val elements: List<Text.Element>,
+        val leftPx: Float,
+        val topPx: Float,
+        val rightPx: Float,
+        val bottomPx: Float,
+        val endsWithHyphen: Boolean,
+        val startsLowerCase: Boolean,
+        var columnSide: Int = 0
+    ) {
+        val heightPx: Float get() = (bottomPx - topPx).coerceAtLeast(8f)
+    }
 
-        val midX = pageWidth * 0.5f
-        val leftBlocks = withBoxes.filter { (it.boundingBox!!.right) <= midX + pageWidth * 0.04f }
-        val rightBlocks = withBoxes.filter { (it.boundingBox!!.left) >= midX - pageWidth * 0.04f }
-        val spanningBlocks = withBoxes.filter {
-            it.boundingBox!!.left < midX - pageWidth * 0.06f &&
-                it.boundingBox!!.right > midX + pageWidth * 0.06f
+    internal data class TwoColumnSpanItem<T>(
+        val payload: T,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val height: Float
+    )
+
+    internal fun <T> orderRectItemsInTwoColumnFlow(
+        items: List<TwoColumnSpanItem<T>>,
+        pageWidth: Float,
+        onAssignedSide: ((T, Int) -> Unit)? = null
+    ): List<T> {
+        if (items.size < 2) return items.map { it.payload }
+        val minX = items.minOf { it.left }
+        val maxX = items.maxOf { it.right }
+        val contentSpan = (maxX - minX).coerceAtLeast(pageWidth * 0.4f)
+        val sortedByY = items.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left })
+
+        // Group into horizontal Y-rows so items sharing a row are evaluated together against candidate gutters.
+        val yRows = mutableListOf<MutableList<TwoColumnSpanItem<T>>>()
+        for (item in sortedByY) {
+            val prevRow = yRows.lastOrNull()
+            val tol = max(6f, item.height * 0.55f)
+            if (prevRow != null) {
+                val prevMidY = prevRow.map { (it.top + it.bottom) * 0.5f }.average().toFloat()
+                val curMidY = (item.top + item.bottom) * 0.5f
+                if (kotlin.math.abs(curMidY - prevMidY) <= tol) {
+                    prevRow.add(item)
+                    continue
+                }
+            }
+            yRows.add(mutableListOf(item))
         }
 
-        // Only treat as true multi-column page if left and right clusters are well populated
-        val isTwoColumn = leftBlocks.size >= 2 && rightBlocks.size >= 2 && spanningBlocks.size <= 1
-        return if (isTwoColumn) {
-            val topHeaders = spanningBlocks.sortedBy { it.boundingBox!!.top }
-            topHeaders +
-                leftBlocks.sortedBy { it.boundingBox!!.top } +
-                rightBlocks.sortedBy { it.boundingBox!!.top }
-        } else {
-            withBoxes.sortedWith(
-                compareBy<Text.TextBlock> { (it.boundingBox!!.top / 24) }
-                    .thenBy { it.boundingBox!!.left }
+        // Find the best vertical gutter in 38%..62% of the content width
+        val midPage = pageWidth * 0.5f
+        val candidates = (0..12).map { i -> minX + contentSpan * (0.38f + i * 0.02f) } + listOf(midPage)
+        var bestGutter = midPage
+        var bestScore = Int.MIN_VALUE
+        var bestDualRows = 0
+        for (g in candidates) {
+            val margin = max(4f, contentSpan * 0.01f)
+            var dualRows = 0
+            var cleanItems = 0
+            var crossPenalty = 0
+            for (row in yRows) {
+                val hasLeft = row.any { it.right <= g + margin }
+                val hasRight = row.any { it.left >= g - margin }
+                val crosses = row.count { it.left < g - margin && it.right > g + margin }
+                if (hasLeft && hasRight && crosses == 0) {
+                    dualRows++
+                }
+                cleanItems += row.count { it.right <= g + margin || it.left >= g - margin }
+                crossPenalty += crosses
+            }
+            val score = dualRows * 6 + cleanItems - crossPenalty * 2
+            if (score > bestScore || (score == bestScore && dualRows > bestDualRows)) {
+                bestScore = score
+                bestGutter = g
+                bestDualRows = dualRows
+            }
+        }
+
+        if (bestDualRows < 2) {
+            return sortedByY.map { it.payload }
+        }
+
+        val margin = max(4f, contentSpan * 0.01f)
+        val result = mutableListOf<T>()
+        val bandRows = mutableListOf<List<TwoColumnSpanItem<T>>>()
+
+        fun flushBand() {
+            if (bandRows.isEmpty()) return
+            val allInBand = bandRows.flatten()
+            val leftItems = allInBand.filter { it.right <= bestGutter + margin }
+            val rightItems = allInBand.filter { it.left >= bestGutter - margin && it !in leftItems }
+            val distinctLeftRows = leftItems.map { ((it.top + it.bottom) * 0.5f / max(8f, it.height * 0.7f)).toInt() }.distinct().size
+            val distinctRightRows = rightItems.map { ((it.top + it.bottom) * 0.5f / max(8f, it.height * 0.7f)).toInt() }.distinct().size
+            val leftMinY = leftItems.minOfOrNull { it.top } ?: Float.MAX_VALUE
+            val leftMaxY = leftItems.maxOfOrNull { it.bottom } ?: Float.MIN_VALUE
+            val rightMinY = rightItems.minOfOrNull { it.top } ?: Float.MAX_VALUE
+            val rightMaxY = rightItems.maxOfOrNull { it.bottom } ?: Float.MIN_VALUE
+            val overlapY = minOf(leftMaxY, rightMaxY) > maxOf(leftMinY, rightMinY)
+
+            if (distinctLeftRows >= 2 && distinctRightRows >= 2 && overlapY) {
+                leftItems.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left }).forEach {
+                    onAssignedSide?.invoke(it.payload, 1)
+                    result.add(it.payload)
+                }
+                rightItems.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left }).forEach {
+                    onAssignedSide?.invoke(it.payload, 2)
+                    result.add(it.payload)
+                }
+            } else {
+                bandRows.forEach { row ->
+                    row.sortedBy { it.left }.forEach {
+                        onAssignedSide?.invoke(it.payload, 0)
+                        result.add(it.payload)
+                    }
+                }
+            }
+            bandRows.clear()
+        }
+
+        for (row in yRows) {
+            val hasCrossing = row.any { it.left < bestGutter - margin && it.right > bestGutter + margin }
+            if (hasCrossing) {
+                flushBand()
+                row.sortedBy { it.left }.forEach {
+                    onAssignedSide?.invoke(it.payload, 0)
+                    result.add(it.payload)
+                }
+            } else {
+                bandRows.add(row)
+            }
+        }
+        flushBand()
+        return result
+    }
+
+    private fun extractSplitOcrLines(
+        blocks: List<Text.TextBlock>,
+        pageWidth: Float,
+        pageHeight: Float
+    ): List<OcrLineEntry> {
+        val entries = mutableListOf<OcrLineEntry>()
+        val midX = pageWidth * 0.5f
+        for ((blockIdx, block) in blocks.withIndex()) {
+            for (line in block.lines) {
+                val sortedElems = line.elements
+                    .filter { it.text.isNotBlank() && it.boundingBox != null }
+                    .sortedBy { it.boundingBox!!.left }
+                if (sortedElems.isEmpty()) continue
+                val lineBox = line.boundingBox
+                val lineH = ((lineBox?.bottom ?: 0) - (lineBox?.top ?: 0)).toFloat().coerceAtLeast(10f)
+                val gutterSplitGap = max(pageWidth * 0.035f, lineH * 1.9f)
+
+                val subLines = mutableListOf<MutableList<Text.Element>>()
+                for (elem in sortedElems) {
+                    val curGroup = subLines.lastOrNull()
+                    if (curGroup == null) {
+                        subLines.add(mutableListOf(elem))
+                    } else {
+                        val prevRight = curGroup.last().boundingBox!!.right.toFloat()
+                        val curLeft = elem.boundingBox!!.left.toFloat()
+                        val gap = curLeft - prevRight
+                        val crossesMid = prevRight <= midX + pageWidth * 0.08f && curLeft >= midX - pageWidth * 0.08f
+                        if (gap > gutterSplitGap && crossesMid) {
+                            subLines.add(mutableListOf(elem))
+                        } else {
+                            curGroup.add(elem)
+                        }
+                    }
+                }
+
+                for (sub in subLines) {
+                    val l = sub.minOf { it.boundingBox!!.left }.toFloat()
+                    val t = sub.minOf { it.boundingBox!!.top }.toFloat()
+                    val r = sub.maxOf { it.boundingBox!!.right }.toFloat()
+                    val b = sub.maxOf { it.boundingBox!!.bottom }.toFloat()
+                    val lastText = sub.last().text.trim()
+                    val endsHyphen = lastText.length >= 2 && (lastText.endsWith("-") || lastText.endsWith("\u00AD"))
+                    val firstChar = sub.first().text.trim().firstOrNull()
+                    entries.add(
+                        OcrLineEntry(
+                            blockIndex = blockIdx,
+                            elements = sub,
+                            leftPx = l,
+                            topPx = t.coerceIn(0f, pageHeight),
+                            rightPx = r,
+                            bottomPx = b.coerceIn(t, pageHeight),
+                            endsWithHyphen = endsHyphen,
+                            startsLowerCase = firstChar?.isLowerCase() == true
+                        )
+                    )
+                }
+            }
+        }
+        return entries
+    }
+
+    private fun orderPositionedLinesInTwoColumnFlow(
+        lines: List<OcrLineEntry>,
+        pageWidth: Float
+    ): List<OcrLineEntry> {
+        val wrapped = lines.map { entry ->
+            TwoColumnSpanItem(
+                payload = entry,
+                left = entry.leftPx,
+                top = entry.topPx,
+                right = entry.rightPx,
+                bottom = entry.bottomPx,
+                height = entry.heightPx
             )
+        }
+        return orderRectItemsInTwoColumnFlow(wrapped, pageWidth) { entry, side ->
+            entry.columnSide = side
         }
     }
 
@@ -234,7 +426,7 @@ object OcrPdfEngine {
             }
             val sliceNorm = normalizeForBoxAlignment(chapterText.substring(b.chapterCharStart, b.chapterCharEnd))
             val boxNorm = normalizeForBoxAlignment(b.text)
-            if (boxNorm.isEmpty() || sliceNorm == boxNorm) {
+            if (boxNorm.isEmpty() || sliceNorm == boxNorm || (boxNorm.length >= 3 && (sliceNorm.startsWith(boxNorm) || boxNorm.startsWith(sliceNorm)))) {
                 validCount++
             }
         }
@@ -250,13 +442,22 @@ object OcrPdfEngine {
         if (rawAlignMatches.isEmpty()) return alignWordBoxesToCleanedText(boxes, chapterText)
 
         val tokenNorms = rawAlignMatches.map { normalizeForBoxAlignment(it.value) }
+        val boxNorms = boxes.map { normalizeForBoxAlignment(it.text) }
         var tokenCursor = 0
         var lastMatchedTokenIdx = -1
         var lastMatchedNorm = ""
         val aligned = ArrayList<PdfWordBox>(boxes.size)
 
-        for (box in boxes) {
-            val boxNorm = normalizeForBoxAlignment(box.text)
+        fun nextNonEmptyBoxNorm(fromIdx: Int): String? {
+            for (k in fromIdx until boxNorms.size) {
+                if (boxNorms[k].isNotEmpty()) return boxNorms[k]
+            }
+            return null
+        }
+
+        for (i in boxes.indices) {
+            val box = boxes[i]
+            val boxNorm = boxNorms[i]
             if (boxNorm.isEmpty()) continue
 
             // Continuation piece of a line-break hyphenated word (e.g. "estraté-" + "gias" -> "estratégias").
@@ -271,27 +472,45 @@ object OcrPdfEngine {
                 aligned.add(
                     box.copy(
                         chapterCharStart = range.first,
-                        chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length)
+                        chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length),
+                        calibrated = true
                     )
                 )
                 continue
             }
 
             var matchedIdx = -1
-            val maxLook = minOf(tokenCursor + 6, rawAlignMatches.lastIndex)
-            for (probe in tokenCursor..maxLook) {
+            val nearMax = minOf(tokenCursor + 6, rawAlignMatches.lastIndex)
+            for (probe in tokenCursor..nearMax) {
                 val tNorm = tokenNorms[probe]
-                if (tNorm == boxNorm ||
-                    (boxNorm.length >= 3 && (tNorm.startsWith(boxNorm) || boxNorm.startsWith(tNorm)))
-                ) {
+                val safePrefixMatch = tNorm.length >= 4 && boxNorm.length >= 4 &&
+                    minOf(tNorm.length, boxNorm.length) * 10 >= maxOf(tNorm.length, boxNorm.length) * 5 &&
+                    (tNorm.startsWith(boxNorm) || boxNorm.startsWith(tNorm))
+                if (tNorm == boxNorm || safePrefixMatch) {
                     matchedIdx = probe
                     break
                 }
             }
-            if (matchedIdx < 0 && tokenCursor <= maxLook) {
-                for (probe in tokenCursor..maxLook) {
+            if (matchedIdx < 0 && tokenCursor <= nearMax) {
+                for (probe in tokenCursor..nearMax) {
                     val tNorm = tokenNorms[probe]
-                    if (boxNorm.length >= 4 && tNorm.length >= 4 && (tNorm.contains(boxNorm) || boxNorm.contains(tNorm))) {
+                    if (boxNorm.length >= 5 && tNorm.length >= 5 && (tNorm.contains(boxNorm) || boxNorm.contains(tNorm))) {
+                        matchedIdx = probe
+                        break
+                    }
+                }
+            }
+            // Recovery lookahead when an unindexed embedded figure/table was skipped by native text extraction
+            if (matchedIdx < 0 && nearMax + 1 <= rawAlignMatches.lastIndex) {
+                val farMax = minOf(tokenCursor + 36, rawAlignMatches.lastIndex)
+                val nextBoxNorm = nextNonEmptyBoxNorm(i + 1)
+                for (probe in (nearMax + 1)..farMax) {
+                    val tNorm = tokenNorms[probe]
+                    val exactMatch = tNorm == boxNorm && boxNorm.length >= 2
+                    val nextAnchorMatches = nextBoxNorm != null &&
+                        probe + 1 <= rawAlignMatches.lastIndex &&
+                        tokenNorms[probe + 1] == nextBoxNorm
+                    if (exactMatch && (boxNorm.length >= 7 || nextAnchorMatches)) {
                         matchedIdx = probe
                         break
                     }
@@ -303,26 +522,21 @@ object OcrPdfEngine {
                 aligned.add(
                     box.copy(
                         chapterCharStart = range.first,
-                        chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length)
+                        chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length),
+                        calibrated = true
                     )
                 )
                 lastMatchedTokenIdx = matchedIdx
                 lastMatchedNorm = tokenNorms[matchedIdx]
                 tokenCursor = matchedIdx + 1
-            } else if (box.chapterCharStart in 0 until chapterText.length) {
-                val safeEnd = box.chapterCharEnd.coerceIn(box.chapterCharStart + 1, chapterText.length)
-                aligned.add(
-                    box.copy(
-                        chapterCharStart = box.chapterCharStart,
-                        chapterCharEnd = safeEnd
-                    )
-                )
             }
+            // NOTE: Unmatched boxes (e.g., OCR words inside an embedded figure/table bitmap not present in chapterText)
+            // are intentionally omitted instead of retaining raw uncalibrated offsets that collide with body text.
         }
         return aligned
     }
 
-    private fun normalizeForBoxAlignment(raw: String): String {
+    internal fun normalizeForBoxAlignment(raw: String): String {
         val decomposed = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
         val sb = StringBuilder(decomposed.length)
         for (ch in decomposed) {
@@ -331,6 +545,24 @@ object OcrPdfEngine {
             }
         }
         return sb.toString()
+    }
+
+    internal fun boxMatchesExpectedSlice(boxText: String, chapterText: String, startOffset: Int, endOffset: Int): Boolean {
+        if (chapterText.isEmpty() || startOffset < 0 || endOffset > chapterText.length || endOffset <= startOffset) {
+            return true
+        }
+        val boxNorm = normalizeForBoxAlignment(boxText)
+        if (boxNorm.isEmpty()) return true
+        val safeS = (startOffset - 2).coerceAtLeast(0)
+        val safeE = (endOffset + 2).coerceAtMost(chapterText.length)
+        val sliceNorm = normalizeForBoxAlignment(chapterText.substring(safeS, safeE))
+        if (sliceNorm.isEmpty()) return true
+        if (sliceNorm == boxNorm || sliceNorm.contains(boxNorm) || boxNorm.contains(sliceNorm)) return true
+        val strictSlice = normalizeForBoxAlignment(chapterText.substring(startOffset, endOffset))
+        if (strictSlice.length >= 2 && boxNorm.length >= 2) {
+            if (strictSlice.startsWith(boxNorm) || boxNorm.startsWith(strictSlice)) return true
+        }
+        return false
     }
 
     private fun alignWordBoxesToCleanedText(
@@ -344,12 +576,12 @@ object OcrPdfEngine {
             val idx = cleanedText.indexOf(box.text, startIndex = cursor)
             if (idx in cursor..maxLook) {
                 cursor = (idx + box.text.length).coerceAtMost(cleanedText.length)
-                box.copy(chapterCharStart = idx, chapterCharEnd = cursor)
+                box.copy(chapterCharStart = idx, chapterCharEnd = cursor, calibrated = true)
             } else {
                 val safeStart = box.chapterCharStart.coerceIn(0, cleanedText.length)
                 val safeEnd = box.chapterCharEnd.coerceIn(safeStart, cleanedText.length)
                 cursor = safeEnd
-                box.copy(chapterCharStart = safeStart, chapterCharEnd = safeEnd)
+                box.copy(chapterCharStart = safeStart, chapterCharEnd = safeEnd, calibrated = true)
             }
         }
     }

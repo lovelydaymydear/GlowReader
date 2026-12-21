@@ -22,7 +22,8 @@ internal class HighlightAnnotationCoordinator(
     private val dao: ReaderDao,
     private val prefsStore: ReaderPreferencesStore,
     private val cloudSync: CloudSyncRepository,
-    private val isCloudSyncEnabled: () -> Boolean,
+    private val isHighlightsSyncEnabled: () -> Boolean,
+    private val isBookmarksSyncEnabled: () -> Boolean,
     private val syncCloudAction: suspend (String, suspend () -> Result<Unit>) -> Boolean,
     private val emitMessage: suspend (String) -> Unit
 ) {
@@ -70,7 +71,7 @@ internal class HighlightAnnotationCoordinator(
         withContext(Dispatchers.IO) { dao.upsertHighlight(hl) }
         prefsStore.setHighlightMarkStyle(id, markStyle)
         prefsStore.setDefaultHighlightStyle(markStyle)
-        if (isCloudSyncEnabled()) {
+        if (isHighlightsSyncEnabled()) {
             val synced = syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }
             emitMessage(
                 if (synced) "${markStyle.labelPt} salvo e sincronizado!"
@@ -133,7 +134,7 @@ internal class HighlightAnnotationCoordinator(
         if (markStyle != null) {
             prefsStore.setHighlightMarkStyle(current.id, markStyle)
         }
-        if (isCloudSyncEnabled()) {
+        if (isHighlightsSyncEnabled()) {
             val synced = syncCloudAction("atualizar destaque") {
                 cloudSync.updateHighlight(
                     highlightId = current.id,
@@ -156,7 +157,7 @@ internal class HighlightAnnotationCoordinator(
     suspend fun deleteHighlight(highlightId: String) {
         withContext(Dispatchers.IO) { dao.deleteHighlightById(highlightId) }
         prefsStore.removeHighlightMarkStyle(highlightId)
-        if (isCloudSyncEnabled()) {
+        if (isHighlightsSyncEnabled()) {
             val synced = syncCloudAction("remover destaque") { cloudSync.deleteHighlight(highlightId) }
             emitMessage(
                 if (synced) "Marcação removida."
@@ -190,13 +191,13 @@ internal class HighlightAnnotationCoordinator(
         targets.forEach { hl ->
             withContext(Dispatchers.IO) { dao.deleteHighlightById(hl.id) }
             prefsStore.removeHighlightMarkStyle(hl.id)
-            if (isCloudSyncEnabled()) {
+            if (isHighlightsSyncEnabled()) {
                 val ok = syncCloudAction("remover destaque") { cloudSync.deleteHighlight(hl.id) }
                 if (!ok) allSynced = false
             }
         }
         val countLabel = if (targets.size == 1) "Marcação removida" else "${targets.size} marcações removidas"
-        val suffix = if (isCloudSyncEnabled() && !allSynced) " localmente (sincronização pendente)." else "."
+        val suffix = if (isHighlightsSyncEnabled() && !allSynced) " localmente (sincronização pendente)." else "."
         emitMessage("$countLabel$suffix")
     }
 
@@ -219,7 +220,7 @@ internal class HighlightAnnotationCoordinator(
             smart = false
         )
         withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
-        if (isCloudSyncEnabled()) {
+        if (isBookmarksSyncEnabled()) {
             val synced = syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }
             emitMessage(
                 if (synced) "Marcação salva e sincronizada!"
@@ -248,7 +249,7 @@ internal class HighlightAnnotationCoordinator(
             smart = true
         )
         withContext(Dispatchers.IO) { dao.upsertBookmark(bm) }
-        if (isCloudSyncEnabled()) {
+        if (isBookmarksSyncEnabled()) {
             val synced = syncCloudAction("marcador inteligente") { cloudSync.saveBookmark(bm) }
             emitMessage(
                 if (synced) "Marcação inteligente adicionada!"
@@ -261,7 +262,7 @@ internal class HighlightAnnotationCoordinator(
 
     suspend fun deleteBookmark(bookmarkId: String) {
         withContext(Dispatchers.IO) { dao.deleteBookmarkById(bookmarkId) }
-        if (isCloudSyncEnabled()) {
+        if (isBookmarksSyncEnabled()) {
             syncCloudAction("remover marcador") { cloudSync.deleteBookmark(bookmarkId) }
         }
     }

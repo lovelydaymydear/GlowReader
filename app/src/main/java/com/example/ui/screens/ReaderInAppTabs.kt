@@ -377,6 +377,7 @@ fun ReaderGeminiTab(
     onSelectAiProvider: (AiProviderOption) -> Unit = {},
     onSelectAiModel: (AiProviderOption, String) -> Unit = { _, _ -> },
     onSaveAiApiKey: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onSelectActiveGeminiApiKey: (String) -> Unit = {},
     onPreferredTranslatorEngineChange: (String) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onSendMessage: (String) -> Unit,
@@ -704,6 +705,33 @@ fun ReaderGeminiTab(
                         }
 
                         if (effectiveConfigProvider.requiresApiKey || effectiveConfigProvider == AiProviderOption.GEMINI_API) {
+                            val savedGeminiKeys = if (effectiveConfigProvider == AiProviderOption.GEMINI_API) {
+                                aiSettings.resolvedGeminiKeys()
+                            } else {
+                                emptyList()
+                            }
+                            if (savedGeminiKeys.isNotEmpty()) {
+                                Text(
+                                    text = "Chave Gemini ativa (troca automática no Erro 429):",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    savedGeminiKeys.forEach { entry ->
+                                        val isActive = entry.id == aiSettings.activeGeminiEntry()?.id
+                                        FilterChip(
+                                            selected = isActive,
+                                            onClick = { onSelectActiveGeminiApiKey(entry.id) },
+                                            label = { Text("${entry.label} (${entry.maskedKey()})", maxLines = 1) }
+                                        )
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),

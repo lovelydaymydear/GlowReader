@@ -1066,7 +1066,12 @@ private fun LuminaMainShell(
                                             viewModel = viewModel,
                                             onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
                                             onRequestSignIn = onRequestSignIn,
-                                            onSignOut = { signOutUser(credentialManager, scope) }
+                                            onSignOut = { signOutUser(credentialManager, scope) },
+                                            onDeleteAccount = {
+                                                viewModel.deleteGoogleAccount {
+                                                    signOutUser(credentialManager, scope)
+                                                }
+                                            }
                                         )
                                     }
                                 }
@@ -1969,9 +1974,6 @@ private fun ReaderTabHost(
         onTtsSentencePauseMsChange = bindings.ttsSentencePauseMsChange,
         onTtsPreloadChaptersChange = bindings.ttsPreloadChaptersChange,
         onTtsPrefetchThreadsChange = bindings.ttsPrefetchThreadsChange,
-        onTtsUseGeminiExpressiveChange = bindings.ttsUseGeminiExpressiveChange,
-        onTtsGeminiVoiceNameChange = bindings.ttsGeminiVoiceNameChange,
-        onTtsGeminiApiKeyChange = bindings.ttsGeminiApiKeyChange,
         onUpsertPronunciationRule = bindings.upsertPronunciationRule,
         onRemovePronunciationRule = bindings.removePronunciationRule,
         onPreviewPronunciation = bindings.previewPronunciation,
@@ -2030,6 +2032,7 @@ private fun ReaderTabHost(
         onSelectAiProvider = bindings.selectAiProvider,
         onSelectAiModel = bindings.selectAiModel,
         onSaveAiApiKey = bindings.saveAiApiKey,
+        onSelectActiveGeminiApiKey = bindings.selectActiveGeminiApiKey,
         onPreferredTranslatorEngineChange = bindings.preferredTranslatorEngineChange,
         onPreferredWordTranslatorEngineChange = bindings.preferredWordTranslatorEngineChange,
         onBilingualAutoVoiceChange = bindings.bilingualAutoVoiceChange,
@@ -2128,9 +2131,6 @@ private class ReaderHostBindings(
         viewModel.setTtsPreloadChapters(enabled)
     }
     val ttsPrefetchThreadsChange: (Int) -> Unit = viewModel::setTtsPrefetchThreads
-    val ttsUseGeminiExpressiveChange: (Boolean) -> Unit = viewModel::setTtsUseGeminiExpressive
-    val ttsGeminiVoiceNameChange: (String) -> Unit = viewModel::setTtsGeminiVoiceName
-    val ttsGeminiApiKeyChange: (String) -> Unit = viewModel::setTtsGeminiApiKey
     val upsertPronunciationRule: (String, String, Boolean, String?) -> Unit = viewModel::upsertPronunciationRule
     val removePronunciationRule: (String) -> Unit = viewModel::removePronunciationRule
     val previewPronunciation: (String) -> Unit = viewModel::previewPronunciation
@@ -2187,6 +2187,7 @@ private class ReaderHostBindings(
     val selectAiProvider: (com.example.data.local.AiProviderOption) -> Unit = viewModel::setAiProvider
     val selectAiModel: (com.example.data.local.AiProviderOption, String) -> Unit = viewModel::setAiModelOverride
     val saveAiApiKey: (com.example.data.local.AiProviderOption, String) -> Unit = viewModel::setAiApiKey
+    val selectActiveGeminiApiKey: (String) -> Unit = viewModel::selectActiveGeminiApiKey
     val preferredTranslatorEngineChange: (String) -> Unit = viewModel::setPreferredTranslatorEngine
     val preferredWordTranslatorEngineChange: (String) -> Unit = viewModel::setPreferredWordTranslatorEngine
     val bilingualAutoVoiceChange: (Boolean) -> Unit = viewModel::setBilingualAutoVoice
@@ -2237,8 +2238,6 @@ private fun rememberCurrentVoiceSignature(
     audioState: com.example.engine.AudioPlaybackUiState,
     viewModel: LuminaViewModel
 ): com.example.engine.VoiceSignature = remember(
-    preferences.ttsUseGeminiExpressive,
-    preferences.ttsGeminiVoiceName,
     preferences.ttsNeuralOfflineEnabled,
     preferences.ttsNeuralVoiceId,
     preferences.ttsNeuralDialogueVoiceId,
@@ -2281,7 +2280,8 @@ private fun SettingsTabHost(
     viewModel: LuminaViewModel,
     onRequestNotifPermission: () -> Unit,
     onRequestSignIn: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit
 ) {
     val totalOfflineAudioBytes by viewModel.totalOfflineAudioBytes.collectAsStateWithLifecycle()
     SettingsScreen(
@@ -2323,6 +2323,9 @@ private fun SettingsTabHost(
         onTranslationLangChange = { lang -> viewModel.setTranslationLanguage(lang) },
         onAiProviderChange = { provider -> viewModel.setAiProvider(provider) },
         onAiApiKeyChange = { provider, key -> viewModel.setAiApiKey(provider, key) },
+        onAddGeminiApiKey = { label, key -> viewModel.addGeminiApiKey(label, key) },
+        onSelectActiveGeminiApiKey = { entryId -> viewModel.selectActiveGeminiApiKey(entryId) },
+        onRemoveGeminiApiKey = { entryId -> viewModel.removeGeminiApiKey(entryId) },
         onAiModelChange = { provider, model -> viewModel.setAiModelOverride(provider, model) },
         onAiCustomBaseUrlChange = { url -> viewModel.setAiCustomBaseUrl(url) },
         onTestAiConnection = { viewModel.testAiConnection() },
@@ -2385,10 +2388,11 @@ private fun SettingsTabHost(
         onAddSkippedTtsWord = { word -> viewModel.addSkippedTtsWord(word) },
         onRemoveSkippedTtsWord = { word -> viewModel.removeSkippedTtsWord(word) },
         onClearSkippedTtsWords = { viewModel.clearSkippedTtsWords() },
-        onTtsUseGeminiExpressiveChange = { enabled -> viewModel.setTtsUseGeminiExpressive(enabled) },
-        onTtsGeminiVoiceNameChange = { voice -> viewModel.setTtsGeminiVoiceName(voice) },
-        onTtsGeminiApiKeyChange = { key -> viewModel.setTtsGeminiApiKey(key) },
+        onCloudSyncBooksChange = { enabled -> viewModel.setCloudSyncBooksEnabled(enabled) },
+        onCloudSyncProgressChange = { enabled -> viewModel.setCloudSyncProgressEnabled(enabled) },
+        onCloudSyncHighlightsChange = { enabled -> viewModel.setCloudSyncHighlightsEnabled(enabled) },
         onSignInClick = onRequestSignIn,
-        onSignOut = onSignOut
+        onSignOut = onSignOut,
+        onDeleteAccount = onDeleteAccount
     )
 }

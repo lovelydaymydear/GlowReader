@@ -1192,13 +1192,15 @@ private fun PdfRenderedPageItem(
                 }
 
                 // 2. Active TTS Segment wash
+                val pageText = pageChapter?.contentText
                 if (activeAudioSegment != null) {
                     val segLineBounds = mergePdfHighlightLineBounds(
                         boxes = wordBoxes,
                         startOffset = activeAudioSegment.first,
                         endOffset = activeAudioSegment.last + 1,
                         canvasW = canvasW,
-                        canvasH = canvasH
+                        canvasH = canvasH,
+                        expectedText = pageText
                     )
                     segLineBounds.forEach { b ->
                         drawRoundRect(
@@ -1217,9 +1219,25 @@ private fun PdfRenderedPageItem(
                 if (activeAudioWord != null) {
                     val wordStart = activeAudioWord.first
                     val wordEndExcl = activeAudioWord.last + 1
+                    val spokenWordSlice = if (pageText != null && wordStart in 0 until pageText.length && wordEndExcl <= pageText.length) {
+                        pageText.substring(wordStart, wordEndExcl)
+                    } else {
+                        null
+                    }
                     val matchingBoxes = wordBoxes.filter { wb ->
                         wb.chapterCharStart < wordEndExcl && wb.chapterCharEnd > wordStart &&
-                            wb.text.any { it.isLetterOrDigit() }
+                            wb.text.any { it.isLetterOrDigit() } &&
+                            (pageText == null || OcrPdfEngine.boxMatchesExpectedSlice(wb.text, pageText, wb.chapterCharStart, wb.chapterCharEnd))
+                    }.let { candidates ->
+                        if (candidates.isEmpty() || spokenWordSlice.isNullOrBlank()) candidates
+                        else {
+                            val spokenNorm = OcrPdfEngine.normalizeForBoxAlignment(spokenWordSlice)
+                            val strictTextMatches = candidates.filter { wb ->
+                                val bn = OcrPdfEngine.normalizeForBoxAlignment(wb.text)
+                                bn.isEmpty() || spokenNorm.isEmpty() || bn == spokenNorm || spokenNorm.contains(bn) || bn.contains(spokenNorm)
+                            }
+                            strictTextMatches.ifEmpty { candidates }
+                        }
                     }
                     val targetBoxes = if (matchingBoxes.size <= 1) {
                         matchingBoxes
@@ -1361,11 +1379,13 @@ internal fun mergePdfHighlightLineBounds(
     startOffset: Int,
     endOffset: Int,
     canvasW: Float,
-    canvasH: Float
+    canvasH: Float,
+    expectedText: String? = null
 ): List<TextLineBounds> {
     if (canvasW <= 0f || canvasH <= 0f || boxes.isEmpty()) return emptyList()
     val matching = boxes.filter { wb ->
-        wb.chapterCharStart < endOffset && wb.chapterCharEnd > startOffset
+        wb.chapterCharStart < endOffset && wb.chapterCharEnd > startOffset &&
+            (expectedText == null || OcrPdfEngine.boxMatchesExpectedSlice(wb.text, expectedText, wb.chapterCharStart, wb.chapterCharEnd))
     }
     if (matching.isEmpty()) return emptyList()
 

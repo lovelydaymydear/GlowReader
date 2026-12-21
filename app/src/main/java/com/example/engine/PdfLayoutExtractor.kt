@@ -85,7 +85,7 @@ object PdfLayoutExtractor {
         }
     }
 
-    private data class TextRun(
+    internal data class TextRun(
         val text: String,
         val xPt: Float,
         val yPt: Float, // bottom-up PDF user space
@@ -868,20 +868,11 @@ object PdfLayoutExtractor {
         val activeHeight = if (rotationDeg == 90 || rotationDeg == 270) boxWidth else boxHeight
 
         val maxBoxesForPage = if (availableHeapBytes() < 48L * 1024L * 1024L) 520 else 950
-        val sortedByY = displayRuns.sortedWith(compareByDescending<TextRun> { it.yPt }.thenBy { it.xPt })
-        val lines = mutableListOf<MutableList<TextRun>>()
-        for (run in sortedByY) {
-            val tolerance = max(4.5f, run.fontSizePt * 0.48f)
-            val targetLine = lines.lastOrNull()?.let { prevLine ->
-                val avgY = prevLine.map { it.yPt }.average().toFloat()
-                if (abs(run.yPt - avgY) <= tolerance) prevLine else null
-            }
-            if (targetLine != null) {
-                targetLine.add(run)
-            } else {
-                lines.add(mutableListOf(run))
-            }
-        }
+        val lines = orderRunsInReadingFlow(
+            displayRuns = displayRuns,
+            activeLeft = activeLeft,
+            activeWidth = activeWidth
+        )
 
         val sb = StringBuilder()
         val wordBoxes = mutableListOf<PdfWordBox>()
@@ -898,8 +889,10 @@ object PdfLayoutExtractor {
                 val prevEndsHyphen = sb.endsWith("-")
                 val prevLastNonWs = (sb.length - 1 downTo 0).firstOrNull { !sb[it].isWhitespace() }?.let { sb[it] }
                 val prevEndsSentence = prevLastNonWs != null && prevLastNonWs in setOf('.', '!', '?', ':', '…', '»', '"', '\'', ')')
+                val jumpedToNewColumn = dy < -prevLineFont * 2.5f
                 val isParagraphGap = when {
                     prevEndsHyphen -> false
+                    jumpedToNewColumn -> prevEndsSentence
                     prevEndsSentence -> dy > prevLineFont * 1.65f
                     else -> dy > prevLineFont * 2.0f
                 }
@@ -1054,6 +1047,111 @@ object PdfLayoutExtractor {
             wordBoxes = alignedWordBoxes,
             hasImageObjects = hasImages
         )
+    }
+
+    internal fun orderRunsInReadingFlow(
+        displayRuns: List<TextRun>,
+        activeLeft: Float,
+        activeWidth: Float
+    ): List<List<TextRun>> {
+        if (displayRuns.isEmpty()) return emptyList()
+        val sortedByY = displayRuns.sortedWith(compareByDescending<TextRun> { it.yPt }.thenBy { it.xPt })
+        val yRows = mutableListOf<MutableList<TextRun>>()
+        for (run in sortedByY) {
+            val tolerance = max(4.5f, run.fontSizePt * 0.48f)
+            val targetLine = yRows.lastOrNull()?.let { prevLine ->
+                val avgY = prevLine.map { it.yPt }.average().toFloat()
+                if (abs(run.yPt - avgY) <= tolerance) prevLine else null
+            }
+            if (targetLine != null) {
+                targetLine.add(run)
+            } else {
+                yRows.add(mutableListOf(run))
+            }
+        }
+
+        data class RunSegment(
+            val runs: List<TextRun>,
+            val yPt: Float,
+            val fontSizePt: Float,
+            val leftPt: Float,
+            val rightPt: Float,
+            val topPt: Float,
+            val bottomPt: Float,
+            var columnSide: Int = 0
+        )
+
+        val segments = mutableListOf<RunSegment>()
+        for (row in yRows) {
+            val ordered = row.sortedBy { it.xPt }
+            val currentGroup = mutableListOf<TextRun>()
+            var groupRight = 0f
+
+            fun flushGroup() {
+                if (currentGroup.isEmpty()) return
+                val avgY = currentGroup.map { it.yPt }.average().toFloat()
+                val avgFont = currentGroup.map { it.fontSizePt }.average().toFloat().coerceIn(7f, 42f)
+                val l = currentGroup.minOf { it.xPt }
+                val r = currentGroup.maxOf { it.xPt + it.approxWidthPt }
+                val t = currentGroup.maxOf { it.yPt + it.fontSizePt * 0.88f }
+                val b = currentGroup.minOf { it.yPt - it.fontSizePt * 0.24f }
+                segments.add(RunSegment(currentGroup.toList(), avgY, avgFont, l, r, t, b))
+                currentGroup.clear()
+            }
+
+            for (run in ordered) {
+                val runRight = run.xPt + run.approxWidthPt
+                if (currentGroup.isEmpty()) {
+                    currentGroup.add(run)
+                    groupRight = runRight
+                } else {
+                    val gap = run.xPt - groupRight
+                    val maxFont = max(run.fontSizePt, currentGroup.last().fontSizePt)
+                    val colSplitGap = max(16f, maxFont * 1.55f)
+                    if (gap > colSplitGap) {
+                        flushGroup()
+                        currentGroup.add(run)
+                        groupRight = runRight
+                    } else {
+                        currentGroup.add(run)
+                        groupRight = max(groupRight, runRight)
+                    }
+                }
+            }
+            flushGroup()
+        }
+
+        val items = segments.map { seg ->
+            OcrPdfEngine.TwoColumnSpanItem(
+                payload = seg,
+                left = seg.leftPt - activeLeft,
+                top = -seg.topPt,
+                right = seg.rightPt - activeLeft,
+                bottom = -seg.bottomPt,
+                height = (seg.topPt - seg.bottomPt).coerceAtLeast(seg.fontSizePt)
+            )
+        }
+        val orderedSegments = OcrPdfEngine.orderRectItemsInTwoColumnFlow(items, activeWidth) { seg, side ->
+            seg.columnSide = side
+        }
+
+        // Re-join segments on the same Y-baseline if they share the same column assignment (e.g. single-column tables)
+        val mergedLines = mutableListOf<MutableList<TextRun>>()
+        var prevSeg: RunSegment? = null
+        for (seg in orderedSegments) {
+            val prev = prevSeg
+            val tol = max(4.5f, seg.fontSizePt * 0.48f)
+            val sameBaseline = prev != null &&
+                prev.columnSide == seg.columnSide &&
+                abs(seg.yPt - prev.yPt) <= tol
+            if (sameBaseline && mergedLines.isNotEmpty()) {
+                mergedLines.last().addAll(seg.runs)
+            } else {
+                mergedLines.add(seg.runs.toMutableList())
+            }
+            prevSeg = seg
+        }
+        return mergedLines
     }
 
     private fun parseTextRunsFromContentStream(

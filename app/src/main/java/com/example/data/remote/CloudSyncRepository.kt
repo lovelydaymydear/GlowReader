@@ -436,4 +436,44 @@ class CloudSyncRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun deleteUserCloudDataAndAccount(): Result<Unit> {
+        val user = auth?.currentUser
+            ?: return Result.failure(IllegalStateException("Nenhuma conta Google conectada no momento."))
+        val uid = user.uid
+        return try {
+            val firestore = db
+            if (firestore != null) {
+                val userDoc = firestore.collection("users").document(uid)
+                val subcollections = listOf("books", "highlights", "bookmarks")
+                for (col in subcollections) {
+                    val snap = userDoc.collection(col).get().await()
+                    val docs = snap.documents
+                    for (chunk in docs.chunked(400)) {
+                        val batch = firestore.batch()
+                        chunk.forEach { d -> batch.delete(d.reference) }
+                        batch.commit().await()
+                    }
+                }
+                runCatching { userDoc.delete().await() }
+            }
+            user.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val isRecentLogin = e is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ||
+                generateSequence<Throwable>(e) { it.cause }
+                    .any { it is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException }
+            if (isRecentLogin) {
+                Result.failure(
+                    IllegalStateException(
+                        "Por segurança, saia e entre novamente com o Google antes de eliminar sua conta."
+                    )
+                )
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
 }

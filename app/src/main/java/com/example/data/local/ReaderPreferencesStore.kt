@@ -237,14 +237,70 @@ enum class AiProviderOption(
     )
 }
 
+data class GeminiApiKeyEntry(
+    val id: String,
+    val label: String,
+    val key: String
+) {
+    fun maskedKey(): String {
+        val clean = key.trim()
+        return if (clean.length > 4) "...${clean.takeLast(4)}" else "••••"
+    }
+}
+
 data class UserAiSettings(
     val provider: AiProviderOption = AiProviderOption.NONE,
     val apiKeys: Map<String, String> = emptyMap(),
     val modelOverrides: Map<String, String> = emptyMap(),
-    val customBaseUrl: String = ""
+    val customBaseUrl: String = "",
+    val geminiApiKeys: List<GeminiApiKeyEntry> = emptyList(),
+    val activeGeminiKeyId: String = ""
 ) {
+    fun resolvedGeminiKeys(): List<GeminiApiKeyEntry> {
+        val cleaned = geminiApiKeys
+            .mapNotNull { entry ->
+                val cleanKey = entry.key.trim()
+                if (cleanKey.isEmpty()) null else entry.copy(
+                    label = entry.label.trim().ifBlank { "Chave Gemini" },
+                    key = cleanKey
+                )
+            }
+            .distinctBy { it.id }
+        val baseList = if (cleaned.isNotEmpty()) {
+            cleaned
+        } else {
+            val legacy = apiKeys[AiProviderOption.GEMINI_API.name]?.trim().orEmpty()
+            if (legacy.isNotEmpty()) {
+                listOf(
+                    GeminiApiKeyEntry(
+                        id = "legacy_gemini",
+                        label = "Chave Principal",
+                        key = legacy
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+        if (baseList.size <= 1) return baseList
+        val activeIdx = baseList.indexOfFirst { it.id == activeGeminiKeyId }
+        if (activeIdx <= 0) return baseList
+        return buildList(baseList.size) {
+            add(baseList[activeIdx])
+            baseList.forEachIndexed { idx, entry ->
+                if (idx != activeIdx) add(entry)
+            }
+        }
+    }
+
+    fun activeGeminiEntry(): GeminiApiKeyEntry? = resolvedGeminiKeys().firstOrNull()
+
     fun apiKeyFor(target: AiProviderOption = provider): String =
-        apiKeys[target.name].orEmpty().trim()
+        if (target == AiProviderOption.GEMINI_API) {
+            activeGeminiEntry()?.key?.trim().orEmpty()
+        } else {
+            apiKeys[target.name].orEmpty().trim()
+        }
 
     fun modelFor(target: AiProviderOption = provider): String =
         modelOverrides[target.name]?.trim()?.takeIf { it.isNotEmpty() } ?: target.defaultModel
@@ -336,9 +392,9 @@ data class ReaderPreferences(
     val translatedMsVoiceShortName: String = "",
     val translatedAndroidVoiceName: String = "",
     val skippedTtsWords: List<String> = emptyList(),
-    val ttsUseGeminiExpressive: Boolean = false,
-    val ttsGeminiVoiceName: String = "Kore",
-    val ttsGeminiApiKey: String = "",
+    val cloudSyncBooksEnabled: Boolean = true,
+    val cloudSyncProgressEnabled: Boolean = true,
+    val cloudSyncHighlightsEnabled: Boolean = true,
     val aiSettings: UserAiSettings = UserAiSettings(),
     val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap(),
     val bookVoiceProfiles: Map<String, BookVoiceProfile> = emptyMap()
@@ -429,11 +485,13 @@ class ReaderPreferencesStore(private val context: Context) {
         val TRANSLATED_MS_VOICE = stringPreferencesKey("translated_ms_voice_short_name")
         val TRANSLATED_ANDROID_VOICE = stringPreferencesKey("translated_android_voice_name")
         val SKIPPED_TTS_WORDS_JSON = stringPreferencesKey("skipped_tts_words_json")
-        val TTS_USE_GEMINI_EXPRESSIVE = booleanPreferencesKey("tts_use_gemini_expressive")
-        val TTS_GEMINI_VOICE_NAME = stringPreferencesKey("tts_gemini_voice_name")
-        val TTS_GEMINI_API_KEY = stringPreferencesKey("tts_gemini_api_key")
+        val CLOUD_SYNC_BOOKS_ENABLED = booleanPreferencesKey("cloud_sync_books_enabled")
+        val CLOUD_SYNC_PROGRESS_ENABLED = booleanPreferencesKey("cloud_sync_progress_enabled")
+        val CLOUD_SYNC_HIGHLIGHTS_ENABLED = booleanPreferencesKey("cloud_sync_highlights_enabled")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
+        val AI_GEMINI_KEYS_JSON = stringPreferencesKey("ai_gemini_keys_json")
+        val AI_ACTIVE_GEMINI_KEY_ID = stringPreferencesKey("ai_active_gemini_key_id")
         val AI_MODEL_OVERRIDES_JSON = stringPreferencesKey("ai_model_overrides_json")
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
         val LAST_LISTENED_POSITIONS_JSON = stringPreferencesKey("last_listened_positions_json")
@@ -502,11 +560,33 @@ class ReaderPreferencesStore(private val context: Context) {
         val aiProvider = AiProviderOption.entries.firstOrNull {
             it.name == prefs[Keys.AI_PROVIDER]
         } ?: AiProviderOption.NONE
+        val apiKeysMap = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON])
+        val legacyGeminiKey = apiKeysMap[AiProviderOption.GEMINI_API.name]?.trim().orEmpty()
+        val parsedGeminiKeys = parseGeminiKeysJson(prefs[Keys.AI_GEMINI_KEYS_JSON]).ifEmpty {
+            if (legacyGeminiKey.isNotEmpty()) {
+                listOf(
+                    GeminiApiKeyEntry(
+                        id = "legacy_gemini",
+                        label = "Chave Principal",
+                        key = legacyGeminiKey
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val storedActiveGeminiId = prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID].orEmpty()
+        val resolvedActiveGeminiId = parsedGeminiKeys
+            .firstOrNull { it.id == storedActiveGeminiId }?.id
+            ?: parsedGeminiKeys.firstOrNull()?.id
+            ?: ""
         val aiSettings = UserAiSettings(
             provider = aiProvider,
-            apiKeys = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]),
+            apiKeys = apiKeysMap,
             modelOverrides = normalizeLegacyGeminiModelOverrides(parseStringMapJson(prefs[Keys.AI_MODEL_OVERRIDES_JSON])),
-            customBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL].orEmpty()
+            customBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL].orEmpty(),
+            geminiApiKeys = parsedGeminiKeys,
+            activeGeminiKeyId = resolvedActiveGeminiId
         )
 
         val uiFontOption = UiFontOption.entries.firstOrNull {
@@ -611,9 +691,9 @@ class ReaderPreferencesStore(private val context: Context) {
             translatedMsVoiceShortName = prefs[Keys.TRANSLATED_MS_VOICE].orEmpty(),
             translatedAndroidVoiceName = prefs[Keys.TRANSLATED_ANDROID_VOICE].orEmpty(),
             skippedTtsWords = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]),
-            ttsUseGeminiExpressive = prefs[Keys.TTS_USE_GEMINI_EXPRESSIVE] ?: false,
-            ttsGeminiVoiceName = prefs[Keys.TTS_GEMINI_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: "Kore",
-            ttsGeminiApiKey = prefs[Keys.TTS_GEMINI_API_KEY].orEmpty(),
+            cloudSyncBooksEnabled = prefs[Keys.CLOUD_SYNC_BOOKS_ENABLED] ?: true,
+            cloudSyncProgressEnabled = prefs[Keys.CLOUD_SYNC_PROGRESS_ENABLED] ?: true,
+            cloudSyncHighlightsEnabled = prefs[Keys.CLOUD_SYNC_HIGHLIGHTS_ENABLED] ?: true,
             aiSettings = aiSettings,
             lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
             bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
@@ -1052,16 +1132,16 @@ class ReaderPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun setTtsUseGeminiExpressive(enabled: Boolean) {
-        context.readerDataStore.edit { it[Keys.TTS_USE_GEMINI_EXPRESSIVE] = enabled }
+    suspend fun setCloudSyncBooksEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.CLOUD_SYNC_BOOKS_ENABLED] = enabled }
     }
 
-    suspend fun setTtsGeminiVoiceName(voiceName: String) {
-        context.readerDataStore.edit { it[Keys.TTS_GEMINI_VOICE_NAME] = voiceName.trim().ifBlank { "Kore" } }
+    suspend fun setCloudSyncProgressEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.CLOUD_SYNC_PROGRESS_ENABLED] = enabled }
     }
 
-    suspend fun setTtsGeminiApiKey(apiKey: String) {
-        context.readerDataStore.edit { it[Keys.TTS_GEMINI_API_KEY] = apiKey.trim() }
+    suspend fun setCloudSyncHighlightsEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.CLOUD_SYNC_HIGHLIGHTS_ENABLED] = enabled }
     }
 
     private fun parseStringListJson(raw: String?): List<String> {
@@ -1083,6 +1163,58 @@ class ReaderPreferencesStore(private val context: Context) {
         return arr.toString()
     }
 
+    private fun parseGeminiKeysJson(raw: String?): List<GeminiApiKeyEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val label = obj.optString("label").trim()
+                    val key = obj.optString("key").trim()
+                    if (id.isNotEmpty() && key.isNotEmpty()) {
+                        add(
+                            GeminiApiKeyEntry(
+                                id = id,
+                                label = label.ifBlank { "Chave ${size + 1}" },
+                                key = key
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeGeminiKeysJson(list: List<GeminiApiKeyEntry>): String {
+        val arr = JSONArray()
+        list.forEach { entry ->
+            if (entry.key.isNotBlank()) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", entry.id)
+                        put("label", entry.label.trim().ifBlank { "Chave Gemini" })
+                        put("key", entry.key.trim())
+                    }
+                )
+            }
+        }
+        return arr.toString()
+    }
+
+    private fun readOrHydrateGeminiKeys(prefs: androidx.datastore.preferences.core.Preferences): MutableList<GeminiApiKeyEntry> {
+        val parsed = parseGeminiKeysJson(prefs[Keys.AI_GEMINI_KEYS_JSON]).toMutableList()
+        if (parsed.isEmpty()) {
+            val apiMap = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON])
+            val legacy = apiMap[AiProviderOption.GEMINI_API.name]?.trim().orEmpty()
+            if (legacy.isNotEmpty()) {
+                parsed.add(GeminiApiKeyEntry("legacy_gemini", "Chave Principal", legacy))
+            }
+        }
+        return parsed
+    }
+
     suspend fun setAiProvider(provider: AiProviderOption) {
         context.readerDataStore.edit { it[Keys.AI_PROVIDER] = provider.name }
     }
@@ -1092,6 +1224,98 @@ class ReaderPreferencesStore(private val context: Context) {
             val current = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]).toMutableMap()
             val clean = key.trim()
             if (clean.isEmpty()) current.remove(provider.name) else current[provider.name] = clean
+            prefs[Keys.AI_API_KEYS_JSON] = encodeStringMapJson(current)
+
+            if (provider == AiProviderOption.GEMINI_API) {
+                val keys = readOrHydrateGeminiKeys(prefs)
+                val activeId = prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID].orEmpty()
+                val activeIdx = keys.indexOfFirst { it.id == activeId }.let { if (it >= 0) it else 0 }
+                if (clean.isEmpty()) {
+                    if (keys.isNotEmpty() && activeIdx in keys.indices) {
+                        keys.removeAt(activeIdx)
+                    }
+                    val nextActive = keys.firstOrNull()
+                    prefs[Keys.AI_GEMINI_KEYS_JSON] = encodeGeminiKeysJson(keys)
+                    prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID] = nextActive?.id.orEmpty()
+                    if (nextActive != null) {
+                        current[AiProviderOption.GEMINI_API.name] = nextActive.key
+                        prefs[Keys.AI_API_KEYS_JSON] = encodeStringMapJson(current)
+                    }
+                } else if (keys.isEmpty()) {
+                    val newId = "gem_${java.util.UUID.randomUUID().toString().replace("-", "").take(10)}"
+                    keys.add(GeminiApiKeyEntry(newId, "Chave Principal", clean))
+                    prefs[Keys.AI_GEMINI_KEYS_JSON] = encodeGeminiKeysJson(keys)
+                    prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID] = newId
+                } else {
+                    val target = keys[activeIdx]
+                    keys[activeIdx] = target.copy(key = clean)
+                    prefs[Keys.AI_GEMINI_KEYS_JSON] = encodeGeminiKeysJson(keys)
+                    prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID] = target.id
+                }
+            }
+        }
+    }
+
+    suspend fun addGeminiApiKey(label: String, key: String, selectAsActive: Boolean = true) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty()) return
+        context.readerDataStore.edit { prefs ->
+            val keys = readOrHydrateGeminiKeys(prefs)
+            val existingIdx = keys.indexOfFirst { it.key == cleanKey }
+            val resolvedEntry = if (existingIdx >= 0) {
+                val existing = keys[existingIdx]
+                val updatedLabel = label.trim().ifBlank { existing.label }
+                existing.copy(label = updatedLabel).also { keys[existingIdx] = it }
+            } else {
+                val defaultLabel = when (keys.size) {
+                    0 -> "Chave Principal"
+                    1 -> "Chave Reserva"
+                    else -> "Chave ${keys.size + 1}"
+                }
+                val resolvedLabel = label.trim().ifBlank { defaultLabel }
+                val newId = "gem_${java.util.UUID.randomUUID().toString().replace("-", "").take(10)}"
+                GeminiApiKeyEntry(id = newId, label = resolvedLabel, key = cleanKey).also { keys.add(it) }
+            }
+            val currentActiveId = prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID].orEmpty()
+            val nextActiveId = if (selectAsActive || currentActiveId.isBlank() || keys.none { it.id == currentActiveId }) {
+                resolvedEntry.id
+            } else {
+                currentActiveId
+            }
+            prefs[Keys.AI_GEMINI_KEYS_JSON] = encodeGeminiKeysJson(keys)
+            prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID] = nextActiveId
+            val activeKey = keys.firstOrNull { it.id == nextActiveId }?.key ?: cleanKey
+            val current = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]).toMutableMap()
+            current[AiProviderOption.GEMINI_API.name] = activeKey
+            prefs[Keys.AI_API_KEYS_JSON] = encodeStringMapJson(current)
+        }
+    }
+
+    suspend fun selectActiveGeminiApiKey(entryId: String) {
+        context.readerDataStore.edit { prefs ->
+            val keys = readOrHydrateGeminiKeys(prefs)
+            val selected = keys.firstOrNull { it.id == entryId } ?: return@edit
+            prefs[Keys.AI_GEMINI_KEYS_JSON] = encodeGeminiKeysJson(keys)
+            prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID] = selected.id
+            val current = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]).toMutableMap()
+            current[AiProviderOption.GEMINI_API.name] = selected.key
+            prefs[Keys.AI_API_KEYS_JSON] = encodeStringMapJson(current)
+        }
+    }
+
+    suspend fun removeGeminiApiKey(entryId: String) {
+        context.readerDataStore.edit { prefs ->
+            val keys = readOrHydrateGeminiKeys(prefs).filterNot { it.id == entryId }
+            val prevActive = prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID].orEmpty()
+            val nextActive = keys.firstOrNull { it.id == prevActive } ?: keys.firstOrNull()
+            prefs[Keys.AI_GEMINI_KEYS_JSON] = encodeGeminiKeysJson(keys)
+            prefs[Keys.AI_ACTIVE_GEMINI_KEY_ID] = nextActive?.id.orEmpty()
+            val current = parseStringMapJson(prefs[Keys.AI_API_KEYS_JSON]).toMutableMap()
+            if (nextActive != null) {
+                current[AiProviderOption.GEMINI_API.name] = nextActive.key
+            } else {
+                current.remove(AiProviderOption.GEMINI_API.name)
+            }
             prefs[Keys.AI_API_KEYS_JSON] = encodeStringMapJson(current)
         }
     }

@@ -122,7 +122,6 @@ import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
-import com.example.engine.GeminiTtsClient
 import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
@@ -195,6 +194,9 @@ fun SettingsScreen(
     onTranslationLangChange: (String) -> Unit,
     onAiProviderChange: (AiProviderOption) -> Unit = {},
     onAiApiKeyChange: (AiProviderOption, String) -> Unit = { _, _ -> },
+    onAddGeminiApiKey: (String, String) -> Unit = { _, _ -> },
+    onSelectActiveGeminiApiKey: (String) -> Unit = {},
+    onRemoveGeminiApiKey: (String) -> Unit = {},
     onAiModelChange: (AiProviderOption, String) -> Unit = { _, _ -> },
     onAiCustomBaseUrlChange: (String) -> Unit = {},
     onTestAiConnection: () -> Unit = {},
@@ -252,11 +254,12 @@ fun SettingsScreen(
     onAddSkippedTtsWord: (String) -> Unit = {},
     onRemoveSkippedTtsWord: (String) -> Unit = {},
     onClearSkippedTtsWords: () -> Unit = {},
-    onTtsUseGeminiExpressiveChange: (Boolean) -> Unit = {},
-    onTtsGeminiVoiceNameChange: (String) -> Unit = {},
-    onTtsGeminiApiKeyChange: (String) -> Unit = {},
+    onCloudSyncBooksChange: (Boolean) -> Unit = {},
+    onCloudSyncProgressChange: (Boolean) -> Unit = {},
+    onCloudSyncHighlightsChange: (Boolean) -> Unit = {},
     onSignInClick: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
@@ -268,6 +271,7 @@ fun SettingsScreen(
     var showPronunciationDialog by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showConfirmClearOfflineAudio by remember { mutableStateOf(false) }
+    var showConfirmDeleteAccount by remember { mutableStateOf(false) }
     var showMsNarrationPicker by remember { mutableStateOf(false) }
     var showMsDialoguePicker by remember { mutableStateOf(false) }
     var showAndroidNarrationPicker by remember { mutableStateOf(false) }
@@ -1771,109 +1775,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Gemini Expressive Voices card (dedicated API key separate from AI/Translation)
-            item {
-                val geminiTtsKey = preferences.ttsGeminiApiKey
-                var ttsKeyDraft by remember(geminiTtsKey) { mutableStateOf(geminiTtsKey) }
-                var showTtsGeminiKey by remember { mutableStateOf(false) }
-                Card(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
-                    border = BorderStroke(1.dp, theme.glassBorder),
-                    modifier = Modifier.testTag("settings_gemini_tts_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = theme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Vozes Expressivas Gemini",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                        }
-                        SettingsSwitchRow(
-                            title = "Ativar vozes expressivas do Gemini",
-                            subtitle = if (geminiTtsKey.isBlank()) {
-                                "Usa chave exclusiva só para as vozes (separada da chave de IA/tradução)"
-                            } else {
-                                "Chave exclusiva das vozes salva • Corte automático de silêncio e fallback se atingir a cota"
-                            },
-                            checked = preferences.ttsUseGeminiExpressive,
-                            onCheckedChange = onTtsUseGeminiExpressiveChange,
-                            tag = "settings_switch_gemini_tts"
-                        )
-                        if (preferences.ttsUseGeminiExpressive) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                GeminiTtsClient.VOICES.forEach { voice ->
-                                    FilterChip(
-                                        selected = preferences.ttsGeminiVoiceName.equals(voice.name, ignoreCase = true),
-                                        onClick = { onTtsGeminiVoiceNameChange(voice.name) },
-                                        label = { Text("${voice.name} · ${voice.tone}", maxLines = 1) },
-                                        modifier = Modifier.testTag("settings_gemini_voice_${voice.name.lowercase()}")
-                                    )
-                                }
-                            }
-                            OutlinedTextField(
-                                value = ttsKeyDraft,
-                                onValueChange = { ttsKeyDraft = it },
-                                label = { Text("Chave API Gemini exclusiva para Vozes") },
-                                placeholder = { Text("AIza...") },
-                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                                trailingIcon = {
-                                    IconButton(onClick = { showTtsGeminiKey = !showTtsGeminiKey }) {
-                                        Icon(
-                                            imageVector = if (showTtsGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showTtsGeminiKey) "Ocultar chave" else "Mostrar chave"
-                                        )
-                                    }
-                                },
-                                visualTransformation = if (showTtsGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("settings_gemini_tts_api_key_input")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Separada da chave de tradução e chat de IA para não misturar cotas.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = theme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Button(
-                                    onClick = { onTtsGeminiApiKeyChange(ttsKeyDraft) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("settings_gemini_tts_api_key_save_btn")
-                                ) {
-                                    Text("Salvar chave")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Skipped TTS Words card
             item {
                 var newSkippedWord by remember { mutableStateOf("") }
@@ -2174,7 +2075,155 @@ fun SettingsScreen(
                                 )
                             }
                         } else {
-                            if (selectedProvider.requiresApiKey || selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
+                            if (selectedProvider == AiProviderOption.GEMINI_API) {
+                                val savedKeys = preferences.aiSettings.resolvedGeminiKeys()
+                                val activeKeyId = preferences.aiSettings.activeGeminiEntry()?.id
+                                var newKeyLabel by remember { mutableStateOf("") }
+                                var newKeyValue by remember { mutableStateOf("") }
+
+                                Surface(
+                                    color = theme.surfaceVariant.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, theme.glassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("gemini_multi_key_section")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Chaves API do Gemini (${savedKeys.size})",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = "Salve múltiplas chaves (ex.: Chave Principal, Chave Reserva). Se uma atingir a cota diária (Erro 429), o app troca automaticamente para a próxima e repete o pedido.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.onSurfaceVariant
+                                        )
+
+                                        if (savedKeys.isNotEmpty()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                savedKeys.forEach { entry ->
+                                                    val isActive = entry.id == activeKeyId
+                                                    Surface(
+                                                        color = if (isActive) {
+                                                            theme.primaryContainer.copy(alpha = 0.7f)
+                                                        } else {
+                                                            theme.background.copy(alpha = 0.6f)
+                                                        },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            if (isActive) theme.primary else theme.outline.copy(alpha = 0.25f)
+                                                        ),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            RadioButton(
+                                                                selected = isActive,
+                                                                onClick = { onSelectActiveGeminiApiKey(entry.id) },
+                                                                modifier = Modifier.testTag("gemini_key_radio_${entry.id}")
+                                                            )
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = entry.label,
+                                                                    style = MaterialTheme.typography.labelLarge,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = if (isActive) {
+                                                                        "${entry.maskedKey()} • Ativa agora"
+                                                                    } else {
+                                                                        "${entry.maskedKey()} • Reserva"
+                                                                    },
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = if (isActive) theme.primary else theme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                            if (!isActive) {
+                                                                TextButton(
+                                                                    onClick = { onSelectActiveGeminiApiKey(entry.id) },
+                                                                    modifier = Modifier
+                                                                        .heightIn(min = 48.dp)
+                                                                        .testTag("gemini_key_select_${entry.id}")
+                                                                ) {
+                                                                    Text("Usar")
+                                                                }
+                                                            }
+                                                            IconButton(
+                                                                onClick = { onRemoveGeminiApiKey(entry.id) },
+                                                                modifier = Modifier.testTag("gemini_key_delete_${entry.id}")
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                                    contentDescription = "Remover ${entry.label}",
+                                                                    tint = theme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        OutlinedTextField(
+                                            value = newKeyLabel,
+                                            onValueChange = { newKeyLabel = it },
+                                            label = { Text("Nome da chave (ex.: Chave Principal, Chave Reserva)") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("gemini_key_label_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = newKeyValue,
+                                            onValueChange = { newKeyValue = it },
+                                            label = { Text("Nova chave API (${selectedProvider.keyHint})") },
+                                            placeholder = { Text(selectedProvider.keyHint) },
+                                            leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                                            trailingIcon = {
+                                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                                    Icon(
+                                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                        contentDescription = if (showApiKey) "Ocultar chave" else "Mostrar chave"
+                                                    )
+                                                }
+                                            },
+                                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("ai_api_key_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val cleanKey = newKeyValue.trim()
+                                                if (cleanKey.isNotEmpty()) {
+                                                    onAddGeminiApiKey(newKeyLabel.trim(), cleanKey)
+                                                    newKeyLabel = ""
+                                                    newKeyValue = ""
+                                                }
+                                            },
+                                            enabled = newKeyValue.isNotBlank(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("gemini_add_key_btn")
+                                        ) {
+                                            Text("Adicionar chave Gemini à lista")
+                                        }
+                                    }
+                                }
+                            } else if (selectedProvider.requiresApiKey || selectedProvider == AiProviderOption.CUSTOM_OPENAI) {
                                 OutlinedTextField(
                                     value = currentApiKey,
                                     onValueChange = { onAiApiKeyChange(selectedProvider, it) },
@@ -2590,16 +2639,60 @@ fun SettingsScreen(
                         }
 
                         if (isSignedIn) {
+                            HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+                            Text(
+                                text = "O que guardar na sua conta Google",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            SettingsSwitchRow(
+                                title = "Livros da biblioteca",
+                                subtitle = "Sincroniza títulos importados, coleção e detalhes dos livros",
+                                checked = preferences.cloudSyncBooksEnabled,
+                                onCheckedChange = onCloudSyncBooksChange,
+                                tag = "settings_switch_sync_books"
+                            )
+                            SettingsSwitchRow(
+                                title = "Progresso de leitura e marcadores",
+                                subtitle = "Salva capítulo atual, página e marcadores entre dispositivos",
+                                checked = preferences.cloudSyncProgressEnabled,
+                                onCheckedChange = onCloudSyncProgressChange,
+                                tag = "settings_switch_sync_progress"
+                            )
+                            SettingsSwitchRow(
+                                title = "Destaques e anotações",
+                                subtitle = "Guarda marcações coloridas e notas pessoais na nuvem",
+                                checked = preferences.cloudSyncHighlightsEnabled,
+                                onCheckedChange = onCloudSyncHighlightsChange,
+                                tag = "settings_switch_sync_highlights"
+                            )
+                            HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
                             OutlinedButton(
                                 onClick = onSignOut,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("sign_out_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Sair da conta Google")
+                            }
+                            OutlinedButton(
+                                onClick = { showConfirmDeleteAccount = true },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("delete_account_button")
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Eliminar conta Google e dados da nuvem")
                             }
                         } else {
                             Button(
@@ -2607,6 +2700,7 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("settings_google_sign_in_button")
                             ) {
                                 Icon(Icons.Rounded.CloudQueue, contentDescription = null)
@@ -2621,6 +2715,35 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showConfirmDeleteAccount) {
+        AlertDialog(
+            onDismissRequest = { showConfirmDeleteAccount = false },
+            title = { Text("Eliminar conta Google?") },
+            text = {
+                Text(
+                    "Esta ação remove todos os livros, marcadores e destaques guardados na sua nuvem e elimina a sua conta associada ao app. Os arquivos locais do aparelho continuam salvos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmDeleteAccount = false
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_account_button")
+                ) {
+                    Text("Eliminar conta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDeleteAccount = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     if (showPronunciationDialog) {

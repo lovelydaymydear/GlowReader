@@ -1,20 +1,21 @@
 package com.example
 
 import com.example.data.local.AiProviderOption
+import com.example.data.local.GeminiApiKeyEntry
+import com.example.data.local.UserAiSettings
 import com.example.data.remote.GeminiReaderService
-import com.example.engine.GeminiTtsClient
 import com.example.engine.OnlineTranslatorFallback
 import com.example.engine.PortuguesePhonemizer
-import com.example.engine.SegmentRange
 import com.example.engine.TtsAudiobookManager
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.abs
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 
 class HighlightSelectionAndGeminiTest {
 
@@ -76,74 +77,6 @@ class HighlightSelectionAndGeminiTest {
     }
 
     @Test
-    fun geminiTts_trimSilence_andUpsample24kTo48k() {
-        val sr = 24000
-        val totalSamples = sr // 1 second
-        val buf = ByteBuffer.allocate(totalSamples * 2).order(ByteOrder.LITTLE_ENDIAN)
-        // 300ms silence, 400ms tone, 300ms silence
-        for (i in 0 until totalSamples) {
-            val sample: Short = if (i in 7200 until 16800) {
-                if (i % 2 == 0) 4000 else -4000
-            } else {
-                0
-            }
-            buf.putShort(sample)
-        }
-        val (trimmed, trimmedLeadMs) = GeminiTtsClient.trimPcmSilence(buf.array(), sampleRate = sr)
-        assertTrue("Should trim substantial leading silence, got ${trimmedLeadMs}ms", trimmedLeadMs >= 200L)
-        assertTrue("Trimmed audio should be shorter than input", trimmed.size < buf.array().size / 2 + sr / 2)
-
-        val upsampled = GeminiTtsClient.upsample24kTo48kLinear(trimmed)
-        assertEquals("2x upsample should double byte size", trimmed.size * 2, upsampled.size)
-        val firstSample = ByteBuffer.wrap(upsampled).order(ByteOrder.LITTLE_ENDIAN).getShort(0)
-        assertTrue("First sample should stay finite", abs(firstSample.toInt()) <= Short.MAX_VALUE)
-    }
-
-    @Test
-    fun geminiTts_voiceCatalogIsValid() {
-        assertTrue("Expected Gemini voice presets", GeminiTtsClient.VOICES.size >= 10)
-        assertTrue("Expected Kore default voice", GeminiTtsClient.VOICES.any { it.name == "Kore" })
-        assertTrue("All Gemini voices should have non-blank labels/tones", GeminiTtsClient.VOICES.all {
-            it.name.isNotBlank() && it.label.isNotBlank() && it.tone.isNotBlank()
-        })
-        assertEquals(24_000, GeminiTtsClient.INPUT_SAMPLE_RATE)
-        assertEquals(48_000, GeminiTtsClient.OUTPUT_SAMPLE_RATE)
-    }
-
-    @Test
-    fun geminiDownloadBatching_mergesSentencesPreservingOffsetsAndMediaGaps() {
-        val sentences = listOf(
-            "Primeira frase curta do livro.",
-            "Segunda frase continua a explicação.",
-            "Terceira frase traz um exemplo.",
-            "TABELA IGNORADA 123",
-            "Quarta frase após a tabela."
-        )
-        val chapterText = sentences.joinToString(" ")
-        var cursor = 0
-        val segments = mutableListOf<SegmentRange>()
-        sentences.forEachIndexed { i, s ->
-            val start = chapterText.indexOf(s, cursor)
-            val end = start + s.length
-            cursor = end
-            if (!s.startsWith("TABELA")) {
-                segments.add(SegmentRange(index = segments.size, startChar = start, endChar = end, text = s))
-            }
-        }
-        val batched = TtsAudiobookManager.groupSegmentsForGeminiDownload(
-            segments = segments,
-            chapterText = chapterText,
-            maxCharsPerBatch = 1150
-        )
-        assertEquals("Should merge first 3 adjacent segments and split around skipped media", 2, batched.size)
-        batched.forEachIndexed { idx, seg ->
-            assertEquals(idx, seg.index)
-            assertEquals(chapterText.substring(seg.startChar, seg.endChar), seg.text)
-            assertFalse("Must not re-include skipped media block", seg.text.contains("TABELA IGNORADA"))
-        }
-    }
-
-    @Test
     fun translatorDisplayName_coversAllEngines() {
         assertEquals("Automático", OnlineTranslatorFallback.translatorDisplayName("AUTO"))
         assertEquals("Google Tradutor", OnlineTranslatorFallback.translatorDisplayName("GOOGLE_WEB"))
@@ -156,7 +89,6 @@ class HighlightSelectionAndGeminiTest {
     fun geminiModels_defaultToActive3xSeriesAndFallbackCleanlyOn404() {
         assertEquals("gemini-3.5-flash-lite", AiProviderOption.GEMINI_API.defaultModel)
         assertEquals("gemini-3.5-flash-lite", AiProviderOption.FIREBASE_GEMINI.defaultModel)
-        assertEquals("gemini-3.8-flash-lite-tts", GeminiTtsClient.MODEL_ID)
 
         val candidatesFromLegacy = GeminiReaderService.buildGeminiFallbackModels("models/gemini-2.5-flash")
         assertEquals("gemini-2.5-flash", candidatesFromLegacy.first())
@@ -174,10 +106,9 @@ class HighlightSelectionAndGeminiTest {
         assertFalse(GeminiReaderService.isGeminiModelUnavailableError(429, "Quota exceeded"))
         assertFalse(GeminiReaderService.isGeminiModelUnavailableError(401, "API key invalid"))
 
-        val ttsModels = GeminiTtsClient.FALLBACK_MODELS
-        assertEquals("gemini-3.8-flash-lite-tts", ttsModels.first())
-        assertTrue(ttsModels.contains("gemini-3.8-flash-tts"))
-        assertEquals(ttsModels.distinct().size, ttsModels.size)
+        assertTrue(GeminiReaderService.isGeminiQuotaExceeded(429, ""))
+        assertTrue(GeminiReaderService.isGeminiQuotaExceeded(403, """{"error":{"status":"RESOURCE_EXHAUSTED"}}"""))
+        assertFalse(GeminiReaderService.isGeminiQuotaExceeded(401, "Invalid API key"))
 
         val activeFallbacks = GeminiReaderService.buildGeminiFallbackModels("gemini-3.5-flash-lite")
         assertFalse(activeFallbacks.contains("gemini-2.5-flash"))
@@ -201,5 +132,122 @@ class HighlightSelectionAndGeminiTest {
         """.trimIndent()
         val ranked = GeminiReaderService.parseAndRankDiscoveredGeminiModels(listJson)
         assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"), ranked)
+    }
+
+    @Test
+    fun geminiMultiKeySettings_masksAndOrdersActiveKeyFirst() {
+        val k1 = GeminiApiKeyEntry("k1", "Chave Principal", "AIzaSyABCDEF1234x9A2")
+        val k2 = GeminiApiKeyEntry("k2", "Chave Reserva", "AIzaSyZZZZZZ9999b7Q1")
+        assertEquals("...x9A2", k1.maskedKey())
+        assertEquals("...b7Q1", k2.maskedKey())
+
+        val settings = UserAiSettings(
+            provider = AiProviderOption.GEMINI_API,
+            geminiApiKeys = listOf(k1, k2),
+            activeGeminiKeyId = "k2"
+        )
+        assertEquals("k2", settings.activeGeminiEntry()?.id)
+        assertEquals(k2.key, settings.apiKeyFor(AiProviderOption.GEMINI_API))
+        assertEquals(listOf("k2", "k1"), settings.resolvedGeminiKeys().map { it.id })
+
+        // Legacy fallback when only apiKeys[GEMINI_API] exists
+        val legacySettings = UserAiSettings(
+            provider = AiProviderOption.GEMINI_API,
+            apiKeys = mapOf(AiProviderOption.GEMINI_API.name to "AIzaSyLEGACYKEY9988")
+        )
+        assertEquals("legacy_gemini", legacySettings.activeGeminiEntry()?.id)
+        assertEquals("...9988", legacySettings.activeGeminiEntry()?.maskedKey())
+        assertEquals("AIzaSyLEGACYKEY9988", legacySettings.apiKeyFor(AiProviderOption.GEMINI_API))
+    }
+
+    @Test
+    fun geminiApi429Failover_switchesToReserveKeyAndFailsOnlyWhenAllExhausted() = runBlocking {
+        val seenKeys = mutableListOf<String>()
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    val input = socket.getInputStream()
+                    var headerKey = ""
+                    var contentLength = 0
+                    val lineBuf = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        lineBuf.reset()
+                        while (true) {
+                            val b = input.read()
+                            if (b < 0 || b == '\n'.code) break
+                            if (b != '\r'.code) lineBuf.write(b)
+                        }
+                        val line = lineBuf.toString(Charsets.UTF_8.name())
+                        if (line.isEmpty()) break
+                        if (line.startsWith("x-goog-api-key:", ignoreCase = true)) {
+                            headerKey = line.substringAfter(":").trim()
+                        } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLength > 0) {
+                        val bodyBytes = ByteArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val r = input.read(bodyBytes, read, contentLength - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                    }
+                    seenKeys.add(headerKey)
+                    val (status, jsonBody) = if (headerKey == "key-one-429" || headerKey == "key-three-429") {
+                        "429 Too Many Requests" to """{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}"""
+                    } else {
+                        "200 OK" to """{"candidates":[{"content":{"parts":[{"text":"Conexão OK."}]}}]}"""
+                    }
+                    val resp = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${jsonBody.toByteArray().size}\r\nConnection: close\r\n\r\n$jsonBody"
+                    socket.getOutputStream().write(resp.toByteArray())
+                    socket.getOutputStream().flush()
+                    socket.close()
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val switchedTo = mutableListOf<String>()
+            val service = GeminiReaderService().apply {
+                geminiBaseUrlOverride = "http://127.0.0.1:${server.localPort}"
+                onGeminiActiveKeyAutoSwitched = { entry -> switchedTo.add(entry.id) }
+            }
+
+            // 1) Key 1 hits 429, auto-switches to Key 2, succeeds without surfacing an error
+            val okSettings = UserAiSettings(
+                provider = AiProviderOption.GEMINI_API,
+                geminiApiKeys = listOf(
+                    GeminiApiKeyEntry("id1", "Chave Principal", "key-one-429"),
+                    GeminiApiKeyEntry("id2", "Chave Reserva", "key-two-ok")
+                ),
+                activeGeminiKeyId = "id1"
+            )
+            val successResult = service.testConnection(okSettings)
+            assertTrue("Expected retry with key 2 to succeed, got $successResult", successResult.isSuccess)
+            assertEquals(listOf("key-one-429", "key-two-ok"), seenKeys)
+            assertEquals(listOf("id2"), switchedTo)
+
+            // 2) All keys hit 429 -> returns quota exhausted failure
+            val exhaustedSettings = UserAiSettings(
+                provider = AiProviderOption.GEMINI_API,
+                geminiApiKeys = listOf(
+                    GeminiApiKeyEntry("id1", "Chave Principal", "key-one-429"),
+                    GeminiApiKeyEntry("id3", "Chave Reserva", "key-three-429")
+                ),
+                activeGeminiKeyId = "id1"
+            )
+            val failResult = service.testConnection(exhaustedSettings)
+            assertTrue("Expected failure when all keys hit 429", failResult.isFailure)
+            val msg = failResult.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected 429 daily quota exhausted message, got: $msg", msg.contains("429") && msg.contains("Cota"))
+        } finally {
+            server.close()
+        }
     }
 }

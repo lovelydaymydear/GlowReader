@@ -332,9 +332,6 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var bilingualAutoVoice: Boolean = true
     @Volatile private var translatedMsVoice: String? = null
     @Volatile private var translatedAndroidVoice: String? = null
-    @Volatile private var geminiApiKey: String = ""
-    @Volatile private var geminiTtsVoice: String = "Kore"
-    @Volatile private var useGeminiTts: Boolean = false
 
     @Volatile private var useMicrosoftOnline: Boolean = false
     @Volatile private var ttsOnlineBackend: String = "RUST"
@@ -673,7 +670,7 @@ class TtsAudiobookManager(context: Context) {
         chapterId: String,
         segment: SegmentRange,
         spokenText: String
-    ): String = "$sessionTag|$chapterId|${segment.index}|${segment.text.hashCode()}|${spokenText.hashCode()}"
+    ): String = "$sessionTag|$chapterId|${segment.index}|${segment.isDialogue}|${segment.text.hashCode()}|${spokenText.hashCode()}"
 
     private fun saveRecentAudioAsync(key: String, pcmBytes: ByteArray, leadingTrimmedMs: Long) {
         if (pcmBytes.size < 64) return
@@ -1378,31 +1375,6 @@ class TtsAudiobookManager(context: Context) {
         translatedAndroidVoice = translatedAndroidVoiceName.trim().takeIf { it.isNotEmpty() }
     }
 
-    fun updateGeminiTtsConfig(enabled: Boolean, voiceName: String, apiKey: String) {
-        val cleanVoice = voiceName.trim().ifBlank { "Kore" }
-        val cleanKey = apiKey.trim()
-        val changed = useGeminiTts != enabled || geminiTtsVoice != cleanVoice || geminiApiKey != cleanKey
-        if (!changed) return
-        val wasPlaying = _state.value.isPlaying && !isBilingualActive
-        val curChId = _state.value.activeChapterId
-        val savedOffset = resolveActiveCharOffset()
-        restartForVoiceOrSettingChange(
-            shouldRestart = wasPlaying && (enabled || useGeminiTts),
-            chapterId = curChId,
-            charOffset = savedOffset,
-            resegment = false
-        ) {
-            useGeminiTts = enabled
-            geminiTtsVoice = cleanVoice
-            geminiApiKey = cleanKey
-            if (enabled) {
-                useNeuralOffline = false
-                useMicrosoftOnline = false
-            }
-            _state.update { it.copy(statusMessage = null) }
-        }
-    }
-
     fun setEngineSource(microsoftOnline: Boolean) {
         val turningOffNeural = microsoftOnline && useNeuralOffline
         if (useMicrosoftOnline != microsoftOnline || turningOffNeural) {
@@ -1549,7 +1521,6 @@ class TtsAudiobookManager(context: Context) {
             return
         }
         when {
-            useGeminiTts -> return
             useNeuralOffline -> scheduleNeuralPrefetchWindow(
                 chapterId = activeId,
                 fromIndex = nextIdx,
@@ -1628,7 +1599,6 @@ class TtsAudiobookManager(context: Context) {
             if (st.isPlaying && st.activeChapterId != currentChapterId) return@launch
             val nextHorizon = 12
             when {
-                useGeminiTts -> return@launch
                 useNeuralOffline -> scheduleNeuralPrefetchWindow(
                     chapterId = next.chapterId,
                     fromIndex = 0,
@@ -2235,14 +2205,6 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun currentVoiceSignature(): VoiceSignature = when {
-        useGeminiTts -> {
-            VoiceSignature(
-                voiceKey = "GEMINI|$geminiTtsVoice",
-                displayName = "Gemini $geminiTtsVoice",
-                engineLabel = "Gemini Expressiva",
-                stamp = "GEMINI|$geminiTtsVoice"
-            )
-        }
         useNeuralOffline -> {
             val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
             val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(neuralNarrationVoiceId)
@@ -3667,24 +3629,11 @@ class TtsAudiobookManager(context: Context) {
         mediaRanges: List<IntRange> = emptyList(),
         onProgress: (Float) -> Unit = {}
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
-        val usingGeminiTts = useGeminiTts
-        val usingNeuralOffline = !usingGeminiTts && useNeuralOffline
-        val usingRustNative = !usingGeminiTts && !usingNeuralOffline && useMicrosoftOnline
+        val usingNeuralOffline = useNeuralOffline
+        val usingRustNative = !usingNeuralOffline && useMicrosoftOnline
         val engine = tts
         val activeEnginePkg = _state.value.activeEnginePackage
-        if (usingGeminiTts) {
-            if (geminiApiKey.isBlank()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Adicione a chave exclusiva das vozes Gemini antes de baixar áudio com destaque.")
-                )
-            }
-            if (!isNetworkAvailable()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Sem conexão com a internet para baixar áudio com as Vozes Gemini.")
-                )
-            }
-        }
-        if (!usingGeminiTts && !usingNeuralOffline && !usingRustNative && engine == null) {
+        if (!usingNeuralOffline && !usingRustNative && engine == null) {
             return@withContext Result.failure(IllegalStateException("Motor TTS não inicializado."))
         }
         if (usingNeuralOffline && !neuralEngine.isVoiceReadyForSynthesis(neuralNarrationVoiceId)) {
@@ -3713,7 +3662,6 @@ class TtsAudiobookManager(context: Context) {
                         it.statusMessage
                     } else {
                         when {
-                            usingGeminiTts -> "Gerando audiolivro com destaque via Voz Expressiva Gemini..."
                             usingNeuralOffline -> "Gerando audiolivro com destaque via Voz Neural Offline..."
                             usingRustNative -> "Gerando audiolivro com destaque via Voz Online..."
                             else -> "Sintetizando audiolivro offline com destaque..."
@@ -3726,16 +3674,11 @@ class TtsAudiobookManager(context: Context) {
 
         val tempFiles = java.util.Collections.synchronizedList(mutableListOf<File>())
         try {
-            val baseSegments = segmentText(
+            val segments = segmentText(
                 chapterText,
                 if (readFiguresAndTables) emptyList() else mediaRanges,
                 detectDialogue = true
             ).ifEmpty { segmentText(chapterText, detectDialogue = true) }
-            val segments = if (usingGeminiTts) {
-                groupSegmentsForGeminiDownload(baseSegments, chapterText, maxCharsPerBatch = 1150)
-            } else {
-                baseSegments
-            }
             if (segments.isEmpty()) {
                 error("Nenhum texto encontrado neste capítulo/página. Se for PDF digitalizado, execute o OCR primeiro.")
             }
@@ -3751,88 +3694,7 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
 
-            val synthesizedParts: List<DownloadedSegmentPart> = if (usingGeminiTts) {
-                val keySnapshot = geminiApiKey
-                val voiceSnapshot = geminiTtsVoice
-                var lastRequestCompletedMs = 0L
-                val minIntervalBetweenCallsMs = 4500L
-                val backoffDelaysMs = longArrayOf(16_000L, 35_000L, 65_000L)
-                segments.mapIndexed { idx, segment ->
-                    val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
-                    tempFiles.add(partFile)
-                    val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
-                    var leadingTrimmedMsForSegment = 0L
-                    if (!hasSpeakableContent(spokenMapping.spokenText)) {
-                        writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
-                    } else {
-                        var synthSuccess: GeminiTtsResult.Success? = null
-                        var lastFailure: GeminiTtsResult.Failure? = null
-                        val maxAttempts = backoffDelaysMs.size + 1
-                        for (attempt in 0 until maxAttempts) {
-                            currentCoroutineContext().ensureActive()
-                            if (lastRequestCompletedMs > 0L) {
-                                val elapsedSinceLast = SystemClock.elapsedRealtime() - lastRequestCompletedMs
-                                val paceWaitMs = minIntervalBetweenCallsMs - elapsedSinceLast
-                                if (paceWaitMs > 0L) delay(paceWaitMs)
-                            }
-                            val res = GeminiTtsClient.synthesizeToPcm48k(
-                                text = spokenMapping.spokenText,
-                                apiKey = keySnapshot,
-                                voiceName = voiceSnapshot
-                            )
-                            lastRequestCompletedMs = SystemClock.elapsedRealtime()
-                            when (res) {
-                                is GeminiTtsResult.Success -> {
-                                    synthSuccess = res
-                                    break
-                                }
-                                is GeminiTtsResult.Failure -> {
-                                    lastFailure = res
-                                    if (res.isQuotaExceeded && attempt < backoffDelaysMs.size) {
-                                        val waitMs = backoffDelaysMs[attempt]
-                                        val waitSec = (waitMs / 1000L).toInt()
-                                        withContext(Dispatchers.Main.immediate) {
-                                            _state.update {
-                                                if (!it.isPlaying) {
-                                                    it.copy(
-                                                        statusMessage = "Limite/min do Gemini atingido — aguardando ${waitSec}s para continuar lote ${idx + 1}/$totalSegs..."
-                                                    )
-                                                } else it
-                                            }
-                                        }
-                                        delay(waitMs)
-                                    } else {
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                        val ok = synthSuccess
-                        if (ok != null && ok.pcm48kMono.size >= 64) {
-                            writePcm16MonoWavFile(ok.pcm48kMono, NATIVE_PCM_SAMPLE_RATE, partFile)
-                            leadingTrimmedMsForSegment = ok.leadingTrimmedMs
-                        } else if (ok != null) {
-                            writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
-                        } else {
-                            val failMsg = lastFailure?.message ?: "Falha ao sintetizar com Gemini."
-                            if (lastFailure?.isQuotaExceeded == true) {
-                                throw GeminiQuotaExceededException(failMsg)
-                            } else {
-                                error(failMsg)
-                            }
-                        }
-                    }
-                    reportSegDone()
-                    DownloadedSegmentPart(
-                        index = idx,
-                        segment = segment,
-                        partFile = partFile,
-                        spokenMapping = spokenMapping,
-                        exactBoundaries = null,
-                        leadingTrimmedMs = leadingTrimmedMsForSegment
-                    )
-                }
-            } else if (usingRustNative) {
+            val synthesizedParts: List<DownloadedSegmentPart> = if (usingRustNative) {
                 val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 4)
                 coroutineScope {
                     segments.mapIndexed { idx, segment ->
@@ -4613,20 +4475,6 @@ class TtsAudiobookManager(context: Context) {
         bypassMicrosoft: Boolean = false,
         initialWordOverride: IntRange? = null
     ) {
-        if (useGeminiTts && !isBilingualActive && !bypassMicrosoft) {
-            if (geminiApiKey.isNotBlank() && isNetworkAvailable()) {
-                playGeminiTtsSegment(chapterId, segmentIndex, initialWordOverride = initialWordOverride)
-                return
-            } else {
-                val msg = if (geminiApiKey.isBlank()) {
-                    "Adicione a chave exclusiva das vozes Gemini em Vozes ou Definições > Vozes Expressivas Gemini."
-                } else {
-                    "Sem internet para vozes Gemini. Usando voz disponível no aparelho."
-                }
-                _state.update { it.copy(statusMessage = msg) }
-                onStatusError?.invoke(msg)
-            }
-        }
         if (useNeuralOffline && !isBilingualActive) {
             playNeuralOfflineSegment(chapterId, segmentIndex)
             return
@@ -7934,162 +7782,6 @@ class TtsAudiobookManager(context: Context) {
         )
     }
 
-    /**
-     * Plays a single chapter segment using Gemini 2.5 Flash Preview TTS with the user's own API key.
-     * Routes PCM directly through the existing AudioTrack + acoustic word ticker pipeline so word
-     * highlights, seek, pause/resume, auto-scroll, and notification clock all work identically.
-     */
-    private fun playGeminiTtsSegment(
-        chapterId: String,
-        segmentIndex: Int,
-        initialWordOverride: IntRange? = null
-    ) {
-        val segment = currentSegments.getOrNull(segmentIndex) ?: run {
-            _state.update { it.copy(isPlaying = false) }
-            return
-        }
-        requestAudioFocus()
-        mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
-        stopPreviewAudio()
-        stopNativeAudioTrackAndSession()
-        playbackGeneration++
-        val gen = playbackGeneration
-        msPlaybackJob?.cancel()
-        tickerJob?.cancel()
-        fallbackWordJob?.cancel()
-        cancelRangeSyncJobs()
-
-        val mapping = applyPronunciationRules(segment.text, pronunciationRules)
-        activeSpokenSegmentIndex = segmentIndex
-        activeSpokenMapping = mapping
-        val firstWord = initialWordOverride ?: findFirstWordInSegment(segment)
-        val totalSegs = currentSegments.size.coerceAtLeast(1)
-        val (elSec, totSec, calcRemSec) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
-
-        _state.update {
-            it.copy(
-                isPlaying = true,
-                isBuffering = true,
-                isOfflineAudioMode = false,
-                activeChapterId = chapterId,
-                currentSegmentIndex = segmentIndex,
-                totalSegments = totalSegs,
-                currentProgressFraction = (segmentIndex.toFloat() / totalSegs).coerceIn(0f, 1f),
-                elapsedDurationSec = elSec,
-                totalDurationSec = totSec,
-                remainingDurationSec = calcRemSec,
-                activeSegmentRange = segment.startChar until segment.endChar,
-                activeWordRange = firstWord,
-                statusMessage = "Gerando voz expressiva Gemini (${geminiTtsVoice})..."
-            )
-        }
-        syncNotificationState()
-
-        val keySnapshot = geminiApiKey
-        val voiceSnapshot = geminiTtsVoice
-        msPlaybackJob = scope.launch {
-            val res = GeminiTtsClient.synthesizeToPcm48k(
-                text = mapping.spokenText.ifBlank { segment.text },
-                apiKey = keySnapshot,
-                voiceName = voiceSnapshot
-            )
-            if (gen != playbackGeneration || !_state.value.isPlaying) return@launch
-            when (res) {
-                is GeminiTtsResult.Failure -> {
-                    _state.update { it.copy(isBuffering = false, statusMessage = res.message) }
-                    onStatusError?.invoke(res.message)
-                    // Seamlessly fall back so narration doesn't stop on quota (429) or transient error.
-                    playLiveTtsFromSegment(chapterId, segmentIndex, bypassMicrosoft = true)
-                }
-                is GeminiTtsResult.Success -> {
-                    val pcmBytes = res.pcm48kMono
-                    if (pcmBytes.size < 64) {
-                        _state.update { it.copy(isBuffering = false) }
-                        if (segmentIndex + 1 < currentSegments.size) {
-                            playGeminiTtsSegment(chapterId, segmentIndex + 1)
-                        } else {
-                            _state.update { it.copy(isPlaying = false, statusMessage = null) }
-                            notifyChapterCompletedAndSync()
-                        }
-                        return@launch
-                    }
-                    val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
-                    if (track == null || gen != playbackGeneration || !_state.value.isPlaying) {
-                        runCatching { track?.release() }
-                        _state.update { it.copy(isPlaying = false, isBuffering = false) }
-                        return@launch
-                    }
-                    audioTrack = track
-                    bindAudioTrackForTelemetry(track)
-                    runCatching { track.play() }
-                    _state.update { it.copy(isBuffering = false, statusMessage = null) }
-
-                    val writtenPcmBytes = AtomicLong(0L)
-                    val totalMs = ((pcmBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
-                    segmentMeasuredDurationsMs[segmentIndex] = totalMs
-                    val actualDurationMsRef = AtomicLong(totalMs)
-                    val timings = buildAcousticPcmWordTimings(segment, pcmBytes, NATIVE_PCM_SAMPLE_RATE, mapping)
-                    startNativePcmWordTicker(
-                        segment = segment,
-                        initialTimings = timings,
-                        leadingTrimmedMsRef = AtomicLong(res.leadingTrimmedMs),
-                        fullPcmBytes = pcmBytes,
-                        fullPcmRef = null,
-                        boundariesDeferred = null,
-                        spokenMapping = mapping,
-                        actualDurationMsRef = actualDurationMsRef,
-                        writtenPcmBytes = writtenPcmBytes,
-                        track = track,
-                        trackBaseFrames = 0L,
-                        gen = gen,
-                        acousticMapping = mapping
-                    )
-                    val completedOk = withContext(Dispatchers.IO) {
-                        var offset = 0
-                        while (offset < pcmBytes.size && isActive && gen == playbackGeneration && _state.value.isPlaying) {
-                            val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, pcmBytes.size - offset)
-                            val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                track.write(pcmBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                track.write(pcmBytes, offset, sliceLen)
-                            }
-                            if (written <= 0) break
-                            writtenPcmBytes.addAndGet(written.toLong())
-                            offset += written
-                        }
-                        val targetFrames = (writtenPcmBytes.get() / 2L).coerceAtLeast(1L)
-                        while (isActive && gen == playbackGeneration && _state.value.isPlaying) {
-                            if (getAccuratePlayedFrames(track) >= targetFrames - 240L) break
-                            delay(25L)
-                        }
-                        isActive && gen == playbackGeneration && _state.value.isPlaying
-                    }
-                    stopNativeAudioTrackAndSession()
-                    if (completedOk) {
-                        if (segmentIndex + 1 < currentSegments.size) {
-                            playGeminiTtsSegment(chapterId, segmentIndex + 1)
-                        } else {
-                            val (_, finTot, _) = computePlaybackClockSec(segmentIndex, totalMs, totalMs, _state.value.speechRate)
-                            _state.update {
-                                it.copy(
-                                    isPlaying = false,
-                                    currentProgressFraction = 1f,
-                                    elapsedDurationSec = finTot,
-                                    totalDurationSec = finTot,
-                                    remainingDurationSec = 0,
-                                    activeSegmentRange = null,
-                                    activeWordRange = null
-                                )
-                            }
-                            notifyChapterCompletedAndSync()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private fun trimNativePcmSilenceWithOffset(pcmBytes: ByteArray): Pair<ByteArray, Long> {
         val totalSamples = pcmBytes.size / 2
         val minSamples = (NATIVE_PCM_SAMPLE_RATE * 25) / 1000
@@ -8530,7 +8222,15 @@ class TtsAudiobookManager(context: Context) {
         ): List<SegmentRange> {
             if (segments.isEmpty()) return emptyList()
             val out = mutableListOf<SegmentRange>()
-            val quoteRegex = Regex("""["“«][^"”»]{2,}["”»]""")
+            val pairedQuoteRegex = Regex("""["“«][^"”»]*[\p{L}\p{N}][^"”»]*["”»]""")
+            val openerChars = charArrayOf('"', '“', '«')
+            val closerFor: (Char) -> Char = { open ->
+                when (open) {
+                    '“' -> '”'
+                    '«' -> '»'
+                    else -> '"'
+                }
+            }
 
             fun addPart(s: Int, e: Int, isDia: Boolean) {
                 if (e <= s) return
@@ -8543,37 +8243,181 @@ class TtsAudiobookManager(context: Context) {
                 out.add(SegmentRange(out.size, actualS, actualE, trimmed, isDialogue = isDia))
             }
 
+            fun nextParagraphEnd(offset: Int): Int {
+                val nl = fullText.indexOf('\n', offset)
+                return if (nl >= 0) nl else fullText.length
+            }
+
+            var openQuoteChar: Char? = null
+            var prevSegEnd = 0
+
+            fun emitWithQuoteTracking(segStart: Int, segEnd: Int, forcedDialogue: Boolean? = null) {
+                if (segEnd <= segStart) return
+                if (forcedDialogue == true) {
+                    addPart(segStart, segEnd, isDia = true)
+                    return
+                }
+                val slice = fullText.substring(segStart, segEnd)
+                if (openQuoteChar != null) {
+                    val expectedCloser = closerFor(openQuoteChar!!)
+                    val closePos = slice.indexOf(expectedCloser)
+                    if (closePos >= 0) {
+                        addPart(segStart, segStart + closePos + 1, isDia = true)
+                        openQuoteChar = null
+                        emitWithQuoteTracking(segStart + closePos + 1, segEnd, forcedDialogue = null)
+                    } else {
+                        addPart(segStart, segEnd, isDia = true)
+                    }
+                    return
+                }
+
+                val quoteMatches = pairedQuoteRegex.findAll(slice).toList()
+                var cursor = 0
+                for (m in quoteMatches) {
+                    if (m.range.first > cursor) {
+                        addPart(segStart + cursor, segStart + m.range.first, isDia = false)
+                    }
+                    addPart(segStart + m.range.first, segStart + m.range.last + 1, isDia = true)
+                    cursor = m.range.last + 1
+                }
+
+                val tail = slice.substring(cursor)
+                val openIdxInTail = tail.indexOfAny(openerChars)
+                if (openIdxInTail >= 0) {
+                    val opener = tail[openIdxInTail]
+                    val absOpenPos = segStart + cursor + openIdxInTail
+                    val expectedCloser = closerFor(opener)
+                    val paraEnd = nextParagraphEnd(absOpenPos)
+                    val restInPara = fullText.substring(absOpenPos + 1, paraEnd)
+                    val hasCloserInSamePara = restInPara.indexOf(expectedCloser) >= 0
+                    val nextParaEnd = nextParagraphEnd((paraEnd + 1).coerceAtMost(fullText.length))
+                    val hasCloserInNextPara = !hasCloserInSamePara &&
+                        paraEnd < fullText.length &&
+                        fullText.substring(paraEnd + 1, nextParaEnd).let { nextPara ->
+                            val closeP = nextPara.indexOf(expectedCloser)
+                            val openP = nextPara.indexOfAny(openerChars)
+                            closeP >= 0 && (openP < 0 || closeP < openP)
+                        }
+                    if (hasCloserInSamePara || hasCloserInNextPara) {
+                        if (openIdxInTail > 0) {
+                            addPart(segStart + cursor, absOpenPos, isDia = false)
+                        }
+                        addPart(absOpenPos, segEnd, isDia = true)
+                        openQuoteChar = opener
+                        return
+                    }
+                }
+                if (cursor < slice.length) {
+                    addPart(segStart + cursor, segEnd, isDia = false)
+                }
+            }
+
+            val midSegmentDashStartRegex = Regex("""(?:(?<=[.!?…:»"”\n])\s*|\A\s*)[—–―]""")
+            val internalDashTurnRegex = Regex("""\s+[—–―]\s*|[—–―]\s+""")
+
             for (seg in segments) {
+                if (seg.startChar > prevSegEnd && fullText.substring(prevSegEnd, seg.startChar).contains('\n')) {
+                    if (openQuoteChar != null) {
+                        val expectedCloser = closerFor(openQuoteChar!!)
+                        val paraEnd = nextParagraphEnd(seg.startChar)
+                        val curSlice = fullText.substring(seg.startChar, paraEnd)
+                        val closePos = curSlice.indexOf(expectedCloser)
+                        val openPos = curSlice.indexOfAny(openerChars)
+                        if (closePos < 0 || (openPos in 0 until closePos)) {
+                            openQuoteChar = null
+                        }
+                    }
+                }
+                prevSegEnd = seg.endChar
+
                 val txt = seg.text
                 val base = seg.startChar
                 val trimmedLead = txt.trimStart()
-                if (trimmedLead.startsWith("—") || trimmedLead.startsWith("–")) {
-                    val secondDash = Regex("""\s+[—–]\s+""").find(txt, startIndex = 1)
-                    if (secondDash != null && secondDash.range.first > 1 && secondDash.range.last + 1 < txt.length) {
-                        addPart(base, base + secondDash.range.first, isDia = true)
-                        addPart(base + secondDash.range.last + 1, seg.endChar, isDia = false)
+                val startsWithDash = trimmedLead.startsWith("—") ||
+                    trimmedLead.startsWith("–") ||
+                    trimmedLead.startsWith("―")
+
+                val dashLoopChars = charArrayOf('—', '–', '―')
+                fun nextDashTurnState(
+                    chunkStart: Int,
+                    match: MatchResult,
+                    currentDialogue: Boolean
+                ): Pair<Int, Boolean> {
+                    val dashOffsetInMatch = match.value.indexOfAny(dashLoopChars).coerceAtLeast(0)
+                    val dashAbsPos = match.range.first + dashOffsetInMatch
+                    if (!currentDialogue) {
+                        // Returning from inline narration ("disse ele — e não pare.") back to dialogue:
+                        // keep the opening dash with the resumed dialogue turn.
+                        return dashAbsPos to true
+                    }
+                    val beforeEndPunct = txt.substring(chunkStart, match.range.first).trimEnd().lastOrNull()
+                    val afterFirstChar = txt.substring(match.range.last + 1).trimStart().firstOrNull()
+                    val endsSentence = beforeEndPunct == '.' || beforeEndPunct == '!' || beforeEndPunct == '?' || beforeEndPunct == '…'
+                    // If a full sentence ended and a new capitalized speech turn begins after "—", keep it dialogue.
+                    return if (endsSentence && afterFirstChar?.isUpperCase() == true) {
+                        dashAbsPos to true
                     } else {
-                        addPart(seg.startChar, seg.endChar, isDia = true)
+                        (match.range.last + 1) to false
+                    }
+                }
+
+                if (startsWithDash) {
+                    val leadShift = txt.length - trimmedLead.length
+                    var curPos = leadShift
+                    var curIsDialogue = true
+                    while (curPos < txt.length) {
+                        val nextTurn = internalDashTurnRegex.find(txt, startIndex = curPos + 1)
+                        if (nextTurn == null || nextTurn.range.first <= curPos) {
+                            emitWithQuoteTracking(
+                                segStart = base + curPos,
+                                segEnd = seg.endChar,
+                                forcedDialogue = if (curIsDialogue) true else null
+                            )
+                            break
+                        } else {
+                            emitWithQuoteTracking(
+                                segStart = base + curPos,
+                                segEnd = base + nextTurn.range.first,
+                                forcedDialogue = if (curIsDialogue) true else null
+                            )
+                            val (nextPos, nextIsDia) = nextDashTurnState(curPos, nextTurn, curIsDialogue)
+                            curPos = nextPos
+                            curIsDialogue = nextIsDia
+                        }
                     }
                     continue
                 }
 
-                val quoteMatches = quoteRegex.findAll(txt).toList()
-                if (quoteMatches.isEmpty()) {
-                    addPart(seg.startChar, seg.endChar, isDia = false)
-                } else {
-                    var cursor = 0
-                    for (m in quoteMatches) {
-                        if (m.range.first > cursor) {
-                            addPart(base + cursor, base + m.range.first, isDia = false)
+                val inlineDashMatch = midSegmentDashStartRegex.find(txt, startIndex = 1)
+                if (inlineDashMatch != null) {
+                    val dashAt = inlineDashMatch.range.last
+                    emitWithQuoteTracking(base, base + dashAt, forcedDialogue = null)
+                    var curPos = dashAt
+                    var curIsDialogue = true
+                    while (curPos < txt.length) {
+                        val nextTurn = internalDashTurnRegex.find(txt, startIndex = curPos + 1)
+                        if (nextTurn == null || nextTurn.range.first <= curPos) {
+                            emitWithQuoteTracking(
+                                segStart = base + curPos,
+                                segEnd = seg.endChar,
+                                forcedDialogue = if (curIsDialogue) true else null
+                            )
+                            break
+                        } else {
+                            emitWithQuoteTracking(
+                                segStart = base + curPos,
+                                segEnd = base + nextTurn.range.first,
+                                forcedDialogue = if (curIsDialogue) true else null
+                            )
+                            val (nextPos, nextIsDia) = nextDashTurnState(curPos, nextTurn, curIsDialogue)
+                            curPos = nextPos
+                            curIsDialogue = nextIsDia
                         }
-                        addPart(base + m.range.first, base + m.range.last + 1, isDia = true)
-                        cursor = m.range.last + 1
                     }
-                    if (cursor < txt.length) {
-                        addPart(base + cursor, seg.endChar, isDia = false)
-                    }
+                    continue
                 }
+
+                emitWithQuoteTracking(seg.startChar, seg.endChar, forcedDialogue = null)
             }
             return out
         }
@@ -8708,60 +8552,6 @@ class TtsAudiobookManager(context: Context) {
                         out.add(TtsWordSlice((baseOffset + ws) until (baseOffset + we), token))
                     }
                 }
-            }
-            return out
-        }
-
-        internal fun groupSegmentsForGeminiDownload(
-            segments: List<SegmentRange>,
-            chapterText: String,
-            maxCharsPerBatch: Int = 1150
-        ): List<SegmentRange> {
-            if (segments.isEmpty() || chapterText.isEmpty()) return segments
-            val limit = maxCharsPerBatch.coerceAtLeast(160)
-            val textLen = chapterText.length
-            val out = mutableListOf<SegmentRange>()
-            var batchStart = segments.first().startChar.coerceIn(0, textLen)
-            var batchEnd = segments.first().endChar.coerceIn(batchStart, textLen)
-            var batchDialogue = segments.first().isDialogue
-
-            for (i in 1 until segments.size) {
-                val next = segments[i]
-                val nextStart = next.startChar.coerceIn(0, textLen)
-                val nextEnd = next.endChar.coerceIn(nextStart, textLen)
-                val gapOnlyWhitespace = nextStart >= batchEnd &&
-                    (nextStart == batchEnd || chapterText.substring(batchEnd, nextStart).isBlank())
-                val mergedLen = nextEnd - batchStart
-                if (gapOnlyWhitespace && mergedLen <= limit) {
-                    batchEnd = nextEnd
-                    batchDialogue = batchDialogue || next.isDialogue
-                } else {
-                    if (batchEnd > batchStart) {
-                        out.add(
-                            SegmentRange(
-                                index = out.size,
-                                startChar = batchStart,
-                                endChar = batchEnd,
-                                text = chapterText.substring(batchStart, batchEnd),
-                                isDialogue = batchDialogue
-                            )
-                        )
-                    }
-                    batchStart = nextStart
-                    batchEnd = nextEnd
-                    batchDialogue = next.isDialogue
-                }
-            }
-            if (batchEnd > batchStart) {
-                out.add(
-                    SegmentRange(
-                        index = out.size,
-                        startChar = batchStart,
-                        endChar = batchEnd,
-                        text = chapterText.substring(batchStart, batchEnd),
-                        isDialogue = batchDialogue
-                    )
-                )
             }
             return out
         }

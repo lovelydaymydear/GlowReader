@@ -75,7 +75,6 @@ import com.example.data.local.ReaderPreferences
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.engine.AudioPlaybackUiState
-import com.example.engine.GeminiTtsClient
 import com.example.engine.OfflineNeuralVoiceCatalog
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.scaledIconSize
@@ -109,9 +108,6 @@ fun PlayerSpeechSynthesisSheet(
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onTtsPrefetchThreadsChange: (Int) -> Unit = {},
-    onTtsUseGeminiExpressiveChange: (Boolean) -> Unit = {},
-    onTtsGeminiVoiceNameChange: (String) -> Unit = {},
-    onTtsGeminiApiKeyChange: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
@@ -121,11 +117,8 @@ fun PlayerSpeechSynthesisSheet(
     var showMsDialoguePicker by remember { mutableStateOf(false) }
     var showAndroidNarrationPicker by remember { mutableStateOf(false) }
     var showAndroidDialoguePicker by remember { mutableStateOf(false) }
-    var showGeminiTtsKey by remember { mutableStateOf(false) }
 
     val activeEngineSummary = remember(
-        preferences.ttsUseGeminiExpressive,
-        preferences.ttsGeminiVoiceName,
         preferences.ttsNeuralOfflineEnabled,
         preferences.ttsNeuralVoiceId,
         preferences.ttsUseMicrosoftOnline,
@@ -137,9 +130,6 @@ fun PlayerSpeechSynthesisSheet(
         audioState.availableMsVoices
     ) {
         when {
-            preferences.ttsUseGeminiExpressive -> {
-                "Gemini Expressiva • ${preferences.ttsGeminiVoiceName}"
-            }
             preferences.ttsNeuralOfflineEnabled -> {
                 val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralVoiceId)
                 val voiceLabel = preset?.displayName ?: preferences.ttsNeuralVoiceId
@@ -244,19 +234,15 @@ fun PlayerSpeechSynthesisSheet(
                     color = theme.onSurface
                 )
 
-                val isGeminiMode = preferences.ttsUseGeminiExpressive
-                val isNeuralMode = !isGeminiMode && preferences.ttsNeuralOfflineEnabled
-                val isSystemMode = !isGeminiMode && !isNeuralMode && !preferences.ttsUseMicrosoftOnline
-                val isMicrosoftSyncMode = !isGeminiMode && !isNeuralMode && preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
-                val isRustMode = !isGeminiMode && !isNeuralMode && preferences.ttsUseMicrosoftOnline && !isMicrosoftSyncMode
+                val isNeuralMode = preferences.ttsNeuralOfflineEnabled
+                val isSystemMode = !isNeuralMode && !preferences.ttsUseMicrosoftOnline
+                val isMicrosoftSyncMode = !isNeuralMode && preferences.ttsUseMicrosoftOnline && preferences.ttsOnlineBackend == "MICROSOFT"
+                val isRustMode = !isNeuralMode && preferences.ttsUseMicrosoftOnline && !isMicrosoftSyncMode
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = isSystemMode,
-                        onClick = {
-                            if (isGeminiMode) onTtsUseGeminiExpressiveChange(false)
-                            onTtsUseMicrosoftOnlineChange(false)
-                        },
+                        onClick = { onTtsUseMicrosoftOnlineChange(false) },
                         shape = SegmentedButtonDefaults.itemShape(0, 4),
                         modifier = Modifier.testTag("player_tts_source_android")
                     ) {
@@ -264,10 +250,7 @@ fun PlayerSpeechSynthesisSheet(
                     }
                     SegmentedButton(
                         selected = isNeuralMode,
-                        onClick = {
-                            if (isGeminiMode) onTtsUseGeminiExpressiveChange(false)
-                            onTtsNeuralOfflineChange(true)
-                        },
+                        onClick = { onTtsNeuralOfflineChange(true) },
                         shape = SegmentedButtonDefaults.itemShape(1, 4),
                         modifier = Modifier.testTag("player_tts_source_neural")
                     ) {
@@ -275,10 +258,7 @@ fun PlayerSpeechSynthesisSheet(
                     }
                     SegmentedButton(
                         selected = isRustMode,
-                        onClick = {
-                            if (isGeminiMode) onTtsUseGeminiExpressiveChange(false)
-                            onTtsOnlineBackendChange("RUST")
-                        },
+                        onClick = { onTtsOnlineBackendChange("RUST") },
                         shape = SegmentedButtonDefaults.itemShape(2, 4),
                         modifier = Modifier.testTag("player_tts_source_rust")
                     ) {
@@ -286,10 +266,7 @@ fun PlayerSpeechSynthesisSheet(
                     }
                     SegmentedButton(
                         selected = isMicrosoftSyncMode,
-                        onClick = {
-                            if (isGeminiMode) onTtsUseGeminiExpressiveChange(false)
-                            onTtsOnlineBackendChange("MICROSOFT")
-                        },
+                        onClick = { onTtsOnlineBackendChange("MICROSOFT") },
                         shape = SegmentedButtonDefaults.itemShape(3, 4),
                         modifier = Modifier.testTag("player_tts_source_microsoft")
                     ) {
@@ -297,117 +274,7 @@ fun PlayerSpeechSynthesisSheet(
                     }
                 }
 
-                // Gemini Expressive Voices (separate API key from AI/Translation)
-                Surface(
-                    color = if (isGeminiMode) theme.primaryContainer.copy(alpha = 0.42f) else theme.glassSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isGeminiMode) theme.primary.copy(alpha = 0.65f) else theme.glassBorder
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = theme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = "Vozes Expressivas Gemini",
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                    Text(
-                                        text = if (preferences.ttsGeminiApiKey.isBlank()) {
-                                            "Usa chave própria separada (não consome sua cota de IA/tradução)"
-                                        } else {
-                                            "Chave exclusiva salva • Sem silêncio + fallback se atingir cota"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = theme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = isGeminiMode,
-                                onCheckedChange = onTtsUseGeminiExpressiveChange,
-                                modifier = Modifier.testTag("player_tts_source_gemini")
-                            )
-                        }
-                        if (isGeminiMode) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                GeminiTtsClient.VOICES.forEach { voice ->
-                                    FilterChip(
-                                        selected = preferences.ttsGeminiVoiceName.equals(voice.name, ignoreCase = true),
-                                        onClick = { onTtsGeminiVoiceNameChange(voice.name) },
-                                        label = { Text("${voice.name} · ${voice.tone}", maxLines = 1) },
-                                        modifier = Modifier.testTag("player_gemini_voice_${voice.name.lowercase()}")
-                                    )
-                                }
-                            }
-                            var keyDraft by remember(preferences.ttsGeminiApiKey) {
-                                mutableStateOf(preferences.ttsGeminiApiKey)
-                            }
-                            OutlinedTextField(
-                                value = keyDraft,
-                                onValueChange = { keyDraft = it },
-                                label = { Text("Chave API Gemini (só para vozes)") },
-                                placeholder = { Text("AIza...") },
-                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                                trailingIcon = {
-                                    IconButton(onClick = { showGeminiTtsKey = !showGeminiTtsKey }) {
-                                        Icon(
-                                            imageVector = if (showGeminiTtsKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showGeminiTtsKey) "Ocultar chave" else "Mostrar chave"
-                                        )
-                                    }
-                                },
-                                visualTransformation = if (showGeminiTtsKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("player_gemini_tts_api_key_input")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                Button(
-                                    onClick = { onTtsGeminiApiKeyChange(keyDraft) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("player_gemini_tts_api_key_save_btn")
-                                ) {
-                                    Text("Salvar chave das vozes")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (isGeminiMode) {
-                    // Gemini TTS uses its panel above; other engine pickers remain hidden until switched back.
-                } else if (isNeuralMode) {
+                if (isNeuralMode) {
                     NeuralOfflineVoicesSection(
                         preferences = preferences,
                         actions = neuralVoiceActions,
