@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -103,6 +104,8 @@ fun NotesAndBookmarksScreen(
     highlights: List<HighlightEntity>,
     bookmarks: List<BookmarkEntity>,
     preferences: ReaderPreferences = ReaderPreferences(),
+    voiceSummaryLabel: String = "",
+    onOpenVoiceSynthesis: () -> Unit = {},
     onJumpToBookChapter: (bookId: String, chapterIndex: Int) -> Unit,
     onListenNote: (title: String, text: String) -> Unit = { _, _ -> },
     onUpdateHighlight: (id: String, noteText: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
@@ -179,8 +182,23 @@ fun NotesAndBookmarksScreen(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                IconButton(
+                    onClick = onOpenVoiceSynthesis,
+                    modifier = Modifier.testTag("notes_voice_synthesis_btn")
+                ) {
+                    Icon(
+                        Icons.Rounded.RecordVoiceOver,
+                        contentDescription = if (voiceSummaryLabel.isNotBlank()) {
+                            "Alterar voz das notas ($voiceSummaryLabel)"
+                        } else {
+                            "Alterar voz das notas e marcações"
+                        },
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(22.dp))
+                    )
+                }
                 if (highlights.isNotEmpty() || bookmarks.isNotEmpty()) {
                     FilterChip(
                         selected = isSelectionMode,
@@ -224,6 +242,28 @@ fun NotesAndBookmarksScreen(
                     }
                 }
             }
+        }
+
+        if (voiceSummaryLabel.isNotBlank()) {
+            AssistChip(
+                onClick = onOpenVoiceSynthesis,
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Voz: $voiceSummaryLabel • Alterar",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier.testTag("notes_voice_summary_chip")
+            )
         }
 
         if (isSelectionMode) {

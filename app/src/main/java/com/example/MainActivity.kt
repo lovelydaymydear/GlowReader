@@ -131,6 +131,7 @@ import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.NeuralVoiceActions
+import com.example.ui.sheets.PlayerSpeechSynthesisSheet
 import com.example.ui.signOutUser
 import com.example.ui.theme.AppNavIconSet
 import com.example.ui.theme.AppTabPosition
@@ -808,6 +809,8 @@ private fun LuminaMainShell(
         )
     val hasActiveMiniPlayer = hasActiveNotesMini || hasActiveBookMini
     var miniPlayerDismissed by remember { mutableStateOf(false) }
+    var showNotesVoiceSynthesisSheet by remember { mutableStateOf(false) }
+    val appVoiceSignature = rememberCurrentVoiceSignature(preferences, audioState, viewModel)
 
     LaunchedEffect(audioState.isPlaying, notesAudioState.isPlaying, audioState.activeChapterId) {
         if (audioState.isPlaying || notesAudioState.isPlaying) {
@@ -1038,6 +1041,8 @@ private fun LuminaMainShell(
                                             highlights = allHighlights,
                                             bookmarks = allBookmarks,
                                             preferences = preferences,
+                                            voiceSummaryLabel = appVoiceSignature.displayName,
+                                            onOpenVoiceSynthesis = { showNotesVoiceSynthesisSheet = true },
                                             onJumpToBookChapter = { bookId, chIdx ->
                                                 viewModel.openBook(bookId, chIdx)
                                             },
@@ -1121,7 +1126,8 @@ private fun LuminaMainShell(
                                         miniPlayerDismissed = true
                                         viewModel.stopNotesAudio()
                                         viewModel.stopAudioPlayback()
-                                    }
+                                    },
+                                    onOpenVoiceSynthesis = { showNotesVoiceSynthesisSheet = true }
                                 )
                             }
                         }
@@ -1268,6 +1274,38 @@ private fun LuminaMainShell(
                     Text("Manter PDF")
                 }
             }
+        )
+    }
+
+    if (showNotesVoiceSynthesisSheet) {
+        PlayerSpeechSynthesisSheet(
+            preferences = preferences,
+            audioState = audioState,
+            onTtsUseMicrosoftOnlineChange = viewModel::setTtsUseMicrosoftOnline,
+            onTtsOnlineBackendChange = viewModel::setTtsOnlineBackend,
+            onTtsNeuralOfflineChange = viewModel::setTtsNeuralOfflineEnabled,
+            neuralVoiceActions = neuralActions,
+            onSwitchTtsEngine = viewModel::switchTtsEngine,
+            onSelectTtsVoice = viewModel::selectTtsVoice,
+            onSelectAndroidDialogueVoice = viewModel::setAndroidDialogueVoice,
+            onSelectMsNarrationVoice = viewModel::setMsNarrationVoice,
+            onSelectMsDialogueVoice = viewModel::setMsDialogueVoice,
+            onTtsDialogueVoiceEnabledChange = viewModel::setTtsDialogueVoiceEnabled,
+            onRefreshMsVoices = viewModel::refreshMicrosoftVoices,
+            onPreviewVoice = viewModel::previewTtsVoice,
+            onPreviewMsVoice = viewModel::previewMsVoice,
+            onSpeechRateChange = viewModel::setTtsRate,
+            onPitchChange = viewModel::setTtsPitch,
+            onTtsReadFiguresAndTablesChange = viewModel::setTtsReadFiguresAndTables,
+            onTtsVoiceQualityChange = viewModel::setTtsVoiceQuality,
+            onTtsExpressivenessChange = viewModel::setTtsExpressiveness,
+            onTtsSentencePauseMsChange = viewModel::setTtsSentencePauseMs,
+            onTtsPreloadChaptersChange = { enabled ->
+                if (enabled) requestNotifPermissionIfNeeded(true)
+                viewModel.setTtsPreloadChapters(enabled)
+            },
+            onTtsPrefetchThreadsChange = viewModel::setTtsPrefetchThreads,
+            onDismiss = { showNotesVoiceSynthesisSheet = false }
         )
     }
 }

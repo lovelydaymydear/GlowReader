@@ -3046,6 +3046,7 @@ fun ReaderScreen(
                                 onTogglePlayPause = onToggleNotesAudioPlayPause,
                                 onPrev = { onSkipNoteAudio(-1) },
                                 onNext = { onSkipNoteAudio(1) },
+                                onOpenVoiceSynthesis = { showVoiceSynthesisSheet = true },
                                 onClose = onStopNotesAudio
                             )
                         }
@@ -5410,6 +5411,7 @@ private fun NotesAudioMiniBar(
     onTogglePlayPause: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onOpenVoiceSynthesis: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
@@ -5426,7 +5428,7 @@ private fun NotesAudioMiniBar(
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 Icons.Rounded.VolumeUp,
@@ -5434,7 +5436,7 @@ private fun NotesAudioMiniBar(
                 tint = theme.onPrimaryContainer,
                 modifier = Modifier.size(18.dp)
             )
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
                 Text(
                     text = state.currentTitle.ifBlank { "Ouvindo notas" },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -5449,24 +5451,50 @@ private fun NotesAudioMiniBar(
                     maxLines = 1
                 )
             }
-            IconButton(onClick = onPrev, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Nota anterior", tint = theme.onPrimaryContainer)
+            IconButton(
+                onClick = onOpenVoiceSynthesis,
+                modifier = Modifier.testTag("notes_mini_bar_voice_btn")
+            ) {
+                Icon(
+                    Icons.Rounded.RecordVoiceOver,
+                    contentDescription = "Alterar voz das notas",
+                    tint = theme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(onClick = onPrev) {
+                Icon(
+                    Icons.Rounded.SkipPrevious,
+                    contentDescription = "Nota anterior",
+                    tint = theme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
             }
             FilledIconButton(
                 onClick = onTogglePlayPause,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (state.isPlaying) "Pausar notas" else "Reproduzir notas",
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Próxima nota", tint = theme.onPrimaryContainer)
+            IconButton(onClick = onNext) {
+                Icon(
+                    Icons.Rounded.SkipNext,
+                    contentDescription = "Próxima nota",
+                    tint = theme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Fechar áudio das notas", tint = theme.onPrimaryContainer)
+            IconButton(onClick = onClose) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Fechar áudio das notas",
+                    tint = theme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

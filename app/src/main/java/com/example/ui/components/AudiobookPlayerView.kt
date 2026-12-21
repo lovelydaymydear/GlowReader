@@ -2097,6 +2097,7 @@ fun PersistentAudioMiniPlayer(
     onSkipPrev: () -> Unit,
     onSkipNext: () -> Unit,
     onStopPlayback: () -> Unit,
+    onOpenVoiceSynthesis: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
@@ -2183,7 +2184,13 @@ fun PersistentAudioMiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !isNotesMode) { onOpenReader() }
+                    .clickable(enabled = !isNotesMode || onOpenVoiceSynthesis != null) {
+                        if (isNotesMode) {
+                            onOpenVoiceSynthesis?.invoke()
+                        } else {
+                            onOpenReader()
+                        }
+                    }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2230,6 +2237,22 @@ fun PersistentAudioMiniPlayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (onOpenVoiceSynthesis != null) {
+                    IconButton(
+                        onClick = onOpenVoiceSynthesis,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("mini_player_voice_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.RecordVoiceOver,
+                            contentDescription = "Alterar voz da narração",
+                            tint = theme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 IconButton(

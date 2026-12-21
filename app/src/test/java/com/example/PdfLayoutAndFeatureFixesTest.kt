@@ -177,4 +177,36 @@ class PdfLayoutAndFeatureFixesTest {
         assertEquals(1030L, byWord["50"]?.startMs)
         assertEquals(1670L, byWord["agora"]?.startMs)
     }
+
+    @Test
+    fun notesAudioRoute_followsSelectedVoiceEngineInsteadOfLockingToAndroidTts() {
+        assertEquals(
+            TtsAudiobookManager.NotesVoiceEngineRoute.ANDROID_SYSTEM,
+            TtsAudiobookManager.resolveNotesVoiceRouteStatic(
+                neuralEnabled = false,
+                microsoftOnlineEnabled = false
+            )
+        )
+        assertEquals(
+            TtsAudiobookManager.NotesVoiceEngineRoute.MICROSOFT_ONLINE,
+            TtsAudiobookManager.resolveNotesVoiceRouteStatic(
+                neuralEnabled = false,
+                microsoftOnlineEnabled = true
+            )
+        )
+        assertEquals(
+            TtsAudiobookManager.NotesVoiceEngineRoute.NEURAL_OFFLINE,
+            TtsAudiobookManager.resolveNotesVoiceRouteStatic(
+                neuralEnabled = true,
+                microsoftOnlineEnabled = false
+            )
+        )
+        assertEquals(
+            TtsAudiobookManager.NotesVoiceEngineRoute.NEURAL_OFFLINE,
+            TtsAudiobookManager.resolveNotesVoiceRouteStatic(
+                neuralEnabled = true,
+                microsoftOnlineEnabled = true
+            )
+        )
+    }
 }

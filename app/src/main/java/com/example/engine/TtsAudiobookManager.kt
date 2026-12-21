@@ -237,6 +237,9 @@ class TtsAudiobookManager(context: Context) {
     private var msPlaybackJob: Job? = null
     private var previewJob: Job? = null
     private var previewAudioTrack: AudioTrack? = null
+    private var notesAudioJob: Job? = null
+    private var notesAudioTrack: AudioTrack? = null
+    @Volatile private var notesPlaybackGeneration: Long = 0L
     private var sleepTimerJob: Job? = null
     private var liveStallWatchdogJob: Job? = null
     private var preloadChapterJob: Job? = null
@@ -535,12 +538,20 @@ class TtsAudiobookManager(context: Context) {
         applyUpdate: () -> Unit
     ) {
         val prevTransition = isTransitioningChapter
+        val wasPlayingNotes = _notesAudioState.value.isPlaying && notesQueue.isNotEmpty()
+        val activeNoteIdx = _notesAudioState.value.currentIndex
         if (shouldRestart) {
             isTransitioningChapter = true
         }
         try {
             if (shouldRestart) {
                 pausePlaybackInternal(abandonFocus = false)
+            }
+            if (wasPlayingNotes) {
+                stopNotesPcmPlayback()
+                runCatching { tts?.stop() }
+            } else if (_notesAudioState.value.isActive) {
+                stopNotesPcmPlayback()
             }
             releaseOfflineMediaPlayerIfActive()
             applyUpdate()
@@ -552,6 +563,8 @@ class TtsAudiobookManager(context: Context) {
             if (shouldRestart && chapterId != null && currentSegments.isNotEmpty()) {
                 val targetSegIdx = findSegmentIndexForCharOffset(charOffset)
                 playLiveTtsFromSegment(chapterId, targetSegIdx)
+            } else if (wasPlayingNotes && notesQueue.isNotEmpty()) {
+                speakNoteAtIndex(activeNoteIdx)
             }
         } finally {
             isTransitioningChapter = prevTransition
@@ -2637,40 +2650,91 @@ class TtsAudiobookManager(context: Context) {
         syncNotificationState()
     }
 
+    internal enum class NotesVoiceEngineRoute { NEURAL_OFFLINE, MICROSOFT_ONLINE, ANDROID_SYSTEM }
+
+    internal fun resolveNotesVoiceRoute(
+        neuralEnabled: Boolean = useNeuralOffline,
+        microsoftOnlineEnabled: Boolean = useMicrosoftOnline
+    ): NotesVoiceEngineRoute = resolveNotesVoiceRouteStatic(neuralEnabled, microsoftOnlineEnabled)
+
+    private fun stopNotesPcmPlayback() {
+        notesPlaybackGeneration++
+        notesAudioJob?.cancel()
+        notesAudioJob = null
+        val track = notesAudioTrack
+        notesAudioTrack = null
+        if (track != null) {
+            runCatching {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.pause()
+                track.flush()
+                track.release()
+            }
+        }
+    }
+
     fun playNotesQueue(items: List<NoteAudioItem>, startIndex: Int = 0) {
         if (items.isEmpty()) return
         if (_state.value.isPlaying) {
             pausePlayback()
         }
+        stopPreviewAudio()
         notesQueue = items
         val safeIndex = startIndex.coerceIn(0, items.lastIndex)
+        speakNoteAtIndex(safeIndex)
+    }
+
+    private fun advanceOrFinishNotesAfterItem(finishedIndex: Int, expectedGen: Long) {
+        if (expectedGen != notesPlaybackGeneration) return
+        val st = _notesAudioState.value
+        if (!st.isActive || !st.isPlaying) return
+        val nextIdx = finishedIndex + 1
+        if (nextIdx < notesQueue.size) {
+            speakNoteAtIndex(nextIdx)
+        } else {
+            stopNotesPcmPlayback()
+            _notesAudioState.update { it.copy(isPlaying = false) }
+            syncNotificationState()
+            if (!_state.value.isPlaying) abandonAudioFocus()
+        }
+    }
+
+    private fun speakNoteViaAndroidTts(index: Int, expectedGen: Long, spoken: String): Boolean {
         val engine = tts
         if (engine == null) {
-            val item = notesQueue[safeIndex]
-            _notesAudioState.value = NotesAudioUiState(
-                isActive = true,
-                isPlaying = false,
-                currentIndex = safeIndex,
-                totalCount = notesQueue.size,
-                currentTitle = item.title,
-                currentText = item.text
-            )
             if (!hasRequestedEngineInit) {
                 initEngine(null)
             }
-            return
+            _notesAudioState.update { it.copy(isPlaying = false) }
+            syncNotificationState()
+            return false
         }
-        speakNoteAtIndex(engine, safeIndex)
+        applyAndroidVoiceForRole(engine, isDialogue = false)
+        runCatching { engine.setSpeechRate(_state.value.speechRate) }
+        runCatching { engine.setPitch(_state.value.pitch) }
+        val ok = safeTtsSpeak(
+            engine,
+            spoken,
+            TextToSpeech.QUEUE_FLUSH,
+            createTtsBundle(),
+            "note_overlay_${expectedGen}_$index"
+        )
+        if (!ok) {
+            _notesAudioState.update { it.copy(isPlaying = false) }
+            syncNotificationState()
+        }
+        return ok
     }
 
-    private fun speakNoteAtIndex(engine: TextToSpeech, index: Int) {
+    private fun speakNoteAtIndex(index: Int) {
         val item = notesQueue.getOrNull(index) ?: run {
             stopNotesAudio()
             return
         }
+        stopNotesPcmPlayback()
+        runCatching { tts?.stop() }
         requestAudioFocus()
-        applyAndroidVoiceForRole(engine, isDialogue = false)
-        val spoken = applyPronunciationRules(item.text, pronunciationRules).spokenText
+        val gen = notesPlaybackGeneration
+        val spoken = applyPronunciationRules(item.text, pronunciationRules).spokenText.trim()
         _notesAudioState.value = NotesAudioUiState(
             isActive = true,
             isPlaying = true,
@@ -2679,11 +2743,223 @@ class TtsAudiobookManager(context: Context) {
             currentTitle = item.title,
             currentText = item.text
         )
-        val ok = safeTtsSpeak(engine, spoken, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), "note_overlay_$index")
-        if (!ok) {
-            _notesAudioState.update { it.copy(isPlaying = false) }
-        }
         syncNotificationState()
+
+        if (spoken.isEmpty()) {
+            advanceOrFinishNotesAfterItem(index, gen)
+            return
+        }
+
+        when (resolveNotesVoiceRoute()) {
+            NotesVoiceEngineRoute.NEURAL_OFFLINE -> {
+                val targetNeuralId = neuralNarrationVoiceId.ifBlank { "kokoro:pf_dora" }
+                val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(targetNeuralId)
+                val isParadeeBacked = preset?.isParadeeBacked == true
+                notesAudioJob = scope.launch {
+                    if (isParadeeBacked) {
+                        val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+                        if (track == null || !isActive || gen != notesPlaybackGeneration) {
+                            runCatching { track?.release() }
+                            if (gen == notesPlaybackGeneration && _notesAudioState.value.isPlaying) {
+                                speakNoteViaAndroidTts(index, gen, spoken)
+                            }
+                            return@launch
+                        }
+                        notesAudioTrack = track
+                        val writtenBytes = AtomicLong(0L)
+                        val streamRes = neuralEngine.synthesizeStreamingToMono48kPcm(
+                            text = spoken,
+                            voiceOrCloneId = targetNeuralId,
+                            speechRate = _state.value.speechRate,
+                            pitch = _state.value.pitch,
+                            voiceQuality = voiceQuality,
+                            expressiveness = expressiveness,
+                            sentencePauseMs = sentencePauseMs
+                        ) { chunkBytes, _ ->
+                            if (!isActive || gen != notesPlaybackGeneration) {
+                                throw CancellationException("Note playback cancelled")
+                            }
+                            if (writtenBytes.get() == 0L) {
+                                runCatching { track.play() }
+                            }
+                            var offset = 0
+                            while (offset < chunkBytes.size && isActive && gen == notesPlaybackGeneration) {
+                                val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, chunkBytes.size - offset)
+                                val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    track.write(chunkBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    track.write(chunkBytes, offset, sliceLen)
+                                }
+                                if (written <= 0) break
+                                writtenBytes.addAndGet(written.toLong())
+                                offset += written
+                            }
+                        }
+                        if (!isActive || gen != notesPlaybackGeneration) return@launch
+                        if (streamRes.isSuccess && writtenBytes.get() >= 64L) {
+                            withContext(Dispatchers.IO) {
+                                val totalFrames = (writtenBytes.get() / 2L).coerceAtLeast(1L)
+                                val durMs = (totalFrames * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
+                                val deadline = SystemClock.elapsedRealtime() + durMs + 600L
+                                while (isActive && gen == notesPlaybackGeneration && SystemClock.elapsedRealtime() < deadline) {
+                                    val played = runCatching {
+                                        track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                                    }.getOrDefault(totalFrames)
+                                    if (played >= totalFrames) break
+                                    delay(24L)
+                                }
+                            }
+                            if (isActive && gen == notesPlaybackGeneration) {
+                                advanceOrFinishNotesAfterItem(index, gen)
+                            }
+                        } else {
+                            val msg = streamRes.exceptionOrNull()?.localizedMessage
+                                ?: "Baixe a voz neural offline para reproduzir a nota."
+                            onStatusError?.invoke(msg)
+                            speakNoteViaAndroidTts(index, gen, spoken)
+                        }
+                    } else {
+                        val res = neuralEngine.synthesizeToMono48kPcm(
+                            text = spoken,
+                            voiceOrCloneId = targetNeuralId,
+                            speechRate = _state.value.speechRate,
+                            pitch = _state.value.pitch,
+                            voiceQuality = voiceQuality,
+                            expressiveness = expressiveness,
+                            sentencePauseMs = sentencePauseMs
+                        )
+                        if (!isActive || gen != notesPlaybackGeneration) return@launch
+                        val pcmBytes = res.getOrNull()?.first
+                        if (pcmBytes != null && pcmBytes.size >= 64) {
+                            val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+                            if (track == null || !isActive || gen != notesPlaybackGeneration) {
+                                runCatching { track?.release() }
+                                if (gen == notesPlaybackGeneration && _notesAudioState.value.isPlaying) {
+                                    speakNoteViaAndroidTts(index, gen, spoken)
+                                }
+                                return@launch
+                            }
+                            notesAudioTrack = track
+                            runCatching { track.play() }
+                            withContext(Dispatchers.IO) {
+                                var offset = 0
+                                while (offset < pcmBytes.size && isActive && gen == notesPlaybackGeneration) {
+                                    val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, pcmBytes.size - offset)
+                                    val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                        track.write(pcmBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        track.write(pcmBytes, offset, sliceLen)
+                                    }
+                                    if (written <= 0) break
+                                    offset += written
+                                }
+                                val totalFrames = (pcmBytes.size / 2L).coerceAtLeast(1L)
+                                val durMs = (totalFrames * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
+                                val deadline = SystemClock.elapsedRealtime() + durMs + 600L
+                                while (isActive && gen == notesPlaybackGeneration && SystemClock.elapsedRealtime() < deadline) {
+                                    val played = runCatching {
+                                        track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                                    }.getOrDefault(totalFrames)
+                                    if (played >= totalFrames) break
+                                    delay(24L)
+                                }
+                            }
+                            if (isActive && gen == notesPlaybackGeneration) {
+                                advanceOrFinishNotesAfterItem(index, gen)
+                            }
+                        } else {
+                            val msg = res.exceptionOrNull()?.localizedMessage
+                                ?: "Baixe a voz neural offline para reproduzir a nota."
+                            onStatusError?.invoke(msg)
+                            speakNoteViaAndroidTts(index, gen, spoken)
+                        }
+                    }
+                }
+            }
+
+            NotesVoiceEngineRoute.MICROSOFT_ONLINE -> {
+                val voiceToUse = msNarrationVoice.ifBlank { "pt-BR-FranciscaNeural" }
+                val speechRate = _state.value.speechRate
+                val pitch = _state.value.pitch
+                val useDirectMs = ttsOnlineBackend == "MICROSOFT"
+                notesAudioJob = scope.launch {
+                    val prepared = withContext(Dispatchers.IO) {
+                        var outSeg: PreparedOnlineSegment? = null
+                        if (!useDirectMs && EdgeTtsNative.isAvailable(loadIfNeeded = true)) {
+                            val rustRes = synthesizeSegmentViaRustOnce(
+                                requestIdPrefix = "glownote",
+                                spokenText = spoken,
+                                voice = voiceToUse,
+                                rateStr = formatRateOffset(speechRate),
+                                pitchStr = formatPitchOffset(pitch)
+                            )
+                            val rustData = rustRes.getOrNull()
+                            if (rustData != null && rustData.first.size >= 64) {
+                                outSeg = PreparedOnlineSegment(rustData.first, rustData.second)
+                            }
+                        }
+                        if (outSeg == null) {
+                            outSeg = synthesizeSegmentViaMicrosoftDecodedPcm(
+                                spokenText = spoken,
+                                voice = voiceToUse,
+                                rate = speechRate,
+                                pitch = pitch,
+                                isLive = true
+                            )
+                        }
+                        outSeg
+                    }
+                    if (!isActive || gen != notesPlaybackGeneration) return@launch
+                    if (prepared != null && prepared.pcmBytes.size >= 64) {
+                        val track = withContext(Dispatchers.IO) { createPcmAudioTrack(NATIVE_PCM_SAMPLE_RATE) }
+                        if (track == null || !isActive || gen != notesPlaybackGeneration) {
+                            runCatching { track?.release() }
+                            if (gen == notesPlaybackGeneration && _notesAudioState.value.isPlaying) {
+                                speakNoteViaAndroidTts(index, gen, spoken)
+                            }
+                            return@launch
+                        }
+                        notesAudioTrack = track
+                        runCatching { track.play() }
+                        withContext(Dispatchers.IO) {
+                            var offset = 0
+                            while (offset < prepared.pcmBytes.size && isActive && gen == notesPlaybackGeneration) {
+                                val sliceLen = minOf(NATIVE_PCM_CHUNK_BYTES, prepared.pcmBytes.size - offset)
+                                val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    track.write(prepared.pcmBytes, offset, sliceLen, AudioTrack.WRITE_BLOCKING)
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    track.write(prepared.pcmBytes, offset, sliceLen)
+                                }
+                                if (written <= 0) break
+                                offset += written
+                            }
+                            val totalFrames = (prepared.pcmBytes.size / 2L).coerceAtLeast(1L)
+                            val durMs = (totalFrames * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
+                            val deadline = SystemClock.elapsedRealtime() + durMs + 600L
+                            while (isActive && gen == notesPlaybackGeneration && SystemClock.elapsedRealtime() < deadline) {
+                                val played = runCatching {
+                                    track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                                }.getOrDefault(totalFrames)
+                                if (played >= totalFrames) break
+                                delay(24L)
+                            }
+                        }
+                        if (isActive && gen == notesPlaybackGeneration) {
+                            advanceOrFinishNotesAfterItem(index, gen)
+                        }
+                    } else {
+                        speakNoteViaAndroidTts(index, gen, spoken)
+                    }
+                }
+            }
+
+            NotesVoiceEngineRoute.ANDROID_SYSTEM -> {
+                speakNoteViaAndroidTts(index, gen, spoken)
+            }
+        }
     }
 
     fun pauseNotesAudio() {
@@ -2693,6 +2969,7 @@ class TtsAudiobookManager(context: Context) {
 
     private fun pauseNotesAudioInternal(abandonFocus: Boolean) {
         if (_notesAudioState.value.isPlaying) {
+            stopNotesPcmPlayback()
             tts?.stop()
             _notesAudioState.update { it.copy(isPlaying = false) }
             syncNotificationState()
@@ -2705,37 +2982,20 @@ class TtsAudiobookManager(context: Context) {
     fun resumeNotesAudio() {
         val st = _notesAudioState.value
         if (!st.isActive) return
-        val engine = tts
-        if (engine == null) {
-            if (!hasRequestedEngineInit) initEngine(null)
-            return
-        }
         if (_state.value.isPlaying) pausePlaybackInternal(abandonFocus = false)
-        speakNoteAtIndex(engine, st.currentIndex)
+        speakNoteAtIndex(st.currentIndex)
     }
 
     fun skipNoteDelta(delta: Int) {
         val st = _notesAudioState.value
         if (!st.isActive || notesQueue.isEmpty()) return
         val target = (st.currentIndex + delta).coerceIn(0, notesQueue.lastIndex)
-        val engine = tts
-        if (engine == null) {
-            val item = notesQueue[target]
-            _notesAudioState.update {
-                it.copy(
-                    currentIndex = target,
-                    currentTitle = item.title,
-                    currentText = item.text
-                )
-            }
-            if (!hasRequestedEngineInit) initEngine(null)
-            return
-        }
-        speakNoteAtIndex(engine, target)
+        speakNoteAtIndex(target)
     }
 
     fun stopNotesAudio() {
         pausedByTransientFocusLoss = false
+        stopNotesPcmPlayback()
         if (_notesAudioState.value.isPlaying) {
             tts?.stop()
         }
@@ -2899,6 +3159,9 @@ class TtsAudiobookManager(context: Context) {
                     if (deferredPreload != null && preloadChaptersEnabled && !useMicrosoftOnline && !useNeuralOffline) {
                         scope.launch { deferredPreload.invoke() }
                     }
+                    if (_notesAudioState.value.isPlaying && notesQueue.isNotEmpty() && !useMicrosoftOnline && !useNeuralOffline) {
+                        speakNoteAtIndex(_notesAudioState.value.currentIndex)
+                    }
                 }.onFailure { err ->
                     Log.e(TAG, "TTS post-init configuration error", err)
                     _state.update {
@@ -2980,6 +3243,9 @@ class TtsAudiobookManager(context: Context) {
         }
         _state.update { it.copy(speechRate = clamped) }
         syncNotificationState(forceNotify = true)
+        if (_notesAudioState.value.isPlaying && notesQueue.isNotEmpty() && (useNeuralOffline || useMicrosoftOnline)) {
+            speakNoteAtIndex(_notesAudioState.value.currentIndex)
+        }
     }
 
     fun setPitch(pitch: Float) {
@@ -2990,6 +3256,9 @@ class TtsAudiobookManager(context: Context) {
         clearNativePrefetchCache()
         prefetchedMsSegments.clear()
         _state.update { it.copy(pitch = clamped) }
+        if (_notesAudioState.value.isPlaying && notesQueue.isNotEmpty() && (useNeuralOffline || useMicrosoftOnline)) {
+            speakNoteAtIndex(_notesAudioState.value.currentIndex)
+        }
     }
 
     private fun sliceSegmentFromCharOffset(segment: SegmentRange, charOffset: Int): SegmentRange {
@@ -3296,6 +3565,7 @@ class TtsAudiobookManager(context: Context) {
         }
         mediaPlayer = null
         isBilingualActive = false
+        stopNotesPcmPlayback()
         notesQueue = emptyList()
         _notesAudioState.value = NotesAudioUiState()
         segmentMeasuredDurationsMs.clear()
@@ -7054,16 +7324,13 @@ class TtsAudiobookManager(context: Context) {
                         return
                     }
                     if (utteranceId.startsWith("note_overlay_")) {
-                        val idx = utteranceId.removePrefix("note_overlay_").toIntOrNull() ?: return
+                        val suffix = utteranceId.removePrefix("note_overlay_")
+                        val parts = suffix.split('_')
+                        val noteGen = if (parts.size >= 2) parts[0].toLongOrNull() else notesPlaybackGeneration
+                        val idx = parts.lastOrNull()?.toIntOrNull() ?: return
                         scope.launch {
-                            val engineRef = tts
-                            val nextIdx = idx + 1
-                            if (engineRef != null && nextIdx < notesQueue.size && _notesAudioState.value.isActive) {
-                                speakNoteAtIndex(engineRef, nextIdx)
-                            } else {
-                                _notesAudioState.update { it.copy(isPlaying = false) }
-                                syncNotificationState()
-                                if (!_state.value.isPlaying) abandonAudioFocus()
+                            if (noteGen != null && noteGen == notesPlaybackGeneration && _notesAudioState.value.isPlaying) {
+                                advanceOrFinishNotesAfterItem(idx, noteGen)
                             }
                         }
                         return
@@ -7225,9 +7492,13 @@ class TtsAudiobookManager(context: Context) {
                 fallbackWordJob?.cancel()
                 scope.launch {
                     if (utteranceId?.startsWith("note_overlay_") == true) {
-                        _notesAudioState.update { it.copy(isPlaying = false) }
-                        syncNotificationState()
-                        if (!_state.value.isPlaying) abandonAudioFocus()
+                        val parts = utteranceId.removePrefix("note_overlay_").split('_')
+                        val noteGen = if (parts.size >= 2) parts[0].toLongOrNull() else notesPlaybackGeneration
+                        if (noteGen == notesPlaybackGeneration) {
+                            _notesAudioState.update { it.copy(isPlaying = false) }
+                            syncNotificationState()
+                            if (!_state.value.isPlaying) abandonAudioFocus()
+                        }
                         return@launch
                     }
                     if (utteranceId?.startsWith("preview_") == true) return@launch
@@ -7921,6 +8192,15 @@ class TtsAudiobookManager(context: Context) {
         private const val NATIVE_PCM_SAMPLE_RATE = 48000
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
         private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
+
+        internal fun resolveNotesVoiceRouteStatic(
+            neuralEnabled: Boolean,
+            microsoftOnlineEnabled: Boolean
+        ): NotesVoiceEngineRoute = when {
+            neuralEnabled -> NotesVoiceEngineRoute.NEURAL_OFFLINE
+            microsoftOnlineEnabled -> NotesVoiceEngineRoute.MICROSOFT_ONLINE
+            else -> NotesVoiceEngineRoute.ANDROID_SYSTEM
+        }
 
         internal fun computeBookClockSec(
             snapshot: BookClockSnapshot?,
