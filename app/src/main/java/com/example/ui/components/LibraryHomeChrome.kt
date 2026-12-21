@@ -186,7 +186,7 @@ fun LibraryHomeHeaderBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Surface(
                     onClick = onImportClick,
@@ -236,21 +236,21 @@ fun LibraryHomeHeaderBar(
                         .testTag("home_edit_mode_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isEditMode || !hasWebOrFicBooks) 9.dp else 8.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = if (isEditMode) 9.dp else 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = if (isEditMode) Icons.Rounded.Done else Icons.Rounded.Edit,
-                            contentDescription = "Editar página inicial",
+                            contentDescription = if (isEditMode) "Concluir edição" else "Editar página inicial",
                             tint = if (isEditMode) theme.onPrimary else theme.onSurface,
-                            modifier = Modifier.size(scaledIconSize(17.dp))
+                            modifier = Modifier.size(scaledIconSize(19.dp))
                         )
-                        if (isEditMode || !hasWebOrFicBooks) {
+                        if (isEditMode) {
                             Text(
-                                text = if (isEditMode) "OK" else "Editar",
+                                text = "OK",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isEditMode) theme.onPrimary else theme.onSurface
+                                color = theme.onPrimary
                             )
                         }
                     }

@@ -151,11 +151,11 @@ private enum class AppTab(
     val label: String,
     val testTag: String
 ) {
-    LIBRARY("Biblioteca", "tab_library"),
+    LIBRARY("Livros", "tab_library"),
     READER("Leitor", "tab_reader"),
     NOTES("Notas", "tab_notes"),
     HISTORY("Agenda", "tab_history"),
-    SETTINGS("Definições", "tab_settings");
+    SETTINGS("Ajustes", "tab_settings");
 
     fun icon(selected: Boolean, iconSet: AppNavIconSet): ImageVector {
         val pair = when (this) {
@@ -2151,6 +2151,7 @@ private fun ReaderTabHost(
         onHorizontalPaddingChange = bindings.horizontalPaddingChange,
         onTextAlignChange = bindings.textAlignChange,
         onBoldTextChange = bindings.boldTextChange,
+        onHyphenationChange = bindings.hyphenationChange,
         onAutoScrollSpeedChange = bindings.autoScrollSpeedChange,
         onAudioNarrationModeChange = bindings.audioNarrationModeChange,
         onTranslationLangChange = bindings.translationLangChange,
@@ -2307,6 +2308,7 @@ private class ReaderHostBindings(
     val horizontalPaddingChange: (Float) -> Unit = viewModel::setHorizontalPadding
     val textAlignChange: (com.example.data.local.ReaderTextAlign) -> Unit = viewModel::setTextAlign
     val boldTextChange: (Boolean) -> Unit = viewModel::setBoldText
+    val hyphenationChange: (Boolean) -> Unit = viewModel::setHyphenationEnabled
     val autoScrollSpeedChange: (Float) -> Unit = viewModel::setAutoScrollSpeed
     val audioNarrationModeChange: (com.example.data.local.AudioNarrationMode) -> Unit = viewModel::setAudioNarrationMode
     val translationLangChange: (String) -> Unit = viewModel::setTranslationLanguage

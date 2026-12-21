@@ -83,6 +83,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -1478,7 +1479,7 @@ internal fun BookGridCoverCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${book.author} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
+                            text = book.author,
                             style = MaterialTheme.typography.labelSmall,
                             color = theme.onSurfaceVariant,
                             maxLines = 1,
@@ -1489,7 +1490,9 @@ internal fun BookGridCoverCard(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(36.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.MoreVert,
@@ -1516,7 +1519,7 @@ internal fun BookGridCoverCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Surface(
                         color = theme.primary.copy(alpha = 0.14f),
@@ -1532,7 +1535,20 @@ internal fun BookGridCoverCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
-                    if (showProgress) {
+                    Text(
+                        text = "Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+
+                if (showProgress) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         SleekBookProgressBar(
                             progress = safeProgressFraction(book.progressPercent),
                             color = theme.primary,

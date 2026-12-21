@@ -4591,6 +4591,10 @@ class LuminaViewModel(
         viewModelScope.launch { prefsStore.setBoldText(bold) }
     }
 
+    fun setHyphenationEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHyphenationEnabled(enabled) }
+    }
+
     fun setAutoScrollSpeed(speed: Float) {
         viewModelScope.launch { prefsStore.setAutoScrollSpeed(speed) }
     }

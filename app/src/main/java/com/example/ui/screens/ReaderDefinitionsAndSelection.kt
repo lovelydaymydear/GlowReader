@@ -720,6 +720,7 @@ fun ReaderDefinitionsTab(
     onParagraphSpacingChange: (Float) -> Unit = {},
     onHorizontalPaddingChange: (Float) -> Unit,
     onBoldTextChange: (Boolean) -> Unit,
+    onHyphenationChange: (Boolean) -> Unit = {},
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
     onTranslationLangChange: (String) -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
@@ -1030,6 +1031,26 @@ fun ReaderDefinitionsTab(
                         Switch(
                             checked = preferences.isBoldText,
                             onCheckedChange = onBoldTextChange
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Hifenização automática", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Quebra palavras longas com hífen no fim da linha",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.hyphenationEnabled,
+                            onCheckedChange = onHyphenationChange,
+                            modifier = Modifier.testTag("toggle_hyphenation_switch")
                         )
                     }
                 }

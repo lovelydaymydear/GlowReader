@@ -324,6 +324,7 @@ data class ReaderPreferences(
     val horizontalPaddingDp: Float = 22f,
     val textAlign: ReaderTextAlign = ReaderTextAlign.JUSTIFY,
     val isBoldText: Boolean = false,
+    val hyphenationEnabled: Boolean = false,
     val autoScrollSpeed: Float = 1.0f,
     val audioNarrationMode: AudioNarrationMode = AudioNarrationMode.ORIGINAL,
     val translationDisplayMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL,
@@ -424,6 +425,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val HORIZONTAL_PADDING = floatPreferencesKey("horizontal_padding_dp")
         val TEXT_ALIGN = stringPreferencesKey("text_align")
         val BOLD_TEXT = booleanPreferencesKey("is_bold_text")
+        val HYPHENATION_ENABLED = booleanPreferencesKey("hyphenation_enabled")
         val AUTOSCROLL_SPEED = floatPreferencesKey("autoscroll_speed")
         val NARRATION_MODE = stringPreferencesKey("audio_narration_mode")
         val READING_MODE = stringPreferencesKey("reading_mode")
@@ -628,6 +630,7 @@ class ReaderPreferencesStore(private val context: Context) {
             horizontalPaddingDp = prefs[Keys.HORIZONTAL_PADDING].safeFiniteCoerced(22f, 12f, 44f),
             textAlign = align,
             isBoldText = prefs[Keys.BOLD_TEXT] ?: false,
+            hyphenationEnabled = prefs[Keys.HYPHENATION_ENABLED] ?: false,
             autoScrollSpeed = prefs[Keys.AUTOSCROLL_SPEED].safeFiniteCoerced(1.0f, 0.4f, 3.0f),
             audioNarrationMode = narrationMode,
             translationDisplayMode = translationDisplayMode,
@@ -759,6 +762,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setBoldText(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.BOLD_TEXT] = enabled }
+    }
+
+    suspend fun setHyphenationEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.HYPHENATION_ENABLED] = enabled }
     }
 
     suspend fun setAutoScrollSpeed(speed: Float) {

@@ -133,6 +133,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -572,6 +573,7 @@ fun ReaderScreen(
     onHorizontalPaddingChange: (Float) -> Unit,
     onTextAlignChange: (com.example.data.local.ReaderTextAlign) -> Unit,
     onBoldTextChange: (Boolean) -> Unit,
+    onHyphenationChange: (Boolean) -> Unit = {},
     onAutoScrollSpeedChange: (Float) -> Unit,
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
     onTranslationLangChange: (String) -> Unit,
@@ -1401,18 +1403,16 @@ fun ReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                if (preferences.autoHideTabsOnRead) {
-                                    IconButton(
-                                        onClick = onGoToLibrary,
-                                        modifier = Modifier.testTag("reader_back_to_library_btn")
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Rounded.ArrowBack,
-                                            contentDescription = "Voltar à Biblioteca",
-                                            tint = theme.onSurface,
-                                            modifier = Modifier.size(scaledIconSize(22.dp))
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = onGoToLibrary,
+                                    modifier = Modifier.testTag("reader_back_to_library_btn")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Voltar à Biblioteca",
+                                        tint = theme.onSurface,
+                                        modifier = Modifier.size(scaledIconSize(22.dp))
+                                    )
                                 }
                                 Column(
                                     modifier = Modifier
@@ -2806,6 +2806,7 @@ fun ReaderScreen(
                                 onParagraphSpacingChange = onParagraphSpacingChange,
                                 onHorizontalPaddingChange = onHorizontalPaddingChange,
                                 onBoldTextChange = onBoldTextChange,
+                                onHyphenationChange = onHyphenationChange,
                                 onAudioNarrationModeChange = onAudioNarrationModeChange,
                                 onTranslationLangChange = onTranslationLangChange,
                                 onSwitchTtsEngine = onSwitchTtsEngine,
@@ -2822,6 +2823,28 @@ fun ReaderScreen(
                                 onOpenBatchDownloadSheet = { showBatchDownloadSheet = true }
                             )
                         }
+                    }
+
+                    if (
+                        activeInnerTab == ReaderInnerTab.READ &&
+                        !preferences.audiobookPlayerMode &&
+                        !isAudiobookFullActive &&
+                        (!isReaderChromeHidden || activeSelection != null)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            theme.background.copy(alpha = 0.92f)
+                                        )
+                                    )
+                                )
+                        )
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
@@ -3807,26 +3830,23 @@ private fun ReaderChapterDistinctHeader(
     onBookmark: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                color = theme.primaryContainer.copy(alpha = 0.75f),
-                shape = RoundedCornerShape(999.dp)
-            ) {
-                Text(
-                    text = "CAPÍTULO $chapterNumber / $totalChapters",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = theme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
+            Text(
+                text = "CAPÍTULO $chapterNumber DE $totalChapters",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.2.sp
+                ),
+                color = theme.primary.copy(alpha = 0.85f)
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (showRepairChip) {
                     AssistChip(
@@ -3844,12 +3864,15 @@ private fun ReaderChapterDistinctHeader(
                         }
                     )
                 }
-                IconButton(onClick = onBookmark, modifier = Modifier.size(34.dp)) {
+                IconButton(
+                    onClick = onBookmark,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
                     Icon(
                         Icons.Rounded.BookmarkAdd,
                         contentDescription = "Marcar capítulo",
                         tint = theme.primary,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -3858,13 +3881,14 @@ private fun ReaderChapterDistinctHeader(
             text = title,
             style = MaterialTheme.typography.headlineSmall.copy(
                 fontFamily = fontFamily,
-                fontSize = (fontSizeSp + 6f).sp,
-                lineHeight = ((fontSizeSp + 6f) * 1.25f).sp,
+                fontSize = (fontSizeSp + 5f).sp,
+                lineHeight = ((fontSizeSp + 5f) * 1.25f).sp,
                 fontWeight = FontWeight.Bold
             ),
             color = theme.onSurface
         )
-        HorizontalDivider(color = theme.primary.copy(alpha = 0.25f), thickness = 1.2.dp)
+        Spacer(modifier = Modifier.height(2.dp))
+        HorizontalDivider(color = theme.outline.copy(alpha = 0.22f), thickness = 0.8.dp)
     }
 }
 
@@ -5077,7 +5101,7 @@ private fun HighlightedChapterText(
             fontWeight = fontWeight,
             textAlign = composeAlign,
             lineBreak = LineBreak.Paragraph,
-            hyphens = Hyphens.Auto
+            hyphens = if (preferences.hyphenationEnabled) Hyphens.Auto else Hyphens.None
         ),
         onTextLayout = { result ->
             textLayout = result
