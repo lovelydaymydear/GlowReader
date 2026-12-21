@@ -102,6 +102,33 @@ class PdfLayoutAndFeatureFixesTest {
     }
 
     @Test
+    fun pdfStreamAlignment_staysUncalibratedAndLegacyBoxesTriggerUpgrade() {
+        val chapterText = "Abe é um homem divorciado, 55 anos, de origem europeia."
+        val rawBoxes = listOf(
+            PdfWordBox("Abe", 0.10f, 0.20f, 0.16f, 0.22f, 0, 3, calibrated = false, needsOcrUpgrade = true),
+            PdfWordBox("divorciado", 0.35f, 0.20f, 0.50f, 0.22f, 15, 25, calibrated = false, needsOcrUpgrade = true)
+        )
+        val alignedPdfStream = OcrPdfEngine.alignOcrBoxesToChapterText(
+            boxes = rawBoxes,
+            chapterText = chapterText,
+            markCalibrated = false
+        )
+        assertTrue(alignedPdfStream.isNotEmpty())
+        assertTrue(alignedPdfStream.all { !it.calibrated && it.needsOcrUpgrade })
+        assertTrue(OcrPdfEngine.needsPdfBoxCalibration(alignedPdfStream, chapterText))
+
+        val legacyFalselyCalibrated = alignedPdfStream.map { it.copy(calibrated = true, needsOcrUpgrade = true) }
+        assertTrue(OcrPdfEngine.needsPdfBoxCalibration(legacyFalselyCalibrated, chapterText))
+
+        val realOcr = OcrPdfEngine.alignOcrBoxesToChapterText(
+            boxes = rawBoxes,
+            chapterText = chapterText,
+            markCalibrated = true
+        )
+        assertTrue(realOcr.all { it.calibrated && !it.needsOcrUpgrade })
+    }
+
+    @Test
     fun dialogueSegmentation_separatesInlineNarrationAndMultiSentenceQuotes() {
         val text = buildString {
             append("— Continue — disse ele — e não pare agora.\n")

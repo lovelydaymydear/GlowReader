@@ -982,10 +982,16 @@ object PdfLayoutExtractor {
                     val topNorm = (1f - ((chunk.topPt - activeBottom) / activeHeight)).coerceIn(0f, 0.98f)
                     val bottomNorm = (1f - ((chunk.bottomPt - activeBottom) / activeHeight)).coerceIn(topNorm + 0.008f, 1f)
 
+                    val totalEstW = estimatePdfStringWidthPt(chunk.text, chunk.fontSizePt)
+                        .coerceAtLeast(0.01f)
                     WORD_TOKEN_REGEX.findAll(chunk.text).forEach { m ->
                         if (wordBoxes.size + lineWordPairs.size < maxBoxesForPage) {
-                            val fracStart = m.range.first.toFloat() / chunkLen
-                            val fracEnd = (m.range.last + 1).toFloat() / chunkLen
+                            val prefixW = if (m.range.first > 0) {
+                                estimatePdfStringWidthPt(chunk.text.substring(0, m.range.first), chunk.fontSizePt)
+                            } else 0f
+                            val wordW = estimatePdfStringWidthPt(m.value, chunk.fontSizePt)
+                            val fracStart = (prefixW / totalEstW).coerceIn(0f, 0.99f)
+                            val fracEnd = ((prefixW + wordW) / totalEstW).coerceIn(fracStart + 0.004f, 1f)
                             val wLeft = (runLeftNorm + runWidthNorm * fracStart).coerceIn(0f, 0.98f)
                             val wRight = (runLeftNorm + runWidthNorm * fracEnd).coerceIn(wLeft + 0.004f, 1f)
                             val wordStartIdx = chunkStartInLine + m.range.first
@@ -1037,7 +1043,7 @@ object PdfLayoutExtractor {
             )
         }
         val alignedWordBoxes = if (extractedText != sb.toString().trim()) {
-            OcrPdfEngine.alignOcrBoxesToChapterText(wordBoxes, extractedText)
+            OcrPdfEngine.alignOcrBoxesToChapterText(wordBoxes, extractedText, markCalibrated = false)
         } else {
             wordBoxes
         }

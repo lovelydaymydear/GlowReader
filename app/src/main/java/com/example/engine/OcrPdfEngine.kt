@@ -408,7 +408,7 @@ object OcrPdfEngine {
         val trimmed = chapterText.trim()
         if (trimmed.isEmpty() || isScannedPlaceholderText(trimmed)) return false
         if (boxes.isEmpty()) return true
-        if (boxes.any { !it.calibrated }) return true
+        if (boxes.any { !it.calibrated || it.needsOcrUpgrade }) return true
 
         val allExpectedWords = ALIGN_WORD_REGEX.findAll(trimmed).toList()
         if (allExpectedWords.size < 3) return false
@@ -435,11 +435,12 @@ object OcrPdfEngine {
 
     fun alignOcrBoxesToChapterText(
         boxes: List<PdfWordBox>,
-        chapterText: String
+        chapterText: String,
+        markCalibrated: Boolean = true
     ): List<PdfWordBox> {
         if (boxes.isEmpty() || chapterText.isEmpty()) return emptyList()
         val rawAlignMatches = ALIGN_WORD_REGEX.findAll(chapterText).toList()
-        if (rawAlignMatches.isEmpty()) return alignWordBoxesToCleanedText(boxes, chapterText)
+        if (rawAlignMatches.isEmpty()) return alignWordBoxesToCleanedText(boxes, chapterText, markCalibrated)
 
         val tokenNorms = rawAlignMatches.map { normalizeForBoxAlignment(it.value) }
         val boxNorms = boxes.map { normalizeForBoxAlignment(it.text) }
@@ -473,7 +474,8 @@ object OcrPdfEngine {
                     box.copy(
                         chapterCharStart = range.first,
                         chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length),
-                        calibrated = true
+                        calibrated = markCalibrated,
+                        needsOcrUpgrade = !markCalibrated
                     )
                 )
                 continue
@@ -523,7 +525,8 @@ object OcrPdfEngine {
                     box.copy(
                         chapterCharStart = range.first,
                         chapterCharEnd = (range.last + 1).coerceAtMost(chapterText.length),
-                        calibrated = true
+                        calibrated = markCalibrated,
+                        needsOcrUpgrade = !markCalibrated
                     )
                 )
                 lastMatchedTokenIdx = matchedIdx
@@ -567,7 +570,8 @@ object OcrPdfEngine {
 
     private fun alignWordBoxesToCleanedText(
         boxes: List<PdfWordBox>,
-        cleanedText: String
+        cleanedText: String,
+        markCalibrated: Boolean = true
     ): List<PdfWordBox> {
         if (boxes.isEmpty()) return emptyList()
         var cursor = 0
@@ -576,12 +580,22 @@ object OcrPdfEngine {
             val idx = cleanedText.indexOf(box.text, startIndex = cursor)
             if (idx in cursor..maxLook) {
                 cursor = (idx + box.text.length).coerceAtMost(cleanedText.length)
-                box.copy(chapterCharStart = idx, chapterCharEnd = cursor, calibrated = true)
+                box.copy(
+                    chapterCharStart = idx,
+                    chapterCharEnd = cursor,
+                    calibrated = markCalibrated,
+                    needsOcrUpgrade = !markCalibrated
+                )
             } else {
                 val safeStart = box.chapterCharStart.coerceIn(0, cleanedText.length)
                 val safeEnd = box.chapterCharEnd.coerceIn(safeStart, cleanedText.length)
                 cursor = safeEnd
-                box.copy(chapterCharStart = safeStart, chapterCharEnd = safeEnd, calibrated = true)
+                box.copy(
+                    chapterCharStart = safeStart,
+                    chapterCharEnd = safeEnd,
+                    calibrated = markCalibrated,
+                    needsOcrUpgrade = !markCalibrated
+                )
             }
         }
     }

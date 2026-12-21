@@ -1479,60 +1479,15 @@ fun ReaderScreen(
                                             }
                                         }
                                     }
-                                    Surface(
-                                        color = if (preferences.audiobookPlayerMode) theme.primaryContainer else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (preferences.audiobookPlayerMode) theme.primary else theme.outline.copy(alpha = 0.55f)
-                                        ),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                activeInnerTab = ReaderInnerTab.READ
-                                                onAudiobookPlayerModeChange(!preferences.audiobookPlayerMode)
-                                            }
-                                            .testTag("audiobook_player_mode_toggle")
+                                    IconButton(
+                                        onClick = { showChaptersSheet = true },
+                                        modifier = Modifier.testTag("reader_top_chapters_button")
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier.padding(
-                                                horizontal = if (useCompactTopChips) 8.dp else 10.dp,
-                                                vertical = 6.dp
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = if (preferences.audiobookPlayerMode) {
-                                                    Icons.AutoMirrored.Rounded.MenuBook
-                                                } else {
-                                                    Icons.Rounded.Headphones
-                                                },
-                                                contentDescription = if (preferences.audiobookPlayerMode) {
-                                                    "Mudar para leitura em texto"
-                                                } else {
-                                                    "Mudar para modo player de música"
-                                                },
-                                                tint = if (preferences.audiobookPlayerMode) theme.onPrimaryContainer else theme.onSurface,
-                                                modifier = Modifier.size(scaledIconSize(15.dp))
-                                            )
-                                            Text(
-                                                text = if (preferences.audiobookPlayerMode) "Texto" else "Ouvir",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                                color = if (preferences.audiobookPlayerMode) theme.onPrimaryContainer else theme.onSurface,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                    if (showInlineChapters) {
-                                        IconButton(onClick = { showChaptersSheet = true }) {
-                                            Icon(
-                                                Icons.AutoMirrored.Rounded.FormatListBulleted,
-                                                contentDescription = "Índice e capítulos",
-                                                modifier = Modifier.size(scaledIconSize(22.dp))
-                                            )
-                                        }
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                            contentDescription = "Índice e capítulos",
+                                            modifier = Modifier.size(scaledIconSize(22.dp))
+                                        )
                                     }
                                     IconButton(
                                         onClick = { showTranslatorSheet = true },
@@ -1576,19 +1531,34 @@ fun ReaderScreen(
                                             expanded = showTopOverflowMenu,
                                             onDismissRequest = { showTopOverflowMenu = false }
                                         ) {
-                                            if (!showInlineChapters) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Índice e capítulos") },
-                                                    leadingIcon = {
-                                                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = null, tint = theme.primary)
-                                                    },
-                                                    onClick = {
-                                                        showTopOverflowMenu = false
-                                                        showChaptersSheet = true
-                                                    },
-                                                    modifier = Modifier.testTag("reader_overflow_chapters_button")
-                                                )
-                                            }
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (preferences.audiobookPlayerMode) {
+                                                            "Mudar para leitura em texto"
+                                                        } else {
+                                                            "Ouvir (modo player)"
+                                                        }
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (preferences.audiobookPlayerMode) {
+                                                            Icons.AutoMirrored.Rounded.MenuBook
+                                                        } else {
+                                                            Icons.Rounded.Headphones
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = theme.primary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    activeInnerTab = ReaderInnerTab.READ
+                                                    onAudiobookPlayerModeChange(!preferences.audiobookPlayerMode)
+                                                },
+                                                modifier = Modifier.testTag("audiobook_player_mode_toggle")
+                                            )
                                             if (!showInlinePalette) {
                                                 DropdownMenuItem(
                                                     text = { Text("Fontes, temas e player") },
@@ -2829,28 +2799,7 @@ fun ReaderScreen(
                         activeInnerTab == ReaderInnerTab.READ &&
                         !preferences.audiobookPlayerMode &&
                         !isAudiobookFullActive &&
-                        (!isReaderChromeHidden || activeSelection != null)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(34.dp)
-                                .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            theme.background.copy(alpha = 0.92f)
-                                        )
-                                    )
-                                )
-                        )
-                    }
-
-                    if (
-                        activeInnerTab == ReaderInnerTab.READ &&
-                        !preferences.audiobookPlayerMode &&
-                        !isAudiobookFullActive &&
+                        !(book.format == "PDF" && !book.pdfReflowEnabled) &&
                         (!isReaderChromeHidden || activeSelection != null)
                     ) {
                         Box(

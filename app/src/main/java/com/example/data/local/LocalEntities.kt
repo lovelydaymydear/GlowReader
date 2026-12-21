@@ -83,7 +83,8 @@ data class PdfWordBox(
     val bottomNorm: Float,
     val chapterCharStart: Int,
     val chapterCharEnd: Int,
-    val calibrated: Boolean = true
+    val calibrated: Boolean = true,
+    val needsOcrUpgrade: Boolean = false
 )
 
 fun encodeChapterMediaBlocksJson(blocks: List<ChapterMediaBlock>): String? {
@@ -176,7 +177,12 @@ fun encodePdfWordBoxesJson(boxes: List<PdfWordBox>): String? {
                 put("b", Math.round(w.bottomNorm * 10000.0) / 10000.0)
                 put("cs", w.chapterCharStart)
                 put("ce", w.chapterCharEnd)
-                put("c", if (w.calibrated) 1 else 0)
+                val calFlag = when {
+                    !w.calibrated -> 0
+                    w.needsOcrUpgrade -> 1
+                    else -> 2
+                }
+                put("c", calFlag)
             }
         )
     }
@@ -192,7 +198,7 @@ fun parsePdfWordBoxesJson(raw: String?): List<PdfWordBox> {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.optString("t")
                 if (text.isNotEmpty()) {
-                    val isCalibrated = if (obj.has("c")) obj.optInt("c", 0) != 0 else false
+                    val calFlag = if (obj.has("c")) obj.optInt("c", 0) else 0
                     add(
                         PdfWordBox(
                             text = text,
@@ -202,7 +208,8 @@ fun parsePdfWordBoxesJson(raw: String?): List<PdfWordBox> {
                             bottomNorm = obj.optDouble("b", 0.0).toFloat().coerceIn(0f, 1f),
                             chapterCharStart = obj.optInt("cs", 0).coerceAtLeast(0),
                             chapterCharEnd = obj.optInt("ce", 0).coerceAtLeast(0),
-                            calibrated = isCalibrated
+                            calibrated = calFlag >= 1,
+                            needsOcrUpgrade = calFlag < 2
                         )
                     )
                 }
