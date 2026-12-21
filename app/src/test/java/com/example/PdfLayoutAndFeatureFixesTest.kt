@@ -1,9 +1,11 @@
 package com.example
 
 import com.example.data.local.PdfWordBox
+import com.example.engine.MsWordBoundary
 import com.example.engine.OcrPdfEngine
 import com.example.engine.PdfLayoutExtractor
 import com.example.engine.SegmentRange
+import com.example.engine.SpokenTextMapping
 import com.example.engine.TtsAudiobookManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,5 +132,49 @@ class PdfLayoutAndFeatureFixesTest {
         assertEquals(false, byText["Maria sorriu:"])
         assertEquals(true, byText["\"Hoje está claro. Amanhã viajaremos cedo.\""])
         assertEquals(false, byText["E fechou a janela."])
+    }
+
+    @Test
+    fun msWordBoundaryAlignment_preservesExactPacingAndHandlesExpansions() {
+        val raw = "Dr.   Silva quis dizer-lhe 50%  agora."
+        val seg = SegmentRange(0, 120, 120 + raw.length, raw)
+        val identity = SpokenTextMapping(
+            spokenText = raw,
+            mapToOriginalStart = IntArray(raw.length) { it },
+            mapToOriginalEnd = IntArray(raw.length) { it + 1 }
+        )
+        val onlineMapping = TtsAudiobookManager.sanitizeOnlineTextWithMapping(identity)
+        assertEquals("Dr. Silva quis dizer-lhe 50% agora.", onlineMapping.spokenText)
+
+        // Trailing silence extends actualAudioDurationMs by 600ms past last spoken word:
+        // timestamps must remain 1.0x relative to onset, NOT stretched toward 2400ms.
+        val bounds = listOf(
+            MsWordBoundary("Doutor", startMs = 120L, endMs = 360L),
+            MsWordBoundary("Silva", startMs = 370L, endMs = 620L),
+            MsWordBoundary("quis", startMs = 630L, endMs = 820L),
+            MsWordBoundary("dizer", startMs = 830L, endMs = 1020L),
+            MsWordBoundary("lhe", startMs = 1020L, endMs = 1140L),
+            MsWordBoundary("cinquenta", startMs = 1150L, endMs = 1450L),
+            MsWordBoundary("por", startMs = 1450L, endMs = 1580L),
+            MsWordBoundary("cento", startMs = 1580L, endMs = 1780L),
+            MsWordBoundary("agora", startMs = 1790L, endMs = 2050L)
+        )
+        val timings = TtsAudiobookManager.mapMsBoundariesToSegmentTimings(
+            segment = seg,
+            boundaries = bounds,
+            leadingTrimmedMs = 110L,
+            fallbackTotalMs = 2650L,
+            spokenMapping = onlineMapping,
+            pcmBytes = ByteArray(100), // near-silent stub PCM -> actualOnsetMs = 0L
+            actualAudioDurationMs = 2650L
+        )
+        val byWord = timings.associateBy { raw.substring(it.startChar - seg.startChar, it.endChar - seg.startChar) }
+        assertEquals(0L, byWord["Dr"]?.startMs)
+        assertEquals(250L, byWord["Silva"]?.startMs)
+        assertEquals(510L, byWord["quis"]?.startMs)
+        assertEquals(710L, byWord["dizer-lhe"]?.startMs)
+        assertEquals(1020L, byWord["dizer-lhe"]?.endMs)
+        assertEquals(1030L, byWord["50"]?.startMs)
+        assertEquals(1670L, byWord["agora"]?.startMs)
     }
 }

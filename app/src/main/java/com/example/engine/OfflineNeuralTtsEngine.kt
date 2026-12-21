@@ -1924,7 +1924,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED,
         expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT,
         sentencePauseMs: Int = 160,
-        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, chunkDurationMs: Long) -> Unit)? = null,
+        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, speechDurationMs: Long, totalChunkMs: Long) -> Unit)? = null,
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
         val safePauseMs = sentencePauseMs.coerceIn(50, 800)
@@ -1947,10 +1947,12 @@ class OfflineNeuralTtsEngine(context: Context) {
                 if (single.first.isNotEmpty()) {
                     onChunk48k(single.first, single.second)
                     val leadShift = text.indexOf(rawText).coerceAtLeast(0)
+                    val durMs = ((single.first.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
                     onClauseTiming?.invoke(
                         leadShift,
                         leadShift + rawText.length,
-                        ((single.first.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                        durMs,
+                        durMs
                     )
                 }
                 Result.success(Unit)
@@ -2063,8 +2065,13 @@ class OfflineNeuralTtsEngine(context: Context) {
                                     val inStart = inferenceMapping.mapToOriginalStart[normRange.first.coerceIn(0, mapLen - 1)]
                                     val inEnd = inferenceMapping.mapToOriginalEnd[normRange.last.coerceIn(0, mapLen - 1)]
                                         .coerceAtLeast(inStart + 1)
-                                    val chunkMs = ((emitBytes.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
-                                    onClauseTiming.invoke(inStart, inEnd, chunkMs)
+                                    val totalChunkMs = ((emitBytes.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                                    val speechMs = if (clauseIdx < clauses.lastIndex) {
+                                        ((chunkFloat.size.toLong() * 1000L) / nativeRate - leadTrimMs).coerceIn(45L, totalChunkMs)
+                                    } else {
+                                        totalChunkMs
+                                    }
+                                    onClauseTiming.invoke(inStart, inEnd, speechMs, totalChunkMs)
                                 }
                             }
                         }
@@ -2285,7 +2292,7 @@ class OfflineNeuralTtsEngine(context: Context) {
         pitch: Float,
         expressiveness: TtsExpressiveness,
         safePauseMs: Int,
-        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, chunkDurationMs: Long) -> Unit)?,
+        onClauseTiming: ((clauseStartInInput: Int, clauseEndInInput: Int, speechDurationMs: Long, totalChunkMs: Long) -> Unit)?,
         onChunk48k: suspend (pcmChunk48k: ByteArray, leadingTrimMs: Long) -> Unit
     ): Result<Unit> {
         val modelFile = preset.paradeeModelFile?.takeIf { it.isNotBlank() }
@@ -2345,8 +2352,13 @@ class OfflineNeuralTtsEngine(context: Context) {
                     val inStart = inferenceMapping.mapToOriginalStart[clause.textRange.first.coerceIn(0, mapLen - 1)]
                     val inEnd = inferenceMapping.mapToOriginalEnd[clause.textRange.last.coerceIn(0, mapLen - 1)]
                         .coerceAtLeast(inStart + 1)
-                    val chunkMs = ((emitBytes.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
-                    onClauseTiming.invoke(inStart, inEnd, chunkMs)
+                    val totalChunkMs = ((emitBytes.size / 2L) * 1000L / 48_000L).coerceAtLeast(1L)
+                    val speechMs = if (idx < clauses.lastIndex) {
+                        ((chunkFloat.size.toLong() * 1000L) / nativeRate - leadTrimMs).coerceIn(45L, totalChunkMs)
+                    } else {
+                        totalChunkMs
+                    }
+                    onClauseTiming.invoke(inStart, inEnd, speechMs, totalChunkMs)
                 }
             }
         }
