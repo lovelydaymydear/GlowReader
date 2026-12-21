@@ -84,6 +84,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -455,7 +456,7 @@ fun LibraryScreen(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "Importe EPUB, PDF, MOBI e TXT diretamente (sem converter), ou salve links da web para leitura offline e audiolivro TTS.",
+                    text = "Importe EPUB, PDF, MOBI, FB2, DOCX, ODT, RTF, HTML, MD, CBZ e TXT diretamente, ou salve links da web para leitura offline e audiolivro TTS.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -492,7 +493,7 @@ fun LibraryScreen(
                         Column {
                             Text("Importar Arquivo Local", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Suporta ePub, PDF, Mobi e TXT",
+                                "EPUB, PDF, MOBI/AZW, FB2, DOCX, ODT, RTF, HTML, MD, CBZ e TXT",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -1019,6 +1019,17 @@ private fun LuminaMainShell(
                                                         "application/epub+zip",
                                                         "application/pdf",
                                                         "application/x-mobipocket-ebook",
+                                                        "application/x-fictionbook+xml",
+                                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                        "application/vnd.oasis.opendocument.text",
+                                                        "application/rtf",
+                                                        "text/rtf",
+                                                        "text/html",
+                                                        "application/xhtml+xml",
+                                                        "text/markdown",
+                                                        "application/vnd.comicbook+zip",
+                                                        "application/x-cbz",
+                                                        "application/zip",
                                                         "text/plain",
                                                         "application/octet-stream"
                                                     )

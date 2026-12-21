@@ -74,12 +74,7 @@ class DocumentConversionEngine(private val context: Context) {
             val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
             val ext = fileName.substringAfterLast('.', "").lowercase()
 
-            val format = when {
-                ext == "epub" || mime.contains("epub") -> "EPUB"
-                ext == "pdf" || mime.contains("pdf") -> "PDF"
-                ext == "mobi" || ext == "prc" || mime.contains("mobi") -> "MOBI"
-                else -> "TXT"
-            }
+            val format = ExtendedFormatsParser.detectDocumentFormat(fileName, mime)
 
             val bookId = "bk_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val localFile = File(booksDir, "${bookId}.${format.lowercase()}")
@@ -96,11 +91,16 @@ class DocumentConversionEngine(private val context: Context) {
                 }
             } ?: return@withContext Result.failure(IllegalStateException("Não foi possível abrir o arquivo selecionado."))
 
-            val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "Livro Importado" }
+            val fallbackTitle = fileName
+                .replace(Regex("\\.fb2\\.zip$", RegexOption.IGNORE_CASE), "")
+                .substringBeforeLast('.')
+                .ifBlank { "Livro Importado" }
             val bundle = when (format) {
                 "EPUB" -> parseEpub(bookId, localFile, fallbackTitle)
                 "PDF" -> parsePdf(bookId, localFile, fallbackTitle)
                 "MOBI" -> parseMobi(bookId, localFile, fallbackTitle)
+                "FB2", "DOCX", "ODT", "RTF", "HTML", "MD", "CBZ" ->
+                    parseExtendedFormat(bookId, localFile, format, fallbackTitle)
                 else -> parseTxt(bookId, localFile, fallbackTitle)
             }
             Result.success(bundle)
@@ -1882,6 +1882,94 @@ class DocumentConversionEngine(private val context: Context) {
             coverColorHex = smartHex ?: pickCoverColor(fallbackTitle),
             coverImagePath = smartCoverPath,
             collectionTag = "Documentos",
+            totalChapters = chapters.size,
+            pdfReflowEnabled = true,
+            isOfflineAvailable = true
+        )
+        return ConvertedBookBundle(book, chapters)
+    }
+
+    private fun parseExtendedFormat(
+        bookId: String,
+        localFile: File,
+        format: String,
+        fallbackTitle: String
+    ): ConvertedBookBundle {
+        val parsed = when (format) {
+            "FB2" -> ExtendedFormatsParser.parseFb2File(localFile, fallbackTitle)
+            "DOCX" -> ExtendedFormatsParser.parseDocx(localFile, fallbackTitle)
+            "ODT" -> ExtendedFormatsParser.parseOdt(localFile, fallbackTitle)
+            "RTF" -> ExtendedFormatsParser.parseRtf(
+                readFilePrefixSafely(localFile, 16L * 1024L * 1024L) ?: ByteArray(0),
+                fallbackTitle
+            )
+            "HTML" -> ExtendedFormatsParser.parseHtml(localFile.readText(Charsets.UTF_8), fallbackTitle)
+            "MD" -> ExtendedFormatsParser.parseMarkdown(localFile.readText(Charsets.UTF_8), fallbackTitle)
+            "CBZ" -> ExtendedFormatsParser.parseCbz(
+                file = localFile,
+                bookId = bookId,
+                mediaDir = bookMediaDir(bookId),
+                coversDir = coversDir,
+                fallbackTitle = fallbackTitle
+            )
+            else -> error("Formato não suportado: $format")
+        }
+
+        val chapters = parsed.chapters.mapIndexed { idx, ch ->
+            val headings = ch.headings.ifEmpty {
+                if (ch.contentText.isNotBlank()) extractSubchapterHeadings(ch.contentText, ch.title) else emptyList()
+            }
+            ChapterEntity(
+                id = "${bookId}_$idx",
+                bookId = bookId,
+                chapterIndex = idx,
+                title = ch.title.take(140).ifBlank { "Capítulo ${idx + 1}" },
+                contentText = ch.contentText,
+                headingsJson = encodeChapterHeadingsJson(headings),
+                mediaBlocksJson = encodeChapterMediaBlocksJson(ch.mediaBlocks)
+            )
+        }.ifEmpty {
+            listOf(
+                ChapterEntity(
+                    id = "${bookId}_0",
+                    bookId = bookId,
+                    chapterIndex = 0,
+                    title = "Capítulo 1",
+                    contentText = "Arquivo $format sem conteúdo legível."
+                )
+            )
+        }
+
+        var coverPath = parsed.coverImagePath
+        if (coverPath == null && parsed.coverBytes != null && parsed.coverBytes.isNotEmpty()) {
+            val saved = File(coversDir, "${bookId}_cover.${parsed.coverExtension}")
+            runCatching {
+                saved.writeBytes(parsed.coverBytes)
+                coverPath = saved.absolutePath
+            }
+        }
+        var coverHex = pickCoverColor(parsed.title)
+        if (coverPath == null) {
+            val (smartCoverPath, smartHex) = SmartCoverGenerator(context).generateCover(
+                bookId = bookId,
+                title = parsed.title,
+                author = parsed.author,
+                format = format,
+                collectionTag = parsed.collectionTag
+            )
+            coverPath = smartCoverPath
+            if (!smartHex.isNullOrBlank()) coverHex = smartHex
+        }
+
+        val book = BookEntity(
+            id = bookId,
+            title = parsed.title.take(200),
+            author = parsed.author.take(160),
+            format = format,
+            localFilePath = localFile.absolutePath,
+            coverColorHex = coverHex,
+            coverImagePath = coverPath,
+            collectionTag = parsed.collectionTag,
             totalChapters = chapters.size,
             pdfReflowEnabled = true,
             isOfflineAvailable = true

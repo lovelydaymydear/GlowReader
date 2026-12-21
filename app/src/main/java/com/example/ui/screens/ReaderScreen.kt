@@ -2847,6 +2847,28 @@ fun ReaderScreen(
                         )
                     }
 
+                    if (
+                        activeInnerTab == ReaderInnerTab.READ &&
+                        !preferences.audiobookPlayerMode &&
+                        !isAudiobookFullActive &&
+                        (!isReaderChromeHidden || activeSelection != null)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            theme.background.copy(alpha = 0.92f)
+                                        )
+                                    )
+                                )
+                        )
+                    }
+
                     androidx.compose.animation.AnimatedVisibility(
                         visible = activeInnerTab == ReaderInnerTab.READ &&
                             !preferences.audiobookPlayerMode &&
