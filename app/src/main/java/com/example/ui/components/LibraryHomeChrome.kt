@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -100,94 +101,81 @@ fun LibraryHomeHeaderBar(
     val isCyber = mode == LibraryLayoutMode.NEON_CYBER || mode == LibraryLayoutMode.ARCHIVAL_LEDGER
     val isMinimal = mode == LibraryLayoutMode.MINIMAL_INDEX || mode == LibraryLayoutMode.COMPACT
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                if (!isMinimal) {
-                    Box(
-                        modifier = Modifier
-                            .size(scaledIconSize(44.dp).coerceIn(38.dp, 58.dp))
-                            .shadow(
-                                elevation = if (isCyber) 16.dp else 10.dp,
-                                shape = RoundedCornerShape(if (isCyber) 10.dp else 14.dp),
-                                spotColor = theme.glowPrimary
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useSingleRowHeader = maxWidth >= 560.dp
+
+            val brandIcon: @Composable () -> Unit = {
+                Box(
+                    modifier = Modifier
+                        .size(scaledIconSize(44.dp).coerceIn(38.dp, 58.dp))
+                        .shadow(
+                            elevation = if (isCyber) 16.dp else 10.dp,
+                            shape = RoundedCornerShape(if (isCyber) 10.dp else 14.dp),
+                            spotColor = theme.glowPrimary
+                        )
+                        .clip(RoundedCornerShape(if (isCyber) 10.dp else 14.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(theme.glowPrimary, theme.glowSecondary)
                             )
-                            .clip(RoundedCornerShape(if (isCyber) 10.dp else 14.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(theme.glowPrimary, theme.glowSecondary)
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoStories,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier
-                                .size(scaledIconSize(22.dp))
-                                .offset(y = 4.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Headphones,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier
-                                .size(scaledIconSize(17.dp))
-                                .offset(y = (-6).dp)
-                        )
-                    }
-                }
-                Column {
-                    if (isEditorial) {
-                        Text(
-                            text = "EDIÇÃO LITERÁRIA",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = theme.primary
-                        )
-                    } else if (isCyber) {
-                        Text(
-                            text = "// LIBRARY.OS",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = theme.primary
-                        )
-                    }
-                    Text(
-                        text = displayTitle,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = when {
-                                isEditorial -> FontFamily.Serif
-                                isCyber -> FontFamily.Monospace
-                                else -> MaterialTheme.typography.headlineSmall.fontFamily
-                            }
                         ),
-                        color = theme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoStories,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(scaledIconSize(22.dp))
+                            .offset(y = 4.dp)
                     )
-                    Text(
-                        text = "$booksCount ${if (booksCount == 1) "título" else "títulos"} • ${mode.labelPt}$colsSuffix",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = theme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(scaledIconSize(17.dp))
+                            .offset(y = (-6).dp)
                     )
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+            val titleEyebrowAndText: @Composable () -> Unit = {
+                if (isEditorial) {
+                    Text(
+                        text = "EDIÇÃO LITERÁRIA",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = theme.primary,
+                        maxLines = 1
+                    )
+                } else if (isCyber) {
+                    Text(
+                        text = "// LIBRARY.OS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = theme.primary,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = when {
+                            isEditorial -> FontFamily.Serif
+                            isCyber -> FontFamily.Monospace
+                            else -> MaterialTheme.typography.headlineSmall.fontFamily
+                        }
+                    ),
+                    color = theme.onBackground,
+                    maxLines = if (useSingleRowHeader) 1 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val subtitleText = "$booksCount ${if (booksCount == 1) "título" else "títulos"} • ${mode.labelPt}$colsSuffix"
+
+            val importButton: @Composable () -> Unit = {
                 Surface(
                     onClick = onImportClick,
                     color = theme.primary.copy(alpha = 0.16f),
@@ -206,7 +194,9 @@ fun LibraryHomeHeaderBar(
                             .size(scaledIconSize(20.dp))
                     )
                 }
+            }
 
+            val utilityButtons: @Composable () -> Unit = {
                 Surface(
                     onClick = onOpenLayoutPicker,
                     color = theme.glassSurface,
@@ -303,6 +293,91 @@ fun LibraryHomeHeaderBar(
                             .padding(8.dp)
                             .size(scaledIconSize(20.dp))
                     )
+                }
+            }
+
+            if (useSingleRowHeader) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (!isMinimal) {
+                            brandIcon()
+                        }
+                        Column {
+                            titleEyebrowAndText()
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = theme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        importButton()
+                        utilityButtons()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
+                        ) {
+                            if (!isMinimal) {
+                                brandIcon()
+                            }
+                            Column {
+                                titleEyebrowAndText()
+                            }
+                        }
+                        importButton()
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
+                            utilityButtons()
+                        }
+                    }
                 }
             }
         }
