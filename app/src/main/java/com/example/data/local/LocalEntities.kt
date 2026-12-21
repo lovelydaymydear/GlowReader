@@ -279,3 +279,81 @@ data class BookmarkEntity(
     val smart: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "reading_sessions",
+    indices = [
+        androidx.room.Index(value = ["dayKey"]),
+        androidx.room.Index(value = ["bookId"])
+    ]
+)
+data class ReadingSessionEntity(
+    @PrimaryKey val id: String,
+    val bookId: String,
+    val bookTitle: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val mode: String, // "READ" or "AUDIO"
+    val dayKey: String, // "YYYY-MM-DD"
+    val startedAtMillis: Long,
+    val endedAtMillis: Long,
+    val durationSeconds: Int,
+    val speechRate: Float = 1.0f,
+    val chaptersCompletedDelta: Int = 0
+)
+
+fun ReadingSessionEntity.toHabitRecord(): com.example.engine.HabitSessionRecord =
+    com.example.engine.HabitSessionRecord(
+        id = id,
+        bookId = bookId,
+        bookTitle = bookTitle,
+        chapterIndex = chapterIndex,
+        chapterTitle = chapterTitle,
+        mode = mode,
+        dayKey = dayKey,
+        startedAtMillis = startedAtMillis,
+        endedAtMillis = endedAtMillis,
+        durationSeconds = durationSeconds,
+        speechRate = speechRate,
+        chaptersCompletedDelta = chaptersCompletedDelta
+    )
+
+@Entity(tableName = "book_reading_meta")
+data class BookReadingMetaEntity(
+    @PrimaryKey val bookId: String,
+    val status: String = "READING", // WANT_TO_READ, READING, PAUSED, COMPLETED
+    val startedDateKey: String? = null,
+    val finishedDateKey: String? = null,
+    val targetFinishDateKey: String? = null,
+    val avgMinutesPerChapter: Int = 12,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "reading_reminders")
+data class ReadingReminderEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val bookId: String? = null,
+    val bookTitle: String? = null,
+    val hour: Int = 20,
+    val minute: Int = 0,
+    val daysMask: Int = 0b1111111, // Mon=1..Sun=64; 0 = one-time date
+    val oneTimeDateKey: String? = null,
+    val autoStartAudio: Boolean = true,
+    val enabled: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+fun ReadingReminderEntity.toHabitSpec(): com.example.engine.HabitReminderSpec =
+    com.example.engine.HabitReminderSpec(
+        id = id,
+        title = title,
+        bookId = bookId,
+        hour = hour,
+        minute = minute,
+        daysMask = daysMask,
+        oneTimeDateKey = oneTimeDateKey,
+        enabled = enabled
+    )
+

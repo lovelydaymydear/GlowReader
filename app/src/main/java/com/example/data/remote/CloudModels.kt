@@ -58,3 +58,57 @@ data class CloudBookmark(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class CloudReadingSession(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val bookId: String = "",
+    val bookTitle: String = "",
+    val chapterIndex: Long = 0L,
+    val chapterTitle: String = "",
+    val mode: String = "READ",
+    val dayKey: String = "",
+    val startedAtMillis: Long = 0L,
+    val endedAtMillis: Long = 0L,
+    val durationSeconds: Long = 0L,
+    val speechRate: Double = 1.0,
+    val chaptersCompletedDelta: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudBookReadingMeta(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val bookId: String = "",
+    val status: String = "READING",
+    val startedDateKey: String? = null,
+    val finishedDateKey: String? = null,
+    val targetFinishDateKey: String? = null,
+    val avgMinutesPerChapter: Long = 12L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudReadingReminder(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val bookId: String? = null,
+    val bookTitle: String? = null,
+    val hour: Long = 20L,
+    val minute: Long = 0L,
+    val daysMask: Long = 127L,
+    val oneTimeDateKey: String? = null,
+    val autoStartAudio: Boolean = true,
+    val enabled: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+

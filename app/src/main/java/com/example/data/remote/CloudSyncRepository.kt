@@ -437,6 +437,276 @@ class CloudSyncRepository(
         }
     }
 
+    // --- Reading Sessions, Book Meta & Reminders Sync ---
+
+    fun observeCloudReadingSessions(userId: String): Flow<List<CloudReadingSession>> = flow {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/reading_sessions"
+        emitAll(
+            firestore.collection("users").document(userId).collection("reading_sessions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudReadingSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveReadingSession(session: com.example.data.local.ReadingSessionEntity): Result<Unit> {
+        val docId = sanitizeDocId(session.id)
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/reading_sessions/$docId"
+        return try {
+            val firestore = requireDb()
+            val uid = requireUserId()
+            val docRef = firestore.collection("users").document(uid).collection("reading_sessions").document(docId)
+            docPath = docRef.path
+            val safeMode = if (session.mode == "AUDIO") "AUDIO" else "READ"
+            val payload = mapOf(
+                "userId" to uid,
+                "bookId" to sanitizeDocId(session.bookId),
+                "bookTitle" to session.bookTitle.take(240).ifBlank { "Livro" },
+                "chapterIndex" to session.chapterIndex.coerceAtLeast(0),
+                "chapterTitle" to session.chapterTitle.take(240),
+                "mode" to safeMode,
+                "dayKey" to session.dayKey.take(10),
+                "startedAtMillis" to session.startedAtMillis.coerceAtLeast(0L),
+                "endedAtMillis" to session.endedAtMillis.coerceAtLeast(session.startedAtMillis.coerceAtLeast(0L)),
+                "durationSeconds" to session.durationSeconds.coerceIn(0, 86400),
+                "speechRate" to session.speechRate.toDouble().coerceIn(0.5, 3.0),
+                "chaptersCompletedDelta" to session.chaptersCompletedDelta.coerceIn(0, 500),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "endedAtMillis" to session.endedAtMillis.coerceAtLeast(session.startedAtMillis.coerceAtLeast(0L)),
+                        "durationSeconds" to session.durationSeconds.coerceIn(0, 86400),
+                        "speechRate" to session.speechRate.toDouble().coerceIn(0.5, 3.0),
+                        "chaptersCompletedDelta" to session.chaptersCompletedDelta.coerceIn(0, 500),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteReadingSession(sessionId: String): Result<Unit> {
+        val docId = sanitizeDocId(sessionId)
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/reading_sessions/$docId"
+        return try {
+            val firestore = requireDb()
+            val uid = requireUserId()
+            val docRef = firestore.collection("users").document(uid).collection("reading_sessions").document(docId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCloudReadingMeta(userId: String): Flow<List<CloudBookReadingMeta>> = flow {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/reading_meta"
+        emitAll(
+            firestore.collection("users").document(userId).collection("reading_meta")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudBookReadingMeta::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveBookReadingMeta(meta: com.example.data.local.BookReadingMetaEntity): Result<Unit> {
+        val docId = sanitizeDocId(meta.bookId)
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/reading_meta/$docId"
+        return try {
+            val firestore = requireDb()
+            val uid = requireUserId()
+            val docRef = firestore.collection("users").document(uid).collection("reading_meta").document(docId)
+            docPath = docRef.path
+            val safeStatus = meta.status.uppercase().let {
+                if (it in setOf("WANT_TO_READ", "READING", "PAUSED", "COMPLETED")) it else "READING"
+            }
+            val baseFields = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "bookId" to docId,
+                "status" to safeStatus,
+                "startedDateKey" to meta.startedDateKey?.take(10)?.ifBlank { null },
+                "finishedDateKey" to meta.finishedDateKey?.take(10)?.ifBlank { null },
+                "targetFinishDateKey" to meta.targetFinishDateKey?.take(10)?.ifBlank { null },
+                "avgMinutesPerChapter" to meta.avgMinutesPerChapter.coerceIn(3, 180),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val updatePayload = mutableMapOf<String, Any>(
+                    "status" to safeStatus,
+                    "avgMinutesPerChapter" to meta.avgMinutesPerChapter.coerceIn(3, 180),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                updatePayload["startedDateKey"] = meta.startedDateKey?.take(10)?.ifBlank { null } ?: FieldValue.delete()
+                updatePayload["finishedDateKey"] = meta.finishedDateKey?.take(10)?.ifBlank { null } ?: FieldValue.delete()
+                updatePayload["targetFinishDateKey"] = meta.targetFinishDateKey?.take(10)?.ifBlank { null } ?: FieldValue.delete()
+                docRef.update(updatePayload).await()
+            } else {
+                baseFields["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(baseFields.filterValues { it != null } as Map<String, Any>).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCloudReadingReminders(userId: String): Flow<List<CloudReadingReminder>> = flow {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/reading_reminders"
+        emitAll(
+            firestore.collection("users").document(userId).collection("reading_reminders")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudReadingReminder::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveReadingReminder(reminder: com.example.data.local.ReadingReminderEntity): Result<Unit> {
+        val docId = sanitizeDocId(reminder.id)
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/reading_reminders/$docId"
+        return try {
+            val firestore = requireDb()
+            val uid = requireUserId()
+            val docRef = firestore.collection("users").document(uid).collection("reading_reminders").document(docId)
+            docPath = docRef.path
+            val baseFields = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "title" to reminder.title.take(160).ifBlank { "Hora de ler" },
+                "bookId" to reminder.bookId?.let { sanitizeDocId(it) },
+                "bookTitle" to reminder.bookTitle?.take(240)?.ifBlank { null },
+                "hour" to reminder.hour.coerceIn(0, 23),
+                "minute" to reminder.minute.coerceIn(0, 59),
+                "daysMask" to (reminder.daysMask and 0b1111111),
+                "oneTimeDateKey" to reminder.oneTimeDateKey?.take(10)?.ifBlank { null },
+                "autoStartAudio" to reminder.autoStartAudio,
+                "enabled" to reminder.enabled,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val updatePayload = mutableMapOf<String, Any>(
+                    "title" to reminder.title.take(160).ifBlank { "Hora de ler" },
+                    "hour" to reminder.hour.coerceIn(0, 23),
+                    "minute" to reminder.minute.coerceIn(0, 59),
+                    "daysMask" to (reminder.daysMask and 0b1111111),
+                    "autoStartAudio" to reminder.autoStartAudio,
+                    "enabled" to reminder.enabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                updatePayload["bookId"] = reminder.bookId?.let { sanitizeDocId(it) } ?: FieldValue.delete()
+                updatePayload["bookTitle"] = reminder.bookTitle?.take(240)?.ifBlank { null } ?: FieldValue.delete()
+                updatePayload["oneTimeDateKey"] = reminder.oneTimeDateKey?.take(10)?.ifBlank { null } ?: FieldValue.delete()
+                docRef.update(updatePayload).await()
+            } else {
+                baseFields["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(baseFields.filterValues { it != null } as Map<String, Any>).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteReadingReminder(reminderId: String): Result<Unit> {
+        val docId = sanitizeDocId(reminderId)
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/reading_reminders/$docId"
+        return try {
+            val firestore = requireDb()
+            val uid = requireUserId()
+            val docRef = firestore.collection("users").document(uid).collection("reading_reminders").document(docId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteUserCloudDataAndAccount(): Result<Unit> {
         val user = auth?.currentUser
             ?: return Result.failure(IllegalStateException("Nenhuma conta Google conectada no momento."))
@@ -445,7 +715,14 @@ class CloudSyncRepository(
             val firestore = db
             if (firestore != null) {
                 val userDoc = firestore.collection("users").document(uid)
-                val subcollections = listOf("books", "highlights", "bookmarks")
+                val subcollections = listOf(
+                    "books",
+                    "highlights",
+                    "bookmarks",
+                    "reading_sessions",
+                    "reading_meta",
+                    "reading_reminders"
+                )
                 for (col in subcollections) {
                     val snap = userDoc.collection(col).get().await()
                     val docs = snap.documents

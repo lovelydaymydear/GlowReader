@@ -173,5 +173,144 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(bookmarkId);
     }
+
+    function isValidReadingSession(data, userId) {
+      return data.userId == userId &&
+             data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
+             data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 240 &&
+             data.chapterIndex is int && data.chapterIndex >= 0 &&
+             data.chapterTitle is string && data.chapterTitle.size() <= 240 &&
+             data.mode in ['READ', 'AUDIO'] &&
+             data.dayKey is string && data.dayKey.size() == 10 && data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.startedAtMillis is int && data.startedAtMillis >= 0 &&
+             data.endedAtMillis is int && data.endedAtMillis >= data.startedAtMillis &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+             (data.speechRate is number) && data.speechRate >= 0.5 && data.speechRate <= 3.0 &&
+             data.chaptersCompletedDelta is int && data.chaptersCompletedDelta >= 0 && data.chaptersCompletedDelta <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBookReadingMeta(data, userId) {
+      return data.userId == userId &&
+             data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
+             data.status in ['WANT_TO_READ', 'READING', 'PAUSED', 'COMPLETED'] &&
+             (!('startedDateKey' in data) || (data.startedDateKey is string && data.startedDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             (!('finishedDateKey' in data) || (data.finishedDateKey is string && data.finishedDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             (!('targetFinishDateKey' in data) || (data.targetFinishDateKey is string && data.targetFinishDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             data.avgMinutesPerChapter is int && data.avgMinutesPerChapter >= 3 && data.avgMinutesPerChapter <= 180 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReadingReminder(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('bookId' in data) || (data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128)) &&
+             (!('bookTitle' in data) || (data.bookTitle is string && data.bookTitle.size() <= 240)) &&
+             data.hour is int && data.hour >= 0 && data.hour <= 23 &&
+             data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+             data.daysMask is int && data.daysMask >= 0 && data.daysMask <= 127 &&
+             (!('oneTimeDateKey' in data) || (data.oneTimeDateKey is string && data.oneTimeDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             data.autoStartAudio is bool &&
+             data.enabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/reading_sessions/{sessionId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(sessionId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'bookId', 'bookTitle', 'chapterIndex', 'chapterTitle',
+                         'mode', 'dayKey', 'startedAtMillis', 'endedAtMillis',
+                         'durationSeconds', 'speechRate', 'chaptersCompletedDelta',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'bookId', 'bookTitle', 'chapterIndex', 'chapterTitle',
+                         'mode', 'dayKey', 'startedAtMillis', 'endedAtMillis',
+                         'durationSeconds', 'speechRate', 'chaptersCompletedDelta',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidReadingSession(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       isValidReadingSession(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().bookId == existing().bookId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'endedAtMillis', 'durationSeconds', 'speechRate',
+                         'chaptersCompletedDelta', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+    }
+
+    match /users/{userId}/reading_meta/{bookId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(bookId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(bookId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'bookId', 'status', 'avgMinutesPerChapter',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'bookId', 'status', 'startedDateKey', 'finishedDateKey',
+                         'targetFinishDateKey', 'avgMinutesPerChapter',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidBookReadingMeta(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(bookId) &&
+                       isValidBookReadingMeta(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().bookId == existing().bookId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'startedDateKey', 'finishedDateKey',
+                         'targetFinishDateKey', 'avgMinutesPerChapter', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(bookId);
+    }
+
+    match /users/{userId}/reading_reminders/{reminderId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(reminderId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(reminderId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'hour', 'minute', 'daysMask',
+                         'autoStartAudio', 'enabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'bookId', 'bookTitle', 'hour', 'minute',
+                         'daysMask', 'oneTimeDateKey', 'autoStartAudio', 'enabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidReadingReminder(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(reminderId) &&
+                       isValidReadingReminder(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'bookId', 'bookTitle', 'hour', 'minute',
+                         'daysMask', 'oneTimeDateKey', 'autoStartAudio', 'enabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(reminderId);
+    }
   }
 }

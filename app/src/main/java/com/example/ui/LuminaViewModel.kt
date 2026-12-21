@@ -12,6 +12,7 @@ import com.example.data.local.AiProviderOption
 import com.example.data.local.AudioNarrationMode
 import com.example.data.local.AudiobookPlayerLayout
 import com.example.data.local.BookEntity
+import com.example.data.local.BookReadingMetaEntity
 import com.example.data.local.BookVoiceProfile
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.ChapterEntity
@@ -25,6 +26,8 @@ import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderPreferencesStore
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
+import com.example.data.local.ReadingReminderEntity
+import com.example.data.local.ReadingSessionEntity
 import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
@@ -32,9 +35,13 @@ import com.example.data.local.UserAiSettings
 import com.example.data.local.encodeChapterMediaBlocksJson
 import com.example.data.local.encodePdfWordBoxesJson
 import com.example.data.local.parseChapterMediaBlocksJson
+import com.example.data.local.toHabitRecord
 import com.example.data.remote.CloudBook
+import com.example.data.remote.CloudBookReadingMeta
 import com.example.data.remote.CloudBookmark
 import com.example.data.remote.CloudHighlight
+import com.example.data.remote.CloudReadingReminder
+import com.example.data.remote.CloudReadingSession
 import com.example.data.remote.CloudSyncRepository
 import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.GeminiReaderService
@@ -44,12 +51,16 @@ import com.example.data.remote.SmartIndexEntry
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.BookReadingStatus
 import com.example.engine.ChapterRepeatEngine
 import com.example.engine.ChapterRepeatScope
 import com.example.engine.ChapterRepeatState
 import com.example.engine.ChapterRepeatTransition
 import com.example.engine.OfflineAudioMeta
 import com.example.engine.OfflineAudioMetadataStore
+import com.example.engine.ReadingGoalUnit
+import com.example.engine.ReadingHabitEngine
+import com.example.engine.ReadingReminderScheduler
 import com.example.engine.VoiceSignature
 import com.example.engine.BookExportEngine
 import com.example.engine.CoverUrlResolver
@@ -186,9 +197,19 @@ class LuminaViewModel(
     private val canSyncHighlights: Boolean
         get() = isCloudSyncEnabled && preferences.value.cloudSyncHighlightsEnabled
 
+    private val canSyncHistory: Boolean
+        get() = isCloudSyncEnabled && preferences.value.cloudSyncHistoryEnabled
+
     private var booksSyncJob: Job? = null
     private var highlightsSyncJob: Job? = null
     private var bookmarksSyncJob: Job? = null
+    private var readingSessionsSyncJob: Job? = null
+    private var readingMetaSyncJob: Job? = null
+    private var readingRemindersSyncJob: Job? = null
+    private val _readerForegroundActive = MutableStateFlow(false)
+    private var habitTrackerJob: Job? = null
+    private var habitCloudPushCounter: Int = 0
+    private var lastTrackedChapterKey: String? = null
 
     private val _events = MutableSharedFlow<AppEvent>(
         extraBufferCapacity = 16,
@@ -257,6 +278,30 @@ class LuminaViewModel(
         .catch { err ->
             if (err is CancellationException) throw err
             Log.e(TAG, "Bookmarks flow error", err)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val readingSessions: StateFlow<List<ReadingSessionEntity>> = dao.observeAllReadingSessions()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Reading sessions flow error", err)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val bookReadingMetaList: StateFlow<List<BookReadingMetaEntity>> = dao.observeAllBookReadingMeta()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Book reading meta flow error", err)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val readingReminders: StateFlow<List<ReadingReminderEntity>> = dao.observeAllReadingReminders()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Reading reminders flow error", err)
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -510,6 +555,8 @@ class LuminaViewModel(
             seedStarterIfEmpty()
             setupTtsCallbacksAndMetadata()
             refreshTotalOfflineStorageBytesAsync()
+            startReadingHabitTracker()
+            rescheduleSavedRemindersOnStartup()
             if (!LuminaApplication.isSafeStartupMode) {
                 maybeAutoCheckFicsOnStartup()
                 repairMissingPdfCoversOnStartup()
@@ -905,6 +952,9 @@ class LuminaViewModel(
             booksSyncJob?.cancel()
             highlightsSyncJob?.cancel()
             bookmarksSyncJob?.cancel()
+            readingSessionsSyncJob?.cancel()
+            readingMetaSyncJob?.cancel()
+            readingRemindersSyncJob?.cancel()
             return
         }
 
@@ -1037,6 +1087,111 @@ class LuminaViewModel(
         } else {
             bookmarksSyncJob?.cancel()
             bookmarksSyncJob = null
+        }
+
+        if (prefs.cloudSyncHistoryEnabled) {
+            if (readingSessionsSyncJob?.isActive != true) {
+                readingSessionsSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudReadingSessions(uid)
+                        .catch { error ->
+                            if (error is CancellationException) throw error
+                            Log.w(TAG, "Cloud reading sessions sync warning", error)
+                        }
+                        .collect { list ->
+                            withContext(Dispatchers.IO) {
+                                list.forEach { cs ->
+                                    runCatching {
+                                        dao.upsertReadingSession(
+                                            ReadingSessionEntity(
+                                                id = cs.id,
+                                                bookId = cs.bookId,
+                                                bookTitle = cs.bookTitle,
+                                                chapterIndex = cs.chapterIndex.toInt(),
+                                                chapterTitle = cs.chapterTitle,
+                                                mode = if (cs.mode == "AUDIO") "AUDIO" else "READ",
+                                                dayKey = cs.dayKey,
+                                                startedAtMillis = cs.startedAtMillis,
+                                                endedAtMillis = cs.endedAtMillis,
+                                                durationSeconds = cs.durationSeconds.toInt(),
+                                                speechRate = cs.speechRate.toFloat(),
+                                                chaptersCompletedDelta = cs.chaptersCompletedDelta.toInt()
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+            if (readingMetaSyncJob?.isActive != true) {
+                readingMetaSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudReadingMeta(uid)
+                        .catch { error ->
+                            if (error is CancellationException) throw error
+                            Log.w(TAG, "Cloud reading meta sync warning", error)
+                        }
+                        .collect { list ->
+                            withContext(Dispatchers.IO) {
+                                list.forEach { cm ->
+                                    runCatching {
+                                        dao.upsertBookReadingMeta(
+                                            BookReadingMetaEntity(
+                                                bookId = cm.bookId.ifBlank { cm.id },
+                                                status = cm.status,
+                                                startedDateKey = cm.startedDateKey,
+                                                finishedDateKey = cm.finishedDateKey,
+                                                targetFinishDateKey = cm.targetFinishDateKey,
+                                                avgMinutesPerChapter = cm.avgMinutesPerChapter.toInt().coerceIn(3, 180),
+                                                updatedAtMillis = cm.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+            if (readingRemindersSyncJob?.isActive != true) {
+                readingRemindersSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudReadingReminders(uid)
+                        .catch { error ->
+                            if (error is CancellationException) throw error
+                            Log.w(TAG, "Cloud reading reminders sync warning", error)
+                        }
+                        .collect { list ->
+                            withContext(Dispatchers.IO) {
+                                val mapped = list.map { cr ->
+                                    ReadingReminderEntity(
+                                        id = cr.id,
+                                        title = cr.title,
+                                        bookId = cr.bookId,
+                                        bookTitle = cr.bookTitle,
+                                        hour = cr.hour.toInt().coerceIn(0, 23),
+                                        minute = cr.minute.toInt().coerceIn(0, 59),
+                                        daysMask = cr.daysMask.toInt() and 0b1111111,
+                                        oneTimeDateKey = cr.oneTimeDateKey,
+                                        autoStartAudio = cr.autoStartAudio,
+                                        enabled = cr.enabled,
+                                        createdAtMillis = cr.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                                        updatedAtMillis = cr.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                                    )
+                                }
+                                mapped.forEach { dao.upsertReadingReminder(it) }
+                                ReadingReminderScheduler.rescheduleAll(ttsManager.appContext, mapped)
+                            }
+                        }
+                }
+            }
+            if (previous == null || !previous.cloudSyncHistoryEnabled) {
+                pushLocalHistoryToCloud()
+            }
+        } else {
+            readingSessionsSyncJob?.cancel()
+            readingSessionsSyncJob = null
+            readingMetaSyncJob?.cancel()
+            readingMetaSyncJob = null
+            readingRemindersSyncJob?.cancel()
+            readingRemindersSyncJob = null
         }
     }
 
@@ -1256,6 +1411,7 @@ class LuminaViewModel(
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = AiTaskState.Idle
             _events.emit(AppEvent.OpenBookInReader(bookId))
+            ensureBookStartedMeta(bookId)
             scheduleBackgroundPdfRepair(book, chapters)
             scheduleAutoBookOrganization(bookId)
             triggerPreloadForChapter(targetCh)
@@ -2037,6 +2193,7 @@ class LuminaViewModel(
             withContext(Dispatchers.IO) {
                 dao.updateProgress(book.id, resolvedIdx, safeOffset, progress, now)
             }
+            recordChapterTransitionIfNeeded(book, resolvedIdx, targetCh.title, progress)
             if (canSyncProgress) {
                 syncCloudAction("capítulo") {
                     cloudSync.updateReadingProgress(book.id, resolvedIdx, safeOffset, progress)
@@ -4519,11 +4676,340 @@ class LuminaViewModel(
         }
     }
 
+    fun setCloudSyncHistoryEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setCloudSyncHistoryEnabled(enabled)
+        }
+    }
+
+    // --- Reading History, Calendar, Goals, Rest Days & Reminders ---
+
+    fun setReaderForegroundActive(active: Boolean) {
+        _readerForegroundActive.value = active
+    }
+
+    private fun startReadingHabitTracker() {
+        if (habitTrackerJob?.isActive == true) return
+        habitTrackerJob = viewModelScope.launch {
+            val tickSeconds = 15
+            while (true) {
+                delay(tickSeconds * 1000L)
+                val audioSt = ttsManager.state.value
+                val book = activeBook.value
+                val isAudio = audioSt.isPlaying && book != null
+                val isReading = !isAudio && _readerForegroundActive.value && book != null
+                if (!isAudio && !isReading) continue
+
+                val activeBookEntity = book ?: continue
+                val mode = if (isAudio) ReadingHabitEngine.MODE_AUDIO else ReadingHabitEngine.MODE_READ
+                val chapters = activeChapters.value
+                val activeCh = if (isAudio && !audioSt.activeChapterId.isNullOrBlank()) {
+                    chapters.firstOrNull { it.id == audioSt.activeChapterId }
+                } else {
+                    chapters.firstOrNull { it.chapterIndex == activeBookEntity.currentChapterIndex }
+                }
+                val chIdx = activeCh?.chapterIndex ?: activeBookEntity.currentChapterIndex
+                val chTitle = activeCh?.title ?: "Capítulo ${chIdx + 1}"
+                val speechRate = if (isAudio) preferences.value.ttsSpeechRate else 1.0f
+
+                recordReadingTick(
+                    book = activeBookEntity,
+                    chapterIndex = chIdx,
+                    chapterTitle = chTitle,
+                    mode = mode,
+                    deltaSeconds = tickSeconds,
+                    speechRate = speechRate,
+                    chaptersCompletedDelta = 0
+                )
+            }
+        }
+    }
+
+    private suspend fun recordReadingTick(
+        book: BookEntity,
+        chapterIndex: Int,
+        chapterTitle: String,
+        mode: String,
+        deltaSeconds: Int,
+        speechRate: Float,
+        chaptersCompletedDelta: Int
+    ) {
+        val now = System.currentTimeMillis()
+        val dayKey = ReadingHabitEngine.formatDayKey(now)
+        val savedSession = withContext(Dispatchers.IO) {
+            val recent = dao.getRecentReadingSession()
+            val shouldMerge = ReadingHabitEngine.shouldMergeSession(
+                lastSession = recent?.toHabitRecord(),
+                bookId = book.id,
+                chapterIndex = chapterIndex,
+                mode = mode,
+                dayKey = dayKey,
+                nowMillis = now
+            )
+            val entity = if (shouldMerge && recent != null) {
+                recent.copy(
+                    endedAtMillis = now,
+                    durationSeconds = (recent.durationSeconds + deltaSeconds).coerceIn(0, 86400),
+                    speechRate = if (mode == ReadingHabitEngine.MODE_AUDIO) speechRate else 1.0f,
+                    chaptersCompletedDelta = (recent.chaptersCompletedDelta + chaptersCompletedDelta).coerceIn(0, 500)
+                )
+            } else {
+                ReadingSessionEntity(
+                    id = "ses_${now}_${book.id.take(8)}_${mode.take(1)}",
+                    bookId = book.id,
+                    bookTitle = book.title,
+                    chapterIndex = chapterIndex,
+                    chapterTitle = chapterTitle,
+                    mode = mode,
+                    dayKey = dayKey,
+                    startedAtMillis = (now - deltaSeconds * 1000L).coerceAtLeast(0L),
+                    endedAtMillis = now,
+                    durationSeconds = deltaSeconds.coerceIn(0, 86400),
+                    speechRate = if (mode == ReadingHabitEngine.MODE_AUDIO) speechRate else 1.0f,
+                    chaptersCompletedDelta = chaptersCompletedDelta.coerceIn(0, 500)
+                )
+            }
+            dao.upsertReadingSession(entity)
+            entity
+        }
+        habitCloudPushCounter++
+        if (canSyncHistory && (chaptersCompletedDelta > 0 || habitCloudPushCounter % 4 == 0)) {
+            syncCloudAction("histórico") { cloudSync.saveReadingSession(savedSession) }
+        }
+    }
+
+    private suspend fun ensureBookStartedMeta(bookId: String) {
+        val todayKey = ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
+        val updated = withContext(Dispatchers.IO) {
+            val existing = dao.getBookReadingMeta(bookId)
+            if (existing == null) {
+                val created = BookReadingMetaEntity(
+                    bookId = bookId,
+                    status = BookReadingStatus.READING.code,
+                    startedDateKey = todayKey,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                dao.upsertBookReadingMeta(created)
+                created
+            } else if (existing.startedDateKey.isNullOrBlank()) {
+                val patched = existing.copy(
+                    startedDateKey = todayKey,
+                    status = if (existing.status == BookReadingStatus.WANT_TO_READ.code) BookReadingStatus.READING.code else existing.status,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                dao.upsertBookReadingMeta(patched)
+                patched
+            } else {
+                null
+            }
+        }
+        if (updated != null && canSyncHistory) {
+            syncCloudAction("status do livro") { cloudSync.saveBookReadingMeta(updated) }
+        }
+    }
+
+    private suspend fun recordChapterTransitionIfNeeded(
+        book: BookEntity,
+        newChapterIndex: Int,
+        newChapterTitle: String,
+        progress: Double
+    ) {
+        val key = "${book.id}_$newChapterIndex"
+        if (lastTrackedChapterKey != null && lastTrackedChapterKey != key && lastTrackedChapterKey!!.startsWith("${book.id}_")) {
+            val isAudio = ttsManager.state.value.isPlaying
+            recordReadingTick(
+                book = book,
+                chapterIndex = newChapterIndex,
+                chapterTitle = newChapterTitle,
+                mode = if (isAudio) ReadingHabitEngine.MODE_AUDIO else ReadingHabitEngine.MODE_READ,
+                deltaSeconds = 0,
+                speechRate = if (isAudio) preferences.value.ttsSpeechRate else 1.0f,
+                chaptersCompletedDelta = 1
+            )
+        }
+        lastTrackedChapterKey = key
+        if (progress >= 0.99) {
+            val todayKey = ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
+            val meta = withContext(Dispatchers.IO) {
+                val existing = dao.getBookReadingMeta(book.id)
+                if (existing?.status != BookReadingStatus.COMPLETED.code) {
+                    val done = (existing ?: BookReadingMetaEntity(bookId = book.id, startedDateKey = todayKey)).copy(
+                        status = BookReadingStatus.COMPLETED.code,
+                        finishedDateKey = existing?.finishedDateKey ?: todayKey,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    dao.upsertBookReadingMeta(done)
+                    done
+                } else null
+            }
+            if (meta != null && canSyncHistory) {
+                syncCloudAction("livro concluído") { cloudSync.saveBookReadingMeta(meta) }
+            }
+        }
+    }
+
+    private fun pushLocalHistoryToCloud() {
+        if (!canSyncHistory) return
+        viewModelScope.launch {
+            runCatching {
+                val sessions = withContext(Dispatchers.IO) { dao.observeAllReadingSessions().first().take(120) }
+                for (s in sessions) {
+                    if (!canSyncHistory) break
+                    syncCloudAction("sessão") { cloudSync.saveReadingSession(s) }
+                }
+                val metas = withContext(Dispatchers.IO) { dao.observeAllBookReadingMeta().first() }
+                for (m in metas) {
+                    if (!canSyncHistory) break
+                    syncCloudAction("status do livro") { cloudSync.saveBookReadingMeta(m) }
+                }
+                val rems = withContext(Dispatchers.IO) { dao.observeAllReadingReminders().first() }
+                for (r in rems) {
+                    if (!canSyncHistory) break
+                    syncCloudAction("lembrete") { cloudSync.saveReadingReminder(r) }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Local history cloud sync warning", err)
+            }
+        }
+    }
+
+    private fun rescheduleSavedRemindersOnStartup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val enabled = dao.getAllEnabledReadingReminders()
+                ReadingReminderScheduler.rescheduleAll(ttsManager.appContext, enabled)
+            }
+        }
+    }
+
+    fun deleteReadingSession(sessionId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { dao.deleteReadingSessionById(sessionId) }
+            if (canSyncHistory) {
+                syncCloudAction("remover sessão") { cloudSync.deleteReadingSession(sessionId) }
+            }
+        }
+    }
+
+    fun upsertReadingReminder(reminder: ReadingReminderEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.upsertReadingReminder(reminder)
+                ReadingReminderScheduler.scheduleReminder(ttsManager.appContext, reminder)
+            }
+            if (canSyncHistory) {
+                syncCloudAction("lembrete") { cloudSync.saveReadingReminder(reminder) }
+            }
+            _events.emit(
+                AppEvent.ShowMessage(
+                    if (reminder.enabled) {
+                        "Lembrete agendado para ${ReadingHabitEngine.formatTimeHm(reminder.hour, reminder.minute)}."
+                    } else {
+                        "Lembrete salvo (desativado)."
+                    }
+                )
+            )
+        }
+    }
+
+    fun toggleReadingReminder(reminderId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                dao.setReadingReminderEnabled(reminderId, enabled, System.currentTimeMillis())
+                val entity = dao.getReadingReminderById(reminderId)
+                if (entity != null) {
+                    if (enabled) ReadingReminderScheduler.scheduleReminder(ttsManager.appContext, entity)
+                    else ReadingReminderScheduler.cancelReminder(ttsManager.appContext, entity.id)
+                }
+                entity
+            }
+            if (updated != null && canSyncHistory) {
+                syncCloudAction("lembrete") { cloudSync.saveReadingReminder(updated) }
+            }
+        }
+    }
+
+    fun deleteReadingReminder(reminderId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                ReadingReminderScheduler.cancelReminder(ttsManager.appContext, reminderId)
+                dao.deleteReadingReminderById(reminderId)
+            }
+            if (canSyncHistory) {
+                syncCloudAction("remover lembrete") { cloudSync.deleteReadingReminder(reminderId) }
+            }
+        }
+    }
+
+    fun updateBookReadingMeta(
+        bookId: String,
+        status: BookReadingStatus,
+        targetFinishDateKey: String?
+    ) {
+        viewModelScope.launch {
+            val todayKey = ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
+            val cleanTarget = targetFinishDateKey?.trim()?.takeIf { ReadingHabitEngine.parseDayKey(it) != null }
+            val updated = withContext(Dispatchers.IO) {
+                val existing = dao.getBookReadingMeta(bookId)
+                val entity = (existing ?: BookReadingMetaEntity(bookId = bookId)).copy(
+                    status = status.code,
+                    startedDateKey = existing?.startedDateKey ?: if (status == BookReadingStatus.READING || status == BookReadingStatus.COMPLETED) todayKey else null,
+                    finishedDateKey = if (status == BookReadingStatus.COMPLETED) (existing?.finishedDateKey ?: todayKey) else null,
+                    targetFinishDateKey = cleanTarget,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                dao.upsertBookReadingMeta(entity)
+                entity
+            }
+            if (canSyncHistory) {
+                syncCloudAction("plano de leitura") { cloudSync.saveBookReadingMeta(updated) }
+            }
+            _events.emit(AppEvent.ShowMessage("Status atualizado: ${status.labelPt}."))
+        }
+    }
+
+    fun updateReadingGoalAndRest(
+        minutes: Int,
+        chapters: Int,
+        unit: ReadingGoalUnit,
+        restDaysMask: Int
+    ) {
+        viewModelScope.launch {
+            prefsStore.setReadingGoal(minutes, chapters, unit.code)
+            prefsStore.setReadingRestDaysMask(restDaysMask)
+            _events.emit(AppEvent.ShowMessage("Meta diária e dias de descanso atualizados."))
+        }
+    }
+
+    fun toggleRestDateKey(dayKey: String) {
+        viewModelScope.launch {
+            prefsStore.toggleReadingRestDateKey(dayKey)
+        }
+    }
+
+    fun handleReminderLaunch(bookId: String?, autoStartAudio: Boolean) {
+        viewModelScope.launch {
+            val targetId = bookId?.takeIf { it.isNotBlank() }
+                ?: activeBook.value?.id
+                ?: books.value.firstOrNull()?.id
+                ?: return@launch
+            openBook(targetId)
+            if (autoStartAudio) {
+                delay(700L)
+                togglePlayCurrentChapter()
+            }
+        }
+    }
+
     fun deleteGoogleAccount(onDeleted: () -> Unit) {
         viewModelScope.launch {
             booksSyncJob?.cancel()
             highlightsSyncJob?.cancel()
             bookmarksSyncJob?.cancel()
+            readingSessionsSyncJob?.cancel()
+            readingMetaSyncJob?.cancel()
+            readingRemindersSyncJob?.cancel()
             val res = withContext(Dispatchers.IO) {
                 cloudSync.deleteUserCloudDataAndAccount()
             }
@@ -4750,6 +5236,7 @@ class LuminaViewModel(
     }
 
     override fun onCleared() {
+        habitTrackerJob?.cancel()
         batchAudioCoordinator.cancelAll()
         autoOrganizeJob?.cancel()
         super.onCleared()

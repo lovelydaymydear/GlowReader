@@ -154,6 +154,7 @@ private enum class AppTab(
     LIBRARY("Biblioteca", "tab_library"),
     READER("Leitor", "tab_reader"),
     NOTES("Notas", "tab_notes"),
+    HISTORY("Agenda", "tab_history"),
     SETTINGS("Definições", "tab_settings");
 
     fun icon(selected: Boolean, iconSet: AppNavIconSet): ImageVector {
@@ -161,6 +162,7 @@ private enum class AppTab(
             LIBRARY -> iconSet.library
             READER -> iconSet.reader
             NOTES -> iconSet.notes
+            HISTORY -> iconSet.history
             SETTINGS -> iconSet.settings
         }
         return if (selected) pair.selected else pair.unselected
@@ -171,6 +173,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
     private var pendingSharedUrl by mutableStateOf<String?>(null)
+    private var pendingReminderAction by mutableStateOf<Triple<String?, Boolean, Boolean>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -208,10 +211,12 @@ class MainActivity : ComponentActivity() {
                         persistedNavBarCollapsed = loadedPrefs?.appNavBarCollapsed,
                         pendingExternalUri = pendingExternalUri,
                         pendingSharedUrl = pendingSharedUrl,
+                        pendingReminderAction = pendingReminderAction,
                         onActiveBookCoverHexChange = { activeBookCoverHex = it },
                         onConsumeIncoming = {
                             pendingExternalUri = null
                             pendingSharedUrl = null
+                            pendingReminderAction = null
                         }
                     )
                 } else {
@@ -231,6 +236,16 @@ class MainActivity : ComponentActivity() {
 
     private fun parseIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val fromReminderBook = intent.getStringExtra(com.example.engine.ReadingReminderReceiver.EXTRA_FROM_REMINDER_BOOK_ID)
+        val fromReminderAudio = intent.getBooleanExtra(com.example.engine.ReadingReminderReceiver.EXTRA_FROM_REMINDER_AUTO_AUDIO, false)
+        val fromReminderAgenda = intent.getBooleanExtra(com.example.engine.ReadingReminderReceiver.EXTRA_FROM_REMINDER_OPEN_AGENDA, false)
+        if (!fromReminderBook.isNullOrBlank() || fromReminderAudio || fromReminderAgenda) {
+            pendingReminderAction = Triple(fromReminderBook, fromReminderAudio, fromReminderAgenda)
+            intent.removeExtra(com.example.engine.ReadingReminderReceiver.EXTRA_FROM_REMINDER_BOOK_ID)
+            intent.removeExtra(com.example.engine.ReadingReminderReceiver.EXTRA_FROM_REMINDER_AUTO_AUDIO)
+            intent.removeExtra(com.example.engine.ReadingReminderReceiver.EXTRA_FROM_REMINDER_OPEN_AGENDA)
+            return
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 intent.data?.let { uri ->
@@ -285,6 +300,7 @@ private fun AppContent(
     persistedNavBarCollapsed: Boolean?,
     pendingExternalUri: Uri?,
     pendingSharedUrl: String?,
+    pendingReminderAction: Triple<String?, Boolean, Boolean>?,
     onActiveBookCoverHexChange: (String?) -> Unit,
     onConsumeIncoming: () -> Unit
 ) {
@@ -380,6 +396,7 @@ private fun AppContent(
         viewModel = vm,
         pendingExternalUri = pendingExternalUri,
         pendingSharedUrl = pendingSharedUrl,
+        pendingReminderAction = pendingReminderAction,
         onActiveBookCoverHexChange = onActiveBookCoverHexChange,
         onConsumeIncoming = onConsumeIncoming
     )
@@ -401,6 +418,7 @@ private fun LuminaMainShell(
     viewModel: LuminaViewModel,
     pendingExternalUri: Uri?,
     pendingSharedUrl: String?,
+    pendingReminderAction: Triple<String?, Boolean, Boolean>?,
     onActiveBookCoverHexChange: (String?) -> Unit,
     onConsumeIncoming: () -> Unit
 ) {
@@ -421,6 +439,9 @@ private fun LuminaMainShell(
     val activeBookHighlights by viewModel.activeBookHighlights.collectAsStateWithLifecycle()
     val allHighlights by viewModel.allHighlights.collectAsStateWithLifecycle()
     val allBookmarks by viewModel.allBookmarks.collectAsStateWithLifecycle()
+    val readingSessions by viewModel.readingSessions.collectAsStateWithLifecycle()
+    val bookReadingMetaList by viewModel.bookReadingMetaList.collectAsStateWithLifecycle()
+    val readingReminders by viewModel.readingReminders.collectAsStateWithLifecycle()
     val audioState by viewModel.audioState.collectAsStateWithLifecycle()
     val neuralEngineState by viewModel.neuralEngineState.collectAsStateWithLifecycle()
     val neuralActions = remember(neuralEngineState) {
@@ -741,13 +762,42 @@ private fun LuminaMainShell(
         }
     }
 
-    LaunchedEffect(pendingExternalUri, pendingSharedUrl) {
-        if (pendingExternalUri != null) {
+    LaunchedEffect(pendingExternalUri, pendingSharedUrl, pendingReminderAction) {
+        if (pendingReminderAction != null) {
+            val (bookId, autoAudio, openAgenda) = pendingReminderAction
+            if (openAgenda && bookId.isNullOrBlank() && !autoAudio) {
+                currentTab = AppTab.HISTORY
+            } else {
+                viewModel.handleReminderLaunch(bookId, autoAudio)
+            }
+            onConsumeIncoming()
+        } else if (pendingExternalUri != null) {
             viewModel.importFile(pendingExternalUri)
             onConsumeIncoming()
         } else if (!pendingSharedUrl.isNullOrBlank()) {
             viewModel.importWebUrl(pendingSharedUrl)
             onConsumeIncoming()
+        }
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, currentTab) {
+        viewModel.setReaderForegroundActive(currentTab == AppTab.READER)
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    viewModel.setReaderForegroundActive(currentTab == AppTab.READER)
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    viewModel.setReaderForegroundActive(false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setReaderForegroundActive(false)
         }
     }
 
@@ -1055,6 +1105,31 @@ private fun LuminaMainShell(
                                             onDeleteHighlight = { id -> viewModel.deleteHighlight(id) },
                                             onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
                                             onExportNotes = triggerNotesExport
+                                        )
+                                    }
+
+                                    AppTab.HISTORY -> {
+                                        com.example.ui.screens.ReadingHistoryAndCalendarScreen(
+                                            books = books,
+                                            sessions = readingSessions,
+                                            bookMetaList = bookReadingMetaList,
+                                            reminders = readingReminders,
+                                            preferences = preferences,
+                                            onJumpToBookChapter = { bookId, chIdx ->
+                                                viewModel.openBook(bookId, chIdx)
+                                            },
+                                            onDeleteSession = { id -> viewModel.deleteReadingSession(id) },
+                                            onSaveReminder = { rem -> viewModel.upsertReadingReminder(rem) },
+                                            onToggleReminder = { id, enabled -> viewModel.toggleReadingReminder(id, enabled) },
+                                            onDeleteReminder = { id -> viewModel.deleteReadingReminder(id) },
+                                            onUpdateBookMeta = { bookId, status, targetDate ->
+                                                viewModel.updateBookReadingMeta(bookId, status, targetDate)
+                                            },
+                                            onUpdateGoalAndRest = { min, ch, unit, mask ->
+                                                viewModel.updateReadingGoalAndRest(min, ch, unit, mask)
+                                            },
+                                            onToggleRestDateKey = { key -> viewModel.toggleRestDateKey(key) },
+                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) }
                                         )
                                     }
 
@@ -2429,6 +2504,7 @@ private fun SettingsTabHost(
         onCloudSyncBooksChange = { enabled -> viewModel.setCloudSyncBooksEnabled(enabled) },
         onCloudSyncProgressChange = { enabled -> viewModel.setCloudSyncProgressEnabled(enabled) },
         onCloudSyncHighlightsChange = { enabled -> viewModel.setCloudSyncHighlightsEnabled(enabled) },
+        onCloudSyncHistoryChange = { enabled -> viewModel.setCloudSyncHistoryEnabled(enabled) },
         onSignInClick = onRequestSignIn,
         onSignOut = onSignOut,
         onDeleteAccount = onDeleteAccount

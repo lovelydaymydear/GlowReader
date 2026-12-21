@@ -257,6 +257,7 @@ fun SettingsScreen(
     onCloudSyncBooksChange: (Boolean) -> Unit = {},
     onCloudSyncProgressChange: (Boolean) -> Unit = {},
     onCloudSyncHighlightsChange: (Boolean) -> Unit = {},
+    onCloudSyncHistoryChange: (Boolean) -> Unit = {},
     onSignInClick: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit = {}
@@ -2664,6 +2665,13 @@ fun SettingsScreen(
                                 checked = preferences.cloudSyncHighlightsEnabled,
                                 onCheckedChange = onCloudSyncHighlightsChange,
                                 tag = "settings_switch_sync_highlights"
+                            )
+                            SettingsSwitchRow(
+                                title = "Histórico, metas e lembretes",
+                                subtitle = "Sincroniza sessões de leitura, status dos livros e agenda entre dispositivos",
+                                checked = preferences.cloudSyncHistoryEnabled,
+                                onCheckedChange = onCloudSyncHistoryChange,
+                                tag = "settings_switch_sync_history"
                             )
                             HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
                             OutlinedButton(

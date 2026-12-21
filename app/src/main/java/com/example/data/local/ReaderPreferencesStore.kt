@@ -395,6 +395,12 @@ data class ReaderPreferences(
     val cloudSyncBooksEnabled: Boolean = true,
     val cloudSyncProgressEnabled: Boolean = true,
     val cloudSyncHighlightsEnabled: Boolean = true,
+    val cloudSyncHistoryEnabled: Boolean = true,
+    val readingDailyGoalMinutes: Int = 20,
+    val readingDailyGoalChapters: Int = 1,
+    val readingGoalUnit: String = "MINUTES",
+    val readingRestDaysMask: Int = 0,
+    val readingRestDateKeys: Set<String> = emptySet(),
     val aiSettings: UserAiSettings = UserAiSettings(),
     val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap(),
     val bookVoiceProfiles: Map<String, BookVoiceProfile> = emptyMap()
@@ -488,6 +494,12 @@ class ReaderPreferencesStore(private val context: Context) {
         val CLOUD_SYNC_BOOKS_ENABLED = booleanPreferencesKey("cloud_sync_books_enabled")
         val CLOUD_SYNC_PROGRESS_ENABLED = booleanPreferencesKey("cloud_sync_progress_enabled")
         val CLOUD_SYNC_HIGHLIGHTS_ENABLED = booleanPreferencesKey("cloud_sync_highlights_enabled")
+        val CLOUD_SYNC_HISTORY_ENABLED = booleanPreferencesKey("cloud_sync_history_enabled")
+        val READING_DAILY_GOAL_MINUTES = intPreferencesKey("reading_daily_goal_minutes")
+        val READING_DAILY_GOAL_CHAPTERS = intPreferencesKey("reading_daily_goal_chapters")
+        val READING_GOAL_UNIT = stringPreferencesKey("reading_goal_unit")
+        val READING_REST_DAYS_MASK = intPreferencesKey("reading_rest_days_mask")
+        val READING_REST_DATE_KEYS_JSON = stringPreferencesKey("reading_rest_date_keys_json")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_GEMINI_KEYS_JSON = stringPreferencesKey("ai_gemini_keys_json")
@@ -694,6 +706,12 @@ class ReaderPreferencesStore(private val context: Context) {
             cloudSyncBooksEnabled = prefs[Keys.CLOUD_SYNC_BOOKS_ENABLED] ?: true,
             cloudSyncProgressEnabled = prefs[Keys.CLOUD_SYNC_PROGRESS_ENABLED] ?: true,
             cloudSyncHighlightsEnabled = prefs[Keys.CLOUD_SYNC_HIGHLIGHTS_ENABLED] ?: true,
+            cloudSyncHistoryEnabled = prefs[Keys.CLOUD_SYNC_HISTORY_ENABLED] ?: true,
+            readingDailyGoalMinutes = (prefs[Keys.READING_DAILY_GOAL_MINUTES] ?: 20).coerceIn(5, 360),
+            readingDailyGoalChapters = (prefs[Keys.READING_DAILY_GOAL_CHAPTERS] ?: 1).coerceIn(1, 30),
+            readingGoalUnit = prefs[Keys.READING_GOAL_UNIT]?.takeIf { it == "CHAPTERS" } ?: "MINUTES",
+            readingRestDaysMask = (prefs[Keys.READING_REST_DAYS_MASK] ?: 0) and 0b1111111,
+            readingRestDateKeys = parseStringListJson(prefs[Keys.READING_REST_DATE_KEYS_JSON]).toSet(),
             aiSettings = aiSettings,
             lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
             bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
@@ -1142,6 +1160,34 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setCloudSyncHighlightsEnabled(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.CLOUD_SYNC_HIGHLIGHTS_ENABLED] = enabled }
+    }
+
+    suspend fun setCloudSyncHistoryEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.CLOUD_SYNC_HISTORY_ENABLED] = enabled }
+    }
+
+    suspend fun setReadingGoal(goalMinutes: Int, goalChapters: Int, goalUnit: String) {
+        context.readerDataStore.edit {
+            it[Keys.READING_DAILY_GOAL_MINUTES] = goalMinutes.coerceIn(5, 360)
+            it[Keys.READING_DAILY_GOAL_CHAPTERS] = goalChapters.coerceIn(1, 30)
+            it[Keys.READING_GOAL_UNIT] = if (goalUnit.equals("CHAPTERS", ignoreCase = true)) "CHAPTERS" else "MINUTES"
+        }
+    }
+
+    suspend fun setReadingRestDaysMask(mask: Int) {
+        context.readerDataStore.edit {
+            it[Keys.READING_REST_DAYS_MASK] = mask and 0b1111111
+        }
+    }
+
+    suspend fun toggleReadingRestDateKey(dayKey: String) {
+        val clean = dayKey.trim()
+        if (clean.isEmpty()) return
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.READING_REST_DATE_KEYS_JSON]).toMutableSet()
+            if (!current.add(clean)) current.remove(clean)
+            prefs[Keys.READING_REST_DATE_KEYS_JSON] = encodeStringListJson(current.sorted().takeLast(400))
+        }
     }
 
     private fun parseStringListJson(raw: String?): List<String> {

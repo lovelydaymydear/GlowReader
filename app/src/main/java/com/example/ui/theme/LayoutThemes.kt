@@ -6,7 +6,11 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChromeReaderMode
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.EventNote
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.EditNote
@@ -143,6 +147,7 @@ data class AppNavIconSet(
     val library: TabIconPair,
     val reader: TabIconPair,
     val notes: TabIconPair,
+    val history: TabIconPair,
     val settings: TabIconPair
 )
 
@@ -254,6 +259,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.LibraryBooks, Icons.Outlined.LibraryBooks),
                 reader = TabIconPair(Icons.Rounded.MenuBook, Icons.Outlined.MenuBook),
                 notes = TabIconPair(Icons.Rounded.Bookmarks, Icons.Outlined.Bookmarks),
+                history = TabIconPair(Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
                 settings = TabIconPair(Icons.Rounded.Settings, Icons.Outlined.Settings)
             ),
             ReaderInnerIconSet(
@@ -278,6 +284,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.LocalLibrary, Icons.Outlined.ChromeReaderMode),
                 reader = TabIconPair(Icons.Rounded.ChromeReaderMode, Icons.Outlined.ChromeReaderMode),
                 notes = TabIconPair(Icons.Rounded.StickyNote2, Icons.Outlined.BookmarkBorder),
+                history = TabIconPair(Icons.Rounded.EventNote, Icons.Outlined.CalendarMonth),
                 settings = TabIconPair(Icons.Rounded.DisplaySettings, Icons.Outlined.Tune)
             ),
             ReaderInnerIconSet(
@@ -302,6 +309,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.LocalLibrary, Icons.Outlined.LibraryBooks),
                 reader = TabIconPair(Icons.Rounded.AutoStories, Icons.Outlined.MenuBook),
                 notes = TabIconPair(Icons.Rounded.HistoryEdu, Icons.Outlined.Bookmarks),
+                history = TabIconPair(Icons.Rounded.CalendarMonth, Icons.Outlined.DateRange),
                 settings = TabIconPair(Icons.Rounded.Tune, Icons.Outlined.Settings)
             ),
             ReaderInnerIconSet(
@@ -326,6 +334,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.Interests, Icons.Outlined.Interests),
                 reader = TabIconPair(Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
                 notes = TabIconPair(Icons.Rounded.RateReview, Icons.Outlined.RateReview),
+                history = TabIconPair(Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
                 settings = TabIconPair(Icons.Rounded.SettingsSuggest, Icons.Outlined.SettingsSuggest)
             ),
             ReaderInnerIconSet(
@@ -350,6 +359,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.Book, Icons.Outlined.Book),
                 reader = TabIconPair(Icons.Outlined.ChromeReaderMode, Icons.Outlined.ChromeReaderMode),
                 notes = TabIconPair(Icons.Outlined.BookmarkBorder, Icons.Outlined.BookmarkBorder),
+                history = TabIconPair(Icons.Outlined.CalendarMonth, Icons.Outlined.CalendarMonth),
                 settings = TabIconPair(Icons.Outlined.Tune, Icons.Outlined.Tune)
             ),
             ReaderInnerIconSet(
@@ -374,6 +384,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.SpaceDashboard, Icons.Outlined.SpaceDashboard),
                 reader = TabIconPair(Icons.Rounded.ChromeReaderMode, Icons.Outlined.ChromeReaderMode),
                 notes = TabIconPair(Icons.Rounded.StickyNote2, Icons.Outlined.EditNote),
+                history = TabIconPair(Icons.Rounded.EventNote, Icons.Outlined.CalendarMonth),
                 settings = TabIconPair(Icons.Rounded.DisplaySettings, Icons.Outlined.Settings)
             ),
             ReaderInnerIconSet(
@@ -398,6 +409,7 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 library = TabIconPair(Icons.Rounded.CollectionsBookmark, Icons.Outlined.CollectionsBookmark),
                 reader = TabIconPair(Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
                 notes = TabIconPair(Icons.Rounded.EditNote, Icons.Outlined.EditNote),
+                history = TabIconPair(Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
                 settings = TabIconPair(Icons.Rounded.Tune, Icons.Outlined.Tune)
             ),
             ReaderInnerIconSet(

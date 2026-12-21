@@ -196,6 +196,53 @@ interface ReaderDao {
 
     @Query("DELETE FROM bookmarks WHERE bookId = :bookId")
     suspend fun deleteBookmarksForBook(bookId: String)
+
+    // --- Reading History, Calendar, Goals & Reminders ---
+
+    @Query("SELECT * FROM reading_sessions ORDER BY endedAtMillis DESC")
+    fun observeAllReadingSessions(): Flow<List<ReadingSessionEntity>>
+
+    @Query("SELECT * FROM reading_sessions ORDER BY endedAtMillis DESC LIMIT 1")
+    suspend fun getRecentReadingSession(): ReadingSessionEntity?
+
+    @Query("SELECT * FROM reading_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun getReadingSessionById(sessionId: String): ReadingSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReadingSession(session: ReadingSessionEntity)
+
+    @Query("DELETE FROM reading_sessions WHERE id = :sessionId")
+    suspend fun deleteReadingSessionById(sessionId: String)
+
+    @Query("SELECT * FROM book_reading_meta ORDER BY updatedAtMillis DESC")
+    fun observeAllBookReadingMeta(): Flow<List<BookReadingMetaEntity>>
+
+    @Query("SELECT * FROM book_reading_meta WHERE bookId = :bookId LIMIT 1")
+    suspend fun getBookReadingMeta(bookId: String): BookReadingMetaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookReadingMeta(meta: BookReadingMetaEntity)
+
+    @Query("DELETE FROM book_reading_meta WHERE bookId = :bookId")
+    suspend fun deleteBookReadingMetaById(bookId: String)
+
+    @Query("SELECT * FROM reading_reminders ORDER BY enabled DESC, hour ASC, minute ASC")
+    fun observeAllReadingReminders(): Flow<List<ReadingReminderEntity>>
+
+    @Query("SELECT * FROM reading_reminders WHERE enabled = 1")
+    suspend fun getAllEnabledReadingReminders(): List<ReadingReminderEntity>
+
+    @Query("SELECT * FROM reading_reminders WHERE id = :reminderId LIMIT 1")
+    suspend fun getReadingReminderById(reminderId: String): ReadingReminderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReadingReminder(reminder: ReadingReminderEntity)
+
+    @Query("UPDATE reading_reminders SET enabled = :enabled, updatedAtMillis = :updatedAtMillis WHERE id = :reminderId")
+    suspend fun setReadingReminderEnabled(reminderId: String, enabled: Boolean, updatedAtMillis: Long)
+
+    @Query("DELETE FROM reading_reminders WHERE id = :reminderId")
+    suspend fun deleteReadingReminderById(reminderId: String)
 }
 
 @Database(
@@ -203,9 +250,12 @@ interface ReaderDao {
         BookEntity::class,
         ChapterEntity::class,
         HighlightEntity::class,
-        BookmarkEntity::class
+        BookmarkEntity::class,
+        ReadingSessionEntity::class,
+        BookReadingMetaEntity::class,
+        ReadingReminderEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class LuminaDatabase : RoomDatabase() {
@@ -231,6 +281,62 @@ abstract class LuminaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reading_sessions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        bookId TEXT NOT NULL,
+                        bookTitle TEXT NOT NULL,
+                        chapterIndex INTEGER NOT NULL,
+                        chapterTitle TEXT NOT NULL,
+                        mode TEXT NOT NULL,
+                        dayKey TEXT NOT NULL,
+                        startedAtMillis INTEGER NOT NULL,
+                        endedAtMillis INTEGER NOT NULL,
+                        durationSeconds INTEGER NOT NULL,
+                        speechRate REAL NOT NULL DEFAULT 1.0,
+                        chaptersCompletedDelta INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reading_sessions_dayKey ON reading_sessions(dayKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reading_sessions_bookId ON reading_sessions(bookId)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS book_reading_meta (
+                        bookId TEXT NOT NULL PRIMARY KEY,
+                        status TEXT NOT NULL DEFAULT 'READING',
+                        startedDateKey TEXT,
+                        finishedDateKey TEXT,
+                        targetFinishDateKey TEXT,
+                        avgMinutesPerChapter INTEGER NOT NULL DEFAULT 12,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reading_reminders (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        bookId TEXT,
+                        bookTitle TEXT,
+                        hour INTEGER NOT NULL DEFAULT 20,
+                        minute INTEGER NOT NULL DEFAULT 0,
+                        daysMask INTEGER NOT NULL DEFAULT 127,
+                        oneTimeDateKey TEXT,
+                        autoStartAudio INTEGER NOT NULL DEFAULT 1,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: LuminaDatabase? = null
 
@@ -241,7 +347,7 @@ abstract class LuminaDatabase : RoomDatabase() {
                     LuminaDatabase::class.java,
                     "lumina_leitor_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
