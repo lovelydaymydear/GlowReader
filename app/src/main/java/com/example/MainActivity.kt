@@ -564,6 +564,22 @@ private fun LuminaMainShell(
         }
     }
 
+    val exportLocalBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportLocalBackupToUri(uri)
+        }
+    }
+
+    val importLocalBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLocalBackupFromUri(uri)
+        }
+    }
+
     var pendingTextExportBookId by remember { mutableStateOf<String?>(null) }
     val exportBookMarkdownLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown")
@@ -1129,7 +1145,16 @@ private fun LuminaMainShell(
                                                 viewModel.updateReadingGoalAndRest(min, ch, unit, mask)
                                             },
                                             onToggleRestDateKey = { key -> viewModel.toggleRestDateKey(key) },
-                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) }
+                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
+                                            onAddManualSession = { session -> viewModel.addManualReadingSession(session) },
+                                            onUpdateAnnualGoalBooks = { target -> viewModel.updateAnnualReadingGoalBooks(target) },
+                                            onExportLocalBackup = {
+                                                val day = com.example.engine.ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
+                                                exportLocalBackupLauncher.launch("glowreader_backup_$day.json")
+                                            },
+                                            onImportLocalBackup = {
+                                                importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                            }
                                         )
                                     }
 

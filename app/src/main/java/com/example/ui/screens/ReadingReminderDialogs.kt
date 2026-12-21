@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +24,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AlarmAdd
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -42,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,12 +62,40 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.BookEntity
 import com.example.data.local.BookReadingMetaEntity
 import com.example.data.local.ReadingReminderEntity
+import com.example.data.local.ReadingSessionEntity
 import com.example.engine.BookReadingStatus
 import com.example.engine.ReadingGoalUnit
 import com.example.engine.ReadingHabitEngine
 import com.example.ui.theme.LocalReaderTheme
+import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
+
+private fun showNativeDatePicker(
+    context: Context,
+    initialDayKey: String?,
+    onDateSelected: (String) -> Unit
+) {
+    val parsed = ReadingHabitEngine.parseDayKey(initialDayKey)
+    val cal = Calendar.getInstance()
+    val year = parsed?.first ?: cal.get(Calendar.YEAR)
+    val monthZero = (parsed?.second ?: (cal.get(Calendar.MONTH) + 1)) - 1
+    val day = parsed?.third ?: cal.get(Calendar.DAY_OF_MONTH)
+    DatePickerDialog(context, { _, y, m, d ->
+        onDateSelected(ReadingHabitEngine.formatDayKey(y, m + 1, d))
+    }, year, monthZero, day).show()
+}
+
+private fun showNativeTimePicker(
+    context: Context,
+    initialHour: Int,
+    initialMinute: Int,
+    onTimeSelected: (hour: Int, minute: Int) -> Unit
+) {
+    TimePickerDialog(context, { _, h, m ->
+        onTimeSelected(h.coerceIn(0, 23), m.coerceIn(0, 59))
+    }, initialHour.coerceIn(0, 23), initialMinute.coerceIn(0, 59), true).show()
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -83,9 +117,7 @@ fun GoalAndRestDaysDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text("Meta diária e folgas", fontWeight = FontWeight.Bold)
-        },
+        title = { Text("Meta diária e folgas", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
@@ -93,15 +125,8 @@ fun GoalAndRestDaysDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Tipo de meta",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = theme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Text("Tipo de meta", style = MaterialTheme.typography.labelLarge, color = theme.onSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReadingGoalUnit.entries.forEach { unit ->
                         val active = selectedUnit == unit
                         FilterChip(
@@ -154,11 +179,7 @@ fun GoalAndRestDaysDialog(
 
                 HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
-                Text(
-                    text = "Dias fixos de descanso",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = theme.onSurfaceVariant
-                )
+                Text("Dias fixos de descanso", style = MaterialTheme.typography.labelLarge, color = theme.onSurfaceVariant)
                 Text(
                     text = "Nos dias marcados como descanso, sua sequência (streak) é preservada sem contar como falha.",
                     style = MaterialTheme.typography.bodySmall,
@@ -215,9 +236,7 @@ fun GoalAndRestDaysDialog(
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
         confirmButton = {
             Button(
                 onClick = { onSave(minutes, chapters, selectedUnit, mask) },
@@ -241,6 +260,7 @@ fun ReminderEditorDialog(
     onDismiss: () -> Unit,
     onSave: (ReadingReminderEntity) -> Unit
 ) {
+    val context = LocalContext.current
     val theme = LocalReaderTheme.current
     var title by remember(initial) { mutableStateOf(initial?.title ?: "Hora de ler") }
     var selectedBookId by remember(initial, defaultBookId) {
@@ -252,8 +272,7 @@ fun ReminderEditorDialog(
     var isOneTime by remember(initial) { mutableStateOf(initial != null && initial.daysMask == 0) }
     var daysMask by remember(initial) {
         mutableIntStateOf(
-            if (initial == null) 0b1111111
-            else if (initial.daysMask == 0) 0b1111111
+            if (initial == null || initial.daysMask == 0) 0b1111111
             else initial.daysMask and 0b1111111
         )
     }
@@ -321,14 +340,10 @@ fun ReminderEditorDialog(
                         )
                         books.forEach { b ->
                             DropdownMenuItem(
-                                text = {
-                                    Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                },
+                                text = { Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 onClick = {
                                     selectedBookId = b.id
-                                    if (title == "Hora de ler") {
-                                        title = "Ler ${b.title.take(36)}"
-                                    }
+                                    if (title == "Hora de ler") title = "Ler ${b.title.take(36)}"
                                     bookMenuExpanded = false
                                 }
                             )
@@ -336,44 +351,30 @@ fun ReminderEditorDialog(
                     }
                 }
 
-                // Hour & minute selector
-                Surface(
+                // Native Time Picker trigger
+                OutlinedButton(
+                    onClick = {
+                        showNativeTimePicker(context, hour, minute) { h, m ->
+                            hour = h
+                            minute = m
+                        }
+                    },
                     shape = RoundedCornerShape(14.dp),
-                    color = theme.surfaceVariant.copy(alpha = 0.4f),
-                    border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.2f)),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("reminder_time_picker_button")
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Horário: ${ReadingHabitEngine.formatTimeHm(hour, minute)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = theme.primary
-                        )
-                        StepperRow(
-                            label = "Hora",
-                            valueText = String.format(Locale.US, "%02dh", hour),
-                            onDecrement = { hour = (hour + 23) % 24 },
-                            onIncrement = { hour = (hour + 1) % 24 },
-                            decrementTag = "reminder_hour_minus",
-                            incrementTag = "reminder_hour_plus"
-                        )
-                        StepperRow(
-                            label = "Minuto",
-                            valueText = String.format(Locale.US, "%02d min", minute),
-                            onDecrement = { minute = (minute + 55) % 60 },
-                            onIncrement = { minute = (minute + 5) % 60 },
-                            decrementTag = "reminder_min_minus",
-                            incrementTag = "reminder_min_plus"
-                        )
-                    }
+                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Horário: ${ReadingHabitEngine.formatTimeHm(hour, minute)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
-                // Frequency: repeating vs one-time
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !isOneTime,
                         onClick = { isOneTime = false },
@@ -416,17 +417,22 @@ fun ReminderEditorDialog(
                         TextButton(onClick = { daysMask = 0b1100000 }) { Text("Fim sem.") }
                     }
                 } else {
-                    OutlinedTextField(
-                        value = oneTimeDate,
-                        onValueChange = { oneTimeDate = it.trim().take(10) },
-                        label = { Text("Data (AAAA-MM-DD)") },
-                        isError = !validOneTime,
-                        supportingText = {
-                            if (!validOneTime) Text("Use o formato AAAA-MM-DD (ex.: $todayKey)")
+                    OutlinedButton(
+                        onClick = {
+                            showNativeDatePicker(context, oneTimeDate) { picked ->
+                                oneTimeDate = picked
+                            }
                         },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reminder_date_picker_button")
+                    ) {
+                        Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Data: ${ReadingHabitEngine.formatShortDatePt(oneTimeDate)}")
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Hoje" to 0, "Amanhã" to 1, "+3 dias" to 3, "+7 dias" to 7).forEach { (lbl, delta) ->
                             val target = ReadingHabitEngine.addDaysToDayKey(todayKey, delta)
@@ -440,10 +446,7 @@ fun ReminderEditorDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Botão rápido \"Ouvir agora\"", style = MaterialTheme.typography.titleSmall)
                         Text(
@@ -452,36 +455,33 @@ fun ReminderEditorDialog(
                             color = theme.onSurfaceVariant
                         )
                     }
-                    Switch(
-                        checked = autoStartAudio,
-                        onCheckedChange = { autoStartAudio = it }
-                    )
+                    Switch(checked = autoStartAudio, onCheckedChange = { autoStartAudio = it })
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
         confirmButton = {
             Button(
                 enabled = canSave,
                 onClick = {
                     val now = System.currentTimeMillis()
-                    val entity = ReadingReminderEntity(
-                        id = initial?.id ?: "rem_${UUID.randomUUID().toString().replace("-", "").take(16)}",
-                        title = title.trim().ifBlank { "Hora de ler" },
-                        bookId = selectedBook?.id,
-                        bookTitle = selectedBook?.title,
-                        hour = hour.coerceIn(0, 23),
-                        minute = minute.coerceIn(0, 59),
-                        daysMask = if (isOneTime) 0 else (daysMask and 0b1111111),
-                        oneTimeDateKey = if (isOneTime) oneTimeDate else null,
-                        autoStartAudio = autoStartAudio,
-                        enabled = enabled,
-                        createdAtMillis = initial?.createdAtMillis ?: now,
-                        updatedAtMillis = now
+                    onSave(
+                        ReadingReminderEntity(
+                            id = initial?.id?.takeIf { it.isNotBlank() }
+                                ?: "rem_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+                            title = title.trim().ifBlank { "Hora de ler" },
+                            bookId = selectedBook?.id,
+                            bookTitle = selectedBook?.title,
+                            hour = hour.coerceIn(0, 23),
+                            minute = minute.coerceIn(0, 59),
+                            daysMask = if (isOneTime) 0 else (daysMask and 0b1111111),
+                            oneTimeDateKey = if (isOneTime) oneTimeDate else null,
+                            autoStartAudio = autoStartAudio,
+                            enabled = enabled,
+                            createdAtMillis = initial?.createdAtMillis ?: now,
+                            updatedAtMillis = now
+                        )
                     )
-                    onSave(entity)
                 },
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -503,6 +503,7 @@ fun BookPlanDialog(
     onSave: (status: BookReadingStatus, targetFinishDateKey: String?) -> Unit,
     onCreateReminderForBook: (BookEntity, suggestedMinutes: Int) -> Unit
 ) {
+    val context = LocalContext.current
     val theme = LocalReaderTheme.current
     var status by remember(meta) {
         mutableStateOf(
@@ -524,16 +525,26 @@ fun BookPlanDialog(
             )
         } else null
     }
+    val remainingEtaMin = remember(book, meta) {
+        ReadingHabitEngine.estimateRemainingMinutesForBook(
+            totalChapters = book.totalChapters,
+            currentChapterIndex = book.currentChapterIndex,
+            progressPercent = book.progressPercent,
+            avgMinutesPerChapter = meta?.avgMinutesPerChapter ?: 12
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = book.title,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Bold
-            )
+            Column {
+                Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                Text(
+                    text = ReadingHabitEngine.formatRemainingEtaPt(remainingEtaMin),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = theme.primary
+                )
+            }
         },
         text = {
             Column(
@@ -566,17 +577,25 @@ fun BookPlanDialog(
                 HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                 Text("Prazo desejado (opcional)", style = MaterialTheme.typography.labelLarge, color = theme.onSurfaceVariant)
-                OutlinedTextField(
-                    value = targetDate,
-                    onValueChange = { targetDate = it.trim().take(10) },
-                    label = { Text("Concluir até (AAAA-MM-DD)") },
-                    isError = !validDate,
-                    supportingText = {
-                        if (!validDate) Text("Formato esperado: AAAA-MM-DD")
+                OutlinedButton(
+                    onClick = {
+                        showNativeDatePicker(context, targetDate.ifBlank { ReadingHabitEngine.addDaysToDayKey(todayKey, 14) }) { picked ->
+                            targetDate = picked
+                        }
                     },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("plan_date_picker_button")
+                ) {
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (targetDate.isBlank()) "Escolher data limite..."
+                        else "Concluir até: ${ReadingHabitEngine.formatShortDatePt(targetDate)}"
+                    )
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -645,9 +664,7 @@ fun BookPlanDialog(
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
         confirmButton = {
             Button(
                 enabled = validDate,
@@ -655,6 +672,249 @@ fun BookPlanDialog(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("save_book_plan_button")
+            ) {
+                Text("Salvar")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ManualSessionDialog(
+    books: List<BookEntity>,
+    todayKey: String,
+    defaultSpeechRate: Float,
+    onDismiss: () -> Unit,
+    onSave: (ReadingSessionEntity) -> Unit
+) {
+    val context = LocalContext.current
+    val theme = LocalReaderTheme.current
+    var selectedBookId by remember { mutableStateOf(books.firstOrNull()?.id) }
+    var customTitle by remember { mutableStateOf("") }
+    var bookMenuExpanded by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(ReadingHabitEngine.MODE_READ) }
+    var dayKey by remember(todayKey) { mutableStateOf(todayKey) }
+    var durationMinutes by remember { mutableIntStateOf(20) }
+    var chaptersCompleted by remember { mutableIntStateOf(0) }
+    var speechRate by remember(defaultSpeechRate) { mutableFloatStateOf(defaultSpeechRate.coerceIn(0.75f, 2.5f)) }
+
+    val selectedBook = books.firstOrNull { it.id == selectedBookId }
+    val resolvedTitle = selectedBook?.title ?: customTitle.trim()
+    val canSave = resolvedTitle.isNotEmpty() && durationMinutes >= 1
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Registrar leitura manual", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { bookMenuExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("manual_session_book_picker")
+                    ) {
+                        Text(
+                            text = selectedBook?.title ?: "Outro / Livro físico",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = bookMenuExpanded,
+                        onDismissRequest = { bookMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Outro / Livro físico") },
+                            onClick = {
+                                selectedBookId = null
+                                bookMenuExpanded = false
+                            }
+                        )
+                        books.forEach { b ->
+                            DropdownMenuItem(
+                                text = { Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                onClick = {
+                                    selectedBookId = b.id
+                                    bookMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (selectedBook == null) {
+                    OutlinedTextField(
+                        value = customTitle,
+                        onValueChange = { if (it.length <= 160) customTitle = it },
+                        label = { Text("Nome do livro") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manual_session_title_input")
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == ReadingHabitEngine.MODE_READ,
+                        onClick = { mode = ReadingHabitEngine.MODE_READ },
+                        label = { Text("Leitura") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = mode == ReadingHabitEngine.MODE_AUDIO,
+                        onClick = { mode = ReadingHabitEngine.MODE_AUDIO },
+                        label = { Text("Áudio") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { showNativeDatePicker(context, dayKey) { dayKey = it } },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Data: ${ReadingHabitEngine.formatShortDatePt(dayKey)}")
+                }
+
+                StepperRow(
+                    label = "Duração",
+                    valueText = "$durationMinutes min",
+                    onDecrement = { durationMinutes = (durationMinutes - 5).coerceAtLeast(5) },
+                    onIncrement = { durationMinutes = (durationMinutes + 5).coerceAtMost(600) },
+                    decrementTag = "manual_duration_minus",
+                    incrementTag = "manual_duration_plus"
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(15, 20, 30, 45, 60, 90).forEach { m ->
+                        FilterChip(
+                            selected = durationMinutes == m,
+                            onClick = { durationMinutes = m },
+                            label = { Text("${m}m") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                StepperRow(
+                    label = "Capítulos concluídos",
+                    valueText = "$chaptersCompleted cap.",
+                    onDecrement = { chaptersCompleted = (chaptersCompleted - 1).coerceAtLeast(0) },
+                    onIncrement = { chaptersCompleted = (chaptersCompleted + 1).coerceAtMost(50) },
+                    decrementTag = "manual_chapters_minus",
+                    incrementTag = "manual_chapters_plus"
+                )
+
+                if (mode == ReadingHabitEngine.MODE_AUDIO) {
+                    StepperRow(
+                        label = "Velocidade",
+                        valueText = String.format(Locale.US, "%.2fx", speechRate),
+                        onDecrement = { speechRate = (speechRate - 0.1f).coerceAtLeast(0.75f) },
+                        onIncrement = { speechRate = (speechRate + 0.1f).coerceAtMost(2.5f) },
+                        decrementTag = "manual_rate_minus",
+                        incrementTag = "manual_rate_plus"
+                    )
+                }
+
+                Text(
+                    text = "A sessão entra na sua meta do dia, calendário e estatísticas imediatamente.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        confirmButton = {
+            Button(
+                enabled = canSave,
+                onClick = {
+                    val (y, m, d) = ReadingHabitEngine.parseDayKey(dayKey) ?: Triple(2026, 1, 1)
+                    val endCal = Calendar.getInstance().apply {
+                        set(y, m - 1, d, 20, 0, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val endMs = if (dayKey == todayKey) System.currentTimeMillis() else endCal.timeInMillis
+                    val durationSec = durationMinutes * 60
+                    val entity = ReadingSessionEntity(
+                        id = "man_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
+                        bookId = selectedBook?.id ?: "manual_${resolvedTitle.lowercase().take(18).replace(Regex("[^a-z0-9]+"), "_")}",
+                        bookTitle = resolvedTitle,
+                        chapterIndex = selectedBook?.currentChapterIndex ?: 0,
+                        chapterTitle = if (selectedBook != null) "Registro manual" else "Livro físico / externo",
+                        mode = mode,
+                        dayKey = dayKey,
+                        startedAtMillis = (endMs - durationSec * 1000L).coerceAtLeast(0L),
+                        endedAtMillis = endMs,
+                        durationSeconds = durationSec,
+                        speechRate = if (mode == ReadingHabitEngine.MODE_AUDIO) speechRate else 1.0f,
+                        chaptersCompletedDelta = chaptersCompleted
+                    )
+                    onSave(entity)
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_manual_session_button")
+            ) {
+                Text("Registrar")
+            }
+        }
+    )
+}
+
+@Composable
+fun AnnualGoalDialog(
+    year: Int,
+    currentTarget: Int,
+    onDismiss: () -> Unit,
+    onSave: (Int) -> Unit
+) {
+    var target by remember(currentTarget) { mutableIntStateOf(currentTarget.coerceIn(1, 365)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Desafio de leitura $year", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Defina quantos livros você quer concluir ao longo de $year.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                StepperRow(
+                    label = "Meta anual",
+                    valueText = if (target == 1) "1 livro" else "$target livros",
+                    onDecrement = { target = (target - 1).coerceAtLeast(1) },
+                    onIncrement = { target = (target + 1).coerceAtMost(365) },
+                    decrementTag = "annual_goal_minus",
+                    incrementTag = "annual_goal_plus"
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(6, 12, 24, 52).forEach { preset ->
+                        FilterChip(
+                            selected = target == preset,
+                            onClick = { target = preset },
+                            label = { Text("$preset") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        confirmButton = {
+            Button(
+                onClick = { onSave(target) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("save_annual_goal_button")
             ) {
                 Text("Salvar")
             }

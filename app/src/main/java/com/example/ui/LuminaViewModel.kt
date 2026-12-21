@@ -557,6 +557,7 @@ class LuminaViewModel(
             refreshTotalOfflineStorageBytesAsync()
             startReadingHabitTracker()
             rescheduleSavedRemindersOnStartup()
+            startHomeWidgetObserver()
             if (!LuminaApplication.isSafeStartupMode) {
                 maybeAutoCheckFicsOnStartup()
                 repairMissingPdfCoversOnStartup()
@@ -4985,6 +4986,171 @@ class LuminaViewModel(
     fun toggleRestDateKey(dayKey: String) {
         viewModelScope.launch {
             prefsStore.toggleReadingRestDateKey(dayKey)
+        }
+    }
+
+    fun addManualReadingSession(session: ReadingSessionEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.upsertReadingSession(session)
+            }
+            if (canSyncHistory) {
+                syncCloudAction("sessão manual") { cloudSync.saveReadingSession(session) }
+            }
+            _events.emit(
+                AppEvent.ShowMessage(
+                    "Sessão registrada: ${ReadingHabitEngine.formatDurationPt(session.durationSeconds)} em ${session.bookTitle}."
+                )
+            )
+        }
+    }
+
+    fun updateAnnualReadingGoalBooks(targetBooks: Int) {
+        viewModelScope.launch {
+            val safeTarget = targetBooks.coerceIn(1, 365)
+            prefsStore.setAnnualReadingGoalBooks(safeTarget)
+            _events.emit(AppEvent.ShowMessage("Desafio anual atualizado para $safeTarget livro(s)."))
+        }
+    }
+
+    fun exportLocalBackupToUri(destinationUri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val prefs = preferences.value
+                    val payload = com.example.engine.LocalBackupPayload(
+                        sessions = dao.observeAllReadingSessions().first(),
+                        bookMeta = dao.observeAllBookReadingMeta().first(),
+                        reminders = dao.observeAllReadingReminders().first(),
+                        highlights = dao.observeAllHighlights().first(),
+                        bookmarks = dao.observeAllBookmarks().first(),
+                        goalSettings = com.example.engine.LocalBackupGoalSettings(
+                            dailyGoalMinutes = prefs.readingDailyGoalMinutes,
+                            dailyGoalChapters = prefs.readingDailyGoalChapters,
+                            goalUnit = prefs.readingGoalUnit,
+                            restDaysMask = prefs.readingRestDaysMask,
+                            restDateKeys = prefs.readingRestDateKeys,
+                            annualGoalBooks = prefs.annualReadingGoalBooks
+                        )
+                    )
+                    val json = com.example.engine.LocalBackupEngine.encodeToJson(payload)
+                    ttsManager.appContext.contentResolver.openOutputStream(destinationUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                        writer.write(json)
+                    } ?: error("Não foi possível gravar o arquivo selecionado.")
+                    payload
+                }
+            }
+            result.onSuccess { p ->
+                _events.emit(
+                    AppEvent.ShowMessage(
+                        "Backup exportado: ${p.sessions.size} sessões, ${p.reminders.size} lembretes e ${p.highlights.size} destaques."
+                    )
+                )
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage("Falha ao exportar backup: ${err.message ?: "erro desconhecido"}"))
+            }
+        }
+    }
+
+    fun importLocalBackupFromUri(sourceUri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rawJson = ttsManager.appContext.contentResolver.openInputStream(sourceUri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: error("Não foi possível ler o arquivo selecionado.")
+                    val payload = com.example.engine.LocalBackupEngine.decodeFromJson(rawJson).getOrThrow()
+                    payload.sessions.forEach { dao.upsertReadingSession(it) }
+                    payload.bookMeta.forEach { dao.upsertBookReadingMeta(it) }
+                    payload.reminders.forEach { dao.upsertReadingReminder(it) }
+                    payload.highlights.forEach { dao.upsertHighlight(it) }
+                    payload.bookmarks.forEach { dao.upsertBookmark(it) }
+                    payload.goalSettings?.let { g ->
+                        prefsStore.restoreReadingHabitPreferences(
+                            dailyGoalMinutes = g.dailyGoalMinutes,
+                            dailyGoalChapters = g.dailyGoalChapters,
+                            goalUnit = g.goalUnit,
+                            restDaysMask = g.restDaysMask,
+                            restDateKeys = g.restDateKeys,
+                            annualGoalBooks = g.annualGoalBooks
+                        )
+                    }
+                    ReadingReminderScheduler.rescheduleAll(
+                        ttsManager.appContext,
+                        dao.getAllEnabledReadingReminders()
+                    )
+                    payload
+                }
+            }
+            result.onSuccess { p ->
+                _events.emit(
+                    AppEvent.ShowMessage(
+                        "Backup restaurado: ${p.sessions.size} sessões, ${p.reminders.size} lembretes e ${p.highlights.size} destaques."
+                    )
+                )
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage("Backup inválido: ${err.message ?: "erro ao restaurar"}"))
+            }
+        }
+    }
+
+    private fun startHomeWidgetObserver() {
+        viewModelScope.launch {
+            combine(books, readingSessions, preferences) { bookList, sessionsList, prefs ->
+                val latestBook = bookList.maxByOrNull { it.lastReadAtMillis }
+                val todayKey = ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
+                val goalUnit = ReadingGoalUnit.fromCode(prefs.readingGoalUnit)
+                val streak = ReadingHabitEngine.computeStreakStats(
+                    sessions = sessionsList.map { it.toHabitRecord() },
+                    dailyGoalMinutes = prefs.readingDailyGoalMinutes,
+                    dailyGoalChapters = prefs.readingDailyGoalChapters,
+                    goalUnit = goalUnit,
+                    restDaysMask = prefs.readingRestDaysMask,
+                    restDateKeys = prefs.readingRestDateKeys,
+                    todayKey = todayKey
+                )
+                val pct = ((latestBook?.progressPercent ?: 0.0) * 100.0).toInt().coerceIn(0, 100)
+                val eta = latestBook?.let { b ->
+                    ReadingHabitEngine.formatRemainingEtaPt(
+                        ReadingHabitEngine.estimateRemainingMinutesForBook(
+                            totalChapters = b.totalChapters,
+                            currentChapterIndex = b.currentChapterIndex,
+                            progressPercent = b.progressPercent
+                        )
+                    )
+                }
+                val goalValue = if (goalUnit == ReadingGoalUnit.CHAPTERS) {
+                    "${streak.todayChapters} / ${prefs.readingDailyGoalChapters} cap."
+                } else {
+                    "${streak.todaySeconds / 60} / ${prefs.readingDailyGoalMinutes} min"
+                }
+                val goalStatus = when {
+                    streak.isTodayGoalMet -> "Meta do dia concluída!"
+                    streak.isTodayRestDay -> "Dia de folga (sequência protegida)"
+                    else -> "Toque para abrir sua agenda"
+                }
+                com.example.widget.WidgetSnapshot(
+                    lastBookId = latestBook?.id.orEmpty(),
+                    lastBookTitle = latestBook?.title ?: "GlowReader",
+                    lastBookSubtitle = if (latestBook != null) {
+                        "Cap. ${latestBook.currentChapterIndex + 1}/${latestBook.totalChapters} • ${eta.orEmpty()}"
+                    } else {
+                        "Abra um livro para continuar"
+                    },
+                    lastBookProgressPct = pct,
+                    streakDays = streak.currentStreakDays,
+                    goalValueText = goalValue,
+                    goalStatusText = goalStatus,
+                    goalProgressPct = (streak.goalProgressFraction * 100f).toInt().coerceIn(0, 100)
+                )
+            }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    runCatching {
+                        com.example.widget.WidgetSnapshotStore.saveAndRefresh(ttsManager.appContext, snap)
+                    }
+                }
         }
     }
 

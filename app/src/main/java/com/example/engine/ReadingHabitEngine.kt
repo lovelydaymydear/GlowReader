@@ -527,4 +527,93 @@ object ReadingHabitEngine {
         }
         return null
     }
+
+    /** Returns 7 ints (Mon=0..Sun=6) representing total seconds read/listened on each weekday. */
+    fun computeWeekdayBreakdownSeconds(
+        sessions: List<HabitSessionRecord>,
+        periodKeyFilter: String? = null
+    ): List<Int> {
+        val buckets = IntArray(7)
+        val scoped = if (periodKeyFilter.isNullOrBlank()) sessions else sessions.filter { it.dayKey.startsWith(periodKeyFilter) }
+        scoped.forEach { s ->
+            val bit = weekdayBitForDayKey(s.dayKey) ?: return@forEach
+            buckets[bit] += s.durationSeconds.coerceAtLeast(0)
+        }
+        return buckets.toList()
+    }
+
+    /**
+     * Returns 4 pairs (label, seconds):
+     * 0: Manhã (05h-11h), 1: Tarde (12h-17h), 2: Noite (18h-22h), 3: Madrugada (23h-04h).
+     */
+    fun computeTimeOfDayBreakdownSeconds(
+        sessions: List<HabitSessionRecord>,
+        periodKeyFilter: String? = null
+    ): List<Pair<String, Int>> {
+        val labels = listOf("Manhã", "Tarde", "Noite", "Madrugada")
+        val buckets = IntArray(4)
+        val scoped = if (periodKeyFilter.isNullOrBlank()) sessions else sessions.filter { it.dayKey.startsWith(periodKeyFilter) }
+        scoped.forEach { s ->
+            if (s.durationSeconds <= 0) return@forEach
+            val refMillis = if (s.startedAtMillis > 0L) s.startedAtMillis else s.endedAtMillis
+            if (refMillis <= 0L) return@forEach
+            val cal = Calendar.getInstance().apply { timeInMillis = refMillis }
+            val hour = cal.get(Calendar.HOUR_OF_DAY)
+            val idx = when (hour) {
+                in 5..11 -> 0
+                in 12..17 -> 1
+                in 18..22 -> 2
+                else -> 3
+            }
+            buckets[idx] += s.durationSeconds
+        }
+        return labels.mapIndexed { idx, lbl -> lbl to buckets[idx] }
+    }
+
+    fun estimateRemainingMinutesForBook(
+        totalChapters: Int,
+        currentChapterIndex: Int,
+        progressPercent: Double,
+        avgMinutesPerChapter: Int = 12,
+        speechRate: Float = 1.0f
+    ): Int {
+        if (progressPercent >= 0.99) return 0
+        val safeTotal = totalChapters.coerceAtLeast(1)
+        val safeAvg = avgMinutesPerChapter.coerceIn(3, 180)
+        val safeRate = speechRate.coerceIn(0.5f, 3.0f)
+        val remainingByChapter = (safeTotal - currentChapterIndex.coerceIn(0, safeTotal - 1)).coerceAtLeast(1)
+        val remainingByProgress = (safeTotal * (1.0 - progressPercent.coerceIn(0.0, 1.0))).coerceAtLeast(0.1)
+        val effectiveChapters = minOf(remainingByChapter.toDouble(), remainingByProgress + 0.5)
+        return ((effectiveChapters * safeAvg) / safeRate).roundToInt().coerceAtLeast(1)
+    }
+
+    fun formatRemainingEtaPt(minutesRemaining: Int): String {
+        if (minutesRemaining <= 0) return "Concluído"
+        val hours = minutesRemaining / 60
+        val mins = minutesRemaining % 60
+        return when {
+            hours >= 24 -> "~${hours}h rest."
+            hours > 0 && mins > 0 -> "~${hours}h ${mins}m rest."
+            hours > 0 -> "~${hours}h rest."
+            else -> "~${mins} min rest."
+        }
+    }
+
+    fun compactOcrLanguageBadge(ocrLanguage: String): String {
+        val norm = ocrLanguage.trim().lowercase()
+        val code = when {
+            norm.startsWith("port") -> "PT"
+            norm.startsWith("ingl") || norm.startsWith("eng") -> "EN"
+            norm.startsWith("espa") || norm.startsWith("span") -> "ES"
+            norm.startsWith("fran") -> "FR"
+            norm.startsWith("alem") || norm.startsWith("germ") -> "DE"
+            norm.startsWith("ital") -> "IT"
+            norm.startsWith("jap") -> "JA"
+            norm.startsWith("chin") -> "ZH"
+            norm.startsWith("core") || norm.startsWith("kor") -> "KO"
+            norm.length >= 2 -> norm.take(2).uppercase(Locale.US)
+            else -> ""
+        }
+        return if (code.isNotEmpty()) "OCR $code" else "OCR"
+    }
 }

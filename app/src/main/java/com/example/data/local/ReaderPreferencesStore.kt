@@ -401,6 +401,7 @@ data class ReaderPreferences(
     val readingGoalUnit: String = "MINUTES",
     val readingRestDaysMask: Int = 0,
     val readingRestDateKeys: Set<String> = emptySet(),
+    val annualReadingGoalBooks: Int = 12,
     val aiSettings: UserAiSettings = UserAiSettings(),
     val lastListenedPositions: Map<String, BookListenedPosition> = emptyMap(),
     val bookVoiceProfiles: Map<String, BookVoiceProfile> = emptyMap()
@@ -500,6 +501,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val READING_GOAL_UNIT = stringPreferencesKey("reading_goal_unit")
         val READING_REST_DAYS_MASK = intPreferencesKey("reading_rest_days_mask")
         val READING_REST_DATE_KEYS_JSON = stringPreferencesKey("reading_rest_date_keys_json")
+        val ANNUAL_READING_GOAL_BOOKS = intPreferencesKey("annual_reading_goal_books")
         val AI_PROVIDER = stringPreferencesKey("ai_provider_option")
         val AI_API_KEYS_JSON = stringPreferencesKey("ai_api_keys_json")
         val AI_GEMINI_KEYS_JSON = stringPreferencesKey("ai_gemini_keys_json")
@@ -712,6 +714,7 @@ class ReaderPreferencesStore(private val context: Context) {
             readingGoalUnit = prefs[Keys.READING_GOAL_UNIT]?.takeIf { it == "CHAPTERS" } ?: "MINUTES",
             readingRestDaysMask = (prefs[Keys.READING_REST_DAYS_MASK] ?: 0) and 0b1111111,
             readingRestDateKeys = parseStringListJson(prefs[Keys.READING_REST_DATE_KEYS_JSON]).toSet(),
+            annualReadingGoalBooks = (prefs[Keys.ANNUAL_READING_GOAL_BOOKS] ?: 12).coerceIn(1, 365),
             aiSettings = aiSettings,
             lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
             bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
@@ -1187,6 +1190,30 @@ class ReaderPreferencesStore(private val context: Context) {
             val current = parseStringListJson(prefs[Keys.READING_REST_DATE_KEYS_JSON]).toMutableSet()
             if (!current.add(clean)) current.remove(clean)
             prefs[Keys.READING_REST_DATE_KEYS_JSON] = encodeStringListJson(current.sorted().takeLast(400))
+        }
+    }
+
+    suspend fun setAnnualReadingGoalBooks(targetBooks: Int) {
+        context.readerDataStore.edit {
+            it[Keys.ANNUAL_READING_GOAL_BOOKS] = targetBooks.coerceIn(1, 365)
+        }
+    }
+
+    suspend fun restoreReadingHabitPreferences(
+        dailyGoalMinutes: Int,
+        dailyGoalChapters: Int,
+        goalUnit: String,
+        restDaysMask: Int,
+        restDateKeys: Set<String>,
+        annualGoalBooks: Int
+    ) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.READING_DAILY_GOAL_MINUTES] = dailyGoalMinutes.coerceIn(5, 360)
+            prefs[Keys.READING_DAILY_GOAL_CHAPTERS] = dailyGoalChapters.coerceIn(1, 30)
+            prefs[Keys.READING_GOAL_UNIT] = if (goalUnit.equals("CHAPTERS", ignoreCase = true)) "CHAPTERS" else "MINUTES"
+            prefs[Keys.READING_REST_DAYS_MASK] = restDaysMask and 0b1111111
+            prefs[Keys.READING_REST_DATE_KEYS_JSON] = encodeStringListJson(restDateKeys.sorted().takeLast(400))
+            prefs[Keys.ANNUAL_READING_GOAL_BOOKS] = annualGoalBooks.coerceIn(1, 365)
         }
     }
 

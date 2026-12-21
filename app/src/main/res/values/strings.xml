@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">GlowReader</string>
+    <string name="widget_continue_description">Mostra seu último livro e atalho para ouvir ou retomar a leitura.</string>
+    <string name="widget_goal_description">Acompanhe sua meta diária de leitura e sequência (streak).</string>
 </resources>

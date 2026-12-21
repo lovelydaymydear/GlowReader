@@ -212,4 +212,63 @@ class ReadingHabitEngineTest {
         val pastOnce = daily.copy(daysMask = 0, oneTimeDateKey = "2026-12-20")
         assertNull(ReadingHabitEngine.computeNextReminderTriggerMillis(pastOnce, nowCal.timeInMillis))
     }
+
+    @Test
+    fun computeWeekdayBreakdownSeconds_bucketsByMondayZeroIndex() {
+        val sessions = listOf(
+            session("s1", "2026-12-21", durationSeconds = 900), // Monday -> idx 0
+            session("s2", "2026-12-23", durationSeconds = 1200), // Wednesday -> idx 2
+            session("s3", "2026-12-27", durationSeconds = 600), // Sunday -> idx 6
+            session("s4", "2026-11-02", durationSeconds = 3000) // November (excluded by Dec filter)
+        )
+        val dec = ReadingHabitEngine.computeWeekdayBreakdownSeconds(sessions, periodKeyFilter = "2026-12")
+        assertEquals(7, dec.size)
+        assertEquals(900, dec[0])
+        assertEquals(1200, dec[2])
+        assertEquals(600, dec[6])
+        assertEquals(0, dec[1])
+    }
+
+    @Test
+    fun computeTimeOfDayBreakdownSeconds_groupsMorningAfternoonNightLateNight() {
+        fun msAt(hour: Int): Long = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 21, hour, 15, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val sessions = listOf(
+            HabitSessionRecord("m", "b", "L", 0, "C", "READ", "2026-12-21", msAt(8), msAt(8) + 600_000L, 600, 1f, 0),
+            HabitSessionRecord("t", "b", "L", 0, "C", "READ", "2026-12-21", msAt(15), msAt(15) + 900_000L, 900, 1f, 0),
+            HabitSessionRecord("n", "b", "L", 0, "C", "AUDIO", "2026-12-21", msAt(21), msAt(21) + 1200_000L, 1200, 1f, 0),
+            HabitSessionRecord("d", "b", "L", 0, "C", "AUDIO", "2026-12-21", msAt(1), msAt(1) + 300_000L, 300, 1f, 0)
+        )
+        val tod = ReadingHabitEngine.computeTimeOfDayBreakdownSeconds(sessions, periodKeyFilter = "2026-12")
+        assertEquals(listOf("Manhã" to 600, "Tarde" to 900, "Noite" to 1200, "Madrugada" to 300), tod)
+    }
+
+    @Test
+    fun estimateRemainingMinutesAndFormatEta_handlesCompletedAndActiveBooks() {
+        assertEquals(0, ReadingHabitEngine.estimateRemainingMinutesForBook(10, 9, 1.0))
+        assertEquals("Concluído", ReadingHabitEngine.formatRemainingEtaPt(0))
+
+        val etaMin = ReadingHabitEngine.estimateRemainingMinutesForBook(
+            totalChapters = 10,
+            currentChapterIndex = 5,
+            progressPercent = 0.5,
+            avgMinutesPerChapter = 12,
+            speechRate = 1.0f
+        )
+        assertTrue(etaMin in 50..70)
+        assertEquals("~1h 25m rest.", ReadingHabitEngine.formatRemainingEtaPt(85))
+        assertEquals("~40 min rest.", ReadingHabitEngine.formatRemainingEtaPt(40))
+    }
+
+    @Test
+    fun compactOcrLanguageBadge_shortensNames() {
+        assertEquals("OCR PT", ReadingHabitEngine.compactOcrLanguageBadge("Português"))
+        assertEquals("OCR EN", ReadingHabitEngine.compactOcrLanguageBadge("Inglês"))
+        assertEquals("OCR ES", ReadingHabitEngine.compactOcrLanguageBadge("Espanhol"))
+        assertEquals("OCR FR", ReadingHabitEngine.compactOcrLanguageBadge("Francês"))
+        assertEquals("OCR", ReadingHabitEngine.compactOcrLanguageBadge(""))
+    }
 }

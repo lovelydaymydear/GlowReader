@@ -37,16 +37,23 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -119,7 +126,11 @@ fun ReadingHistoryAndCalendarScreen(
     onUpdateBookMeta: (bookId: String, status: BookReadingStatus, targetFinishDateKey: String?) -> Unit,
     onUpdateGoalAndRest: (minutes: Int, chapters: Int, unit: ReadingGoalUnit, restMask: Int) -> Unit,
     onToggleRestDateKey: (dayKey: String) -> Unit,
-    onRequestNotifPermission: () -> Unit
+    onRequestNotifPermission: () -> Unit,
+    onAddManualSession: (ReadingSessionEntity) -> Unit = {},
+    onUpdateAnnualGoalBooks: (Int) -> Unit = {},
+    onExportLocalBackup: () -> Unit = {},
+    onImportLocalBackup: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val outerChrome = LocalOuterChromeInsets.current
@@ -132,6 +143,8 @@ fun ReadingHistoryAndCalendarScreen(
     var selectedDayKey by remember { mutableStateOf(todayKey) }
 
     var showGoalDialog by remember { mutableStateOf(false) }
+    var showManualSessionDialog by remember { mutableStateOf(false) }
+    var showAnnualGoalDialog by remember { mutableStateOf(false) }
     var editingReminder by remember { mutableStateOf<ReadingReminderEntity?>(null) }
     var showReminderDialog by remember { mutableStateOf(false) }
     var defaultReminderBookId by remember { mutableStateOf<String?>(null) }
@@ -139,7 +152,8 @@ fun ReadingHistoryAndCalendarScreen(
 
     var historyQuery by remember { mutableStateOf("") }
     var historyModeFilter by remember { mutableStateOf("ALL") } // ALL, READ, AUDIO
-    var statsScopeMonthOnly by remember { mutableStateOf(true) }
+    var historyBookIdFilter by remember { mutableStateOf<String?>(null) }
+    var statsScope by remember { mutableStateOf("MONTH") } // MONTH, YEAR, ALL
 
     val goalUnit = remember(preferences.readingGoalUnit) {
         ReadingGoalUnit.fromCode(preferences.readingGoalUnit)
@@ -193,23 +207,55 @@ fun ReadingHistoryAndCalendarScreen(
     val monthKeyFilter = remember(displayedYear, displayedMonth) {
         String.format(Locale.US, "%04d-%02d", displayedYear, displayedMonth)
     }
+    val yearKeyFilter = remember(displayedYear) {
+        String.format(Locale.US, "%04d-", displayedYear)
+    }
+    val activePeriodFilter = when (statsScope) {
+        "MONTH" -> monthKeyFilter
+        "YEAR" -> yearKeyFilter
+        else -> null
+    }
 
-    val periodStats = remember(sessionRecords, statsScopeMonthOnly, monthKeyFilter) {
+    val periodStats = remember(sessionRecords, activePeriodFilter) {
         ReadingHabitEngine.computePeriodStats(
             sessions = sessionRecords,
-            monthKeyFilter = if (statsScopeMonthOnly) monthKeyFilter else null
+            monthKeyFilter = activePeriodFilter
+        )
+    }
+    val weekdayBreakdown = remember(sessionRecords, activePeriodFilter) {
+        ReadingHabitEngine.computeWeekdayBreakdownSeconds(
+            sessions = sessionRecords,
+            periodKeyFilter = activePeriodFilter
+        )
+    }
+    val timeOfDayBreakdown = remember(sessionRecords, activePeriodFilter) {
+        ReadingHabitEngine.computeTimeOfDayBreakdownSeconds(
+            sessions = sessionRecords,
+            periodKeyFilter = activePeriodFilter
         )
     }
 
-    val filteredHistory = remember(sessions, historyQuery, historyModeFilter) {
+    val historyBookOptions = remember(books, sessions) {
+        val seen = linkedMapOf<String, String>()
+        books.forEach { seen[it.id] = it.title }
+        sessions.forEach { s ->
+            if (!seen.containsKey(s.bookId) && s.bookId.isNotBlank()) {
+                seen[s.bookId] = s.bookTitle
+            }
+        }
+        seen.entries.map { it.key to it.value }
+    }
+
+    val filteredHistory = remember(sessions, historyQuery, historyModeFilter, historyBookIdFilter) {
         val q = historyQuery.trim().lowercase()
         sessions.filter { s ->
             val modeOk = historyModeFilter == "ALL" || s.mode == historyModeFilter
+            val bookOk = historyBookIdFilter == null || s.bookId == historyBookIdFilter
             val queryOk = q.isEmpty() ||
                 s.bookTitle.lowercase().contains(q) ||
                 s.chapterTitle.lowercase().contains(q) ||
                 s.dayKey.contains(q)
-            modeOk && queryOk
+            modeOk && bookOk && queryOk
         }
     }
 
@@ -462,7 +508,11 @@ fun ReadingHistoryAndCalendarScreen(
                     onQueryChange = { historyQuery = it },
                     modeFilter = historyModeFilter,
                     onModeFilterChange = { historyModeFilter = it },
+                    bookFilterId = historyBookIdFilter,
+                    bookFilterOptions = historyBookOptions,
+                    onBookFilterChange = { historyBookIdFilter = it },
                     sessions = filteredHistory,
+                    onOpenManualSession = { showManualSessionDialog = true },
                     onJumpToBookChapter = onJumpToBookChapter,
                     onDeleteSession = onDeleteSession
                 )
@@ -492,14 +542,21 @@ fun ReadingHistoryAndCalendarScreen(
                 )
 
                 AgendaSubTab.STATS -> StatsSubTabContent(
+                    displayedYear = displayedYear,
                     monthLabel = ReadingHabitEngine.formatMonthLabelPt(displayedYear, displayedMonth),
-                    monthOnly = statsScopeMonthOnly,
-                    onToggleScope = { statsScopeMonthOnly = it },
+                    statsScope = statsScope,
+                    onScopeChange = { statsScope = it },
                     stats = periodStats,
+                    weekdayBreakdown = weekdayBreakdown,
+                    timeOfDayBreakdown = timeOfDayBreakdown,
+                    annualGoalBooks = preferences.annualReadingGoalBooks,
+                    onEditAnnualGoal = { showAnnualGoalDialog = true },
                     books = books,
                     metaByBookId = metaByBookId,
-                    monthKeyFilter = monthKeyFilter,
-                    onOpenBookPlan = { planningBook = it }
+                    activePeriodFilter = activePeriodFilter,
+                    onOpenBookPlan = { planningBook = it },
+                    onExportLocalBackup = onExportLocalBackup,
+                    onImportLocalBackup = onImportLocalBackup
                 )
             }
         }
@@ -576,6 +633,31 @@ fun ReadingHistoryAndCalendarScreen(
                 editingReminder = null
                 defaultReminderBookId = targetBook.id
                 showReminderDialog = true
+            }
+        )
+    }
+
+    if (showManualSessionDialog) {
+        ManualSessionDialog(
+            books = books,
+            todayKey = todayKey,
+            defaultSpeechRate = preferences.ttsSpeechRate,
+            onDismiss = { showManualSessionDialog = false },
+            onSave = { entity ->
+                onAddManualSession(entity)
+                showManualSessionDialog = false
+            }
+        )
+    }
+
+    if (showAnnualGoalDialog) {
+        AnnualGoalDialog(
+            year = displayedYear,
+            currentTarget = preferences.annualReadingGoalBooks,
+            onDismiss = { showAnnualGoalDialog = false },
+            onSave = { target ->
+                onUpdateAnnualGoalBooks(target)
+                showAnnualGoalDialog = false
             }
         )
     }
@@ -936,37 +1018,118 @@ private fun HistorySubTabContent(
     onQueryChange: (String) -> Unit,
     modeFilter: String,
     onModeFilterChange: (String) -> Unit,
+    bookFilterId: String?,
+    bookFilterOptions: List<Pair<String, String>>,
+    onBookFilterChange: (String?) -> Unit,
     sessions: List<ReadingSessionEntity>,
+    onOpenManualSession: () -> Unit,
     onJumpToBookChapter: (String, Int) -> Unit,
     onDeleteSession: (String) -> Unit
 ) {
     val theme = LocalReaderTheme.current
+    var bookDropdownExpanded by remember { mutableStateOf(false) }
+    val activeBookFilterLabel = remember(bookFilterId, bookFilterOptions) {
+        bookFilterOptions.firstOrNull { it.first == bookFilterId }?.second ?: "Todos os livros"
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            placeholder = { Text("Buscar livro, capítulo ou data...") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .testTag("history_search_input")
-        )
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                placeholder = { Text("Buscar livro ou data...") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("history_search_input")
+            )
+            Button(
+                onClick = onOpenManualSession,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .heightIn(min = 52.dp)
+                    .testTag("history_add_manual_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Registrar", maxLines = 1)
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             listOf("ALL" to "Todos", "READ" to "Leitura", "AUDIO" to "Áudio").forEach { (code, label) ->
                 FilterChip(
                     selected = modeFilter == code,
                     onClick = { onModeFilterChange(code) },
-                    label = { Text(label) },
+                    label = { Text(label, maxLines = 1) },
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                FilterChip(
+                    selected = bookFilterId != null,
+                    onClick = { bookDropdownExpanded = true },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = {
+                        Text(
+                            text = activeBookFilterLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("history_book_filter_chip")
+                )
+                DropdownMenu(
+                    expanded = bookDropdownExpanded,
+                    onDismissRequest = { bookDropdownExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (bookFilterId == null) "✓ Todos os livros" else "Todos os livros",
+                                fontWeight = if (bookFilterId == null) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        onClick = {
+                            onBookFilterChange(null)
+                            bookDropdownExpanded = false
+                        }
+                    )
+                    bookFilterOptions.forEach { (id, title) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (bookFilterId == id) "✓ $title" else title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (bookFilterId == id) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                onBookFilterChange(id)
+                                bookDropdownExpanded = false
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -1230,12 +1393,21 @@ private fun ScheduleSubTabContent(
             items(plannedBooks, key = { "plan_${it.id}" }) { book ->
                 val meta = metaByBookId[book.id]
                 val targetKey = meta?.targetFinishDateKey.orEmpty()
+                val avgMin = meta?.avgMinutesPerChapter ?: 12
                 val plan = ReadingHabitEngine.computeBookReadingPlan(
                     totalChapters = book.totalChapters,
                     currentChapterIndex = book.currentChapterIndex,
                     targetFinishDateKey = targetKey,
                     todayKey = todayKey,
-                    avgMinutesPerChapter = meta?.avgMinutesPerChapter ?: 12
+                    avgMinutesPerChapter = avgMin
+                )
+                val etaText = ReadingHabitEngine.formatRemainingEtaPt(
+                    ReadingHabitEngine.estimateRemainingMinutesForBook(
+                        totalChapters = book.totalChapters,
+                        currentChapterIndex = book.currentChapterIndex,
+                        progressPercent = book.progressPercent,
+                        avgMinutesPerChapter = avgMin
+                    )
                 )
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -1252,12 +1424,26 @@ private fun ScheduleSubTabContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = if (plan.isPastDue) MaterialTheme.colorScheme.error else theme.primary
                         )
+                        Text(
+                            text = etaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
 
         items(books.filter { it !in plannedBooks }.take(8), key = { "unplanned_${it.id}" }) { book ->
+            val meta = metaByBookId[book.id]
+            val etaText = ReadingHabitEngine.formatRemainingEtaPt(
+                ReadingHabitEngine.estimateRemainingMinutesForBook(
+                    totalChapters = book.totalChapters,
+                    currentChapterIndex = book.currentChapterIndex,
+                    progressPercent = book.progressPercent,
+                    avgMinutesPerChapter = meta?.avgMinutesPerChapter ?: 12
+                )
+            )
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = theme.surface.copy(alpha = 0.85f),
@@ -1273,7 +1459,7 @@ private fun ScheduleSubTabContent(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(book.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = "Cap. ${book.currentChapterIndex + 1}/${book.totalChapters} • Definir prazo",
+                            text = "Cap. ${book.currentChapterIndex + 1}/${book.totalChapters} • $etaText • Definir prazo",
                             style = MaterialTheme.typography.labelSmall,
                             color = theme.onSurfaceVariant
                         )
@@ -1288,45 +1474,124 @@ private fun ScheduleSubTabContent(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatsSubTabContent(
+    displayedYear: Int,
     monthLabel: String,
-    monthOnly: Boolean,
-    onToggleScope: (Boolean) -> Unit,
+    statsScope: String,
+    onScopeChange: (String) -> Unit,
     stats: com.example.engine.PeriodReadingStats,
+    weekdayBreakdown: List<Int>,
+    timeOfDayBreakdown: List<Pair<String, Int>>,
+    annualGoalBooks: Int,
+    onEditAnnualGoal: () -> Unit,
     books: List<BookEntity>,
     metaByBookId: Map<String, BookReadingMetaEntity>,
-    monthKeyFilter: String,
-    onOpenBookPlan: (BookEntity) -> Unit
+    activePeriodFilter: String?,
+    onOpenBookPlan: (BookEntity) -> Unit,
+    onExportLocalBackup: () -> Unit,
+    onImportLocalBackup: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
-    val completedBooks = remember(books, metaByBookId, monthOnly, monthKeyFilter) {
+    val completedBooks = remember(books, metaByBookId, activePeriodFilter) {
         books.filter { b ->
             val m = metaByBookId[b.id]
             val isCompleted = m?.status == BookReadingStatus.COMPLETED.code || b.progressPercent >= 0.99
             if (!isCompleted) return@filter false
-            if (!monthOnly) return@filter true
+            if (activePeriodFilter.isNullOrBlank()) return@filter true
             val finishedKey = m?.finishedDateKey
-            finishedKey.isNullOrBlank() || finishedKey.startsWith(monthKeyFilter)
+            finishedKey.isNullOrBlank() || finishedKey.startsWith(activePeriodFilter)
         }
     }
+    val annualCompletedCount = remember(books, metaByBookId, displayedYear) {
+        val yearPrefix = String.format(Locale.US, "%04d-", displayedYear)
+        books.count { b ->
+            val m = metaByBookId[b.id]
+            val isCompleted = m?.status == BookReadingStatus.COMPLETED.code || b.progressPercent >= 0.99
+            if (!isCompleted) return@count false
+            val finishedKey = m?.finishedDateKey
+            finishedKey.isNullOrBlank() || finishedKey.startsWith(yearPrefix)
+        }
+    }
+    val annualFraction = (annualCompletedCount.toFloat() / annualGoalBooks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp, top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 FilterChip(
-                    selected = monthOnly,
-                    onClick = { onToggleScope(true) },
+                    selected = statsScope == "MONTH",
+                    onClick = { onScopeChange("MONTH") },
                     label = { Text(monthLabel) },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("stats_scope_month")
                 )
                 FilterChip(
-                    selected = !monthOnly,
-                    onClick = { onToggleScope(false) },
-                    label = { Text("Total geral") },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    selected = statsScope == "YEAR",
+                    onClick = { onScopeChange("YEAR") },
+                    label = { Text("Ano $displayedYear") },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("stats_scope_year")
                 )
+                FilterChip(
+                    selected = statsScope == "ALL",
+                    onClick = { onScopeChange("ALL") },
+                    label = { Text("Total") },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("stats_scope_all")
+                )
+            }
+        }
+
+        // Annual reading challenge card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = theme.primaryContainer.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = "Desafio anual",
+                            tint = Color(0xFFFFB300),
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Desafio de leitura $displayedYear",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$annualCompletedCount de $annualGoalBooks livros concluídos (${(annualFraction * 100).toInt()}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onEditAnnualGoal,
+                            modifier = Modifier.testTag("stats_edit_annual_goal_button")
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Editar meta anual", tint = theme.primary)
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { annualFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                        color = if (annualCompletedCount >= annualGoalBooks) Color(0xFF2E9E6B) else theme.primary,
+                        trackColor = theme.surfaceVariant.copy(alpha = 0.6f)
+                    )
+                }
             }
         }
 
@@ -1395,6 +1660,103 @@ private fun StatsSubTabContent(
             }
         }
 
+        // Weekday breakdown bar chart
+        item {
+            val maxWd = (weekdayBreakdown.maxOrNull() ?: 0).coerceAtLeast(1)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = theme.surface.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.16f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Ritmo por dia da semana", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(108.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        ReadingHabitEngine.WEEKDAY_LABELS_PT.forEachIndexed { idx, label ->
+                            val sec = weekdayBreakdown.getOrElse(idx) { 0 }
+                            val frac = if (sec <= 0) 0.04f else (sec.toFloat() / maxWd.toFloat()).coerceIn(0.08f, 1f)
+                            val mins = sec / 60
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom
+                            ) {
+                                Text(
+                                    text = if (mins > 0) "${mins}m" else "-",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onSurfaceVariant,
+                                    fontSize = 10.sp,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((68f * frac).dp)
+                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 3.dp, bottomEnd = 3.dp))
+                                        .background(if (sec > 0) theme.primary else theme.surfaceVariant.copy(alpha = 0.5f))
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = theme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Time of day distribution
+        item {
+            val totalTod = timeOfDayBreakdown.sumOf { it.second }.coerceAtLeast(1)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = theme.surface.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.16f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                        Text("Horário favorito", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    timeOfDayBreakdown.forEach { (label, sec) ->
+                        val frac = if (sec <= 0) 0f else (sec.toFloat() / totalTod.toFloat()).coerceIn(0f, 1f)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (sec > 0) "${ReadingHabitEngine.formatDurationPt(sec)} (${(frac * 100).toInt()}%)" else "0 min",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = theme.secondary,
+                                trackColor = theme.surfaceVariant.copy(alpha = 0.45f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // KPI metrics grid
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1427,10 +1789,59 @@ private fun StatsSubTabContent(
                 StatMetricCard(
                     title = "Livros concluídos",
                     value = "${completedBooks.size}",
-                    subtitle = if (monthOnly) "Neste mês" else "No histórico",
+                    subtitle = when (statsScope) {
+                        "MONTH" -> "Neste mês"
+                        "YEAR" -> "Em $displayedYear"
+                        else -> "No histórico"
+                    },
                     icon = Icons.Rounded.EventAvailable,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // Local JSON Backup Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = theme.surface.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.16f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Backup local (JSON)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Exporte ou restaure seu histórico, planos, lembretes, destaques e marcadores sem depender da nuvem.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurfaceVariant
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onExportLocalBackup,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("stats_export_backup_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Exportar JSON", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onImportLocalBackup,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("stats_import_backup_button")
+                        ) {
+                            Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restaurar JSON", maxLines = 1)
+                        }
+                    }
+                }
             }
         }
 

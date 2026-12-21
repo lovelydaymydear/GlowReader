@@ -1089,8 +1089,15 @@ private fun ContinueReadingHeroCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val heroEta = com.example.engine.ReadingHabitEngine.formatRemainingEtaPt(
+                        com.example.engine.ReadingHabitEngine.estimateRemainingMinutesForBook(
+                            totalChapters = book.totalChapters,
+                            currentChapterIndex = book.currentChapterIndex,
+                            progressPercent = book.progressPercent
+                        )
+                    )
                     Text(
-                        text = "${book.author} • Cap. ${book.currentChapterIndex + 1} de ${book.totalChapters}",
+                        text = "${book.author} • Cap. ${book.currentChapterIndex + 1} de ${book.totalChapters} • $heroEta",
                         style = MaterialTheme.typography.bodyMedium,
                         color = theme.onSurface.copy(alpha = 0.86f),
                         maxLines = 1,
@@ -1602,8 +1609,15 @@ internal fun BookListGlassCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val cardEta = com.example.engine.ReadingHabitEngine.formatRemainingEtaPt(
+                    com.example.engine.ReadingHabitEngine.estimateRemainingMinutesForBook(
+                        totalChapters = book.totalChapters,
+                        currentChapterIndex = book.currentChapterIndex,
+                        progressPercent = book.progressPercent
+                    )
+                )
                 Text(
-                    text = "${book.author} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
+                    text = "${book.author} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters} • $cardEta",
                     style = MaterialTheme.typography.bodySmall,
                     color = theme.onSurfaceVariant,
                     maxLines = 1,

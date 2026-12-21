@@ -456,7 +456,12 @@ fun PdfNormalViewer(
                                 Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                         },
-                        label = { Text("OCR ${preferences.ocrLanguage}") },
+                        label = {
+                            Text(
+                                text = com.example.engine.ReadingHabitEngine.compactOcrLanguageBadge(preferences.ocrLanguage),
+                                maxLines = 1
+                            )
+                        },
                         modifier = Modifier.testTag("pdf_ocr_extract_btn")
                     )
                 }
@@ -464,7 +469,7 @@ fun PdfNormalViewer(
                 Box {
                     AssistChip(
                         onClick = { showOcrLangMenu = true },
-                        label = { Text("Idioma OCR") }
+                        label = { Text("Idioma", maxLines = 1) }
                     )
                     DropdownMenu(
                         expanded = showOcrLangMenu,
