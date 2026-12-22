@@ -2571,6 +2571,13 @@ class OfflineNeuralTtsEngine(context: Context) {
      * displayed words (for example "21" spoken as "vinte e um").
      */
     internal fun inferenceTextMapping(rawText: String, voiceOrCloneId: String): SpokenTextMapping {
+        val preset = resolvePresetOrLegacyAlias(voiceOrCloneId)
+        if (preset?.isPhononBacked == true) {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return MappedText(trimmed, IntArray(0), IntArray(0)).toSpokenMapping()
+            val leadShift = rawText.indexOf(trimmed).coerceAtLeast(0)
+            return MappedText.identity(trimmed).shiftOriginalOffsets(leadShift).toSpokenMapping()
+        }
         val mapped = prepareTextMappingForInference(rawText, resolveLanguageForVoice(voiceOrCloneId))
         return mapped.toSpokenMapping()
     }

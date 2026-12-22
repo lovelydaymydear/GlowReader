@@ -4081,7 +4081,9 @@ class TtsAudiobookManager(context: Context) {
                             if (neuralPair != null && neuralPair.first.size >= 64) {
                                 writePcm16MonoWavFile(neuralPair.first, NATIVE_PCM_SAMPLE_RATE, partFile)
                                 leadingTrimmedMsForSegment = neuralPair.second
-                                if (voiceId.startsWith("kitten:") && neuralTimingMappingForSegment != null) {
+                                if (OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)?.isKittenBacked == true &&
+                                    neuralTimingMappingForSegment != null
+                                ) {
                                     kittenTimingsForSegment = neuralEngine.takeKittenWordTimings(
                                         neuralTimingMappingForSegment.spokenText,
                                         voiceId,
@@ -5709,7 +5711,7 @@ class TtsAudiobookManager(context: Context) {
             val writtenPcmBytes = AtomicLong(0L)
             val totalMs = ((pcmBytes.size / 2L) * 1000L / NATIVE_PCM_SAMPLE_RATE).coerceAtLeast(180L)
             val actualDurationMsRef = AtomicLong(totalMs)
-            val kittenWordTimings = if (targetVoiceId.startsWith("kitten:")) {
+            val kittenWordTimings = if (resolvedVoicePreset?.isKittenBacked == true) {
                 neuralEngine.takeKittenWordTimings(timingMapping.spokenText, targetVoiceId, speechRate, pitch)
             } else emptyList()
             val timings = if (kittenWordTimings.isNotEmpty()) {
@@ -6657,7 +6659,7 @@ class TtsAudiobookManager(context: Context) {
                                 val segPlayedMsNow = ((totalPlayedFrames - trackBaseFrames) * 1000L) / NATIVE_PCM_SAMPLE_RATE
                                 timings = preserveMonotonicActiveWord(timings, recalibrated, segPlayedMsNow)
                             }
-                        } else if (!hasExactMsBounds && !appliedAcousticRef) {
+                        } else if (!hasExactMsBounds && !appliedAcousticRef && !appliedProgressiveRef) {
                             appliedAcousticRef = true
                             val acoustic = buildAcousticPcmWordTimings(segment, completedPcm, NATIVE_PCM_SAMPLE_RATE, acousticMapping)
                             if (acoustic.isNotEmpty()) {
