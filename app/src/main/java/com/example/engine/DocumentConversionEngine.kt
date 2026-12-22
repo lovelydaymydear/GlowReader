@@ -1144,7 +1144,8 @@ class DocumentConversionEngine(private val context: Context) {
             val boundedBoxes = extracted?.wordBoxes?.takeIf { it.isNotEmpty() }?.let { rawBoxes ->
                 val limited = rawBoxes.take(maxBoxLimit)
                 if (rawPageText != null && rawPageText != extracted.cleanText) {
-                    OcrPdfEngine.alignOcrBoxesToChapterText(limited, pageText)
+                    val preserveCalibrated = limited.all { it.calibrated && !it.needsOcrUpgrade }
+                    OcrPdfEngine.alignOcrBoxesToChapterText(limited, pageText, markCalibrated = preserveCalibrated)
                 } else {
                     limited
                 }
@@ -1290,7 +1291,8 @@ class DocumentConversionEngine(private val context: Context) {
             val newHeadingsJson = encodeChapterHeadingsJson(mergedHeadings)
             val newBoxesJson = if (cleanedText != ch.contentText && !ch.pdfWordBoxesJson.isNullOrBlank()) {
                 val parsed = com.example.data.local.parsePdfWordBoxesJson(ch.pdfWordBoxesJson)
-                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, cleanedText))
+                val preserveCalibrated = parsed.isNotEmpty() && parsed.all { it.calibrated && !it.needsOcrUpgrade }
+                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, cleanedText, markCalibrated = preserveCalibrated))
             } else {
                 ch.pdfWordBoxesJson
             }
@@ -3883,11 +3885,13 @@ class DocumentConversionEngine(private val context: Context) {
                         if (newCurText.isNotEmpty() && newNextText.isNotEmpty()) {
                             val newCurBoxesJson = cur.pdfWordBoxesJson?.let { rawJson ->
                                 val parsed = com.example.data.local.parsePdfWordBoxesJson(rawJson)
-                                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, newCurText))
+                                val preserveCalibrated = parsed.isNotEmpty() && parsed.all { it.calibrated && !it.needsOcrUpgrade }
+                                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, newCurText, markCalibrated = preserveCalibrated))
                             }
                             val newNextBoxesJson = next.pdfWordBoxesJson?.let { rawJson ->
                                 val parsed = com.example.data.local.parsePdfWordBoxesJson(rawJson)
-                                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, newNextText))
+                                val preserveCalibrated = parsed.isNotEmpty() && parsed.all { it.calibrated && !it.needsOcrUpgrade }
+                                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, newNextText, markCalibrated = preserveCalibrated))
                             }
                             out[i] = cur.copy(contentText = newCurText, pdfWordBoxesJson = newCurBoxesJson ?: cur.pdfWordBoxesJson)
                             out[i + 1] = next.copy(contentText = newNextText, pdfWordBoxesJson = newNextBoxesJson ?: next.pdfWordBoxesJson)

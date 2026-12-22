@@ -1247,16 +1247,33 @@ private fun PdfRenderedPageItem(
                     val targetBoxes = if (matchingBoxes.size <= 1) {
                         matchingBoxes
                     } else {
-                        // Pick the box with maximum overlap; only keep 2 boxes if genuinely split across a hyphenated line break.
+                        // Pick the box with maximum overlap; merge same-line fragments sharing the exact same word span
+                        // (e.g. hyphenated "sentir-se" split by OCR), or keep 2 lines if wrapped with a hyphen.
                         val sorted = matchingBoxes.sortedByDescending { wb ->
                             minOf(wb.chapterCharEnd, wordEndExcl) - maxOf(wb.chapterCharStart, wordStart)
                         }
                         val best = sorted.first()
-                        val second = sorted.getOrNull(1)
-                        val isLineWrap = second != null &&
-                            kotlin.math.abs(best.topNorm - second.topNorm) > 0.01f &&
-                            (best.text.endsWith("-") || second.text.endsWith("-"))
-                        if (isLineWrap && second != null) listOf(best, second) else listOf(best)
+                        val sameLineSameWord = matchingBoxes.filter { wb ->
+                            wb.chapterCharStart == best.chapterCharStart &&
+                                wb.chapterCharEnd == best.chapterCharEnd &&
+                                kotlin.math.abs(wb.topNorm - best.topNorm) <= 0.012f
+                        }
+                        if (sameLineSameWord.size > 1) {
+                            listOf(
+                                best.copy(
+                                    leftNorm = sameLineSameWord.minOf { it.leftNorm },
+                                    topNorm = sameLineSameWord.minOf { it.topNorm },
+                                    rightNorm = sameLineSameWord.maxOf { it.rightNorm },
+                                    bottomNorm = sameLineSameWord.maxOf { it.bottomNorm }
+                                )
+                            )
+                        } else {
+                            val second = sorted.getOrNull(1)
+                            val isLineWrap = second != null &&
+                                kotlin.math.abs(best.topNorm - second.topNorm) > 0.01f &&
+                                (best.text.endsWith("-") || second.text.endsWith("-"))
+                            if (isLineWrap && second != null) listOf(best, second) else listOf(best)
+                        }
                     }
                     targetBoxes.forEach { wb ->
                         val l = wb.leftNorm * canvasW - 3f

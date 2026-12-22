@@ -180,7 +180,7 @@ fun encodePdfWordBoxesJson(boxes: List<PdfWordBox>): String? {
                 val calFlag = when {
                     !w.calibrated -> 0
                     w.needsOcrUpgrade -> 1
-                    else -> 2
+                    else -> 3
                 }
                 put("c", calFlag)
             }
@@ -209,7 +209,7 @@ fun parsePdfWordBoxesJson(raw: String?): List<PdfWordBox> {
                             chapterCharStart = obj.optInt("cs", 0).coerceAtLeast(0),
                             chapterCharEnd = obj.optInt("ce", 0).coerceAtLeast(0),
                             calibrated = calFlag >= 1,
-                            needsOcrUpgrade = calFlag < 2
+                            needsOcrUpgrade = calFlag < 3
                         )
                     )
                 }
