@@ -1575,6 +1575,63 @@ class LuminaViewModel(
         }
     }
 
+    fun regenerateGeminiReaderMessage(assistantMessageId: String) {
+        val currentList = _geminiChatMessages.value
+        val targetIdx = currentList.indexOfFirst { it.id == assistantMessageId && it.role == "assistant" }
+        if (targetIdx < 0) return
+        if (currentList[targetIdx].isStreaming) return
+        val userIdx = (targetIdx - 1 downTo 0).firstOrNull { currentList[it].role == "user" } ?: return
+        val question = currentList[userIdx].text.trim()
+        if (question.isBlank()) return
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.getOrNull(book.currentChapterIndex) ?: return
+
+        val historyPairs = currentList.take(userIdx).map { it.role to it.text }
+        _geminiChatMessages.update { list ->
+            list.map { msg ->
+                if (msg.id == assistantMessageId) msg.copy(text = "", isStreaming = true) else msg
+            }
+        }
+
+        viewModelScope.launch {
+            val accumulated = StringBuilder()
+            try {
+                geminiService.askChapterQuestionStream(
+                    bookTitle = book.title,
+                    chapterTitle = chapter.title,
+                    chapterText = chapter.contentText,
+                    history = historyPairs,
+                    question = question
+                ).collect { chunk ->
+                    accumulated.append(chunk)
+                    val currentText = accumulated.toString()
+                    _geminiChatMessages.update { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMessageId) msg.copy(text = currentText, isStreaming = true) else msg
+                        }
+                    }
+                }
+                val finalText = accumulated.toString().trim().ifBlank {
+                    "Não consegui gerar uma resposta para esta pergunta."
+                }
+                _geminiChatMessages.update { list ->
+                    list.map { msg ->
+                        if (msg.id == assistantMessageId) msg.copy(text = finalText, isStreaming = false) else msg
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val errMsg = "Não foi possível consultar a IA agora: ${e.localizedMessage ?: "tente novamente."}"
+                _geminiChatMessages.update { list ->
+                    list.map { msg ->
+                        if (msg.id == assistantMessageId) msg.copy(text = errMsg, isStreaming = false) else msg
+                    }
+                }
+            }
+        }
+    }
+
     fun clearGeminiChat() {
         _geminiChatMessages.value = emptyList()
     }

@@ -40,7 +40,9 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
@@ -389,6 +391,7 @@ fun ReaderGeminiTab(
     onPreferredTranslatorEngineChange: (String) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onSendMessage: (String) -> Unit,
+    onRegenerateMessage: (String) -> Unit = {},
     onClearChat: () -> Unit,
     onAnalyzeChapter: () -> Unit,
     onSaveSmartBookmark: (SmartBookmarkSuggestion) -> Unit,
@@ -405,11 +408,14 @@ fun ReaderGeminiTab(
     isAiAudioPlaying: Boolean = false,
     activeAiAudioText: String = "",
     onListenAiResponse: (title: String, text: String) -> Unit = { _, _ -> },
-    onStopAiAudio: () -> Unit = {}
+    onStopAiAudio: () -> Unit = {},
+    onSaveResponseAsNote: (questionPrompt: String, answerText: String) -> Unit = { _, _ -> }
 ) {
     val theme = LocalReaderTheme.current
+    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
+    var savedNoteMessageIds by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(copiedMessageId) {
         if (copiedMessageId != null) {
             delay(2000L)
@@ -911,75 +917,106 @@ fun ReaderGeminiTab(
                                 }
                                 if (!isUser && !msg.isStreaming && msg.text.isNotBlank()) {
                                     val cleanText = msg.text.trim()
+                                    val msgIndex = chatMessages.indexOfFirst { it.id == msg.id }
+                                    val precedingQuestion = if (msgIndex > 0) {
+                                        (msgIndex - 1 downTo 0)
+                                            .firstOrNull { chatMessages[it].role == "user" }
+                                            ?.let { chatMessages[it].text.trim() }
+                                            .orEmpty()
+                                    } else ""
                                     val isCopied = copiedMessageId == msg.id
+                                    val isSavedAsNote = msg.id in savedNoteMessageIds
                                     val isThisPlaying = isAiAudioPlaying && activeAiAudioText.trim() == cleanText
+                                    val anyStreaming = chatMessages.any { it.isStreaming }
                                     HorizontalDivider(
                                         color = theme.outline.copy(alpha = 0.16f),
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable {
-                                                    clipboardManager.setText(AnnotatedString(cleanText))
-                                                    copiedMessageId = msg.id
+                                        AiMessageActionChip(
+                                            icon = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            label = if (isCopied) "Copiado" else "Copiar",
+                                            contentDescription = if (isCopied) "Resposta copiada" else "Copiar resposta da IA",
+                                            active = isCopied,
+                                            theme = theme,
+                                            testTag = "ai_copy_response_${msg.id}",
+                                            onClick = {
+                                                clipboardManager.setText(AnnotatedString(cleanText))
+                                                copiedMessageId = msg.id
+                                            }
+                                        )
+                                        AiMessageActionChip(
+                                            icon = if (isThisPlaying) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                            label = if (isThisPlaying) "Parar" else "Ouvir",
+                                            contentDescription = if (isThisPlaying) "Parar leitura da resposta" else "Ouvir resposta da IA",
+                                            active = isThisPlaying,
+                                            theme = theme,
+                                            testTag = "ai_listen_response_${msg.id}",
+                                            onClick = {
+                                                if (isThisPlaying) {
+                                                    onStopAiAudio()
+                                                } else {
+                                                    onListenAiResponse("$bookTitle • $activeAiLabel", cleanText)
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                                .testTag("ai_copy_response_${msg.id}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                                contentDescription = if (isCopied) "Resposta copiada" else "Copiar resposta da IA",
-                                                tint = if (isCopied) theme.primary else theme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = if (isCopied) "Copiado" else "Copiar",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isCopied) theme.primary else theme.onSurfaceVariant,
-                                                fontWeight = FontWeight.Medium
+                                            }
+                                        )
+                                        AiMessageActionChip(
+                                            icon = if (isSavedAsNote) Icons.Rounded.Check else Icons.Rounded.BookmarkAdd,
+                                            label = if (isSavedAsNote) "Salva" else "Nota",
+                                            contentDescription = if (isSavedAsNote) "Resposta salva nas notas" else "Guardar resposta como nota",
+                                            active = isSavedAsNote,
+                                            theme = theme,
+                                            testTag = "ai_save_note_${msg.id}",
+                                            onClick = {
+                                                if (!isSavedAsNote) {
+                                                    onSaveResponseAsNote(precedingQuestion, cleanText)
+                                                    savedNoteMessageIds = savedNoteMessageIds + msg.id
+                                                }
+                                            }
+                                        )
+                                        if (precedingQuestion.isNotBlank()) {
+                                            AiMessageActionChip(
+                                                icon = Icons.Rounded.Refresh,
+                                                label = "Gerar",
+                                                contentDescription = "Gerar novamente a resposta da IA",
+                                                active = false,
+                                                enabled = !anyStreaming,
+                                                theme = theme,
+                                                testTag = "ai_regenerate_response_${msg.id}",
+                                                onClick = {
+                                                    savedNoteMessageIds = savedNoteMessageIds - msg.id
+                                                    onRegenerateMessage(msg.id)
+                                                }
                                             )
                                         }
-                                        Row(
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(
-                                                    if (isThisPlaying) theme.primary.copy(alpha = 0.14f) else Color.Transparent
-                                                )
-                                                .clickable {
-                                                    if (isThisPlaying) {
-                                                        onStopAiAudio()
-                                                    } else {
-                                                        onListenAiResponse("$bookTitle • $activeAiLabel", cleanText)
+                                        AiMessageActionChip(
+                                            icon = Icons.Rounded.Share,
+                                            label = "Partilhar",
+                                            contentDescription = "Partilhar resposta da IA",
+                                            active = false,
+                                            theme = theme,
+                                            testTag = "ai_share_response_${msg.id}",
+                                            onClick = {
+                                                val shareText = buildString {
+                                                    if (precedingQuestion.isNotBlank()) {
+                                                        append("Pergunta: ").append(precedingQuestion).append("\n\n")
                                                     }
+                                                    append(cleanText)
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                                .testTag("ai_listen_response_${msg.id}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isThisPlaying) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
-                                                contentDescription = if (isThisPlaying) "Parar leitura da resposta" else "Ouvir resposta da IA",
-                                                tint = if (isThisPlaying) theme.primary else theme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = if (isThisPlaying) "Parar" else "Ouvir",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isThisPlaying) theme.primary else theme.onSurfaceVariant,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, "$bookTitle • $activeAiLabel")
+                                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(Intent.createChooser(sendIntent, "Partilhar resposta"))
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1303,3 +1340,47 @@ fun QuickAppearanceSheet(
         }
     }
 }
+
+@Composable
+private fun AiMessageActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    contentDescription: String,
+    active: Boolean,
+    theme: com.example.ui.theme.ResolvedReaderTheme,
+    testTag: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val tintColor = when {
+        !enabled -> theme.onSurfaceVariant.copy(alpha = 0.4f)
+        active -> theme.primary
+        else -> theme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) theme.primary.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 5.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tintColor,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tintColor,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+

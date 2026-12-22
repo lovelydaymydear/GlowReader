@@ -591,6 +591,7 @@ fun ReaderScreen(
     onSelectSearchMatch: (ChapterSearchMatch) -> Unit,
     onConsumePendingScrollRatio: () -> Unit,
     onSendGeminiMessage: (String) -> Unit,
+    onRegenerateGeminiMessage: (String) -> Unit = {},
     onClearGeminiChat: () -> Unit,
     onSelectAiProvider: (AiProviderOption) -> Unit = {},
     onSelectAiModel: (AiProviderOption, String) -> Unit = { _, _ -> },
@@ -2730,6 +2731,7 @@ fun ReaderScreen(
                                 onPreferredTranslatorEngineChange = onPreferredTranslatorEngineChange,
                                 onOpenAiSettings = onOpenAiSettings,
                                 onSendMessage = onSendGeminiMessage,
+                                onRegenerateMessage = onRegenerateGeminiMessage,
                                 onClearChat = onClearGeminiChat,
                                 onAnalyzeChapter = onAnalyzeChapter,
                                 onSaveSmartBookmark = onSaveSmartBookmark,
@@ -2746,7 +2748,36 @@ fun ReaderScreen(
                                 isAiAudioPlaying = notesAudioState.isActive && notesAudioState.isPlaying,
                                 activeAiAudioText = notesAudioState.currentText,
                                 onListenAiResponse = onListenNoteText,
-                                onStopAiAudio = onStopNotesAudio
+                                onStopAiAudio = onStopNotesAudio,
+                                onSaveResponseAsNote = { questionPrompt, answerText ->
+                                    val firstLine = displayChapter.contentText
+                                        .lineSequence()
+                                        .firstOrNull { it.isNotBlank() }
+                                        ?.trim()
+                                        ?.take(80)
+                                        .orEmpty()
+                                    val startOff = if (firstLine.isNotEmpty()) {
+                                        displayChapter.contentText.indexOf(firstLine).coerceAtLeast(0)
+                                    } else 0
+                                    val endOff = if (firstLine.isNotEmpty()) {
+                                        (startOff + firstLine.length).coerceAtMost(displayChapter.contentText.length)
+                                    } else 0
+                                    val noteBody = buildString {
+                                        if (questionPrompt.isNotBlank()) {
+                                            append("Pergunta: ").append(questionPrompt.trim()).append("\n\n")
+                                        }
+                                        append(answerText.trim())
+                                    }
+                                    onSaveHighlight(
+                                        startOff,
+                                        endOff,
+                                        firstLine.ifBlank { displayChapter.title },
+                                        noteBody,
+                                        HighlightInkColor.SKY.key,
+                                        HighlightMarkStyle.BRACKET_SIDE,
+                                        displayChapter.chapterIndex
+                                    )
+                                }
                             )
                         }
 

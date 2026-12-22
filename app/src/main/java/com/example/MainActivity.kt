@@ -2178,6 +2178,7 @@ private fun ReaderTabHost(
         onSelectSearchMatch = bindings.selectSearchMatch,
         onConsumePendingScrollRatio = bindings.consumePendingScrollRatio,
         onSendGeminiMessage = bindings.sendGeminiMessage,
+        onRegenerateGeminiMessage = bindings.regenerateGeminiMessage,
         onClearGeminiChat = bindings.clearGeminiChat,
         onSelectAiProvider = bindings.selectAiProvider,
         onSelectAiModel = bindings.selectAiModel,
@@ -2334,6 +2335,7 @@ private class ReaderHostBindings(
     val selectSearchMatch: (com.example.ui.ChapterSearchMatch) -> Unit = viewModel::jumpToSearchMatch
     val consumePendingScrollRatio: () -> Unit = viewModel::consumePendingScrollRatio
     val sendGeminiMessage: (String) -> Unit = viewModel::sendGeminiReaderMessage
+    val regenerateGeminiMessage: (String) -> Unit = viewModel::regenerateGeminiReaderMessage
     val clearGeminiChat: () -> Unit = viewModel::clearGeminiChat
     val selectAiProvider: (com.example.data.local.AiProviderOption) -> Unit = viewModel::setAiProvider
     val selectAiModel: (com.example.data.local.AiProviderOption, String) -> Unit = viewModel::setAiModelOverride
