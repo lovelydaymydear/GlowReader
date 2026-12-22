@@ -1300,6 +1300,32 @@ class ReaderEnhancementsTest {
     }
 
     @Test
+    fun buildAcousticPcmWordTimings_ignoresPdfLineWrapsAndPrioritizesSentencePauses() {
+        val sampleRate = 48000
+        val totalMs = 2200
+        val totalSamples = (sampleRate * totalMs) / 1000
+        val pcm = ByteArray(totalSamples * 2)
+        // Sentence 1 (0..1150ms): contains a brief 55ms stop-closure dip inside 420..475ms (NOT a pause).
+        // Sentence break silence: 1150..1450ms (300ms real pause).
+        // Sentence 2: 1450..2100ms.
+        for (s in 0 until totalSamples) {
+            val ms = (s * 1000) / sampleRate
+            val inSpeech = (ms in 50..420) || (ms in 475..1150) || (ms in 1450..2100)
+            val amp: Short = if (inSpeech) (if (s % 2 == 0) 6000 else -6000) else 0
+            pcm[s * 2] = (amp.toInt() and 0xFF).toByte()
+            pcm[s * 2 + 1] = ((amp.toInt() shr 8) and 0xFF).toByte()
+        }
+        val text = "Abel ficou\nmuito isolado, em casa. Mas depois saiu."
+        val seg = SegmentRange(0, 0, text.length, text)
+        val timings = TtsAudiobookManager.buildAcousticPcmWordTimings(seg, pcm, sampleRate)
+        assertEquals(9, timings.size)
+        // Strong period after "casa." (index 5) must lock onto the real 1150..1450ms break,
+        // NOT be stolen by the fast comma after "isolado," or the PDF newline after "ficou".
+        assertTrue("Expected 'casa' to end before sentence break, got ${timings[5].endMs}", timings[5].endMs <= 1200L)
+        assertTrue("Expected 'Mas' to start after sentence break (>=1400ms), got ${timings[6].startMs}", timings[6].startMs >= 1400L)
+    }
+
+    @Test
     fun pdfLayoutExtractor_prefersCropBox_rotatesBoxes_andSplitsFractionalCmTJRuns() {
         val stream1 = "q 0.1 0 0 0.1 0 0 cm BT /F1 120 Tf 1500 5500 Td [(Hello) -350 (World)] TJ ET Q"
         val stream2 = "BT /F1 12 Tf 100 500 Td (Rotated) Tj ET"

@@ -9208,7 +9208,9 @@ class TtsAudiobookManager(context: Context) {
                     val gapStart = fIdx
                     while (fIdx < numFrames && !isSpeech[fIdx]) fIdx++
                     val gapLen = fIdx - gapStart
-                    if (gapStart > 0 && fIdx < numFrames && gapLen <= 3) {
+                    // Bridge short voiceless stop closures (/p/, /t/, /k/ ~40-60ms) so single words
+                    // are not split into false bursts and mistaken for clause pauses.
+                    if (gapStart > 0 && fIdx < numFrames && gapLen <= 6) {
                         for (k in gapStart until fIdx) isSpeech[k] = true
                     }
                 } else {
@@ -9253,26 +9255,30 @@ class TtsAudiobookManager(context: Context) {
             data class InternalPause(val burstAfterIdx: Int, val gapFrames: Int)
             val majorPauses = (0 until bursts.lastIndex).mapNotNull { i ->
                 val gap = bursts[i + 1].startFrame - bursts[i].endFrame
-                if (gap >= 5) InternalPause(i + 1, gap) else null
+                if (gap >= 9) InternalPause(i + 1, gap) else null
             }
 
-            val pauseAfterWordIndices = mutableListOf<Int>()
+            // Distinguish strong sentence breaks from soft comma/dash pauses and ignore single
+            // PDF line-wrap '\n' characters (only blank lines with 2+ newlines imply a pause).
+            data class TextPauseCue(val wordIdx: Int, val isStrong: Boolean)
+            val pauseCues = mutableListOf<TextPauseCue>()
             for (idx in 0 until wordMatches.lastIndex) {
                 val gapStart = (wordMatches[idx].range.last + 1).coerceIn(0, matchText.length)
                 val gapEnd = wordMatches[idx + 1].range.first.coerceIn(gapStart, matchText.length)
                 if (gapEnd <= gapStart) continue
-                var hasPausePunct = false
+                var hasStrong = false
+                var hasSoft = false
+                var newlineCount = 0
                 for (cIdx in gapStart until gapEnd) {
-                    val ch = matchText[cIdx]
-                    if (ch == ',' || ch == ';' || ch == ':' || ch == '.' || ch == '!' || ch == '?' ||
-                        ch == '—' || ch == '–' || ch == '…' || ch == '\n'
-                    ) {
-                        hasPausePunct = true
-                        break
+                    when (matchText[cIdx]) {
+                        '.', '!', '?', '…', ';', ':' -> hasStrong = true
+                        ',', '—', '–' -> hasSoft = true
+                        '\n' -> newlineCount++
                     }
                 }
-                if (hasPausePunct) {
-                    pauseAfterWordIndices.add(idx)
+                if (newlineCount >= 2) hasStrong = true
+                if (hasStrong || hasSoft) {
+                    pauseCues.add(TextPauseCue(idx, isStrong = hasStrong))
                 }
             }
 
@@ -9329,35 +9335,90 @@ class TtsAudiobookManager(context: Context) {
             val totalVoiced = bursts.sumOf { it.frameCount }.coerceAtLeast(1)
 
             val matchedBreaks = mutableListOf<Pair<Int, Int>>()
-            if (pauseAfterWordIndices.isNotEmpty() && majorPauses.isNotEmpty()) {
+            if (pauseCues.isNotEmpty() && majorPauses.isNotEmpty()) {
                 val burstCumVoiced = DoubleArray(bursts.size)
                 var bv = 0.0
                 for (i in bursts.indices) {
                     bv += bursts[i].frameCount
                     burstCumVoiced[i] = bv / totalVoiced
                 }
-                var minPauseCursor = 0
-                var prevW = -1
-                for (pWordIdx in pauseAfterWordIndices) {
-                    var wCum = 0.0
-                    for (w in 0..pWordIdx) wCum += wordWeights[w]
-                    val targetFrac = wCum / totalWeight
-                    var bestIdx = -1
-                    var bestDiff = Double.MAX_VALUE
-                    for (pIdx in minPauseCursor until majorPauses.size) {
-                        val lastBurstBefore = majorPauses[pIdx].burstAfterIdx - 1
-                        val diff = abs(burstCumVoiced[lastBurstBefore] - targetFrac)
-                        if (diff <= 0.35 && diff < bestDiff) {
-                            bestDiff = diff
-                            bestIdx = pIdx
+                val cueFracs = DoubleArray(pauseCues.size)
+                val cumWordW = DoubleArray(wordMatches.size)
+                var ww = 0.0
+                for (i in wordMatches.indices) {
+                    ww += wordWeights[i]
+                    cumWordW[i] = ww / totalWeight
+                }
+                for (c in pauseCues.indices) {
+                    cueFracs[c] = cumWordW[pauseCues[c].wordIdx]
+                }
+                val maxGapFrames = majorPauses.maxOf { it.gapFrames }.coerceAtLeast(1).toDouble()
+                val cCount = pauseCues.size
+                val pCount = majorPauses.size
+                val maxDiff = 0.22
+
+                // Monotonic weighted DP so a fast comma without a real pause never steals a
+                // distant sentence pause and throws off subsequent words.
+                val dpScore = Array(cCount + 1) { DoubleArray(pCount + 1) }
+                val dpTake = Array(cCount + 1) { BooleanArray(pCount + 1) }
+                val dpPrevC = Array(cCount + 1) { IntArray(pCount + 1) { -1 } }
+                val dpPrevP = Array(cCount + 1) { IntArray(pCount + 1) { -1 } }
+
+                for (ci in 1..cCount) {
+                    val cue = pauseCues[ci - 1]
+                    val targetFrac = cueFracs[ci - 1]
+                    for (pi in 1..pCount) {
+                        // Skip cue
+                        var best = dpScore[ci - 1][pi]
+                        var bestTake = false
+                        var prevC = ci - 1
+                        var prevP = pi
+                        // Skip acoustic pause
+                        if (dpScore[ci][pi - 1] > best) {
+                            best = dpScore[ci][pi - 1]
+                            bestTake = false
+                            prevC = ci
+                            prevP = pi - 1
                         }
-                    }
-                    if (bestIdx >= 0 && pWordIdx > prevW) {
-                        matchedBreaks.add(pWordIdx to (majorPauses[bestIdx].burstAfterIdx - 1))
-                        minPauseCursor = bestIdx + 1
-                        prevW = pWordIdx
+                        // Match cue[ci - 1] with majorPauses[pi - 1]
+                        val pause = majorPauses[pi - 1]
+                        val lastBurstBefore = pause.burstAfterIdx - 1
+                        val diff = abs(burstCumVoiced[lastBurstBefore] - targetFrac)
+                        if (diff <= maxDiff) {
+                            val durNorm = (pause.gapFrames.toDouble() / maxGapFrames).coerceIn(0.0, 1.0)
+                            val baseBonus = if (cue.isStrong) 1.35 + durNorm * 0.65 else 0.90 + (1.0 - abs(durNorm - 0.5)) * 0.25
+                            val pairReward = baseBonus - (diff * 3.8)
+                            if (pairReward > 0.0) {
+                                val cand = dpScore[ci - 1][pi - 1] + pairReward
+                                if (cand > best) {
+                                    best = cand
+                                    bestTake = true
+                                    prevC = ci - 1
+                                    prevP = pi - 1
+                                }
+                            }
+                        }
+                        dpScore[ci][pi] = best
+                        dpTake[ci][pi] = bestTake
+                        dpPrevC[ci][pi] = prevC
+                        dpPrevP[ci][pi] = prevP
                     }
                 }
+
+                var rc = cCount
+                var rp = pCount
+                val rev = mutableListOf<Pair<Int, Int>>()
+                while (rc > 0 && rp > 0) {
+                    if (dpTake[rc][rp]) {
+                        rev.add(pauseCues[rc - 1].wordIdx to (majorPauses[rp - 1].burstAfterIdx - 1))
+                    }
+                    val nc = dpPrevC[rc][rp]
+                    val np = dpPrevP[rc][rp]
+                    rc = nc
+                    rp = np
+                }
+                rev.reverse()
+                matchedBreaks.addAll(rev)
             }
 
             if (matchedBreaks.isEmpty()) {
