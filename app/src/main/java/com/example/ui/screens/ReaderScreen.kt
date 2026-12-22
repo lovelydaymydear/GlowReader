@@ -2742,7 +2742,11 @@ fun ReaderScreen(
                                 onSelectTranslationDisplayMode = { mode ->
                                     onTranslationDisplayModeChange(mode)
                                     activeInnerTab = ReaderInnerTab.READ
-                                }
+                                },
+                                isAiAudioPlaying = notesAudioState.isActive && notesAudioState.isPlaying,
+                                activeAiAudioText = notesAudioState.currentText,
+                                onListenAiResponse = onListenNoteText,
+                                onStopAiAudio = onStopNotesAudio
                             )
                         }
 

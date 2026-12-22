@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -35,12 +36,15 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -65,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,13 +80,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.data.local.AiProviderOption
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderLayoutStyle
@@ -393,9 +401,21 @@ fun ReaderGeminiTab(
     },
     onSelectTranslationDisplayMode: (TranslationDisplayMode) -> Unit = { mode ->
         onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
-    }
+    },
+    isAiAudioPlaying: Boolean = false,
+    activeAiAudioText: String = "",
+    onListenAiResponse: (title: String, text: String) -> Unit = { _, _ -> },
+    onStopAiAudio: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
+    val clipboardManager = LocalClipboardManager.current
+    var copiedMessageId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedMessageId) {
+        if (copiedMessageId != null) {
+            delay(2000L)
+            copiedMessageId = null
+        }
+    }
     var promptDraft by remember { mutableStateOf("") }
     var showSmartTools by remember { mutableStateOf(false) }
     var showModelConfig by remember(aiSettings.provider) {
@@ -883,10 +903,85 @@ fun ReaderGeminiTab(
                                         )
                                     }
                                 }
-                                Text(
-                                    text = msg.text.ifBlank { if (msg.isStreaming) "Pensando..." else "" },
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = msg.text.ifBlank { if (msg.isStreaming) "Pensando..." else "" },
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                if (!isUser && !msg.isStreaming && msg.text.isNotBlank()) {
+                                    val cleanText = msg.text.trim()
+                                    val isCopied = copiedMessageId == msg.id
+                                    val isThisPlaying = isAiAudioPlaying && activeAiAudioText.trim() == cleanText
+                                    HorizontalDivider(
+                                        color = theme.outline.copy(alpha = 0.16f),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    clipboardManager.setText(AnnotatedString(cleanText))
+                                                    copiedMessageId = msg.id
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .testTag("ai_copy_response_${msg.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                contentDescription = if (isCopied) "Resposta copiada" else "Copiar resposta da IA",
+                                                tint = if (isCopied) theme.primary else theme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = if (isCopied) "Copiado" else "Copiar",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isCopied) theme.primary else theme.onSurfaceVariant,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (isThisPlaying) theme.primary.copy(alpha = 0.14f) else Color.Transparent
+                                                )
+                                                .clickable {
+                                                    if (isThisPlaying) {
+                                                        onStopAiAudio()
+                                                    } else {
+                                                        onListenAiResponse("$bookTitle • $activeAiLabel", cleanText)
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .testTag("ai_listen_response_${msg.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isThisPlaying) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                                contentDescription = if (isThisPlaying) "Parar leitura da resposta" else "Ouvir resposta da IA",
+                                                tint = if (isThisPlaying) theme.primary else theme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = if (isThisPlaying) "Parar" else "Ouvir",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isThisPlaying) theme.primary else theme.onSurfaceVariant,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
