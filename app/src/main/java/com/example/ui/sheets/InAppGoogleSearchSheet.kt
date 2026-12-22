@@ -137,6 +137,10 @@ private class GoogleCoverPickerBridge(
     }
 }
 
+private fun attachCoverBridge(webView: WebView, bridge: GoogleCoverPickerBridge) {
+    webView.addJavascriptInterface(bridge, "LuminaCoverBridge")
+}
+
 private const val GOOGLE_IMAGE_PICKER_JS = """
 (function() {
   if (window.__luminaCoverHooked) return;
@@ -276,7 +280,7 @@ fun InAppGoogleSearchSheet(
     var autoRecoveredCount by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val coverBridge = remember(coverPickerMode) {
+    val coverBridge = remember<GoogleCoverPickerBridge?>(coverPickerMode) {
         if (!coverPickerMode) null
         else GoogleCoverPickerBridge(mainHandler) { raw ->
             val resolved = CoverUrlResolver.unwrapImageSearchUrl(raw)
@@ -547,7 +551,7 @@ fun InAppGoogleSearchSheet(
                                         settings.mediaPlaybackRequiresUserGesture = true
                                         settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                         if (coverBridge != null) {
-                                            addJavascriptInterface(coverBridge, "LuminaCoverBridge")
+                                            attachCoverBridge(this, coverBridge)
                                             setOnLongClickListener {
                                                 val hit = hitTestResult
                                                 val extra = hit.extra

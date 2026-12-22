@@ -10,7 +10,6 @@ import java.io.FileOutputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 data class SavedCoverResult(
@@ -112,14 +111,43 @@ object CoverUrlResolver {
         val meta = dataUri.substring(0, comma).lowercase()
         val payload = dataUri.substring(comma + 1).trim()
         return if (meta.contains(";base64")) {
-            runCatching {
-                Base64.getDecoder().decode(payload.replace("\n", "").replace("\r", "").replace(" ", ""))
-            }.getOrNull()
+            decodeBase64Bytes(payload)
         } else {
             runCatching {
                 URLDecoder.decode(payload, StandardCharsets.UTF_8.name()).toByteArray(StandardCharsets.UTF_8)
             }.getOrNull()
         }
+    }
+
+    private fun decodeBase64Bytes(input: String): ByteArray? {
+        val cleaned = input.filterNot { it == '\n' || it == '\r' || it == ' ' || it == '\t' }
+        if (cleaned.isEmpty()) return null
+        val out = ByteArrayOutputStream((cleaned.length * 3) / 4)
+        var buffer = 0
+        var bits = 0
+        var seenPad = false
+        for (ch in cleaned) {
+            if (ch == '=') {
+                seenPad = true
+                continue
+            }
+            if (seenPad) return null
+            val v = when (ch) {
+                in 'A'..'Z' -> ch - 'A'
+                in 'a'..'z' -> ch - 'a' + 26
+                in '0'..'9' -> ch - '0' + 52
+                '+' -> 62
+                '/' -> 63
+                else -> return null
+            }
+            buffer = (buffer shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.write((buffer shr bits) and 0xFF)
+            }
+        }
+        return out.toByteArray()
     }
 
     fun extractCoverImageCandidatesFromHtml(html: String, baseUrl: String): List<String> {
