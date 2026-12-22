@@ -4394,17 +4394,6 @@ class LuminaViewModel(
         }
     }
 
-    fun downloadKokoroBaseModel() {
-        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
-            val res = ttsManager.neuralEngine.downloadKokoroBaseModel()
-            res.onSuccess {
-                _events.emit(AppEvent.ShowMessage("Kokoro-82M Original (INT8) instalado com sucesso!"))
-            }.onFailure { err ->
-                _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Falha ao baixar Kokoro-82M Original."))
-            }
-        }
-    }
-
     fun pauseNeuralDownload() {
         ttsManager.neuralEngine.cancelActiveDownload()
     }
@@ -4413,13 +4402,6 @@ class LuminaViewModel(
         viewModelScope.launch {
             ttsManager.neuralEngine.discardPartialDownload(downloadId)
             _events.emit(AppEvent.ShowMessage("Download parcial descartado."))
-        }
-    }
-
-    fun deleteKokoroBaseModel() {
-        viewModelScope.launch {
-            ttsManager.neuralEngine.deleteKokoroBaseModel()
-            _events.emit(AppEvent.ShowMessage("Modelo base Kokoro-82M Original removido."))
         }
     }
 

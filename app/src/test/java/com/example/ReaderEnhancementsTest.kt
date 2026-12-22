@@ -1967,11 +1967,7 @@ class ReaderEnhancementsTest {
     fun offlineNeuralCatalog_coversAllLanguagesCreditsAndCloneJsonRoundTrip() {
         val kokoroVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
-        val kokoroLangs = kokoroVoices
-            .map { it.languageCode.substringBefore('-').lowercase() }
-            .toSet()
-        assertTrue(kokoroLangs.containsAll(listOf("pt", "en", "es", "fr", "it", "ja", "zh", "hi")))
-        assertTrue(kokoroVoices.all { it.isKokoroBacked && it.kokoroSid in 0..52 && it.kokoroLang.isNotBlank() })
+        assertTrue("Kokoro Original voices should be removed from catalog", kokoroVoices.isEmpty())
 
         val parlerVoices = com.example.engine.OfflineNeuralVoiceCatalog.ALL_VOICES
             .filter { it.family == com.example.engine.NeuralTtsFamily.PARLER }
@@ -1983,7 +1979,9 @@ class ReaderEnhancementsTest {
 
         val creditText = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS
             .joinToString(" ") { "${it.projectName} ${it.authors}" }
-        assertTrue(creditText.contains("Kokoro", ignoreCase = true))
+        assertFalse(
+            com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS.any { it.id == "kokoro" }
+        )
         assertTrue(creditText.contains("Parler", ignoreCase = true))
         assertTrue(creditText.contains("Piper", ignoreCase = true))
         assertTrue(creditText.contains("Sherpa-ONNX", ignoreCase = true))
@@ -2173,9 +2171,8 @@ class ReaderEnhancementsTest {
 
         val kokoroOrig = all.filter { it.family == com.example.engine.NeuralTtsFamily.KOKORO }
         val paradee = all.filter { it.family == com.example.engine.NeuralTtsFamily.PARADEE }
-        assertTrue(kokoroOrig.isNotEmpty())
+        assertTrue("Kokoro Original voices must be removed from catalog", kokoroOrig.isEmpty())
         assertEquals("Paradee-8M should expose exactly 10 real voices (2 PT-BR + 8 multi v1.3)", 10, paradee.size)
-        assertTrue(kokoroOrig.all { it.isKokoroBacked && !it.isParadeeBacked })
         assertTrue(paradee.all { it.isParadeeBacked && !it.isKokoroBacked })
 
         val paradeePt = com.example.engine.OfflineNeuralVoiceCatalog.paradeeVoicesForPack(
@@ -2193,13 +2190,13 @@ class ReaderEnhancementsTest {
             paradeeMulti.map { it.id }.toSet()
         )
 
-        // Kokoro Original must download the recommended quantized INT8 archive for mobile.
-        assertTrue(com.example.engine.OfflineNeuralVoiceCatalog.KOKORO_ARCHIVE_URL.endsWith("kokoro-int8-multi-lang-v1_0.tar.bz2"))
-
-        // Legacy saved kokoro_paradee:* IDs resolve to real Paradee-8M when available, else Kokoro Original.
+        // Legacy saved kokoro:* and kokoro_paradee:* IDs resolve cleanly to Paradee-8M voices.
         assertEquals("paradee:pf_dora", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:pf_dora")?.id)
         assertEquals("paradee:af_heart", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:af_heart")?.id)
-        assertEquals("kokoro:pm_santa", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:pm_santa")?.id)
+        assertEquals("paradee:pf_dora", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro_paradee:pm_santa")?.id)
+        assertEquals("paradee:pf_dora", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro:pf_dora")?.id)
+        assertEquals("paradee:em_alex", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro:em_santa")?.id)
+        assertEquals("paradee:pf_dora", com.example.engine.OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy("kokoro:pm_santa")?.id)
 
         val creditIds = com.example.engine.OfflineNeuralVoiceCatalog.CREATOR_CREDITS.map { it.id }.toSet()
         assertTrue("Missing paradee_tts credit", "paradee_tts" in creditIds)
@@ -2331,13 +2328,14 @@ class ReaderEnhancementsTest {
         assertEquals("kokoro:pt-br", com.example.engine.OfflineNeuralTtsEngine.buildKokoroCacheKey("pt-br"))
         assertEquals("kokoro:en-us", com.example.engine.OfflineNeuralTtsEngine.buildKokoroCacheKey("EN-US"))
 
-        // Kokoro and Paradee must use completely distinct synthesis lock keys
+        // Legacy kokoro:* and kokoro_paradee:* IDs map to Paradee-8M; distinct Paradee packs keep separate lock keys
         val kokoroDoraLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("kokoro:pf_dora")
         val paradeeDoraLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:pf_dora")
         val paradeeAlexLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:pm_alex")
         val paradeeHeartLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:af_heart")
         val paradeeEmAlexLock = com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("paradee:em_alex")
-        assertEquals(4, setOf(kokoroDoraLock, paradeeDoraLock, paradeeAlexLock, paradeeHeartLock).size)
+        assertEquals(3, setOf(paradeeDoraLock, paradeeAlexLock, paradeeHeartLock).size)
+        assertEquals(paradeeDoraLock, kokoroDoraLock)
         assertEquals(paradeeDoraLock, com.example.engine.OfflineNeuralTtsEngine.resolveSynthesisLockKey("kokoro_paradee:pf_dora"))
         assertEquals(paradeeHeartLock, paradeeEmAlexLock)
 

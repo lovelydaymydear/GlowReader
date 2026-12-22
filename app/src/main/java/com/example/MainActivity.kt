@@ -449,8 +449,6 @@ private fun LuminaMainShell(
             neuralState = neuralEngineState,
             onSelectNeuralNarrationVoice = { viewModel.setNeuralNarrationVoice(it) },
             onSelectNeuralDialogueVoice = { viewModel.setNeuralDialogueVoice(it) },
-            onDownloadKokoroBase = { viewModel.downloadKokoroBaseModel() },
-            onDeleteKokoroBase = { viewModel.deleteKokoroBaseModel() },
             onDownloadParadeePack = { viewModel.downloadParadeePack(it) },
             onDeleteParadeePack = { viewModel.deleteParadeePack(it) },
             onDownloadPhononBase = { viewModel.downloadPhononBaseModel() },

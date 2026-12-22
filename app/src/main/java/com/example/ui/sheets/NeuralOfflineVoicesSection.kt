@@ -79,8 +79,6 @@ data class NeuralVoiceActions(
     val neuralState: NeuralEngineUiState = NeuralEngineUiState(),
     val onSelectNeuralNarrationVoice: (String) -> Unit = {},
     val onSelectNeuralDialogueVoice: (String?) -> Unit = {},
-    val onDownloadKokoroBase: () -> Unit = {},
-    val onDeleteKokoroBase: () -> Unit = {},
     val onDownloadParadeePack: (String) -> Unit = {},
     val onDeleteParadeePack: (String) -> Unit = {},
     val onDownloadPhononBase: () -> Unit = {},
@@ -140,7 +138,6 @@ fun NeuralOfflineVoicesSection(
     val selectedNarrationPreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralVoiceId)
     val selectedDialoguePreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(preferences.ttsNeuralDialogueVoiceId)
 
-    val isKokoroBaseDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID
     val isParadeePtDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PARADEE_PT_BR_BASE_MODEL_ID
     val isParadeeMultiDownloading = neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.PARADEE_MULTI_BASE_MODEL_ID
     val paradeePtTotal = remember {
@@ -192,7 +189,7 @@ fun NeuralOfflineVoicesSection(
                     val readyCount = neuralState.downloadedVoiceIds.size
                     val storageLabel = String.format(Locale.US, "%.1f MB em uso", neuralState.storageUsedMb)
                     Text(
-                        text = "Kokoro INT8 • Paradee-8M • Piper VITS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
+                        text = "Paradee-8M • Piper VITS • Phonon • Kitten • $readyCount prontas ($storageLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurface.copy(alpha = 0.8f)
                     )
@@ -241,151 +238,6 @@ fun NeuralOfflineVoicesSection(
                     }
                 }
             }
-
-            // Kokoro-82M Original (INT8) — Sherpa-ONNX
-            if (neuralState.isKokoroBaseReady && neuralState.isKokoroInt8Installed) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = theme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Kokoro-82M Original (INT8) instalado",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = theme.onSurface
-                        )
-                    }
-                    TextButton(
-                        onClick = actions.onDeleteKokoroBase,
-                        enabled = neuralState.activeDownloadId == null,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("delete_kokoro_base_btn")
-                    ) {
-                        Text("Remover")
-                    }
-                }
-            } else if (neuralState.isKokoroBaseReady && !neuralState.isKokoroInt8Installed) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = theme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Kokoro-82M FP32 instalado (recomendado trocar para INT8)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = theme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = actions.onDownloadKokoroBase,
-                            enabled = !isKokoroBaseDownloading,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("switch_kokoro_int8_btn")
-                        ) {
-                            if (isKokoroBaseDownloading) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Atualizando...")
-                            } else {
-                                val kokoroPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID)
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    if (kokoroPartialPct > 0) "Continuar INT8 ($kokoroPartialPct%)" else "Trocar p/ INT8 (~132 MB)",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        TextButton(
-                            onClick = actions.onDeleteKokoroBase,
-                            enabled = neuralState.activeDownloadId == null,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("delete_kokoro_base_btn")
-                        ) {
-                            Text("Remover")
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val kokoroPartialPct = neuralState.partialPercentFor(OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID)
-                    Button(
-                        onClick = actions.onDownloadKokoroBase,
-                        enabled = !isKokoroBaseDownloading,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("download_kokoro_base_btn")
-                    ) {
-                        if (isKokoroBaseDownloading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Baixando...")
-                        } else {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                if (kokoroPartialPct > 0) {
-                                    "Continuar Kokoro INT8 ($kokoroPartialPct%)"
-                                } else {
-                                    "Baixar Kokoro Original INT8 (~132 MB)"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (kokoroPartialPct > 0 && !isKokoroBaseDownloading) {
-                        DiscardPartialDownloadButton(
-                            downloadId = OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID,
-                            enabled = neuralState.activeDownloadId == null,
-                            onDiscard = actions.onDiscardPartialDownload
-                        )
-                    }
-                }
-            }
-            Text(
-                text = "Kokoro-82M Original quantizado INT8 (Hexgrad / Sherpa-ONNX): ~132 MB, mais rápido e leve para celular.",
-                style = MaterialTheme.typography.labelSmall,
-                color = theme.onSurface.copy(alpha = 0.7f)
-            )
-
-            HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.6f))
 
             // Paradee-8M (ONNX Runtime) — independent ultra-fast synthesizer
             Row(
@@ -538,7 +390,7 @@ fun NeuralOfflineVoicesSection(
                 }
             }
             Text(
-                text = "Paradee-8M (ONNX Runtime): motor separado de 8M (~25–60× mais rápido que tempo real em CPU). PT-BR traz Dora e Alex; v1.3 traz 8 vozes em EN, ES, FR e HI. Não compartilha arquivos com o Kokoro.",
+                text = "Paradee-8M (ONNX Runtime): motor leve de 8M (~25–60× mais rápido que tempo real em CPU). PT-BR traz Dora e Alex; v1.3 traz 8 vozes em EN, ES, FR e HI.",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.onSurface.copy(alpha = 0.7f)
             )
@@ -1127,7 +979,7 @@ private fun NeuralVoicePickerDialog(
         OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(currentVoiceId)?.id ?: currentVoiceId
     }
     var search by remember { mutableStateOf("") }
-    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, KOKORO, PARADEE, PARLER, PHONON, KITTEN
+    var selectedFamilyFilter by remember { mutableStateOf("ALL") } // ALL, PARADEE, PARLER, PHONON, KITTEN
     var selectedLangFilter by remember { mutableStateOf("ALL") }
 
     val langFilters = remember { OfflineNeuralVoiceCatalog.availableLanguageFilters() }
@@ -1201,7 +1053,6 @@ private fun NeuralVoicePickerDialog(
                 ) {
                     listOf(
                         "ALL" to "Todas",
-                        "KOKORO" to "Kokoro Original",
                         "PARADEE" to "Paradee-8M",
                         "PARLER" to "Piper VITS",
                         "PHONON" to "Phonon (Gradium)",
@@ -1252,7 +1103,6 @@ private fun NeuralVoicePickerDialog(
                         val rowPartialPct = listOfNotNull(
                             voice.id,
                             paradeePackActionId,
-                            if (voice.isKokoroBacked) OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID else null,
                             if (voice.isKittenBacked) OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID else null,
                             phononActionId
                         ).maxOfOrNull { neuralState.partialPercentFor(it) } ?: 0
@@ -1264,7 +1114,6 @@ private fun NeuralVoicePickerDialog(
                                 voice.phononModelLang.lowercase() in neuralState.phononReadyLangs,
                             isDownloadingThis = neuralState.activeDownloadId == voice.id ||
                                 (paradeePackActionId != null && neuralState.activeDownloadId == paradeePackActionId) ||
-                                (voice.isKokoroBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KOKORO_BASE_MODEL_ID) ||
                                 (voice.isKittenBacked && neuralState.activeDownloadId == OfflineNeuralVoiceCatalog.KITTEN_BASE_MODEL_ID) ||
                                 (phononActionId != null && neuralState.activeDownloadId == phononActionId),
                             downloadProgress = neuralState.activeDownloadProgress,
@@ -1418,7 +1267,6 @@ private fun NeuralPresetVoiceRow(
                                 isDownloadingThis -> "Baixando (${(downloadProgress * 100f).roundToInt().coerceIn(0, 100)}%)..."
                                 partialPercent > 0 -> "Continuar ($partialPercent%)"
                                 voice.isParadeeBacked -> "Baixar Paradee (~${voice.estimatedMb} MB)"
-                                voice.isKokoroBacked -> "Baixar Kokoro INT8"
                                 voice.isPhononBacked && isPhononBaseReady -> "Baixar voz (sem token)"
                                 voice.isPhononBacked && voice.phononModelLang.lowercase() == "en" -> "Baixar Phonon EN (sem token)"
                                 voice.isPhononBacked -> "Baixar Phonon (modelo + voz)"

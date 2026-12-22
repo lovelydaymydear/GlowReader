@@ -132,7 +132,7 @@ data class AudioPlaybackUiState(
     val isDialogueVoiceEnabled: Boolean = false,
     val androidDialogueVoiceName: String? = null,
     val isNeuralOfflineMode: Boolean = false,
-    val neuralVoiceId: String = "kokoro:pf_dora",
+    val neuralVoiceId: String = "paradee:pf_dora",
     val neuralDialogueVoiceId: String? = null,
     val activeSegmentIsDialogue: Boolean = false,
     val speechRate: Float = 1.0f,
@@ -344,7 +344,7 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var androidNarrationVoiceName: String? = null
     @Volatile private var androidDialogueVoiceName: String? = null
     @Volatile private var useNeuralOffline: Boolean = false
-    @Volatile private var neuralNarrationVoiceId: String = "kokoro:pf_dora"
+    @Volatile private var neuralNarrationVoiceId: String = "paradee:pf_dora"
     @Volatile private var neuralDialogueVoiceId: String? = null
     @Volatile private var voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED
     @Volatile private var expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT
@@ -728,7 +728,7 @@ class TtsAudiobookManager(context: Context) {
         "android_${_state.value.activeEnginePackage.orEmpty()}_${_state.value.speechRate}_${_state.value.pitch}_${androidNarrationVoiceName.orEmpty()}_${if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"}"
 
     private fun neuralPrefetchSessionTag(): String =
-        "neural_v2_${_state.value.speechRate}_${_state.value.pitch}_${neuralNarrationVoiceId}_${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else "OFF"}_${neuralEngine.kokoroPrecisionTag()}_${voiceQuality.name}_${expressiveness.name}_${sentencePauseMs}"
+        "neural_v2_${_state.value.speechRate}_${_state.value.pitch}_${neuralNarrationVoiceId}_${if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else "OFF"}_${voiceQuality.name}_${expressiveness.name}_${sentencePauseMs}"
 
     private fun nativePrefetchSessionTag(): String =
         "online_${ttsOnlineBackend}_${_state.value.speechRate}_${_state.value.pitch}_${msNarrationVoice}_${if (dialogueVoiceEnabled) msDialogueVoice else "OFF"}"
@@ -1446,7 +1446,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     fun setNeuralVoices(narrationVoiceId: String, dialogueVoiceId: String?) {
-        val safeNar = narrationVoiceId.trim().ifBlank { "kokoro:pf_dora" }
+        val safeNar = narrationVoiceId.trim().ifBlank { "paradee:pf_dora" }
         val safeDia = dialogueVoiceId?.trim()?.ifBlank { null }
         if (neuralNarrationVoiceId != safeNar || neuralDialogueVoiceId != safeDia) {
             val wasPlayingNeural = _state.value.isPlaying && useNeuralOffline && !isBilingualActive
@@ -1793,7 +1793,7 @@ class TtsAudiobookManager(context: Context) {
         if (dialogueEnabled && segment.isDialogue && !dialogueVoice.isNullOrBlank()) {
             dialogueVoice
         } else {
-            narrationVoice.ifBlank { "kokoro:pf_dora" }
+            narrationVoice.ifBlank { "paradee:pf_dora" }
         }
 
     fun setOnlineBackend(backend: String) {
@@ -2222,10 +2222,8 @@ class TtsAudiobookManager(context: Context) {
         useNeuralOffline -> {
             val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
             val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(neuralNarrationVoiceId)
-            val usesKokoro = neuralNarrationVoiceId.startsWith("kokoro:") || activeDia.startsWith("kokoro:")
             val engineLabel = when {
                 preset?.isParadeeBacked == true -> "Paradee-8M"
-                usesKokoro -> "Kokoro ${neuralEngine.kokoroPrecisionTag()}"
                 else -> "Neural offline"
             }
             val displayName = preset?.displayName?.ifBlank { null }
@@ -2266,9 +2264,7 @@ class TtsAudiobookManager(context: Context) {
     fun buildCurrentVoiceStamp(): String = when {
         useNeuralOffline -> {
             val activeDia = if (dialogueVoiceEnabled) neuralDialogueVoiceId.orEmpty() else ""
-            val usesKokoro = neuralNarrationVoiceId.startsWith("kokoro:") || activeDia.startsWith("kokoro:")
-            val kokoroSuffix = if (usesKokoro) "|${neuralEngine.kokoroPrecisionTag()}" else ""
-            "NEURAL|$neuralNarrationVoiceId|$activeDia|${voiceQuality.name}|${expressiveness.name}|${sentencePauseMs}$kokoroSuffix"
+            "NEURAL|$neuralNarrationVoiceId|$activeDia|${voiceQuality.name}|${expressiveness.name}|${sentencePauseMs}"
         }
         useMicrosoftOnline ->
             "ONLINE|$ttsOnlineBackend|$msNarrationVoice|${if (dialogueVoiceEnabled) msDialogueVoice else ""}|${sentencePauseMs}"
@@ -2752,7 +2748,7 @@ class TtsAudiobookManager(context: Context) {
 
         when (resolveNotesVoiceRoute()) {
             NotesVoiceEngineRoute.NEURAL_OFFLINE -> {
-                val targetNeuralId = neuralNarrationVoiceId.ifBlank { "kokoro:pf_dora" }
+                val targetNeuralId = neuralNarrationVoiceId.ifBlank { "paradee:pf_dora" }
                 val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(targetNeuralId)
                 val isParadeeBacked = preset?.isParadeeBacked == true
                 notesAudioJob = scope.launch {
@@ -5353,9 +5349,8 @@ class TtsAudiobookManager(context: Context) {
             val prefKey = neuralPrefetchKey(chapterId, segmentIndex)
             val recentKey = recentSegmentCacheKey(neuralPrefetchSessionTag(), chapterId, segment, mapping.spokenText)
             val resolvedVoicePreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(targetVoiceId)
-            val isStreamingNeuralVoice = resolvedVoicePreset?.isKokoroBacked == true ||
-                resolvedVoicePreset?.isParadeeBacked == true
-            // For streaming neural engines (Kokoro Original and Paradee-8M), wait briefly when a
+            val isStreamingNeuralVoice = resolvedVoicePreset?.isParadeeBacked == true
+            // For streaming neural engines (Paradee-8M), wait briefly when a
             // prefetch is already in flight so nearly-finished work is reused instead of discarded.
             val prefEntry = withContext(Dispatchers.IO) {
                 runCatching {

@@ -156,14 +156,6 @@ object OfflineNeuralVoiceCatalog {
 
     val CREATOR_CREDITS: List<NeuralModelCreatorCredit> = listOf(
         NeuralModelCreatorCredit(
-            id = "kokoro",
-            projectName = "Kokoro-82M Multi-Lang v1.0 (INT8)",
-            authors = "hexgrad • Yinghao Aaron Li (StyleTTS 2)",
-            license = "Apache 2.0",
-            sourceRepo = "huggingface.co/hexgrad/Kokoro-82M",
-            rolePt = "Modelo neural original de 82M parâmetros quantizado em INT8 via Sherpa-ONNX (~132 MB, 35 vozes em 9 idiomas)."
-        ),
-        NeuralModelCreatorCredit(
             id = "paradee_tts",
             projectName = "Paradee-8M v1.3",
             authors = "Sahil Mahendrakar",
@@ -651,7 +643,6 @@ object OfflineNeuralVoiceCatalog {
         PARADEE_VOICES.filter { it.paradeePackKey == packKey }
 
     val ALL_VOICES: List<NeuralVoicePreset> = buildList {
-        addAll(KOKORO_ORIGINAL_VOICES.filter { it.family == NeuralTtsFamily.KOKORO })
         addAll(PARADEE_VOICES)
         addAll(KOKORO_ORIGINAL_VOICES.filter { it.family != NeuralTtsFamily.KOKORO })
         addAll(PHONON_VOICES)
@@ -664,8 +655,8 @@ object OfflineNeuralVoiceCatalog {
     }
 
     /**
-     * Resolves a canonical voice ID or a legacy saved ID (such as `kokoro_paradee:*` from older builds)
-     * without breaking existing user preferences or book voice profiles.
+     * Resolves a canonical voice ID or a legacy saved ID (such as `kokoro:*` or `kokoro_paradee:*`
+     * from older builds) without breaking existing user preferences or book voice profiles.
      */
     fun resolveVoiceOrLegacy(id: String?): NeuralVoicePreset? {
         if (id.isNullOrBlank()) return null
@@ -673,12 +664,17 @@ object OfflineNeuralVoiceCatalog {
         if (id.startsWith(LEGACY_KOKORO_PARADEE_PREFIX)) {
             val suffix = id.removePrefix(LEGACY_KOKORO_PARADEE_PREFIX)
             findVoice("$PARADEE_PREFIX$suffix")?.let { return it }
-            findVoice("kokoro:$suffix")?.let { return it }
+            return findVoice("paradee:pf_dora")
         }
-        return when (id) {
-            "kokoro:em_santa" -> findVoice("kokoro:em_alex")
-            else -> null
+        if (id.startsWith("kokoro:")) {
+            val suffix = id.removePrefix("kokoro:")
+            findVoice("$PARADEE_PREFIX$suffix")?.let { return it }
+            return when (id) {
+                "kokoro:em_santa" -> findVoice("paradee:em_alex")
+                else -> findVoice("paradee:pf_dora")
+            }
         }
+        return null
     }
 
     fun findPhononVoiceByFileName(normalizedBaseName: String): NeuralVoicePreset? {

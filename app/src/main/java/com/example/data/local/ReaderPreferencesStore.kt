@@ -158,7 +158,7 @@ data class BookVoiceProfile(
     val ttsDialogueVoiceEnabled: Boolean = false,
     val androidDialogueVoiceName: String? = null,
     val ttsNeuralOfflineEnabled: Boolean = false,
-    val ttsNeuralVoiceId: String = "kokoro:pf_dora",
+    val ttsNeuralVoiceId: String = "paradee:pf_dora",
     val ttsNeuralDialogueVoiceId: String? = null,
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
@@ -364,7 +364,7 @@ data class ReaderPreferences(
     val ttsDialogueVoiceEnabled: Boolean = false,
     val androidDialogueVoiceName: String? = null,
     val ttsNeuralOfflineEnabled: Boolean = false,
-    val ttsNeuralVoiceId: String = "kokoro:pf_dora",
+    val ttsNeuralVoiceId: String = "paradee:pf_dora",
     val ttsNeuralDialogueVoiceId: String? = null,
     val uiFontOption: UiFontOption = UiFontOption.SYSTEM_DEFAULT,
     val uiFontScale: Float = 1.0f,
@@ -674,7 +674,7 @@ class ReaderPreferencesStore(private val context: Context) {
             ttsNeuralOfflineEnabled = prefs[Keys.TTS_NEURAL_OFFLINE_ENABLED] ?: false,
             ttsNeuralVoiceId = prefs[Keys.TTS_NEURAL_VOICE_ID]
                 ?.takeIf { it.isNotBlank() && !it.startsWith("pocket:") && !it.startsWith("clone:") }
-                ?: "kokoro:pf_dora",
+                ?: "paradee:pf_dora",
             ttsNeuralDialogueVoiceId = prefs[Keys.TTS_NEURAL_DIALOGUE_VOICE_ID]
                 ?.takeIf { it.isNotBlank() && !it.startsWith("pocket:") && !it.startsWith("clone:") },
             uiFontOption = uiFontOption,
@@ -1031,7 +1031,7 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsNeuralVoiceId(voiceId: String) {
         context.readerDataStore.edit {
-            it[Keys.TTS_NEURAL_VOICE_ID] = voiceId.trim().ifBlank { "kokoro:pf_dora" }
+            it[Keys.TTS_NEURAL_VOICE_ID] = voiceId.trim().ifBlank { "paradee:pf_dora" }
         }
     }
 
@@ -1625,7 +1625,7 @@ class ReaderPreferencesStore(private val context: Context) {
             if (profile.androidDialogueVoiceName.isNullOrBlank()) prefs.remove(Keys.ANDROID_DIALOGUE_VOICE)
             else prefs[Keys.ANDROID_DIALOGUE_VOICE] = profile.androidDialogueVoiceName
             prefs[Keys.TTS_NEURAL_OFFLINE_ENABLED] = profile.ttsNeuralOfflineEnabled
-            prefs[Keys.TTS_NEURAL_VOICE_ID] = profile.ttsNeuralVoiceId.ifBlank { "kokoro:pf_dora" }
+            prefs[Keys.TTS_NEURAL_VOICE_ID] = profile.ttsNeuralVoiceId.ifBlank { "paradee:pf_dora" }
             if (profile.ttsNeuralDialogueVoiceId.isNullOrBlank()) prefs.remove(Keys.TTS_NEURAL_DIALOGUE_VOICE_ID)
             else prefs[Keys.TTS_NEURAL_DIALOGUE_VOICE_ID] = profile.ttsNeuralDialogueVoiceId
         }
@@ -1718,7 +1718,7 @@ class ReaderPreferencesStore(private val context: Context) {
                                 ttsDialogueVoiceEnabled = item.optBoolean("diaEnabled", false),
                                 androidDialogueVoiceName = item.optString("androidDiaVoice").takeIf { it.isNotBlank() },
                                 ttsNeuralOfflineEnabled = item.optBoolean("neuralOffline", false),
-                                ttsNeuralVoiceId = item.optString("neuralVoice").ifBlank { "kokoro:pf_dora" },
+                                ttsNeuralVoiceId = item.optString("neuralVoice").ifBlank { "paradee:pf_dora" },
                                 ttsNeuralDialogueVoiceId = item.optString("neuralDiaVoice").takeIf { it.isNotBlank() },
                                 updatedAtMillis = item.optLong("ts", 0L)
                             )
