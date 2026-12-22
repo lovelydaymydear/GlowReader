@@ -2277,6 +2277,7 @@ fun SettingsScreen(
                                 )
                                 val geminiPresets = listOf(
                                     "gemini-3.5-flash-lite" to "Gemini 3.5 Lite",
+                                    "gemini-helium" to "Gemini Helium",
                                     "gemini-3.8-flash-lite" to "Gemini 3.8 Lite",
                                     "gemini-3.8-flash" to "Gemini 3.8 Flash",
                                     "gemini-3.6-flash" to "Gemini 3.6 Flash"

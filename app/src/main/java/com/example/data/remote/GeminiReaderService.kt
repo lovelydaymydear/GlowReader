@@ -1601,6 +1601,7 @@ class GeminiReaderService {
                 "gemini-3.8-flash-lite",
                 "gemini-3.8-flash",
                 "gemini-3.6-flash",
+                "gemini-helium",
                 "gemini-3-flash-preview",
                 "gemini-2.5-flash-lite"
             )
@@ -1683,10 +1684,11 @@ class GeminiReaderService {
                 val l = id.lowercase()
                 return when {
                     l == "gemini-3.5-flash-lite" -> 0
-                    l == "gemini-3.8-flash-lite" -> 1
-                    l == "gemini-3.8-flash" -> 2
-                    l == "gemini-3.6-flash" -> 3
-                    l.startsWith("gemini-3") && l.contains("flash-lite") -> 4
+                    l == "gemini-helium" -> 1
+                    l == "gemini-3.8-flash-lite" -> 2
+                    l == "gemini-3.8-flash" -> 3
+                    l == "gemini-3.6-flash" -> 4
+                    l.startsWith("gemini-3") && l.contains("flash-lite") -> 5
                     l.startsWith("gemini-3") && l.contains("flash") -> 5
                     l.startsWith("gemini-3") -> 6
                     l == "gemini-2.5-flash-lite" -> 7
