@@ -175,6 +175,7 @@ fun SettingsScreen(
     onAppIconPackChange: (AppIconPack) -> Unit = {},
     onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
+    onRememberLastLocationChange: (Boolean) -> Unit = {},
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
     onSelectFont: (ReaderFontOption) -> Unit,
@@ -289,6 +290,36 @@ fun SettingsScreen(
         onTtsNotificationChange(granted)
     }
 
+    val sectionKeys = remember {
+        listOf(
+            "sec_header",
+            "sec_flow",
+            "sec_text",
+            "sec_autoscroll",
+            "sec_themes",
+            "sec_colors",
+            "sec_tts",
+            "sec_skipped_words",
+            "sec_translator",
+            "sec_ai",
+            "sec_library",
+            "sec_cloud"
+        )
+    }
+    val scrollToSection: (String) -> Unit = { key ->
+        val targetIndex = sectionKeys.indexOf(key)
+        if (targetIndex >= 0) {
+            scope.launch {
+                listState.animateScrollToItem(index = targetIndex, scrollOffset = 0)
+                if (listState.canScrollForward &&
+                    (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != 0)
+                ) {
+                    listState.scrollToItem(index = targetIndex, scrollOffset = 0)
+                }
+            }
+        }
+    }
+
     AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
         LazyColumn(
             state = listState,
@@ -296,11 +327,11 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
                 .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier),
-            contentPadding = PaddingValues(18.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Item 0: Header + Quick section jump chips
-            item {
+            item(key = "sec_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -322,22 +353,23 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val sections = listOf(
-                            "Fluxo & Abas" to 1,
-                            "Edição de Texto" to 2,
-                            "Autoscroll" to 3,
-                            "Temas & Fontes" to 4,
-                            "Cores & Misturador" to 5,
-                            "Voz & Tradução" to 6,
-                            "IA & Chaves" to 7,
-                            "Biblioteca" to 8,
-                            "Nuvem" to 9
+                            "Fluxo & Abas" to "sec_flow",
+                            "Edição de Texto" to "sec_text",
+                            "Autoscroll" to "sec_autoscroll",
+                            "Temas & Fontes" to "sec_themes",
+                            "Cores & Misturador" to "sec_colors",
+                            "Voz & Tradução" to "sec_tts",
+                            "Palavras Puladas" to "sec_skipped_words",
+                            "Tradutor" to "sec_translator",
+                            "IA & Chaves" to "sec_ai",
+                            "Biblioteca" to "sec_library",
+                            "Nuvem" to "sec_cloud"
                         )
-                        sections.forEach { (label, targetIndex) ->
+                        sections.forEach { (label, sectionKey) ->
                             AssistChip(
-                                onClick = {
-                                    scope.launch { listState.animateScrollToItem(targetIndex) }
-                                },
-                                label = { Text(label, maxLines = 1) }
+                                onClick = { scrollToSection(sectionKey) },
+                                label = { Text(label, maxLines = 1) },
+                                modifier = Modifier.testTag("settings_jump_$sectionKey")
                             )
                         }
                     }
@@ -345,7 +377,7 @@ fun SettingsScreen(
             }
 
             // Item 1: Fluxo de Leitura, Layout & Interface
-            item {
+            item(key = "sec_flow") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -409,6 +441,14 @@ fun SettingsScreen(
                         HorizontalDivider(color = theme.outline.copy(alpha = 0.2f))
 
                         SettingsSwitchRow(
+                            title = "Lembrar último local ao abrir",
+                            subtitle = "Reabre automaticamente a última aba ou livro onde você estava",
+                            checked = preferences.rememberLastLocation,
+                            onCheckedChange = onRememberLastLocationChange,
+                            tag = "settings_switch_remember_last_location"
+                        )
+
+                        SettingsSwitchRow(
                             title = "Ocultar abas ao ler o livro",
                             subtitle = "Esconde as abas do app e do leitor durante a leitura; toque no texto para exibir",
                             checked = preferences.autoHideTabsOnRead,
@@ -436,7 +476,7 @@ fun SettingsScreen(
             }
 
             // Item 2: Edição & Formatação Completa do Texto
-            item {
+            item(key = "sec_text") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -606,7 +646,7 @@ fun SettingsScreen(
             }
 
             // Item 3: Rolagem Automática (Autoscroll)
-            item {
+            item(key = "sec_autoscroll") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -650,7 +690,7 @@ fun SettingsScreen(
             }
 
             // Item 4: Temas, Cores Glow & Fontes
-            item {
+            item(key = "sec_themes") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -957,7 +997,7 @@ fun SettingsScreen(
             }
 
             // Item 5: Cores Vivas, Estilos de Sublinhado & Misturador de Cores
-            item {
+            item(key = "sec_colors") {
                 HighlightColorAndMixerCard(
                     defaultStyle = preferences.defaultHighlightStyle,
                     highlightOpacity = preferences.highlightOpacity,
@@ -970,7 +1010,7 @@ fun SettingsScreen(
             }
 
             // Item 6: Narração, Tradução & Gerenciador TTS
-            item {
+            item(key = "sec_tts") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -1746,38 +1786,8 @@ fun SettingsScreen(
                     }
                 }
             }
-            if (showConfirmClearOfflineAudio) {
-                item {
-                    AlertDialog(
-                        onDismissRequest = { showConfirmClearOfflineAudio = false },
-                        title = { Text("Limpar todos os áudios offline?") },
-                        text = {
-                            Text(
-                                "Isso vai remover todos os capítulos baixados com destaque (${OfflineAudioMetadataStore.formatBytesLabel(totalOfflineAudioBytes)}). Seus livros e marcações permanecem salvos."
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    showConfirmClearOfflineAudio = false
-                                    onClearAllOfflineAudio()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                            ) {
-                                Text("Limpar tudo")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showConfirmClearOfflineAudio = false }) {
-                                Text("Cancelar")
-                            }
-                        }
-                    )
-                }
-            }
-
-            // Skipped TTS Words card
-            item {
+            // Item 7: Skipped TTS Words card
+            item(key = "sec_skipped_words") {
                 var newSkippedWord by remember { mutableStateOf("") }
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -1880,8 +1890,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Standalone Translator card (separate from AI)
-            item {
+            // Item 8: Standalone Translator card (separate from AI)
+            item(key = "sec_translator") {
                 val translatorEngines = listOf(
                     "AUTO" to "Auto",
                     "GOOGLE_WEB" to "Google",
@@ -2006,8 +2016,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 7: Inteligência Artificial (Escolha do Usuário: OpenRouter, OpenAI, Claude, Groq, Gemini)
-            item {
+            // Item 9: Inteligência Artificial (Escolha do Usuário: OpenRouter, OpenAI, Claude, Groq, Gemini)
+            item(key = "sec_ai") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -2412,8 +2422,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 8: Biblioteca & Página Inicial
-            item {
+            // Item 10: Biblioteca & Página Inicial
+            item(key = "sec_library") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -2598,8 +2608,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Item 9: Optional Google Account & Cloud Sync
-            item {
+            // Item 11: Optional Google Account & Cloud Sync
+            item(key = "sec_cloud") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
@@ -2724,6 +2734,34 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showConfirmClearOfflineAudio) {
+        AlertDialog(
+            onDismissRequest = { showConfirmClearOfflineAudio = false },
+            title = { Text("Limpar todos os áudios offline?") },
+            text = {
+                Text(
+                    "Isso vai remover todos os capítulos baixados com destaque (${OfflineAudioMetadataStore.formatBytesLabel(totalOfflineAudioBytes)}). Seus livros e marcações permanecem salvos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmClearOfflineAudio = false
+                        onClearAllOfflineAudio()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Limpar tudo")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmClearOfflineAudio = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     if (showConfirmDeleteAccount) {

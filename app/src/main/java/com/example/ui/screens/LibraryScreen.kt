@@ -273,6 +273,7 @@ fun LibraryScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
+                    .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
             ) {
                 val isWide = maxWidth >= 640.dp
                 val columns = preferences.libraryLayoutMode.gridColumnCount(

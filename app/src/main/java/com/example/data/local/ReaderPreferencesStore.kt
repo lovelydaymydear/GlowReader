@@ -339,6 +339,9 @@ data class ReaderPreferences(
     val tapWordQuickMenuEnabled: Boolean = false,
     val autoHideTabsOnRead: Boolean = false,
     val appNavBarCollapsed: Boolean = false,
+    val rememberLastLocation: Boolean = false,
+    val lastAppTab: String = "LIBRARY",
+    val lastBookId: String? = null,
     val showPageFrame: Boolean = false,
     val underlineHighlightIds: Set<String> = emptySet(),
     val highlightMarkStyles: Map<String, HighlightMarkStyle> = emptyMap(),
@@ -439,6 +442,9 @@ class ReaderPreferencesStore(private val context: Context) {
         val TAP_WORD_QUICK_MENU = booleanPreferencesKey("tap_word_quick_menu_enabled")
         val AUTO_HIDE_TABS_ON_READ = booleanPreferencesKey("auto_hide_tabs_on_read")
         val APP_NAV_BAR_COLLAPSED = booleanPreferencesKey("app_nav_bar_collapsed")
+        val REMEMBER_LAST_LOCATION = booleanPreferencesKey("remember_last_location")
+        val LAST_APP_TAB = stringPreferencesKey("last_app_tab")
+        val LAST_BOOK_ID = stringPreferencesKey("last_book_id")
         val SHOW_PAGE_FRAME = booleanPreferencesKey("show_page_frame")
         val UNDERLINE_IDS = stringSetPreferencesKey("underline_highlight_ids")
         val HIGHLIGHT_MARK_STYLES = stringPreferencesKey("highlight_mark_styles_json")
@@ -506,6 +512,104 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     private val appContext: Context = context.applicationContext
+    private val bootPrefs by lazy {
+        appContext.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    fun readBootPreferences(): ReaderPreferences {
+        val theme = ReaderThemeMode.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_THEME_MODE, null)
+        } ?: ReaderThemeMode.AURORA_GLOW
+        val accent = AccentColorOption.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_ACCENT_COLOR, null)
+        } ?: AccentColorOption.THEME_DEFAULT
+        val layoutStyle = ReaderLayoutStyle.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_LAYOUT_STYLE, null)
+        } ?: ReaderLayoutStyle.GLOW_GLASS
+        val tabPos = AppTabPosition.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_TAB_POSITION, null)
+        } ?: AppTabPosition.AUTO_BY_LAYOUT
+        val iconPack = AppIconPack.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_ICON_PACK, null)
+        } ?: AppIconPack.AUTO_BY_LAYOUT
+        val playerStyle = PlayerVisualStyle.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_PLAYER_STYLE, null)
+        } ?: PlayerVisualStyle.AUTO_BY_LAYOUT
+        val libraryLayout = LibraryLayoutMode.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_LIBRARY_LAYOUT, null)
+        } ?: LibraryLayoutMode.GRID
+        val uiFont = UiFontOption.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_UI_FONT_OPTION, null)
+        } ?: UiFontOption.SYSTEM_DEFAULT
+        val uiFontScale = bootPrefs.getFloat(BOOT_UI_FONT_SCALE, 1.0f)
+            .safeFiniteCoerced(1.0f, 0.80f, 1.40f)
+        val uiIconScale = bootPrefs.getFloat(BOOT_UI_ICON_SCALE, 1.0f)
+            .safeFiniteCoerced(1.0f, 0.75f, 1.45f)
+        val navCollapsed = bootPrefs.getBoolean(BOOT_NAV_COLLAPSED, false)
+        val rememberLoc = bootPrefs.getBoolean(BOOT_REMEMBER_LAST_LOC, false)
+        val lastTab = bootPrefs.getString(BOOT_LAST_APP_TAB, "LIBRARY") ?: "LIBRARY"
+        val lastBook = bootPrefs.getString(BOOT_LAST_BOOK_ID, null)?.takeIf { it.isNotBlank() }
+        return ReaderPreferences(
+            themeMode = theme,
+            accentColor = accent,
+            readerLayoutStyle = layoutStyle,
+            appTabPosition = tabPos,
+            appIconPack = iconPack,
+            playerVisualStyle = playerStyle,
+            libraryLayoutMode = libraryLayout,
+            uiFontOption = uiFont,
+            uiFontScale = uiFontScale,
+            uiIconScale = uiIconScale,
+            appNavBarCollapsed = navCollapsed,
+            rememberLastLocation = rememberLoc,
+            lastAppTab = lastTab,
+            lastBookId = lastBook
+        )
+    }
+
+    fun readLastBookCoverHex(): String? =
+        bootPrefs.getString(BOOT_LAST_COVER_HEX, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLastBookCoverHex(hex: String?) {
+        val clean = hex?.trim()?.takeIf { it.isNotBlank() }
+        if (readLastBookCoverHex() == clean) return
+        bootPrefs.edit().apply {
+            if (clean == null) remove(BOOT_LAST_COVER_HEX)
+            else putString(BOOT_LAST_COVER_HEX, clean)
+        }.apply()
+    }
+
+    fun saveLastAppLocationFast(tabName: String, bookId: String?) {
+        val cleanTab = tabName.trim().ifBlank { "LIBRARY" }
+        val cleanBook = bookId?.trim()?.takeIf { it.isNotBlank() }
+        bootPrefs.edit().apply {
+            putString(BOOT_LAST_APP_TAB, cleanTab)
+            if (cleanBook == null) remove(BOOT_LAST_BOOK_ID)
+            else putString(BOOT_LAST_BOOK_ID, cleanBook)
+        }.apply()
+    }
+
+    private fun syncBootSnapshot(prefs: ReaderPreferences) {
+        bootPrefs.edit()
+            .putString(BOOT_THEME_MODE, prefs.themeMode.name)
+            .putString(BOOT_ACCENT_COLOR, prefs.accentColor.name)
+            .putString(BOOT_LAYOUT_STYLE, prefs.readerLayoutStyle.name)
+            .putString(BOOT_TAB_POSITION, prefs.appTabPosition.name)
+            .putString(BOOT_ICON_PACK, prefs.appIconPack.name)
+            .putString(BOOT_PLAYER_STYLE, prefs.playerVisualStyle.name)
+            .putString(BOOT_LIBRARY_LAYOUT, prefs.libraryLayoutMode.name)
+            .putString(BOOT_UI_FONT_OPTION, prefs.uiFontOption.name)
+            .putFloat(BOOT_UI_FONT_SCALE, prefs.uiFontScale)
+            .putFloat(BOOT_UI_ICON_SCALE, prefs.uiIconScale)
+            .putBoolean(BOOT_NAV_COLLAPSED, prefs.appNavBarCollapsed)
+            .putBoolean(BOOT_REMEMBER_LAST_LOC, prefs.rememberLastLocation)
+            .putString(BOOT_LAST_APP_TAB, prefs.lastAppTab)
+            .apply {
+                if (prefs.lastBookId.isNullOrBlank()) remove(BOOT_LAST_BOOK_ID)
+                else putString(BOOT_LAST_BOOK_ID, prefs.lastBookId)
+            }
+            .apply()
+    }
 
     val preferences: Flow<ReaderPreferences> = appContext.readerDataStore.data
         .catch { exception ->
@@ -647,6 +751,9 @@ class ReaderPreferencesStore(private val context: Context) {
             tapWordQuickMenuEnabled = prefs[Keys.TAP_WORD_QUICK_MENU] ?: false,
             autoHideTabsOnRead = prefs[Keys.AUTO_HIDE_TABS_ON_READ] ?: false,
             appNavBarCollapsed = prefs[Keys.APP_NAV_BAR_COLLAPSED] ?: false,
+            rememberLastLocation = prefs[Keys.REMEMBER_LAST_LOCATION] ?: false,
+            lastAppTab = prefs[Keys.LAST_APP_TAB]?.takeIf { it.isNotBlank() } ?: "LIBRARY",
+            lastBookId = prefs[Keys.LAST_BOOK_ID]?.takeIf { it.isNotBlank() },
             showPageFrame = prefs[Keys.SHOW_PAGE_FRAME] ?: false,
             underlineHighlightIds = legacyUnderlineIds,
             highlightMarkStyles = parsedStyles,
@@ -713,14 +820,18 @@ class ReaderPreferencesStore(private val context: Context) {
             aiSettings = aiSettings,
             lastListenedPositions = parseListenedPositionsJson(prefs[Keys.LAST_LISTENED_POSITIONS_JSON]),
             bookVoiceProfiles = parseBookVoiceProfilesJson(prefs[Keys.BOOK_VOICE_PROFILES_JSON])
-        )
+        ).also { resolved ->
+            runCatching { syncBootSnapshot(resolved) }
+        }
     }
 
     suspend fun setThemeMode(mode: ReaderThemeMode) {
+        bootPrefs.edit().putString(BOOT_THEME_MODE, mode.name).apply()
         context.readerDataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
     suspend fun setAccentColor(option: AccentColorOption) {
+        bootPrefs.edit().putString(BOOT_ACCENT_COLOR, option.name).apply()
         context.readerDataStore.edit { it[Keys.ACCENT_COLOR] = option.name }
     }
 
@@ -777,6 +888,12 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setReaderLayoutStyle(style: ReaderLayoutStyle) {
+        bootPrefs.edit()
+            .putString(BOOT_LAYOUT_STYLE, style.name)
+            .putString(BOOT_TAB_POSITION, AppTabPosition.AUTO_BY_LAYOUT.name)
+            .putString(BOOT_ICON_PACK, AppIconPack.AUTO_BY_LAYOUT.name)
+            .putString(BOOT_PLAYER_STYLE, PlayerVisualStyle.AUTO_BY_LAYOUT.name)
+            .apply()
         context.readerDataStore.edit {
             it[Keys.READER_LAYOUT_STYLE] = style.name
             it[Keys.APP_TAB_POSITION] = AppTabPosition.AUTO_BY_LAYOUT.name
@@ -786,18 +903,22 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setAppTabPosition(position: AppTabPosition) {
+        bootPrefs.edit().putString(BOOT_TAB_POSITION, position.name).apply()
         context.readerDataStore.edit { it[Keys.APP_TAB_POSITION] = position.name }
     }
 
     suspend fun setAppIconPack(pack: AppIconPack) {
+        bootPrefs.edit().putString(BOOT_ICON_PACK, pack.name).apply()
         context.readerDataStore.edit { it[Keys.APP_ICON_PACK] = pack.name }
     }
 
     suspend fun setPlayerVisualStyle(style: PlayerVisualStyle) {
+        bootPrefs.edit().putString(BOOT_PLAYER_STYLE, style.name).apply()
         context.readerDataStore.edit { it[Keys.PLAYER_VISUAL_STYLE] = style.name }
     }
 
     suspend fun setLibraryLayoutMode(mode: LibraryLayoutMode) {
+        bootPrefs.edit().putString(BOOT_LIBRARY_LAYOUT, mode.name).apply()
         context.readerDataStore.edit { it[Keys.LIBRARY_LAYOUT_MODE] = mode.name }
     }
 
@@ -894,7 +1015,24 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setAppNavBarCollapsed(collapsed: Boolean) {
+        bootPrefs.edit().putBoolean(BOOT_NAV_COLLAPSED, collapsed).apply()
         appContext.readerDataStore.edit { it[Keys.APP_NAV_BAR_COLLAPSED] = collapsed }
+    }
+
+    suspend fun setRememberLastLocation(enabled: Boolean) {
+        bootPrefs.edit().putBoolean(BOOT_REMEMBER_LAST_LOC, enabled).apply()
+        appContext.readerDataStore.edit { it[Keys.REMEMBER_LAST_LOCATION] = enabled }
+    }
+
+    suspend fun saveLastAppLocation(tabName: String, bookId: String?) {
+        val cleanTab = tabName.trim().ifBlank { "LIBRARY" }
+        val cleanBook = bookId?.trim()?.takeIf { it.isNotBlank() }
+        saveLastAppLocationFast(cleanTab, cleanBook)
+        appContext.readerDataStore.edit {
+            it[Keys.LAST_APP_TAB] = cleanTab
+            if (cleanBook == null) it.remove(Keys.LAST_BOOK_ID)
+            else it[Keys.LAST_BOOK_ID] = cleanBook
+        }
     }
 
     suspend fun setShowPageFrame(show: Boolean) {
@@ -1056,15 +1194,20 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     suspend fun setUiFontOption(option: UiFontOption) {
+        bootPrefs.edit().putString(BOOT_UI_FONT_OPTION, option.name).apply()
         context.readerDataStore.edit { it[Keys.UI_FONT_OPTION] = option.name }
     }
 
     suspend fun setUiFontScale(scale: Float) {
-        context.readerDataStore.edit { it[Keys.UI_FONT_SCALE] = scale.safeFiniteCoerced(1.0f, 0.80f, 1.40f) }
+        val coerced = scale.safeFiniteCoerced(1.0f, 0.80f, 1.40f)
+        bootPrefs.edit().putFloat(BOOT_UI_FONT_SCALE, coerced).apply()
+        context.readerDataStore.edit { it[Keys.UI_FONT_SCALE] = coerced }
     }
 
     suspend fun setUiIconScale(scale: Float) {
-        context.readerDataStore.edit { it[Keys.UI_ICON_SCALE] = scale.safeFiniteCoerced(1.0f, 0.75f, 1.45f) }
+        val coerced = scale.safeFiniteCoerced(1.0f, 0.75f, 1.45f)
+        bootPrefs.edit().putFloat(BOOT_UI_ICON_SCALE, coerced).apply()
+        context.readerDataStore.edit { it[Keys.UI_ICON_SCALE] = coerced }
     }
 
     suspend fun setTtsRate(rate: Float) {
@@ -1651,6 +1794,23 @@ class ReaderPreferencesStore(private val context: Context) {
     }
 
     companion object {
+        private const val BOOT_PREFS_NAME = "glowreader_boot_prefs"
+        private const val BOOT_THEME_MODE = "theme_mode"
+        private const val BOOT_ACCENT_COLOR = "accent_color"
+        private const val BOOT_LAYOUT_STYLE = "reader_layout_style"
+        private const val BOOT_TAB_POSITION = "app_tab_position"
+        private const val BOOT_ICON_PACK = "app_icon_pack"
+        private const val BOOT_PLAYER_STYLE = "player_visual_style"
+        private const val BOOT_LIBRARY_LAYOUT = "library_layout_mode"
+        private const val BOOT_UI_FONT_OPTION = "ui_font_option"
+        private const val BOOT_UI_FONT_SCALE = "ui_font_scale"
+        private const val BOOT_UI_ICON_SCALE = "ui_icon_scale"
+        private const val BOOT_NAV_COLLAPSED = "app_nav_bar_collapsed"
+        private const val BOOT_REMEMBER_LAST_LOC = "remember_last_location"
+        private const val BOOT_LAST_APP_TAB = "last_app_tab"
+        private const val BOOT_LAST_BOOK_ID = "last_book_id"
+        private const val BOOT_LAST_COVER_HEX = "last_book_cover_hex"
+
         fun parseListenedPositionsJson(raw: String?): Map<String, BookListenedPosition> {
             if (raw.isNullOrBlank()) return emptyMap()
             return runCatching {

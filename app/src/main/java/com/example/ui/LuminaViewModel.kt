@@ -254,9 +254,13 @@ class LuminaViewModel(
         .catch { err ->
             if (err is CancellationException) throw err
             Log.e(TAG, "Preferences flow error", err)
-            emit(ReaderPreferences())
+            emit(prefsStore.readBootPreferences())
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ReaderPreferences())
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            runCatching { prefsStore.readBootPreferences() }.getOrDefault(ReaderPreferences())
+        )
 
     val books: StateFlow<List<BookEntity>> = dao.observeBooks()
         .catch { err ->
@@ -4146,11 +4150,17 @@ class LuminaViewModel(
     }
 
     fun setReaderLayoutStyle(style: ReaderLayoutStyle) {
-        viewModelScope.launch { prefsStore.setReaderLayoutStyle(style) }
+        viewModelScope.launch {
+            prefsStore.setReaderLayoutStyle(style)
+            prefsStore.setAppNavBarCollapsed(false)
+        }
     }
 
     fun setAppTabPosition(position: AppTabPosition) {
-        viewModelScope.launch { prefsStore.setAppTabPosition(position) }
+        viewModelScope.launch {
+            prefsStore.setAppTabPosition(position)
+            prefsStore.setAppNavBarCollapsed(false)
+        }
     }
 
     fun setAppIconPack(pack: AppIconPack) {
@@ -4237,6 +4247,19 @@ class LuminaViewModel(
 
     fun setAppNavBarCollapsed(collapsed: Boolean) {
         viewModelScope.launch { prefsStore.setAppNavBarCollapsed(collapsed) }
+    }
+
+    fun setRememberLastLocation(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setRememberLastLocation(enabled) }
+    }
+
+    fun saveLastAppLocation(tabName: String, bookId: String?) {
+        prefsStore.saveLastAppLocationFast(tabName, bookId)
+        viewModelScope.launch { prefsStore.saveLastAppLocation(tabName, bookId) }
+    }
+
+    fun saveLastBookCoverHex(hex: String?) {
+        prefsStore.saveLastBookCoverHex(hex)
     }
 
     fun refreshNotificationsAfterPermissionGranted() {

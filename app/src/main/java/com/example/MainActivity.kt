@@ -3,9 +3,11 @@ package com.example
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -89,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -96,6 +99,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -140,6 +144,7 @@ import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.LuminaLeitorTheme
 import com.example.ui.theme.OuterChromeInsetsState
+import com.example.ui.theme.resolveReaderTheme
 import com.example.ui.theme.scaledIconSize
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -180,18 +185,50 @@ class MainActivity : ComponentActivity() {
 
         runCatching { configureAppCheck(this, intent) }
 
+        val initialPrefsStore = runCatching { ReaderPreferencesStore(applicationContext) }.getOrNull()
+        val initialBootPrefs = initialPrefsStore?.readBootPreferences() ?: ReaderPreferences()
+        val initialBootCoverHex = initialPrefsStore?.readLastBookCoverHex()
+        val initialResolvedTheme = resolveReaderTheme(
+            themeMode = initialBootPrefs.themeMode,
+            accentOption = initialBootPrefs.accentColor,
+            bookCoverColorHex = initialBootCoverHex
+        )
+        runCatching {
+            window.setBackgroundDrawable(ColorDrawable(initialResolvedTheme.background.toArgb()))
+            WindowCompat.getInsetsController(window, window.decorView)?.apply {
+                isAppearanceLightStatusBars = !initialResolvedTheme.isDark
+                isAppearanceLightNavigationBars = !initialResolvedTheme.isDark
+            }
+        }
+
         enableEdgeToEdge()
         runCatching { parseIncomingIntent(intent) }
 
         setContent {
-            val prefsStore = remember(applicationContext) {
-                runCatching { ReaderPreferencesStore(applicationContext) }.getOrNull()
-            }
+            val prefsStore = remember(applicationContext) { initialPrefsStore }
+            val bootPrefs = remember { initialBootPrefs }
             val loadedPrefs by (prefsStore?.preferences?.collectAsStateWithLifecycle(
                 initialValue = null
             ) ?: remember { mutableStateOf<ReaderPreferences?>(null) })
-            val prefs = loadedPrefs ?: ReaderPreferences()
-            var activeBookCoverHex by remember { mutableStateOf<String?>(null) }
+            val prefs = loadedPrefs ?: bootPrefs
+            var activeBookCoverHex by remember { mutableStateOf(initialBootCoverHex) }
+
+            val activeResolvedTheme = remember(prefs.themeMode, prefs.accentColor, activeBookCoverHex) {
+                resolveReaderTheme(
+                    themeMode = prefs.themeMode,
+                    accentOption = prefs.accentColor,
+                    bookCoverColorHex = activeBookCoverHex
+                )
+            }
+            LaunchedEffect(activeResolvedTheme.background, activeResolvedTheme.isDark) {
+                runCatching {
+                    window.setBackgroundDrawable(ColorDrawable(activeResolvedTheme.background.toArgb()))
+                    WindowCompat.getInsetsController(window, window.decorView)?.apply {
+                        isAppearanceLightStatusBars = !activeResolvedTheme.isDark
+                        isAppearanceLightNavigationBars = !activeResolvedTheme.isDark
+                    }
+                }
+            }
 
             LuminaLeitorTheme(
                 themeMode = prefs.themeMode,
@@ -208,11 +245,15 @@ class MainActivity : ComponentActivity() {
                 if (prefsStore != null) {
                     AppContent(
                         prefsStore = prefsStore,
-                        persistedNavBarCollapsed = loadedPrefs?.appNavBarCollapsed,
+                        bootPrefs = bootPrefs,
+                        persistedNavBarCollapsed = loadedPrefs?.appNavBarCollapsed ?: bootPrefs.appNavBarCollapsed,
                         pendingExternalUri = pendingExternalUri,
                         pendingSharedUrl = pendingSharedUrl,
                         pendingReminderAction = pendingReminderAction,
-                        onActiveBookCoverHexChange = { activeBookCoverHex = it },
+                        onActiveBookCoverHexChange = {
+                            activeBookCoverHex = it
+                            prefsStore.saveLastBookCoverHex(it)
+                        },
                         onConsumeIncoming = {
                             pendingExternalUri = null
                             pendingSharedUrl = null
@@ -297,6 +338,7 @@ private fun StartupErrorFallback(message: String) {
 @Composable
 private fun AppContent(
     prefsStore: ReaderPreferencesStore,
+    bootPrefs: ReaderPreferences,
     persistedNavBarCollapsed: Boolean?,
     pendingExternalUri: Uri?,
     pendingSharedUrl: String?,
@@ -391,6 +433,7 @@ private fun AppContent(
     LuminaMainShell(
         isSignedIn = currentUser != null,
         userEmail = currentUser?.email,
+        bootPrefs = bootPrefs,
         persistedNavBarCollapsed = persistedNavBarCollapsed,
         onRequestSignIn = { showOptionalSignInSheet = true },
         viewModel = vm,
@@ -413,6 +456,7 @@ private fun AppContent(
 private fun LuminaMainShell(
     isSignedIn: Boolean,
     userEmail: String?,
+    bootPrefs: ReaderPreferences,
     persistedNavBarCollapsed: Boolean?,
     onRequestSignIn: () -> Unit,
     viewModel: LuminaViewModel,
@@ -428,7 +472,25 @@ private fun LuminaMainShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val theme = LocalReaderTheme.current
 
-    var currentTab by remember { mutableStateOf(AppTab.LIBRARY) }
+    val hasIncomingOverride = pendingExternalUri != null ||
+        !pendingSharedUrl.isNullOrBlank() ||
+        pendingReminderAction != null
+    val initialRestoredTab = remember {
+        if (!hasIncomingOverride && bootPrefs.rememberLastLocation) {
+            AppTab.entries.firstOrNull { it.name == bootPrefs.lastAppTab } ?: AppTab.LIBRARY
+        } else {
+            AppTab.LIBRARY
+        }
+    }
+    var currentTab by remember { mutableStateOf(initialRestoredTab) }
+    var lastLocationRestored by remember {
+        mutableStateOf(
+            hasIncomingOverride ||
+                !bootPrefs.rememberLastLocation ||
+                bootPrefs.lastAppTab != AppTab.READER.name ||
+                bootPrefs.lastBookId.isNullOrBlank()
+        )
+    }
     var exportSheetBook by remember { mutableStateOf<BookEntity?>(null) }
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
@@ -490,7 +552,34 @@ private fun LuminaMainShell(
 
     val resolvedCoverHex = activeBook?.coverColorHex ?: books.firstOrNull()?.coverColorHex
     LaunchedEffect(resolvedCoverHex) {
-        onActiveBookCoverHexChange(resolvedCoverHex)
+        if (!resolvedCoverHex.isNullOrBlank()) {
+            onActiveBookCoverHexChange(resolvedCoverHex)
+        }
+    }
+
+    LaunchedEffect(books, lastLocationRestored) {
+        if (!lastLocationRestored) {
+            val targetBookId = bootPrefs.lastBookId
+            if (!targetBookId.isNullOrBlank()) {
+                val exists = books.any { it.id == targetBookId }
+                if (exists) {
+                    viewModel.openBook(targetBookId)
+                    currentTab = AppTab.READER
+                    lastLocationRestored = true
+                } else if (books.isNotEmpty()) {
+                    currentTab = AppTab.LIBRARY
+                    lastLocationRestored = true
+                }
+            } else {
+                lastLocationRestored = true
+            }
+        }
+    }
+
+    LaunchedEffect(currentTab, activeBook?.id, lastLocationRestored) {
+        if (lastLocationRestored) {
+            viewModel.saveLastAppLocation(currentTab.name, activeBook?.id)
+        }
     }
 
     val preloadProgress by DownloadNotificationBridge.preloadProgress.collectAsStateWithLifecycle()
@@ -906,20 +995,35 @@ private fun LuminaMainShell(
             isAudiobookFullActive ||
             (currentTab == AppTab.READER && preferences.autoHideTabsOnRead)
         val effectivePos = layoutProfile.effectiveTabPosition
+        val isTopMode = effectivePos == AppTabPosition.TOP_BAR
+        val isSideMode = effectivePos == AppTabPosition.SIDE_RAIL ||
+            (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)
+        val canShowCollapsedHandle = areNavPrefsLoaded &&
+            isAppNavBarCollapsed &&
+            !isAudiobookFullActive &&
+            currentTab != AppTab.READER
 
-        val showOuterTopBar = !hideOuterNav && effectivePos == AppTabPosition.TOP_BAR
-        val showOuterSideRail = !hideOuterNav && (
-            effectivePos == AppTabPosition.SIDE_RAIL ||
-                (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)
-            )
+        val showOuterTopBar = !hideOuterNav && isTopMode
+        val showOuterSideRail = !hideOuterNav && !isTopMode && isSideMode
         val showOuterBottomBar = !hideOuterNav && !showOuterTopBar && !showOuterSideRail
         val useFloatingBottomPill = showOuterBottomBar && effectivePos == AppTabPosition.BOTTOM_FLOATING_PILL
 
-        val chromeInsetsState = remember(showOuterTopBar, showOuterBottomBar, showOuterSideRail) {
+        val showCollapsedTopHandle = canShowCollapsedHandle && isTopMode
+        val showCollapsedSideHandle = canShowCollapsedHandle && !isTopMode && isSideMode
+        val showCollapsedBottomHandle = canShowCollapsedHandle && !showCollapsedTopHandle && !showCollapsedSideHandle
+
+        val chromeInsetsState = remember(
+            showOuterTopBar,
+            showCollapsedTopHandle,
+            showOuterBottomBar,
+            showCollapsedBottomHandle,
+            showOuterSideRail,
+            showCollapsedSideHandle
+        ) {
             OuterChromeInsetsState(
-                hasOuterTopBar = showOuterTopBar,
-                hasOuterBottomBar = showOuterBottomBar,
-                hasOuterSideRail = showOuterSideRail
+                hasOuterTopBar = showOuterTopBar || showCollapsedTopHandle,
+                hasOuterBottomBar = showOuterBottomBar || showCollapsedBottomHandle,
+                hasOuterSideRail = showOuterSideRail || showCollapsedSideHandle
             )
         }
 
@@ -930,35 +1034,55 @@ private fun LuminaMainShell(
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
-                        AnimatedVisibility(
-                            visible = showOuterTopBar,
-                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            TopAppTabNavigationBar(
-                                currentTab = currentTab,
-                                onSelectTab = { currentTab = it },
-                                onCollapseNav = { setAppNavBarCollapsed(true) }
-                            )
-                        }
-                    },
-                    bottomBar = {
-                        AnimatedVisibility(
-                            visible = showOuterBottomBar,
-                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            if (useFloatingBottomPill) {
-                                FloatingCapsuleAppBar(
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AnimatedVisibility(
+                                visible = showOuterTopBar,
+                                enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                TopAppTabNavigationBar(
                                     currentTab = currentTab,
                                     onSelectTab = { currentTab = it },
                                     onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
-                            } else {
-                                BottomMainNavigationBar(
+                            }
+                            if (showCollapsedTopHandle) {
+                                AppNavCollapsedEdgeBar(
                                     currentTab = currentTab,
+                                    isTopEdge = true,
                                     onSelectTab = { currentTab = it },
-                                    onCollapseNav = { setAppNavBarCollapsed(true) }
+                                    onRestoreNav = { setAppNavBarCollapsed(false) }
+                                )
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AnimatedVisibility(
+                                visible = showOuterBottomBar,
+                                enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                if (useFloatingBottomPill) {
+                                    FloatingCapsuleAppBar(
+                                        currentTab = currentTab,
+                                        onSelectTab = { currentTab = it },
+                                        onCollapseNav = { setAppNavBarCollapsed(true) }
+                                    )
+                                } else {
+                                    BottomMainNavigationBar(
+                                        currentTab = currentTab,
+                                        onSelectTab = { currentTab = it },
+                                        onCollapseNav = { setAppNavBarCollapsed(true) }
+                                    )
+                                }
+                            }
+                            if (showCollapsedBottomHandle) {
+                                AppNavCollapsedEdgeBar(
+                                    currentTab = currentTab,
+                                    isTopEdge = false,
+                                    onSelectTab = { currentTab = it },
+                                    onRestoreNav = { setAppNavBarCollapsed(false) }
                                 )
                             }
                         }
@@ -987,6 +1111,13 @@ private fun LuminaMainShell(
                                     onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             }
+                        }
+                        if (showCollapsedSideHandle) {
+                            AppNavCollapsedSideStrip(
+                                currentTab = currentTab,
+                                onSelectTab = { currentTab = it },
+                                onRestoreNav = { setAppNavBarCollapsed(false) }
+                            )
                         }
 
                         Column(
@@ -1241,22 +1372,6 @@ private fun LuminaMainShell(
                             }
                         }
                     }
-                }
-
-                if (areNavPrefsLoaded && isAppNavBarCollapsed && !isAudiobookFullActive && currentTab != AppTab.READER) {
-                    val isTopMode = effectivePos == AppTabPosition.TOP_BAR
-                    val isSideMode = effectivePos == AppTabPosition.SIDE_RAIL ||
-                        (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)
-                    AppNavDiscreetTrigger(
-                        currentTab = currentTab,
-                        isTopMode = isTopMode,
-                        isSideMode = isSideMode,
-                        onSelectTab = { currentTab = it },
-                        onRestoreNav = { setAppNavBarCollapsed(false) },
-                        modifier = Modifier.align(
-                            if (isTopMode) Alignment.TopEnd else Alignment.BottomEnd
-                        )
-                    )
                 }
             }
         }
@@ -1848,93 +1963,231 @@ private fun WideSideNavigationRail(
 }
 
 @Composable
-private fun AppNavDiscreetTrigger(
+private fun AppNavCollapsedEdgeBar(
     currentTab: AppTab,
-    isTopMode: Boolean,
-    isSideMode: Boolean,
+    isTopEdge: Boolean,
     onSelectTab: (AppTab) -> Unit,
-    onRestoreNav: () -> Unit,
-    modifier: Modifier = Modifier
+    onRestoreNav: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
     var showMenu by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = modifier
-            .then(
-                if (isTopMode) Modifier.statusBarsPadding().padding(top = 8.dp, end = 14.dp)
-                else if (isSideMode) Modifier.padding(start = 10.dp)
-                else Modifier.navigationBarsPadding().padding(bottom = 12.dp, end = 14.dp)
-            )
+    Surface(
+        color = theme.glassSurfaceStrong.copy(alpha = 0.94f),
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(if (isTopEdge) "collapsed_nav_top_bar" else "collapsed_nav_bottom_bar")
     ) {
-        Surface(
-            onClick = { showMenu = true },
-            color = theme.glassSurfaceStrong.copy(alpha = 0.85f),
-            shape = CircleShape,
-            border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.45f)),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .size(scaledIconSize(44.dp))
-                .testTag("restore_app_nav_pill")
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Menu rápido de navegação",
-                    tint = theme.primary,
-                    modifier = Modifier.size(scaledIconSize(22.dp))
-                )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!isTopEdge) {
+                HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.65f))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isTopEdge) Modifier.statusBarsPadding().padding(vertical = 2.dp)
+                        else Modifier.navigationBarsPadding().padding(vertical = 2.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    onClick = { showMenu = true },
+                    color = theme.primary.copy(alpha = 0.12f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("restore_app_nav_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = currentTab.icon(true, layoutProfile.appIcons),
+                            contentDescription = null,
+                            tint = theme.primary,
+                            modifier = Modifier.size(scaledIconSize(16.dp))
+                        )
+                        Text(
+                            text = currentTab.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = theme.primary,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = if (isTopEdge) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "Mostrar abas",
+                            tint = theme.primary,
+                            modifier = Modifier.size(scaledIconSize(18.dp))
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    modifier = Modifier
+                        .background(theme.glassSurfaceStrong)
+                        .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        val isSelected = currentTab == tab
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tab.label,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) theme.primary else theme.onSurface
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = tab.icon(isSelected, layoutProfile.appIcons),
+                                    contentDescription = null,
+                                    tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
+                                    modifier = Modifier.size(scaledIconSize(20.dp))
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onSelectTab(tab)
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = theme.glassBorder)
+                    DropdownMenuItem(
+                        text = { Text("Fixar Barra de Abas", color = theme.primary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.ViewAgenda,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(scaledIconSize(20.dp))
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            onRestoreNav()
+                        }
+                    )
+                }
+            }
+            if (isTopEdge) {
+                HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.65f))
             }
         }
+    }
+}
 
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = { showMenu = false },
-            modifier = Modifier
-                .background(theme.glassSurfaceStrong)
-                .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
-        ) {
-            AppTab.entries.forEach { tab ->
-                val isSelected = currentTab == tab
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = tab.label,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) theme.primary else theme.onSurface
-                        )
-                    },
-                    leadingIcon = {
+@Composable
+private fun AppNavCollapsedSideStrip(
+    currentTab: AppTab,
+    onSelectTab: (AppTab) -> Unit,
+    onRestoreNav: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val layoutProfile = LocalLayoutProfile.current
+    var showMenu by remember { mutableStateOf(false) }
+
+    Surface(
+        color = theme.glassSurfaceStrong.copy(alpha = 0.94f),
+        modifier = Modifier
+            .width(48.dp)
+            .fillMaxHeight()
+            .testTag("collapsed_nav_side_strip")
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("restore_app_nav_pill")
+                    ) {
                         Icon(
-                            imageVector = tab.icon(isSelected, layoutProfile.appIcons),
-                            contentDescription = null,
-                            tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(scaledIconSize(20.dp))
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Menu rápido de navegação",
+                            tint = theme.primary,
+                            modifier = Modifier.size(scaledIconSize(22.dp))
                         )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onSelectTab(tab)
                     }
-                )
-            }
-            HorizontalDivider(color = theme.glassBorder)
-            DropdownMenuItem(
-                text = { Text("Fixar Barra de Abas", color = theme.primary) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.ViewAgenda,
-                        contentDescription = null,
-                        tint = theme.primary,
-                        modifier = Modifier.size(scaledIconSize(20.dp))
-                    )
-                },
-                onClick = {
-                    showMenu = false
-                    onRestoreNav()
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        modifier = Modifier
+                            .background(theme.glassSurfaceStrong)
+                            .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
+                    ) {
+                        AppTab.entries.forEach { tab ->
+                            val isSelected = currentTab == tab
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = tab.label,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) theme.primary else theme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = tab.icon(isSelected, layoutProfile.appIcons),
+                                        contentDescription = null,
+                                        tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
+                                        modifier = Modifier.size(scaledIconSize(20.dp))
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onSelectTab(tab)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = theme.glassBorder)
+                        DropdownMenuItem(
+                            text = { Text("Fixar Barra de Abas", color = theme.primary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.ViewAgenda,
+                                    contentDescription = null,
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(scaledIconSize(20.dp))
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onRestoreNav()
+                            }
+                        )
+                    }
                 }
-            )
+                IconButton(
+                    onClick = onRestoreNav,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Mostrar abas",
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(22.dp))
+                    )
+                }
+            }
+            VerticalDivider(color = theme.glassBorder.copy(alpha = 0.65f))
         }
     }
 }
@@ -2462,6 +2715,7 @@ private fun SettingsTabHost(
         onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
         onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
         onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
+        onRememberLastLocationChange = { enabled -> viewModel.setRememberLastLocation(enabled) },
         onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
         onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
         onSelectFont = { font -> viewModel.setFontOption(font) },
