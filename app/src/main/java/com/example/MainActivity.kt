@@ -2096,6 +2096,7 @@ private fun ReaderTabHost(
         onExportChaptersAudio = onExportChaptersAudio,
         onExportChaptersAudioToFolder = onExportChaptersAudioToFolder,
         onCancelBatchDownload = bindings.cancelBatchDownload,
+        onCancelAndDiscardBatchDownload = bindings.cancelAndDiscardBatchDownload,
         onResumePausedBatchDownload = bindings.resumePausedBatchDownload,
         onDiscardPausedBatchDownload = bindings.discardPausedBatchDownload,
         onCycleSpeechRate = { bindings.cycleSpeechRate(preferences.ttsSpeechRate) },
@@ -2244,6 +2245,7 @@ private class ReaderHostBindings(
     val deleteChaptersOfflineAudio: (List<Int>) -> Unit = viewModel::deleteChaptersOfflineAudio
     val deleteBookOfflineAudio: () -> Unit = viewModel::deleteBookOfflineAudio
     val cancelBatchDownload: () -> Unit = viewModel::cancelBatchAudioDownload
+    val cancelAndDiscardBatchDownload: () -> Unit = viewModel::cancelAndDiscardBatchAudioDownload
     val resumePausedBatchDownload: () -> Unit = viewModel::resumePausedBatchAudioDownload
     val discardPausedBatchDownload: () -> Unit = viewModel::discardPausedBatchAudioDownload
     fun cycleSpeechRate(currentRate: Float) {

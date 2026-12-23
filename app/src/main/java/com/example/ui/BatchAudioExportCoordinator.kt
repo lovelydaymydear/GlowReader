@@ -208,6 +208,37 @@ internal class BatchAudioExportCoordinator(
         }
     }
 
+    /**
+     * Truly cancels all active and queued audio downloads/exports and clears any saved
+     * resume checkpoint so the job does not remain stuck as paused.
+     */
+    fun cancelAndDiscardAll() {
+        val notifId = activeNotifTaskId
+        clearPausedTask()
+        jobTokenCounter.incrementAndGet()
+        activeToken = 0L
+        externalToken = 0L
+        synchronized(queueLock) {
+            pendingQueue.clear()
+            isQueueRunning = false
+        }
+        activeJob?.cancel()
+        activeJob = null
+        externalJob?.cancel()
+        externalJob = null
+        externalState = null
+        if (notifId != null) {
+            DownloadNotificationBridge.completeTask(appContext, notifId)
+        }
+        activeNotifTaskId = null
+        audioState = BatchDownloadState()
+        publishState()
+        DownloadNotificationBridge.downloadScope.launch {
+            emitMessage("Download de áudio cancelado.")
+            ttsManager.releaseBackgroundDownloadEngine()
+        }
+    }
+
     fun resumePausedChapters() {
         val saved = pausedTask ?: loadPausedTask() ?: return
         DownloadNotificationBridge.downloadScope.launch {
@@ -342,7 +373,14 @@ internal class BatchAudioExportCoordinator(
         val audioDir = File(appContext.filesDir, "audiobooks")
         if (audioDir.exists() && audioDir.isDirectory) {
             audioDir.listFiles()?.forEach { f ->
-                if (f.isFile && (f.name.endsWith(".wav") || f.name.endsWith(".meta.json") || f.name.endsWith(".voice.txt"))) {
+                if (f.isFile && (
+                        f.name.endsWith(".wav") ||
+                        f.name.endsWith(".m4a") ||
+                        f.name.endsWith(".mp3") ||
+                        f.name.endsWith(".meta.json") ||
+                        f.name.endsWith(".voice.txt")
+                    )
+                ) {
                     val len = f.length().coerceAtLeast(0L)
                     if (runCatching { f.delete() }.getOrDefault(false)) {
                         freedBytes += len
@@ -384,7 +422,10 @@ internal class BatchAudioExportCoordinator(
         val audioDir = File(appContext.filesDir, "audiobooks")
         if (audioDir.exists() && audioDir.isDirectory) {
             audioDir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name.endsWith(".wav") && f.absolutePath !in activePaths) {
+                if (f.isFile &&
+                    (f.name.endsWith(".wav") || f.name.endsWith(".m4a") || f.name.endsWith(".mp3")) &&
+                    f.absolutePath !in activePaths
+                ) {
                     if (OfflineAudioMetadataStore.isExpired(f.lastModified(), retentionDays, nowMs)) {
                         freedBytes += OfflineAudioMetadataStore.deleteAudioAndSidecars(f.absolutePath)
                     }
@@ -571,7 +612,7 @@ internal class BatchAudioExportCoordinator(
                         dao.getChapterById(ch.id)?.audioFilePath
                     } ?: ch.audioFilePath
                     val alreadyValid = !freshPath.isNullOrBlank() &&
-                        AudioExportEngine.isValidWavFile(File(freshPath)) &&
+                        AudioExportEngine.isValidAudioFile(File(freshPath)) &&
                         ttsManager.isOfflineAudioMatchingCurrentVoice(freshPath)
                     if (alreadyValid) {
                         skippedCount++
@@ -630,7 +671,7 @@ internal class BatchAudioExportCoordinator(
                 )
                 res.onSuccess { (audioPath, timingsJson) ->
                     val audioFile = File(audioPath)
-                    if (!AudioExportEngine.isValidWavFile(audioFile)) {
+                    if (!AudioExportEngine.isValidAudioFile(audioFile)) {
                         failedCount++
                         if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                     } else {
@@ -742,7 +783,7 @@ internal class BatchAudioExportCoordinator(
                 val freshPath = withContext(Dispatchers.IO) {
                     dao.getChapterById(ch.id)?.audioFilePath
                 } ?: ch.audioFilePath
-                val existingFile = freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidWavFile(it) }
+                val existingFile = freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidAudioFile(it) }
                 if (existingFile != null) {
                     wavFiles.add(existingFile)
                 } else {
@@ -790,7 +831,7 @@ internal class BatchAudioExportCoordinator(
                     )
                     res.onSuccess { (audioPath, timingsJson) ->
                         val audioFile = File(audioPath)
-                        if (!AudioExportEngine.isValidWavFile(audioFile)) {
+                        if (!AudioExportEngine.isValidAudioFile(audioFile)) {
                             failedCount++
                             if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                         } else {
@@ -907,7 +948,7 @@ internal class BatchAudioExportCoordinator(
                 val freshPath = withContext(Dispatchers.IO) {
                     dao.getChapterById(ch.id)?.audioFilePath
                 } ?: ch.audioFilePath
-                val existingFile = freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidWavFile(it) }
+                val existingFile = freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidAudioFile(it) }
                 if (existingFile != null) {
                     chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, existingFile))
                 } else {
@@ -955,7 +996,7 @@ internal class BatchAudioExportCoordinator(
                     )
                     res.onSuccess { (audioPath, timingsJson) ->
                         val audioFile = File(audioPath)
-                        if (!AudioExportEngine.isValidWavFile(audioFile)) {
+                        if (!AudioExportEngine.isValidAudioFile(audioFile)) {
                             failedCount++
                             if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                         } else {

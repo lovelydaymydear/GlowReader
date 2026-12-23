@@ -3976,6 +3976,10 @@ class LuminaViewModel(
         batchAudioCoordinator.cancelAll()
     }
 
+    fun cancelAndDiscardBatchAudioDownload() {
+        batchAudioCoordinator.cancelAndDiscardAll()
+    }
+
     fun resumePausedBatchAudioDownload() {
         batchAudioCoordinator.resumePausedChapters()
     }

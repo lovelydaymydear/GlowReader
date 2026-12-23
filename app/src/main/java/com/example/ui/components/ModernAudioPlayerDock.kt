@@ -356,7 +356,7 @@ fun ModernAudiobookDock(
     }
 
     val hasOfflineAudio = remember(chapter.id, chapter.audioFilePath) {
-        !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
+        !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidAudioFile(File(chapter.audioFilePath))
     }
     val isThisChapterAudio = audioState.activeChapterId == chapter.id
     val isOfflineReady = hasOfflineAudio || (isThisChapterAudio && audioState.isOfflineAudioMode)

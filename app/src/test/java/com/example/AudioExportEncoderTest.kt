@@ -82,6 +82,67 @@ class AudioExportEncoderTest {
     }
 
     @Test
+    fun mp3Encoder_producesValidMpeg2Layer3Frames24k64k() {
+        val sampleRate = 24000
+        val totalSamples = 576 * 5 // 5 full MPEG-2 LSF frames
+        val pcm = ShortArray(totalSamples) { i ->
+            val phase = 2.0 * PI * 440.0 * i / sampleRate
+            (sin(phase) * 14000.0).toInt().toShort()
+        }
+
+        val baos = ByteArrayOutputStream()
+        var lastProgress = 0f
+        Mp3Encoder().encodePcm24kToMp364k(
+            pcmMono24000 = pcm,
+            output = baos,
+            id3Title = "Capítulo Compacto",
+            id3Artist = "Autor Teste",
+            onProgress = { p -> lastProgress = p }
+        )
+
+        val bytes = baos.toByteArray()
+        assertEquals(1f, lastProgress, 0.01f)
+        val id3BodySize = ((bytes[6].toInt() and 0x7F) shl 21) or
+            ((bytes[7].toInt() and 0x7F) shl 14) or
+            ((bytes[8].toInt() and 0x7F) shl 7) or
+            (bytes[9].toInt() and 0x7F)
+        val firstFrameOffset = 10 + id3BodySize
+        // Exact frame size for MPEG-2 LSF 24 kHz @ 64 kbps = 192 bytes * 5 = 960 bytes
+        assertEquals(firstFrameOffset + 192 * 5, bytes.size)
+
+        var offset = firstFrameOffset
+        var frameCount = 0
+        while (offset + 4 <= bytes.size) {
+            // MPEG-2 LSF Layer III no-CRC sync: 0xFF 0xF3
+            assertEquals("Expected sync byte 0 at $offset", 0xFF, bytes[offset].toInt() and 0xFF)
+            assertEquals("Expected sync byte 1 at $offset", 0xF3, bytes[offset + 1].toInt() and 0xFF)
+            val b2 = bytes[offset + 2].toInt() and 0xFF
+            val bitrateIdx = (b2 ushr 4) and 0x0F
+            val sampleRateIdx = (b2 ushr 2) and 0x03
+            val pad = (b2 ushr 1) and 1
+            assertEquals(8, bitrateIdx)    // 64 kbps
+            assertEquals(1, sampleRateIdx) // 24000 Hz
+            assertEquals(0, pad)
+            offset += 192
+            frameCount++
+        }
+        assertEquals(5, frameCount)
+    }
+
+    @Test
+    fun audioExportEngine_downsamples48kBytesTo24kShorts() {
+        val sampleCount48 = 960
+        val bb = ByteBuffer.allocate(sampleCount48 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until sampleCount48) {
+            bb.putShort((i * 10).coerceAtMost(Short.MAX_VALUE.toInt()).toShort())
+        }
+        val out24 = AudioExportEngine.downsample48kBytesTo24kShorts(bb.array())
+        assertEquals(sampleCount48 / 2, out24.size)
+        assertEquals(5, out24[0].toInt())
+        assertEquals(25, out24[1].toInt())
+    }
+
+    @Test
     fun audioExportEngine_parsesDownmixesAndResamplesStereoWav() {
         val srcRate = 22050
         val channels = 2

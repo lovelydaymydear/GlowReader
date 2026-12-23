@@ -313,7 +313,7 @@ fun AudiobookPlayerScreen(
         }
     }
     val hasOfflineAudio = remember(chapter.id, chapter.audioFilePath) {
-        !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(chapter.audioFilePath))
+        !chapter.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidAudioFile(File(chapter.audioFilePath))
     }
     val resolvedOfflineMeta = remember(chapter.id, chapter.audioFilePath, offlineAudioMeta, hasOfflineAudio) {
         if (!hasOfflineAudio) null

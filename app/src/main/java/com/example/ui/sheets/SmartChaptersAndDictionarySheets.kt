@@ -1363,7 +1363,7 @@ fun SmartIndexAndChaptersSheet(
     val theme = LocalReaderTheme.current
     var activeTab by remember { mutableIntStateOf(0) }
     val downloadedCount = remember(chapters) {
-        chapters.count { !it.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(it.audioFilePath)) }
+        chapters.count { !it.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidAudioFile(File(it.audioFilePath)) }
     }
     val chapterDurationsSec = remember(chapters, speechRate) {
         chapters.associate { ch ->
@@ -1597,7 +1597,7 @@ fun SmartIndexAndChaptersSheet(
                                         }
                                         val isDownloadingThis = downloadingChapterId != null && downloadingChapterId == ch.id
                                         val isDownloaded = remember(ch.id, ch.audioFilePath) {
-                                            !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(ch.audioFilePath))
+                                            !ch.audioFilePath.isNullOrBlank() && AudioExportEngine.isValidAudioFile(File(ch.audioFilePath))
                                         }
                                         val chMeta = remember(ch.id, ch.audioFilePath, offlineAudioMetaByChapterId) {
                                             if (!isDownloaded) null
@@ -1899,9 +1899,9 @@ internal fun estimateChapterRealDurationSec(
 ): Int {
     val safeRate = speechRate.coerceIn(0.5f, 3.0f)
     if (!audioFilePath.isNullOrBlank()) {
-        val wavSec = readWavDurationSecondsFast(audioFilePath)
-        if (wavSec > 0) {
-            return (wavSec / safeRate).roundToInt().coerceAtLeast(1)
+        val audioSec = AudioExportEngine.readAudioDurationSecondsFast(audioFilePath)
+        if (audioSec > 0f) {
+            return (audioSec / safeRate).roundToInt().coerceAtLeast(1)
         }
     }
     return estimateChapterTtsSeconds(text, safeRate, sentencePauseMs)

@@ -2278,7 +2278,7 @@ class TtsAudiobookManager(context: Context) {
     ): Boolean {
         if (wavPath.isNullOrBlank()) return false
         val wavFile = File(wavPath)
-        if (!AudioExportEngine.isValidWavFile(wavFile)) return false
+        if (!AudioExportEngine.isValidAudioFile(wavFile)) return false
         if (respectMismatchPreference && !preferLiveVoiceOnMismatch) return true
         val meta = OfflineAudioMetadataStore.readMeta("", wavFile.absolutePath)
         val curSig = currentVoiceSignature()
@@ -3597,7 +3597,9 @@ class TtsAudiobookManager(context: Context) {
         val exactBoundaries: List<MsWordBoundary>?,
         val leadingTrimmedMs: Long,
         val acousticMapping: SpokenTextMapping? = null,
-        val kittenTimings: List<com.example.engine.kitten.KittenWordTiming>? = null
+        val kittenTimings: List<com.example.engine.kitten.KittenWordTiming>? = null,
+        val durationMs: Long = 0L,
+        val precomputedAcousticTimings: List<WordTiming>? = null
     )
 
     private suspend fun createInitializedTtsInstance(
@@ -3962,7 +3964,7 @@ class TtsAudiobookManager(context: Context) {
             }
 
             val synthesizedParts: List<DownloadedSegmentPart> = if (usingRustNative) {
-                val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 4)
+                val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 6)
                 coroutineScope {
                     segments.mapIndexed { idx, segment ->
                         async(Dispatchers.IO) {
@@ -3972,13 +3974,15 @@ class TtsAudiobookManager(context: Context) {
                                 val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
                                 var exactBoundaries: List<MsWordBoundary>? = null
                                 var leadingTrimmedMsForSegment = 0L
+                                var segDurationMsKnown = 0L
 
                                 if (!hasSpeakableContent(spokenMapping.spokenText)) {
-                                    writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
+                                    writePcm16MonoWavFile(ByteArray(4800), AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                                    segDurationMsKnown = 100L
                                 } else {
                                     val voiceName = resolveMsVoiceForSegment(segment)
                                     // Prefer parallel Microsoft Edge WebSocket synthesis first so live Rust playback
-                                    // is never stalled and chapter downloads run 4x faster.
+                                    // is never stalled and chapter downloads run up to 6x faster.
                                     val msDirect = msClient.synthesizeSpeechToMp3WithBoundaries(
                                         text = spokenMapping.spokenText,
                                         voiceShortName = voiceName,
@@ -3987,7 +3991,11 @@ class TtsAudiobookManager(context: Context) {
                                     ).getOrNull()
                                     val pcm48 = msDirect?.mp3File?.let { MicrosoftTtsClient.decodeMp3ToMono48kPcm(it) }
                                     if (msDirect != null && pcm48 != null && pcm48.isNotEmpty()) {
-                                        writePcm16MonoWavFile(pcm48, NATIVE_PCM_SAMPLE_RATE, partFile)
+                                        val pcm24Shorts = AudioExportEngine.downsample48kBytesTo24kShorts(pcm48)
+                                        val pcm24Bytes = ByteArray(pcm24Shorts.size * 2)
+                                        ByteBuffer.wrap(pcm24Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm24Shorts)
+                                        writePcm16MonoWavFile(pcm24Bytes, AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                                        segDurationMsKnown = (pcm24Shorts.size * 1000L) / AudioExportEngine.TARGET_VOICE_SAMPLE_RATE
                                         exactBoundaries = msDirect.wordBoundaries.takeIf { it.isNotEmpty() }
                                     } else if (canRust) {
                                         val rustRes = synthesizeSegmentViaRustNativeToWav(
@@ -4041,7 +4049,8 @@ class TtsAudiobookManager(context: Context) {
                                     partFile = partFile,
                                     spokenMapping = spokenMapping,
                                     exactBoundaries = exactBoundaries,
-                                    leadingTrimmedMs = leadingTrimmedMsForSegment
+                                    leadingTrimmedMs = leadingTrimmedMsForSegment,
+                                    durationMs = segDurationMsKnown
                                 )
                             }
                         }
@@ -4053,6 +4062,8 @@ class TtsAudiobookManager(context: Context) {
                     tempFiles.add(partFile)
                     val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
                     var leadingTrimmedMsForSegment = 0L
+                    var segDurationMsKnown = 0L
+                    var precomputedAcoustic: List<WordTiming>? = null
                     var kittenTimingsForSegment: List<com.example.engine.kitten.KittenWordTiming>? = null
                     val neuralTimingMappingForSegment = if (usingNeuralOffline) {
                         neuralTimingMapping(spokenMapping, resolveNeuralVoiceForSegment(segment))
@@ -4061,7 +4072,8 @@ class TtsAudiobookManager(context: Context) {
                     if (usingNeuralOffline) {
                         val voiceId = resolveNeuralVoiceForSegment(segment)
                         if (!hasSpeakableContent(spokenMapping.spokenText)) {
-                            writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
+                            writePcm16MonoWavFile(ByteArray(4800), AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                            segDurationMsKnown = 100L
                         } else {
                             val neuralRes = neuralEngine.synthesizeToMono48kPcm(
                                 text = spokenMapping.spokenText,
@@ -4075,7 +4087,11 @@ class TtsAudiobookManager(context: Context) {
                             )
                             val neuralPair = neuralRes.getOrNull()
                             if (neuralPair != null && neuralPair.first.size >= 64) {
-                                writePcm16MonoWavFile(neuralPair.first, NATIVE_PCM_SAMPLE_RATE, partFile)
+                                val pcm24Shorts = AudioExportEngine.downsample48kBytesTo24kShorts(neuralPair.first)
+                                val pcm24Bytes = ByteArray(pcm24Shorts.size * 2)
+                                ByteBuffer.wrap(pcm24Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm24Shorts)
+                                writePcm16MonoWavFile(pcm24Bytes, AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                                segDurationMsKnown = (pcm24Shorts.size * 1000L) / AudioExportEngine.TARGET_VOICE_SAMPLE_RATE
                                 leadingTrimmedMsForSegment = neuralPair.second
                                 if (OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(voiceId)?.isKittenBacked == true &&
                                     neuralTimingMappingForSegment != null
@@ -4087,13 +4103,22 @@ class TtsAudiobookManager(context: Context) {
                                         activePitch
                                     )
                                 }
+                                if (kittenTimingsForSegment.isNullOrEmpty()) {
+                                    precomputedAcoustic = buildAcousticPcmWordTimings(
+                                        segment = segment,
+                                        pcmBytes = pcm24Bytes,
+                                        sampleRate = AudioExportEngine.TARGET_VOICE_SAMPLE_RATE,
+                                        spokenMapping = neuralTimingMappingForSegment ?: spokenMapping
+                                    ).takeIf { it.isNotEmpty() }
+                                }
                             } else {
                                 error(neuralRes.exceptionOrNull()?.localizedMessage ?: "Falha na síntese neural offline.")
                             }
                         }
                     } else {
                         if (!hasSpeakableContent(spokenMapping.spokenText)) {
-                            writePcm16MonoWavFile(ByteArray(9600), NATIVE_PCM_SAMPLE_RATE, partFile)
+                            writePcm16MonoWavFile(ByteArray(4800), AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                            segDurationMsKnown = 100L
                         } else {
                             val synthesized = synthesizeSegmentWithDedicatedBackgroundTts(
                                 targetPkg = activeEnginePkg,
@@ -4117,7 +4142,9 @@ class TtsAudiobookManager(context: Context) {
                         exactBoundaries = null,
                         leadingTrimmedMs = leadingTrimmedMsForSegment,
                         acousticMapping = neuralTimingMappingForSegment,
-                        kittenTimings = kittenTimingsForSegment
+                        kittenTimings = kittenTimingsForSegment,
+                        durationMs = segDurationMsKnown,
+                        precomputedAcousticTimings = precomputedAcoustic
                     )
                 }
             }
@@ -4126,7 +4153,8 @@ class TtsAudiobookManager(context: Context) {
             val capturedTimings = mutableListOf<WordTiming>()
             var cumulativeMs = 0L
             for ((partPos, part) in synthesizedParts.withIndex()) {
-                val segDurationMs = estimateWavDurationMs(part.partFile).coerceAtLeast(320L)
+                val segDurationMs = (if (part.durationMs > 0L) part.durationMs else estimateWavDurationMs(part.partFile))
+                    .coerceAtLeast(320L)
                 val segWordTimings = if (!part.exactBoundaries.isNullOrEmpty()) {
                     mapMsBoundariesToSegmentTimings(
                         segment = part.segment,
@@ -4157,14 +4185,17 @@ class TtsAudiobookManager(context: Context) {
                             endMs = cumulativeMs + maxOf(t.endMs, t.startMs + 15L)
                         )
                     }
+                } else if (!part.precomputedAcousticTimings.isNullOrEmpty()) {
+                    part.precomputedAcousticTimings.map {
+                        it.copy(startMs = cumulativeMs + it.startMs, endMs = cumulativeMs + it.endMs)
+                    }
                 } else {
                     val wavBytes = runCatching { part.partFile.readBytes() }.getOrNull()
                     val parsedWav = wavBytes?.let { AudioExportEngine.parseWavPcm(it) }
                     val acoustic = if (parsedWav != null && parsedWav.sampleRate > 0) {
                         val mono = AudioExportEngine.downmixToMono(parsedWav.samples, parsedWav.channels)
                         val pcm = ByteArray(mono.size * 2)
-                        val bb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
-                        for (i in mono.indices) bb.putShort(i * 2, mono[i])
+                        ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(mono)
                         buildAcousticPcmWordTimings(part.segment, pcm, parsedWav.sampleRate, part.acousticMapping ?: part.spokenMapping)
                     } else null
 
@@ -4191,24 +4222,43 @@ class TtsAudiobookManager(context: Context) {
             if (invalidPart != null) {
                 error("Falha ao sintetizar o segmento ${invalidPart.index + 1}: áudio WAV ausente ou inválido.")
             }
-            val finalWav = File(audioDir, "${chapterId}.wav")
-            mergeWavFiles(orderedPartFiles, finalWav, pauseMs = interPartPauseMs.toInt())
-            if (!isValidWavFile(finalWav)) {
-                error("Falha ao gerar o audiolivro: o arquivo WAV final está inválido ou vazio.")
+
+            // Merge directly into a primitive 24 kHz mono ShortArray (zero Short boxing) and encode to
+            // compact 64 kbps AAC-LC .m4a (~92% smaller than 48 kHz WAV). Fall back to 24 kHz WAV if needed.
+            val targetCacheRate = AudioExportEngine.TARGET_VOICE_SAMPLE_RATE
+            val merged24kPcm = mergeWavPartsToMonoShorts(orderedPartFiles, targetCacheRate, interPartPauseMs.toInt())
+            val finalM4a = File(audioDir, "${chapterId}.m4a")
+            val staleWav = File(audioDir, "${chapterId}.wav")
+            val m4aEncodedOk = AudioExportEngine.encodePcmToM4aFile(
+                pcmMono = merged24kPcm,
+                sampleRate = targetCacheRate,
+                outFile = finalM4a,
+                bitrate = AudioExportEngine.VOICE_AAC_BITRATE
+            )
+            val finalAudioFile: File = if (m4aEncodedOk && AudioExportEngine.isValidM4aFile(finalM4a)) {
+                OfflineAudioMetadataStore.deleteAudioAndSidecars(staleWav.absolutePath)
+                finalM4a
+            } else {
+                runCatching { finalM4a.delete() }
+                writePcm16MonoShortsToWavFile(merged24kPcm, targetCacheRate, staleWav)
+                if (!isValidWavFile(staleWav)) {
+                    error("Falha ao gerar o audiolivro: o arquivo de áudio final está inválido ou vazio.")
+                }
+                staleWav
             }
             orderedPartFiles.forEach { it.delete() }
             val voiceSig = currentVoiceSignature()
             runCatching {
-                File("${finalWav.absolutePath}.voice.txt").writeText(voiceSig.stamp)
+                File("${finalAudioFile.absolutePath}.voice.txt").writeText(voiceSig.stamp)
                 OfflineAudioMetadataStore.writeMeta(
                     OfflineAudioMeta(
                         chapterId = chapterId,
-                        audioFilePath = finalWav.absolutePath,
+                        audioFilePath = finalAudioFile.absolutePath,
                         voiceKey = voiceSig.voiceKey,
                         voiceDisplayName = voiceSig.displayName,
                         engineLabel = voiceSig.engineLabel,
                         downloadedAtMs = System.currentTimeMillis(),
-                        sizeBytes = finalWav.length().coerceAtLeast(0L)
+                        sizeBytes = finalAudioFile.length().coerceAtLeast(0L)
                     )
                 )
             }
@@ -4222,7 +4272,7 @@ class TtsAudiobookManager(context: Context) {
                         statusMessage = if (it.isPlaying) {
                             it.statusMessage
                         } else {
-                            "Audiolivro com destaque salvo para reprodução offline."
+                            "Audiolivro com destaque salvo em formato compacto."
                         }
                     )
                 }
@@ -4230,7 +4280,7 @@ class TtsAudiobookManager(context: Context) {
             onProgress(1f)
             // Keep isolated download TTS binding warm across consecutive chapters in a batch;
             // BatchAudioExportCoordinator calls releaseBackgroundDownloadEngine() when the queue drains.
-            Result.success(finalWav.absolutePath to timingsJson)
+            Result.success(finalAudioFile.absolutePath to timingsJson)
         } catch (e: Exception) {
             runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
             tempFiles.forEach { runCatching { it.delete() } }
@@ -7818,21 +7868,69 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun estimateWavDurationMs(wavFile: File): Long {
-        if (!wavFile.exists() || wavFile.length() <= 44) return 2000L
-        return try {
-            val decoded = AudioExportEngine.parseWavPcm(wavFile.readBytes())
-            if (decoded != null && decoded.sampleRate > 0 && decoded.channels > 0) {
-                val frames = decoded.samples.size / decoded.channels
-                ((frames * 1000L) / decoded.sampleRate).coerceAtLeast(300L)
-            } else {
-                2000L
-            }
-        } catch (_: Exception) {
-            2000L
-        }
+        val sec = AudioExportEngine.readAudioDurationSecondsFast(wavFile.absolutePath)
+        return if (sec > 0f) (sec * 1000f).toLong().coerceAtLeast(300L) else 2000L
     }
 
     private fun isValidWavFile(file: File): Boolean = AudioExportEngine.isValidWavFile(file)
+
+    private fun mergeWavPartsToMonoShorts(parts: List<File>, targetRate: Int, pauseMs: Int = 0): ShortArray {
+        if (parts.isEmpty()) return ShortArray(0)
+        val pauseSamples = ((targetRate.toLong() * pauseMs.coerceIn(0, 1000)) / 1000L).toInt()
+        val chunks = ArrayList<ShortArray>(parts.size)
+        var totalSamples = 0
+
+        for ((idx, part) in parts.withIndex()) {
+            val raw = runCatching { part.readBytes() }.getOrNull() ?: continue
+            val parsed = AudioExportEngine.parseWavPcm(raw) ?: continue
+            val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
+            val resampled = AudioExportEngine.resampleLinear(mono, parsed.sampleRate, targetRate)
+            if (resampled.isNotEmpty()) {
+                chunks.add(resampled)
+                totalSamples += resampled.size
+                if (pauseSamples > 0 && idx < parts.lastIndex) {
+                    totalSamples += pauseSamples
+                }
+            }
+        }
+        if (totalSamples == 0) return ShortArray(0)
+        val out = ShortArray(totalSamples)
+        var cursor = 0
+        for ((idx, chunk) in chunks.withIndex()) {
+            System.arraycopy(chunk, 0, out, cursor, chunk.size)
+            cursor += chunk.size
+            if (pauseSamples > 0 && idx < chunks.lastIndex) {
+                cursor += pauseSamples
+            }
+        }
+        return out
+    }
+
+    private fun writePcm16MonoShortsToWavFile(samples: ShortArray, sampleRate: Int, dest: File) {
+        val dataLen = samples.size * 2
+        val header = ByteArray(44)
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        bb.putInt(4, 36 + dataLen)
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        bb.putInt(16, 16)
+        bb.putShort(20, 1)
+        bb.putShort(22, 1)
+        bb.putInt(24, sampleRate)
+        bb.putInt(28, sampleRate * 2)
+        bb.putShort(32, 2)
+        bb.putShort(34, 16)
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        bb.putInt(40, dataLen)
+
+        val pcmBytes = ByteArray(dataLen)
+        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples)
+        FileOutputStream(dest).use { out ->
+            out.write(header)
+            out.write(pcmBytes)
+        }
+    }
 
     private fun mergeWavFiles(parts: List<File>, dest: File, pauseMs: Int = 0) {
         if (parts.isEmpty()) return
@@ -7844,66 +7942,55 @@ class TtsAudiobookManager(context: Context) {
             parts.first().copyTo(dest, overwrite = true)
             return
         }
-        val targetRate = firstDecoded.sampleRate
-        val pauseSamples = ((targetRate.toLong() * pauseMs.coerceIn(0, 1000)) / 1000L).toInt()
-        val combined = mutableListOf<Short>()
-
-        for ((idx, part) in parts.withIndex()) {
-            val parsed = AudioExportEngine.parseWavPcm(part.readBytes()) ?: continue
-            val mono = AudioExportEngine.downmixToMono(parsed.samples, parsed.channels)
-            val resampled = AudioExportEngine.resampleLinear(mono, parsed.sampleRate, targetRate)
-            for (s in resampled) combined.add(s)
-            if (pauseSamples > 0 && idx < parts.lastIndex) {
-                repeat(pauseSamples) { combined.add(0) }
-            }
-        }
-
-        val dataLen = combined.size * 2
-        val header = ByteArray(44)
-        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-        bb.putInt(4, 36 + dataLen)
-        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-        bb.putInt(16, 16)
-        bb.putShort(20, 1)
-        bb.putShort(22, 1)
-        bb.putInt(24, targetRate)
-        bb.putInt(28, targetRate * 2)
-        bb.putShort(32, 2)
-        bb.putShort(34, 16)
-        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-        bb.putInt(40, dataLen)
-
-        val pcmBytes = ByteArray(dataLen)
-        val pcmBb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
-        combined.forEachIndexed { idx, s -> pcmBb.putShort(idx * 2, s) }
-
-        FileOutputStream(dest).use { out ->
-            out.write(header)
-            out.write(pcmBytes)
-        }
+        val combined = mergeWavPartsToMonoShorts(parts, firstDecoded.sampleRate, pauseMs)
+        writePcm16MonoShortsToWavFile(combined, firstDecoded.sampleRate, dest)
     }
 
     private fun encodeWordTimings(list: List<WordTiming>): String {
-        val arr = JSONArray()
-        for (w in list) {
-            arr.put(
-                JSONObject().apply {
-                    put("s", w.startChar)
-                    put("e", w.endChar)
-                    put("ss", w.segmentStartChar)
-                    put("se", w.segmentEndChar)
-                    put("ms0", w.startMs)
-                    put("ms1", w.endMs)
-                }
-            )
+        if (list.isEmpty()) return ""
+        val sb = StringBuilder(list.size * 24 + 3)
+        sb.append("v2|")
+        for (i in list.indices) {
+            val w = list[i]
+            if (i > 0) sb.append(';')
+            sb.append(w.startChar).append(',')
+                .append(w.endChar).append(',')
+                .append(w.segmentStartChar).append(',')
+                .append(w.segmentEndChar).append(',')
+                .append(w.startMs).append(',')
+                .append(w.endMs)
         }
-        return arr.toString()
+        return sb.toString()
     }
 
     private fun decodeWordTimings(json: String?): List<WordTiming> {
         if (json.isNullOrBlank()) return emptyList()
+        if (json.startsWith("v2|")) {
+            val body = json.substring(3)
+            if (body.isEmpty()) return emptyList()
+            val out = ArrayList<WordTiming>(body.length / 22 + 1)
+            var pos = 0
+            val len = body.length
+            while (pos < len) {
+                var end = body.indexOf(';', pos)
+                if (end < 0) end = len
+                val entry = body.substring(pos, end)
+                val parts = entry.split(',')
+                if (parts.size == 6) {
+                    val s = parts[0].toIntOrNull()
+                    val e = parts[1].toIntOrNull()
+                    val ss = parts[2].toIntOrNull()
+                    val se = parts[3].toIntOrNull()
+                    val ms0 = parts[4].toLongOrNull()
+                    val ms1 = parts[5].toLongOrNull()
+                    if (s != null && e != null && ss != null && se != null && ms0 != null && ms1 != null) {
+                        out.add(WordTiming(s, e, ss, se, ms0, ms1))
+                    }
+                }
+                pos = end + 1
+            }
+            return out
+        }
         return runCatching {
             val arr = JSONArray(json)
             buildList {

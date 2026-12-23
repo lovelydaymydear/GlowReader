@@ -1511,6 +1511,7 @@ fun BatchAudioDownloadSheet(
     onExportM4aPerChapterFolder: (List<Int>) -> Unit = {},
     onExportMp3PerChapterFolder: (List<Int>) -> Unit = {},
     onCancelDownload: () -> Unit,
+    onCancelAndDiscardDownload: () -> Unit = onCancelDownload,
     onResumePausedDownload: () -> Unit = {},
     onDiscardPausedDownload: () -> Unit = {},
     onDismiss: () -> Unit
@@ -1533,7 +1534,7 @@ fun BatchAudioDownloadSheet(
         buildMap<String, OfflineAudioMeta?> {
             chapters.forEach { ch ->
                 val path = ch.audioFilePath
-                if (!path.isNullOrBlank() && AudioExportEngine.isValidWavFile(File(path))) {
+                if (!path.isNullOrBlank() && AudioExportEngine.isValidAudioFile(File(path))) {
                     put(ch.id, offlineAudioMetaByChapterId[ch.id] ?: OfflineAudioMetadataStore.readMeta(ch.id, path))
                 }
             }
@@ -1738,33 +1739,45 @@ fun BatchAudioDownloadSheet(
                         } else {
                             "Sintetizando áudio ($pct%)..."
                         }
+                        Text(
+                            text = headerText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        LinearProgressIndicator(
+                            progress = { displayedProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = headerText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
                             OutlinedButton(
                                 onClick = onCancelDownload,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
+                                    .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("batch_cancel_download_btn")
                             ) {
                                 Text("Pausar", maxLines = 1)
                             }
+                            TextButton(
+                                onClick = onCancelAndDiscardDownload,
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("batch_cancel_discard_download_btn")
+                            ) {
+                                Text("Cancelar", maxLines = 1)
+                            }
                         }
-                        LinearProgressIndicator(
-                            progress = { displayedProgress },
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
             } else {
@@ -1874,27 +1887,47 @@ fun BatchAudioDownloadSheet(
                 }
             }
 
+            val allChapterIndices = remember(chapters) { chapters.map { it.chapterIndex }.toSet() }
+            val allSelected = allChapterIndices.isNotEmpty() && selectedIndices.size >= allChapterIndices.size
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isPerPage) "Selecionar páginas:" else "Selecionar capítulos:",
+                    text = if (isPerPage) "Páginas:" else "Capítulos:",
                     style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                TextButton(
+                    onClick = {
+                        selectedIndices = if (allSelected) emptySet() else allChapterIndices
+                    },
+                    enabled = allChapterIndices.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("batch_select_all_chapters_btn")
+                ) {
+                    Text(
+                        text = if (allSelected) "Desmarcar todos" else "Selecionar todos",
+                        maxLines = 1
+                    )
+                }
                 TextButton(
                     onClick = {
                         selectedIndices = setOf(currentChapterIndex)
                         val idx = chapters.indexOfFirst { it.chapterIndex == currentChapterIndex }.coerceAtLeast(0)
                         scope.launch { runCatching { listState.animateScrollToItem(idx) } }
                     },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("batch_jump_current_btn")
                 ) {
-                    Text("Ir para atual", maxLines = 1)
+                    Text("Atual", maxLines = 1)
                 }
             }
 
