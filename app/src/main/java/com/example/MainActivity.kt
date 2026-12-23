@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
@@ -26,6 +27,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -41,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -81,6 +84,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,11 +99,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.minimumInteractiveComponentSize
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -1008,24 +1016,20 @@ private fun LuminaMainShell(
         val showOuterBottomBar = !hideOuterNav && !showOuterTopBar && !showOuterSideRail
         val useFloatingBottomPill = showOuterBottomBar && effectivePos == AppTabPosition.BOTTOM_FLOATING_PILL
 
-        val showCollapsedTopHandle = canShowCollapsedHandle && isTopMode
-        val showCollapsedSideHandle = canShowCollapsedHandle && !isTopMode && isSideMode
-        val showCollapsedBottomHandle = canShowCollapsedHandle && !showCollapsedTopHandle && !showCollapsedSideHandle
-
         val chromeInsetsState = remember(
             showOuterTopBar,
-            showCollapsedTopHandle,
             showOuterBottomBar,
-            showCollapsedBottomHandle,
-            showOuterSideRail,
-            showCollapsedSideHandle
+            showOuterSideRail
         ) {
             OuterChromeInsetsState(
-                hasOuterTopBar = showOuterTopBar || showCollapsedTopHandle,
-                hasOuterBottomBar = showOuterBottomBar || showCollapsedBottomHandle,
-                hasOuterSideRail = showOuterSideRail || showCollapsedSideHandle
+                hasOuterTopBar = showOuterTopBar,
+                hasOuterBottomBar = showOuterBottomBar,
+                hasOuterSideRail = showOuterSideRail
             )
         }
+
+        val containerMaxWidth = maxWidth
+        val containerMaxHeight = maxHeight
 
         CompositionLocalProvider(LocalOuterChromeInsets provides chromeInsetsState) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -1034,55 +1038,35 @@ private fun LuminaMainShell(
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            AnimatedVisibility(
-                                visible = showOuterTopBar,
-                                enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
-                                exit = shrinkVertically() + fadeOut()
-                            ) {
-                                TopAppTabNavigationBar(
+                        AnimatedVisibility(
+                            visible = showOuterTopBar,
+                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            TopAppTabNavigationBar(
+                                currentTab = currentTab,
+                                onSelectTab = { currentTab = it },
+                                onCollapseNav = { setAppNavBarCollapsed(true) }
+                            )
+                        }
+                    },
+                    bottomBar = {
+                        AnimatedVisibility(
+                            visible = showOuterBottomBar,
+                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            if (useFloatingBottomPill) {
+                                FloatingCapsuleAppBar(
                                     currentTab = currentTab,
                                     onSelectTab = { currentTab = it },
                                     onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
-                            }
-                            if (showCollapsedTopHandle) {
-                                AppNavCollapsedEdgeBar(
+                            } else {
+                                BottomMainNavigationBar(
                                     currentTab = currentTab,
-                                    isTopEdge = true,
                                     onSelectTab = { currentTab = it },
-                                    onRestoreNav = { setAppNavBarCollapsed(false) }
-                                )
-                            }
-                        }
-                    },
-                    bottomBar = {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            AnimatedVisibility(
-                                visible = showOuterBottomBar,
-                                enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
-                                exit = shrinkVertically() + fadeOut()
-                            ) {
-                                if (useFloatingBottomPill) {
-                                    FloatingCapsuleAppBar(
-                                        currentTab = currentTab,
-                                        onSelectTab = { currentTab = it },
-                                        onCollapseNav = { setAppNavBarCollapsed(true) }
-                                    )
-                                } else {
-                                    BottomMainNavigationBar(
-                                        currentTab = currentTab,
-                                        onSelectTab = { currentTab = it },
-                                        onCollapseNav = { setAppNavBarCollapsed(true) }
-                                    )
-                                }
-                            }
-                            if (showCollapsedBottomHandle) {
-                                AppNavCollapsedEdgeBar(
-                                    currentTab = currentTab,
-                                    isTopEdge = false,
-                                    onSelectTab = { currentTab = it },
-                                    onRestoreNav = { setAppNavBarCollapsed(false) }
+                                    onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             }
                         }
@@ -1111,13 +1095,6 @@ private fun LuminaMainShell(
                                     onCollapseNav = { setAppNavBarCollapsed(true) }
                                 )
                             }
-                        }
-                        if (showCollapsedSideHandle) {
-                            AppNavCollapsedSideStrip(
-                                currentTab = currentTab,
-                                onSelectTab = { currentTab = it },
-                                onRestoreNav = { setAppNavBarCollapsed(false) }
-                            )
                         }
 
                         Column(
@@ -1372,6 +1349,16 @@ private fun LuminaMainShell(
                             }
                         }
                     }
+                }
+
+                if (canShowCollapsedHandle) {
+                    AppNavEdgeHandleOverlay(
+                        currentTab = currentTab,
+                        containerWidth = containerMaxWidth,
+                        containerHeight = containerMaxHeight,
+                        onSelectTab = { currentTab = it },
+                        onRestoreNav = { setAppNavBarCollapsed(false) }
+                    )
                 }
             }
         }
@@ -1963,231 +1950,166 @@ private fun WideSideNavigationRail(
 }
 
 @Composable
-private fun AppNavCollapsedEdgeBar(
+private fun AppNavEdgeHandleOverlay(
     currentTab: AppTab,
-    isTopEdge: Boolean,
+    containerWidth: Dp,
+    containerHeight: Dp,
     onSelectTab: (AppTab) -> Unit,
     onRestoreNav: () -> Unit
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
+    val handlePrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("glowreader_nav_handle", Context.MODE_PRIVATE)
+    }
+
+    var isOnRightEdge by remember {
+        mutableStateOf(handlePrefs.getBoolean("on_right", true))
+    }
+    var yFraction by remember {
+        mutableFloatStateOf(handlePrefs.getFloat("y_fraction", 0.50f).coerceIn(0.18f, 0.82f))
+    }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var showMenu by remember { mutableStateOf(false) }
 
-    Surface(
-        color = theme.glassSurfaceStrong.copy(alpha = 0.94f),
-        tonalElevation = 0.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(if (isTopEdge) "collapsed_nav_top_bar" else "collapsed_nav_bottom_bar")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (!isTopEdge) {
-                HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.65f))
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (isTopEdge) Modifier.statusBarsPadding().padding(vertical = 2.dp)
-                        else Modifier.navigationBarsPadding().padding(vertical = 2.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    onClick = { showMenu = true },
-                    color = theme.primary.copy(alpha = 0.12f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("restore_app_nav_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = currentTab.icon(true, layoutProfile.appIcons),
-                            contentDescription = null,
-                            tint = theme.primary,
-                            modifier = Modifier.size(scaledIconSize(16.dp))
-                        )
-                        Text(
-                            text = currentTab.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = theme.primary,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = if (isTopEdge) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = "Mostrar abas",
-                            tint = theme.primary,
-                            modifier = Modifier.size(scaledIconSize(18.dp))
-                        )
-                    }
-                }
+    val widthPx = with(density) { containerWidth.toPx() }.coerceAtLeast(1f)
+    val heightPx = with(density) { containerHeight.toPx() }.coerceAtLeast(1f)
+    val touchWidthPx = with(density) { 48.dp.toPx() }
+    val touchHeightPx = with(density) { 64.dp.toPx() }
 
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                    modifier = Modifier
-                        .background(theme.glassSurfaceStrong)
-                        .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
-                ) {
-                    AppTab.entries.forEach { tab ->
-                        val isSelected = currentTab == tab
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = tab.label,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) theme.primary else theme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = tab.icon(isSelected, layoutProfile.appIcons),
-                                    contentDescription = null,
-                                    tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
-                                    modifier = Modifier.size(scaledIconSize(20.dp))
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onSelectTab(tab)
-                            }
-                        )
+    val baseX = if (isOnRightEdge) (widthPx - touchWidthPx).coerceAtLeast(0f) else 0f
+    val baseY = ((heightPx * yFraction) - (touchHeightPx / 2f))
+        .coerceIn(heightPx * 0.14f, (heightPx * 0.86f - touchHeightPx).coerceAtLeast(heightPx * 0.14f))
+
+    val currentX = (baseX + if (isDragging) dragOffsetX else 0f).coerceIn(0f, (widthPx - touchWidthPx).coerceAtLeast(0f))
+    val currentY = (baseY + if (isDragging) dragOffsetY else 0f).coerceIn(heightPx * 0.14f, (heightPx * 0.86f - touchHeightPx).coerceAtLeast(heightPx * 0.14f))
+
+    val handleShape = if (isOnRightEdge) {
+        RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+    } else {
+        RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
+    }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
+            .width(48.dp)
+            .height(64.dp)
+            .pointerInput(widthPx, heightPx, isOnRightEdge, yFraction) {
+                detectDragGestures(
+                    onDragStart = {
+                        isDragging = true
+                        dragOffsetX = 0f
+                        dragOffsetY = 0f
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        dragOffsetX = 0f
+                        dragOffsetY = 0f
+                    },
+                    onDragEnd = {
+                        val finalCenterX = (baseX + dragOffsetX) + (touchWidthPx / 2f)
+                        val finalCenterY = (baseY + dragOffsetY) + (touchHeightPx / 2f)
+                        val newOnRight = finalCenterX >= widthPx / 2f
+                        val newYFrac = (finalCenterY / heightPx).coerceIn(0.18f, 0.82f)
+                        isOnRightEdge = newOnRight
+                        yFraction = newYFrac
+                        handlePrefs.edit()
+                            .putBoolean("on_right", newOnRight)
+                            .putFloat("y_fraction", newYFrac)
+                            .apply()
+                        isDragging = false
+                        dragOffsetX = 0f
+                        dragOffsetY = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        dragOffsetX += dragAmount.x
+                        dragOffsetY += dragAmount.y
                     }
-                    HorizontalDivider(color = theme.glassBorder)
-                    DropdownMenuItem(
-                        text = { Text("Fixar Barra de Abas", color = theme.primary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.ViewAgenda,
-                                contentDescription = null,
-                                tint = theme.primary,
-                                modifier = Modifier.size(scaledIconSize(20.dp))
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onRestoreNav()
-                        }
-                    )
-                }
+                )
             }
-            if (isTopEdge) {
-                HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.65f))
+            .clickable { showMenu = true }
+            .testTag("restore_app_nav_pill"),
+        contentAlignment = if (isOnRightEdge) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Surface(
+            color = theme.glassSurfaceStrong.copy(alpha = if (isDragging || showMenu) 0.92f else 0.58f),
+            shape = handleShape,
+            border = BorderStroke(
+                width = if (isDragging || showMenu) 1.2.dp else 0.8.dp,
+                color = theme.primary.copy(alpha = if (isDragging || showMenu) 0.75f else 0.42f)
+            ),
+            shadowElevation = if (isDragging || showMenu) 8.dp else 2.dp,
+            modifier = Modifier
+                .width(18.dp)
+                .height(54.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isOnRightEdge) {
+                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+                    } else {
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                    },
+                    contentDescription = "Menu rápido de navegação",
+                    tint = theme.primary.copy(alpha = if (isDragging || showMenu) 1f else 0.85f),
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
-    }
-}
 
-@Composable
-private fun AppNavCollapsedSideStrip(
-    currentTab: AppTab,
-    onSelectTab: (AppTab) -> Unit,
-    onRestoreNav: () -> Unit
-) {
-    val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    var showMenu by remember { mutableStateOf(false) }
-
-    Surface(
-        color = theme.glassSurfaceStrong.copy(alpha = 0.94f),
-        modifier = Modifier
-            .width(48.dp)
-            .fillMaxHeight()
-            .testTag("collapsed_nav_side_strip")
-    ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Box {
-                    IconButton(
-                        onClick = { showMenu = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("restore_app_nav_pill")
-                    ) {
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            modifier = Modifier
+                .background(theme.glassSurfaceStrong)
+                .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
+        ) {
+            AppTab.entries.forEach { tab ->
+                val isSelected = currentTab == tab
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = tab.label,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) theme.primary else theme.onSurface
+                        )
+                    },
+                    leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Menu rápido de navegação",
-                            tint = theme.primary,
-                            modifier = Modifier.size(scaledIconSize(22.dp))
+                            imageVector = tab.icon(isSelected, layoutProfile.appIcons),
+                            contentDescription = null,
+                            tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
+                            modifier = Modifier.size(scaledIconSize(20.dp))
                         )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onSelectTab(tab)
                     }
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
-                        modifier = Modifier
-                            .background(theme.glassSurfaceStrong)
-                            .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
-                    ) {
-                        AppTab.entries.forEach { tab ->
-                            val isSelected = currentTab == tab
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = tab.label,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) theme.primary else theme.onSurface
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = tab.icon(isSelected, layoutProfile.appIcons),
-                                        contentDescription = null,
-                                        tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
-                                        modifier = Modifier.size(scaledIconSize(20.dp))
-                                    )
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    onSelectTab(tab)
-                                }
-                            )
-                        }
-                        HorizontalDivider(color = theme.glassBorder)
-                        DropdownMenuItem(
-                            text = { Text("Fixar Barra de Abas", color = theme.primary) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.ViewAgenda,
-                                    contentDescription = null,
-                                    tint = theme.primary,
-                                    modifier = Modifier.size(scaledIconSize(20.dp))
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onRestoreNav()
-                            }
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onRestoreNav,
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Mostrar abas",
-                        tint = theme.primary,
-                        modifier = Modifier.size(scaledIconSize(22.dp))
-                    )
-                }
+                )
             }
-            VerticalDivider(color = theme.glassBorder.copy(alpha = 0.65f))
+            HorizontalDivider(color = theme.glassBorder)
+            DropdownMenuItem(
+                text = { Text("Fixar Barra de Abas", color = theme.primary) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.ViewAgenda,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onRestoreNav()
+                }
+            )
         }
     }
 }
