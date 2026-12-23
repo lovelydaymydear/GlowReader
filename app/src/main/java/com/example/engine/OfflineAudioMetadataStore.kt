@@ -103,6 +103,72 @@ object OfflineAudioMetadataStore {
         }
     }
 
+    fun formatApproxBytesLabel(bytes: Long): String = "~${formatBytesLabel(bytes)}"
+
+    fun formatCompactDurationLabel(seconds: Int): String {
+        val safe = seconds.coerceAtLeast(0)
+        val hrs = safe / 3600
+        val mins = (safe % 3600) / 60
+        return when {
+            hrs > 0 && mins > 0 -> "${hrs}h ${mins}m"
+            hrs > 0 -> "${hrs}h"
+            mins >= 1 -> "$mins min"
+            else -> "<1 min"
+        }
+    }
+
+    fun countNonWhitespaceChars(text: String): Int {
+        var count = 0
+        for (i in 0 until text.length) {
+            if (!text[i].isWhitespace()) count++
+        }
+        return count
+    }
+
+    /**
+     * Estimates narration duration in seconds calibrated to Portuguese TTS (~12.4 non-whitespace
+     * chars/sec ≈ 14.2 raw chars/sec) plus sentence pauses (collapsing consecutive punctuation
+     * like "..." or "?!" into a single pause).
+     */
+    fun estimateChapterAudioSeconds(
+        text: String,
+        speechRate: Float = 1.0f,
+        sentencePauseMs: Int = 160
+    ): Int {
+        if (text.isBlank()) return 0
+        var chars = 0
+        var sentences = 0
+        var prevWasTerminator = false
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            if (!ch.isWhitespace()) {
+                chars++
+                val isTerminator = ch == '.' || ch == '!' || ch == '?'
+                if (isTerminator && !prevWasTerminator) {
+                    sentences++
+                }
+                prevWasTerminator = isTerminator
+            }
+        }
+        if (chars == 0) return 0
+        val safeRate = if (speechRate.isFinite()) speechRate.coerceIn(0.5f, 3.0f) else 1.0f
+        val speechSec = chars / (12.4f * safeRate)
+        val pauseSec = (sentences * sentencePauseMs.coerceIn(0, 800)) / 1000f
+        return (speechSec + pauseSec).toInt().coerceAtLeast(2)
+    }
+
+    /**
+     * Estimates AAC-LC .m4a file size in bytes (64 kbps mono = 8 KB/s + ~2% MP4 overhead + ~2 KB header).
+     */
+    fun estimateAudioBytes(
+        durationSeconds: Int,
+        bitrateBps: Int = AudioExportEngine.VOICE_AAC_BITRATE
+    ): Long {
+        if (durationSeconds <= 0) return 0L
+        val rawBytes = durationSeconds.toDouble() * (bitrateBps.coerceAtLeast(16_000) / 8.0)
+        return 2_048L + (rawBytes * 1.02).toLong()
+    }
+
     fun encodeJson(meta: OfflineAudioMeta): String = buildString {
         append('{')
         append("\"chapterId\":\"").append(escapeJson(meta.chapterId)).append("\",")

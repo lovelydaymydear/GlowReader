@@ -1931,22 +1931,12 @@ internal fun readWavDurationSecondsFast(filePath: String): Float {
 }
 
 internal fun estimateChapterTtsSeconds(text: String, speechRate: Float, sentencePauseMs: Int = 160): Int {
-    if (text.isBlank()) return 15
-    var chars = 0
-    var sentences = 0
-    for (i in 0 until text.length) {
-        val ch = text[i]
-        if (!ch.isWhitespace()) {
-            chars++
-            if (ch == '.' || ch == '!' || ch == '?') sentences++
-        }
-    }
-    if (chars == 0) return 15
-    val safeRate = speechRate.coerceIn(0.5f, 3.0f)
-    // Calibrated Portuguese TTS speed (~12.4 non-whitespace chars/sec ≈ 14.2 raw chars/sec) plus sentence pauses.
-    val speechSec = chars / (12.4f * safeRate)
-    val pauseSec = (sentences * sentencePauseMs.coerceIn(0, 800)) / 1000f
-    return (speechSec + pauseSec).roundToInt().coerceAtLeast(5)
+    val est = com.example.engine.OfflineAudioMetadataStore.estimateChapterAudioSeconds(
+        text = text,
+        speechRate = speechRate,
+        sentencePauseMs = sentencePauseMs
+    )
+    return if (est <= 0) 15 else est.coerceAtLeast(5)
 }
 
 private fun formatTtsDurationPt(seconds: Int): String {

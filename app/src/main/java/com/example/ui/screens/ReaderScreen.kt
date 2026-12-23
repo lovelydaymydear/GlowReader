@@ -3689,6 +3689,8 @@ fun ReaderScreen(
             offlineAudioMetaByChapterId = offlineAudioMetaByChapterId,
             offlineAudioRetentionDays = preferences.offlineAudioRetentionDays,
             preferLiveVoiceOnMismatch = preferences.preferLiveVoiceOnMismatch,
+            speechRate = preferences.ttsSpeechRate,
+            sentencePauseMs = preferences.ttsSentencePauseMs,
             onRetentionDaysChange = onOfflineAudioRetentionDaysChange,
             onPreferLiveVoiceOnMismatchChange = onPreferLiveVoiceOnMismatchChange,
             onDownloadCurrentChapter = { onDownloadChaptersAudio(listOf(activeDownloadChapterIdx)) },

@@ -1498,6 +1498,8 @@ fun BatchAudioDownloadSheet(
     offlineAudioMetaByChapterId: Map<String, OfflineAudioMeta> = emptyMap(),
     offlineAudioRetentionDays: Int = 0,
     preferLiveVoiceOnMismatch: Boolean = true,
+    speechRate: Float = 1.0f,
+    sentencePauseMs: Int = 160,
     onRetentionDaysChange: (Int) -> Unit = {},
     onPreferLiveVoiceOnMismatchChange: (Boolean) -> Unit = {},
     onDownloadCurrentChapter: () -> Unit,
@@ -1544,6 +1546,51 @@ fun BatchAudioDownloadSheet(
     val bookOfflineBytes = remember(downloadedMetaById) {
         downloadedMetaById.values.sumOf { it?.sizeBytes ?: 0L }
     }
+    val chapterEstimates = remember(chapters, speechRate, sentencePauseMs, downloadedMetaById) {
+        val baseById = HashMap<String, Pair<Int, Long>>(chapters.size)
+        var calRealSum = 0L
+        var calBaseSum = 0L
+        chapters.forEach { ch ->
+            val estSec = OfflineAudioMetadataStore.estimateChapterAudioSeconds(
+                text = ch.contentText,
+                speechRate = speechRate,
+                sentencePauseMs = sentencePauseMs
+            )
+            val baseBytes = OfflineAudioMetadataStore.estimateAudioBytes(estSec)
+            baseById[ch.id] = estSec to baseBytes
+            val meta = downloadedMetaById[ch.id]
+            if (meta != null && meta.sizeBytes > 0L && baseBytes >= 32_000L &&
+                meta.audioFilePath.endsWith(".m4a", ignoreCase = true)
+            ) {
+                calRealSum += meta.sizeBytes
+                calBaseSum += baseBytes
+            }
+        }
+        val calibrationFactor = if (calBaseSum > 0L) {
+            (calRealSum.toDouble() / calBaseSum.toDouble()).coerceIn(0.65, 1.45)
+        } else {
+            1.0
+        }
+        if (calibrationFactor == 1.0) {
+            baseById
+        } else {
+            baseById.mapValues { (_, pair) ->
+                pair.first to (pair.second * calibrationFactor).toLong()
+            }
+        }
+    }
+    val bookPendingEstBytes = remember(chapters, downloadedMetaById, chapterEstimates) {
+        chapters.sumOf { ch ->
+            if (downloadedMetaById.containsKey(ch.id)) 0L else (chapterEstimates[ch.id]?.second ?: 0L)
+        }
+    }
+    val bookPendingCount = (chapters.size - downloadedCount).coerceAtLeast(0)
+    val bookTotalEstBytes = remember(chapters, downloadedMetaById, chapterEstimates) {
+        chapters.sumOf { ch ->
+            downloadedMetaById[ch.id]?.sizeBytes?.takeIf { it > 0L }
+                ?: (chapterEstimates[ch.id]?.second ?: 0L)
+        }
+    }
     val selectedDownloadedIndices = remember(selectedIndices, chapters, downloadedMetaById) {
         selectedIndices.filter { idx ->
             val ch = chapters.firstOrNull { it.chapterIndex == idx }
@@ -1584,22 +1631,33 @@ fun BatchAudioDownloadSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (downloadedCount > 0) {
+                if (downloadedCount > 0 || bookTotalEstBytes > 0L) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = if (downloadedCount > 0) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("batch_downloaded_count_pill")
                     ) {
                         Text(
                             text = buildString {
                                 append("$downloadedCount/${chapters.size}")
-                                if (bookOfflineBytes > 0L) {
+                                if (downloadedCount > 0 && bookOfflineBytes > 0L) {
                                     append(" • ")
                                     append(OfflineAudioMetadataStore.formatBytesLabel(bookOfflineBytes))
+                                } else if (bookTotalEstBytes > 0L) {
+                                    append(" • ")
+                                    append(OfflineAudioMetadataStore.formatApproxBytesLabel(bookTotalEstBytes))
                                 }
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = if (downloadedCount > 0) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -1849,6 +1907,28 @@ fun BatchAudioDownloadSheet(
             val compactBtnStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
             val isBusy = batchDownloadState.isDownloading
 
+            val currentCh = remember(chapters, currentChapterIndex) {
+                chapters.firstOrNull { it.chapterIndex == currentChapterIndex }
+            }
+            val currentChMeta = currentCh?.let { downloadedMetaById[it.id] }
+            val currentChEst = currentCh?.let { chapterEstimates[it.id] }
+            val currentChSubLabel = when {
+                currentChMeta != null && currentChMeta.sizeBytes > 0L ->
+                    OfflineAudioMetadataStore.formatBytesLabel(currentChMeta.sizeBytes)
+                currentChEst != null && currentChEst.second > 0L ->
+                    "${OfflineAudioMetadataStore.formatApproxBytesLabel(currentChEst.second)} • ${OfflineAudioMetadataStore.formatCompactDurationLabel(currentChEst.first)}"
+                else -> ""
+            }
+            val entireBookSubLabel = when {
+                bookPendingCount == 0 && bookOfflineBytes > 0L ->
+                    OfflineAudioMetadataStore.formatBytesLabel(bookOfflineBytes)
+                downloadedCount > 0 && bookPendingEstBytes > 0L ->
+                    "Faltam ${OfflineAudioMetadataStore.formatApproxBytesLabel(bookPendingEstBytes)}"
+                bookPendingEstBytes > 0L ->
+                    OfflineAudioMetadataStore.formatApproxBytesLabel(bookPendingEstBytes)
+                else -> ""
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1858,32 +1938,54 @@ fun BatchAudioDownloadSheet(
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("download_current_chapter_button")
                 ) {
-                    Text(
-                        text = if (isPerPage) "Página Atual" else "Capítulo Atual",
-                        style = compactBtnStyle,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (isPerPage) "Página Atual" else "Capítulo Atual",
+                            style = compactBtnStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (currentChSubLabel.isNotBlank()) {
+                            Text(
+                                text = currentChSubLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 Button(
                     onClick = onDownloadEntireBook,
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("download_entire_book_button")
                 ) {
-                    Text(
-                        text = "Livro Inteiro (${chapters.size})",
-                        style = compactBtnStyle,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Livro Inteiro (${chapters.size})",
+                            style = compactBtnStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (entireBookSubLabel.isNotBlank()) {
+                            Text(
+                                text = entireBookSubLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1982,17 +2084,32 @@ fun BatchAudioDownloadSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val metaSubtitle = remember(chMeta, isVoiceMismatch, alreadyDownloaded, isDownloadingThis) {
+                            val chEst = chapterEstimates[ch.id]
+                            val metaSubtitle = remember(chMeta, chEst, isVoiceMismatch, alreadyDownloaded, isDownloadingThis) {
                                 when {
                                     isDownloadingThis -> "Baixando agora..."
                                     alreadyDownloaded -> buildString {
                                         val voiceName = chMeta?.voiceDisplayName?.ifBlank { "Voz salva" } ?: "Voz salva"
-                                        append("Offline • $voiceName")
+                                        append("Offline")
+                                        val realBytes = chMeta?.sizeBytes ?: 0L
+                                        if (realBytes > 0L) {
+                                            append(" • ")
+                                            append(OfflineAudioMetadataStore.formatBytesLabel(realBytes))
+                                        }
+                                        append(" • $voiceName")
                                         val age = OfflineAudioMetadataStore.formatAgeLabel(chMeta?.downloadedAtMs ?: 0L)
                                         if (age.isNotBlank()) append(" • $age")
                                         if (isVoiceMismatch) append(" • Voz diferente")
                                     }
-                                    else -> "Não baixado"
+                                    else -> buildString {
+                                        append("Não baixado")
+                                        if (chEst != null && chEst.second > 0L) {
+                                            append(" • ")
+                                            append(OfflineAudioMetadataStore.formatApproxBytesLabel(chEst.second))
+                                            append(" • ")
+                                            append(OfflineAudioMetadataStore.formatCompactDurationLabel(chEst.first))
+                                        }
+                                    }
                                 }
                             }
                             Text(
@@ -2040,6 +2157,31 @@ fun BatchAudioDownloadSheet(
                 }
             }
 
+            val selectedRedownloadAll = selectedHasVoiceMismatch && selectedDownloadedIndices.size == selectedIndices.size
+            val selectedTargetBytes = remember(selectedIndices, chapters, downloadedMetaById, chapterEstimates, selectedRedownloadAll) {
+                chapters.sumOf { ch ->
+                    if (ch.chapterIndex !in selectedIndices) {
+                        0L
+                    } else if (selectedRedownloadAll) {
+                        chapterEstimates[ch.id]?.second ?: 0L
+                    } else if (downloadedMetaById.containsKey(ch.id)) {
+                        0L
+                    } else {
+                        chapterEstimates[ch.id]?.second ?: 0L
+                    }
+                }
+            }
+            val selectedRealBytes = remember(selectedIndices, chapters, downloadedMetaById) {
+                chapters.sumOf { ch ->
+                    if (ch.chapterIndex in selectedIndices) (downloadedMetaById[ch.id]?.sizeBytes ?: 0L) else 0L
+                }
+            }
+            val selectedBtnSubLabel = when {
+                selectedIndices.isEmpty() -> ""
+                selectedTargetBytes > 0L -> OfflineAudioMetadataStore.formatApproxBytesLabel(selectedTargetBytes)
+                selectedRealBytes > 0L -> OfflineAudioMetadataStore.formatBytesLabel(selectedRealBytes)
+                else -> ""
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2048,28 +2190,39 @@ fun BatchAudioDownloadSheet(
                 Button(
                     onClick = {
                         val targets = selectedIndices.toList()
-                        if (selectedHasVoiceMismatch && selectedDownloadedIndices.size == selectedIndices.size) {
+                        if (selectedRedownloadAll) {
                             onRedownloadSelectedWithCurrentVoice(targets)
                         } else {
                             onDownloadSelectedChapters(targets)
                         }
                     },
                     enabled = selectedIndices.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("download_selected_chapters_button")
                 ) {
-                    Text(
-                        text = when {
-                            isBusy -> "Enfileirar Offline (${selectedIndices.size})"
-                            selectedHasVoiceMismatch && selectedDownloadedIndices.size == selectedIndices.size ->
-                                "Rebaixar c/ voz atual (${selectedIndices.size})"
-                            else -> "Baixar Offline c/ Destaque (${selectedIndices.size})"
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = when {
+                                isBusy -> "Enfileirar Offline (${selectedIndices.size})"
+                                selectedRedownloadAll -> "Rebaixar c/ voz atual (${selectedIndices.size})"
+                                else -> "Baixar Offline c/ Destaque (${selectedIndices.size})"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (selectedBtnSubLabel.isNotBlank()) {
+                            Text(
+                                text = selectedBtnSubLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 if (selectedDownloadedIndices.isNotEmpty()) {
                     OutlinedButton(
