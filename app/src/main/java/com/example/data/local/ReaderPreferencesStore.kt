@@ -73,25 +73,14 @@ enum class ReaderLayoutStyle(val labelPt: String, val descriptionPt: String) {
 
 enum class LibraryLayoutMode(val labelPt: String, val descriptionPt: String = "") {
     GRID("Grelha Clássica", "Capas organizadas em grade equilibrada"),
-    LIST("Cartões Vítreos", "Lista detalhada com progresso e ações rápidas"),
-    COMPACT("Lista Enxuta", "Linhas densas ideais para grandes coleções"),
     BOOKSHELF_3D("Estante 3D", "Prateleiras com apoio visual para vários livros por fileira"),
-    EDITORIAL_MAGAZINE("Revista Editorial", "Capa principal em destaque e resumos literários"),
     BENTO_MOSAIC("Mosaico Bento", "Blocos assimétricos alternando destaque e pares"),
     CAROUSEL_SHOWCASE("Vitrine Carrossel", "Capas grandes deslizantes com foco central"),
     POSTER_GALLERY("Galeria Pôsteres", "Cartazes verticais de capa cheia e bordas limpas"),
-    ARCHIVAL_LEDGER("Catálogo Arquivo", "Fichas técnicas com código, formato e progresso"),
-    SPINE_SHELF("Estante Lombadas", "Lombadas verticais lado a lado como livraria real"),
-    MINI_GRID("Grade Compacta", "Capas pequenas em múltiplas colunas para coleções grandes"),
-    TIMELINE_FEED("Linha do Tempo", "Fluxo cronológico elegante com marcadores laterais"),
+    MINI_GRID("Grade Compacta", "Capas pequenas em múltiplas colunas com menu rápido"),
     WATERFALL_STAGGERED("Cascata Dinâmica", "Capas com alturas alternadas e ritmo visual"),
-    MEDIA_CARDS("Cartões Áudio", "Cartões horizontais com foco em capa e escuta direta"),
-    NEON_CYBER("Grade Neon Cyber", "Bordas luminosas vibrantes e insígnias digitais"),
-    STACKED_DECK("Baralho Empilhado", "Cartões amplos com profundidade e leitura direta"),
-    SPLIT_FEATURE("Destaque Dividido", "Livro principal em destaque dividido e sequência"),
-    MINIMAL_INDEX("Índice Minimalista", "Lista tipográfica limpa focada em título e progresso"),
-    TAG_SHELVES("Prateleiras Coleção", "Agrupamento visual com faixas por categoria"),
-    ZEN_PAPER("Papel Zen", "Cartões foscos suaves sem excesso de ruído visual")
+    NEON_CYBER("Grade Neon Cyber", "Capas verticais com bordas luminosas e destaque de cor"),
+    SPLIT_FEATURE("Destaque Dividido", "Livro principal em destaque dividido e sequência")
 }
 
 enum class HomeSectionType(val labelPt: String) {
@@ -341,6 +330,7 @@ data class ReaderPreferences(
     val showHomeSearchBar: Boolean = true,
     val showHomeFilterChips: Boolean = true,
     val homeSectionOrder: List<HomeSectionType> = HomeSectionType.entries,
+    val customFolders: List<String> = emptyList(),
     val showProgressOnCovers: Boolean = true,
     val audiobookPlayerMode: Boolean = false,
     val audiobookPlayerShowText: Boolean = true,
@@ -512,6 +502,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
         val LAST_LISTENED_POSITIONS_JSON = stringPreferencesKey("last_listened_positions_json")
         val BOOK_VOICE_PROFILES_JSON = stringPreferencesKey("book_voice_profiles_json")
+        val CUSTOM_FOLDERS_JSON = stringPreferencesKey("custom_library_folders_json")
     }
 
     private val appContext: Context = context.applicationContext
@@ -647,6 +638,7 @@ class ReaderPreferencesStore(private val context: Context) {
             showHomeSearchBar = prefs[Keys.SHOW_HOME_SEARCH_BAR] ?: true,
             showHomeFilterChips = prefs[Keys.SHOW_HOME_FILTER_CHIPS] ?: true,
             homeSectionOrder = homeSectionOrder,
+            customFolders = parseStringListJson(prefs[Keys.CUSTOM_FOLDERS_JSON]),
             showProgressOnCovers = prefs[Keys.SHOW_PROGRESS_ON_COVERS] ?: true,
             audiobookPlayerMode = prefs[Keys.AUDIOBOOK_PLAYER_MODE] ?: false,
             audiobookPlayerShowText = prefs[Keys.AUDIOBOOK_PLAYER_SHOW_TEXT] ?: true,
@@ -836,6 +828,27 @@ class ReaderPreferencesStore(private val context: Context) {
     suspend fun setHomeSectionOrder(order: List<HomeSectionType>) {
         val full = (order + HomeSectionType.entries).distinct()
         context.readerDataStore.edit { it[Keys.HOME_SECTION_ORDER] = full.joinToString(",") { s -> s.name } }
+    }
+
+    suspend fun addCustomFolder(folderName: String) {
+        val clean = folderName.trim().take(32)
+        if (clean.isBlank() || clean.equals("Todos", ignoreCase = true)) return
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.CUSTOM_FOLDERS_JSON]).toMutableList()
+            if (current.none { it.equals(clean, ignoreCase = true) }) {
+                current.add(clean)
+                prefs[Keys.CUSTOM_FOLDERS_JSON] = encodeStringListJson(current)
+            }
+        }
+    }
+
+    suspend fun removeCustomFolder(folderName: String) {
+        val clean = folderName.trim()
+        context.readerDataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.CUSTOM_FOLDERS_JSON])
+                .filterNot { it.equals(clean, ignoreCase = true) }
+            prefs[Keys.CUSTOM_FOLDERS_JSON] = encodeStringListJson(current)
+        }
     }
 
     suspend fun resetHomeCustomization() {

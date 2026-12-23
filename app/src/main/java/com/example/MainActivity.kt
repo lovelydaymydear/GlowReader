@@ -1987,6 +1987,11 @@ private fun LibraryTabHost(
         onSetCustomCoverFromUri = { id, uri -> viewModel.setCustomBookCoverFromUri(id, uri) },
         onSetCustomCoverFromUrl = { id, url -> viewModel.setCustomBookCoverFromUrl(id, url) },
         onDeleteBook = { id -> viewModel.deleteBook(id) },
+        onCreateFolder = { name -> viewModel.addCustomFolder(name) },
+        onMoveBooksToFolder = { ids, folder -> viewModel.moveBooksToFolder(ids, folder) },
+        onDeleteBooksBatch = { ids -> viewModel.deleteBooks(ids) },
+        onSetBooksProgressBatch = { ids, markRead -> viewModel.setBooksProgressBatch(ids, markRead) },
+        onDeleteOfflineAudioBatch = { ids -> viewModel.deleteOfflineAudioForBooks(ids) },
         onOpenExportSheet = onOpenExportSheet
     )
 }

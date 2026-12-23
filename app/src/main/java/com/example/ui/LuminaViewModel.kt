@@ -2193,6 +2193,110 @@ class LuminaViewModel(
         }
     }
 
+    fun addCustomFolder(folderName: String) {
+        val clean = folderName.trim().take(32)
+        if (clean.isBlank() || clean.equals("Todos", ignoreCase = true)) return
+        viewModelScope.launch {
+            prefsStore.addCustomFolder(clean)
+            _events.emit(AppEvent.ShowMessage("Pasta \"$clean\" criada."))
+        }
+    }
+
+    fun moveBooksToFolder(bookIds: Set<String>, folderName: String) {
+        if (bookIds.isEmpty()) return
+        val clean = folderName.trim().take(32).ifBlank { "Todos" }
+        viewModelScope.launch {
+            if (!clean.equals("Todos", ignoreCase = true)) {
+                prefsStore.addCustomFolder(clean)
+            }
+            withContext(Dispatchers.IO) {
+                bookIds.forEach { id -> dao.updateCollectionTag(id, clean) }
+            }
+            if (canSyncBooks) {
+                bookIds.forEach { id ->
+                    syncCloudAction("mover livros para pasta") { cloudSync.updateBookCollection(id, clean) }
+                }
+            }
+            val label = if (bookIds.size == 1) "1 livro movido" else "${bookIds.size} livros movidos"
+            _events.emit(AppEvent.ShowMessage("$label para \"$clean\"."))
+        }
+    }
+
+    fun deleteBooks(bookIds: Set<String>) {
+        if (bookIds.isEmpty()) return
+        viewModelScope.launch {
+            val activeId = _activeBookId.value
+            if (activeId != null && activeId in bookIds) {
+                ttsManager.stopAllPlayback()
+                _activeBookId.value = null
+            }
+            withContext(Dispatchers.IO) {
+                bookIds.forEach { bookId ->
+                    batchAudioCoordinator.deleteBookOfflineAudio(bookId)
+                    dao.deleteHighlightsForBook(bookId)
+                    dao.deleteBookmarksForBook(bookId)
+                    dao.deleteChaptersForBook(bookId)
+                    dao.deleteBookById(bookId)
+                }
+            }
+            if (canSyncBooks) {
+                bookIds.forEach { id ->
+                    syncCloudAction("exclusão em lote") { cloudSync.deleteBook(id) }
+                }
+            }
+            val label = if (bookIds.size == 1) "1 livro removido" else "${bookIds.size} livros removidos"
+            _events.emit(AppEvent.ShowMessage("$label da biblioteca."))
+        }
+    }
+
+    fun setBooksProgressBatch(bookIds: Set<String>, markRead: Boolean) {
+        if (bookIds.isEmpty()) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            withContext(Dispatchers.IO) {
+                bookIds.forEach { bookId ->
+                    val book = dao.getBookById(bookId) ?: return@forEach
+                    val targetChapter = if (markRead) (book.totalChapters - 1).coerceAtLeast(0) else 0
+                    val targetProgress = if (markRead) 1.0 else 0.0
+                    dao.updateProgress(
+                        bookId = bookId,
+                        chapterIndex = targetChapter,
+                        charOffset = 0,
+                        progress = targetProgress,
+                        timestamp = now
+                    )
+                }
+            }
+            val msg = if (markRead) {
+                if (bookIds.size == 1) "1 livro marcado como concluído." else "${bookIds.size} livros marcados como concluídos."
+            } else {
+                if (bookIds.size == 1) "Progresso de 1 livro zerado." else "Progresso de ${bookIds.size} livros zerado."
+            }
+            _events.emit(AppEvent.ShowMessage(msg))
+        }
+    }
+
+    fun deleteOfflineAudioForBooks(bookIds: Set<String>) {
+        if (bookIds.isEmpty()) return
+        viewModelScope.launch {
+            var totalDeleted = 0
+            var totalFreedBytes = 0L
+            withContext(Dispatchers.IO) {
+                bookIds.forEach { bookId ->
+                    val (deleted, freed) = batchAudioCoordinator.deleteBookOfflineAudio(bookId)
+                    totalDeleted += deleted
+                    totalFreedBytes += freed
+                }
+            }
+            if (totalDeleted == 0) {
+                _events.emit(AppEvent.ShowMessage("Nenhum áudio offline encontrado nos livros selecionados."))
+            } else {
+                val freedMb = String.format(java.util.Locale.US, "%.1f", totalFreedBytes / (1024f * 1024f))
+                _events.emit(AppEvent.ShowMessage("Áudio offline limpo ($totalDeleted cap., $freedMb MB liberados)."))
+            }
+        }
+    }
+
     fun updateBookDetails(
         bookId: String,
         title: String,

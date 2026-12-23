@@ -3,16 +3,19 @@ package com.example.ui.screens
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,13 +48,20 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Deselect
 import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
@@ -64,7 +75,9 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewList
@@ -130,6 +143,7 @@ import com.example.ui.components.LibraryHomeHeaderBar
 import com.example.ui.components.LibraryLayoutPickerSheet
 import com.example.ui.components.LibrarySearchForMode
 import com.example.ui.components.LibraryStatsForMode
+import com.example.ui.components.SelectionCheckboxBadge
 import com.example.ui.components.gridColumnCount
 import com.example.ui.components.renderBooksForLayoutMode
 import com.example.ui.sheets.InAppGoogleSearchSheet
@@ -192,6 +206,11 @@ fun LibraryScreen(
     onSetCustomCoverFromUri: (bookId: String, uri: Uri) -> Unit = { _, _ -> },
     onSetCustomCoverFromUrl: (bookId: String, url: String) -> Unit = { _, _ -> },
     onDeleteBook: (String) -> Unit,
+    onCreateFolder: (String) -> Unit = {},
+    onMoveBooksToFolder: (Set<String>, String) -> Unit = { _, _ -> },
+    onDeleteBooksBatch: (Set<String>) -> Unit = {},
+    onSetBooksProgressBatch: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onDeleteOfflineAudioBatch: (Set<String>) -> Unit = {},
     onOpenExportSheet: (BookEntity) -> Unit
 ) {
     val context = LocalContext.current
@@ -199,6 +218,12 @@ fun LibraryScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCollection by remember { mutableStateOf("Todos") }
     var isEditMode by remember { mutableStateOf(false) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showMoveFolderDialog by remember { mutableStateOf(false) }
+    var showDeleteSelectedDialog by remember { mutableStateOf(false) }
+    var showBatchMoreMenu by remember { mutableStateOf(false) }
     var showImportSheet by remember { mutableStateOf(false) }
     var showWebUrlDialog by remember { mutableStateOf(false) }
     var showPasteTextDialog by remember { mutableStateOf(false) }
@@ -208,9 +233,15 @@ fun LibraryScreen(
     var googleCoverPickerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     val hasWebOrFicBooks = remember(books) { books.any { !it.sourceUrl.isNullOrBlank() } }
 
-    val collectionTags = remember(books) {
+    BackHandler(enabled = isSelectionMode) {
+        isSelectionMode = false
+        selectedBookIds = emptySet()
+    }
+
+    val collectionTags = remember(books, preferences.customFolders) {
         val dynamic = books.map { it.collectionTag }.filter { it.isNotBlank() && it != "Todos" }
-        (listOf("Todos", "Fanfics", "Clássicos", "eBooks", "PDFs", "Artigos Web", "Estudos", "Favoritos") + dynamic)
+        val custom = preferences.customFolders.filter { it.isNotBlank() && it != "Todos" }
+        (listOf("Todos", "Fanfics", "Clássicos", "eBooks", "PDFs", "Artigos Web", "Estudos", "Favoritos") + custom + dynamic)
             .distinct()
     }
 
@@ -230,9 +261,12 @@ fun LibraryScreen(
     val layoutProfile = LocalLayoutProfile.current
     val outerInsets = LocalOuterChromeInsets.current
 
+    val allVisibleSelected = filteredBooks.isNotEmpty() && filteredBooks.all { it.id in selectedBookIds }
+
     AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
         Scaffold(
-            containerColor = Color.Transparent
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
             BoxWithConstraints(
                 modifier = Modifier
@@ -249,27 +283,209 @@ fun LibraryScreen(
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item(span = { GridItemSpan(columns) }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             LibraryHomeHeaderBar(
                                 preferences = preferences,
                                 booksCount = books.size,
                                 activeColumns = columns,
                                 isEditMode = isEditMode,
+                                isSelectionMode = isSelectionMode,
                                 hasWebOrFicBooks = hasWebOrFicBooks,
                                 isCheckingUpdates = isCheckingUpdates,
                                 isSignedIn = isSignedIn,
                                 onOpenLayoutPicker = { showLayoutPickerSheet = true },
-                                onToggleEditMode = { isEditMode = !isEditMode },
+                                onToggleEditMode = {
+                                    isEditMode = !isEditMode
+                                    if (isEditMode) {
+                                        isSelectionMode = false
+                                        selectedBookIds = emptySet()
+                                    }
+                                },
+                                onToggleSelectionMode = {
+                                    if (isSelectionMode) {
+                                        isSelectionMode = false
+                                        selectedBookIds = emptySet()
+                                    } else {
+                                        isEditMode = false
+                                        isSelectionMode = true
+                                    }
+                                },
                                 onImportClick = { showImportSheet = true },
                                 onCheckAllFicsUpdates = onCheckAllFicsUpdates,
                                 onRequestSignIn = onRequestSignIn
                             )
+
+                            AnimatedVisibility(visible = isSelectionMode) {
+                                Surface(
+                                    color = theme.primaryContainer.copy(alpha = 0.94f),
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.2.dp, theme.primary.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("library_selection_toolbar")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = if (selectedBookIds.isEmpty()) "Toque nos livros para selecionar"
+                                                else "${selectedBookIds.size} ${if (selectedBookIds.size == 1) "selecionado" else "selecionados"}",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = theme.onPrimaryContainer,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    isSelectionMode = false
+                                                    selectedBookIds = emptySet()
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Cancelar seleção",
+                                                    tint = theme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            FilterChip(
+                                                selected = allVisibleSelected,
+                                                onClick = {
+                                                    selectedBookIds = if (allVisibleSelected) {
+                                                        emptySet()
+                                                    } else {
+                                                        filteredBooks.map { it.id }.toSet()
+                                                    }
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (allVisibleSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                label = { Text(if (allVisibleSelected) "Desmarcar" else "Todos") },
+                                                modifier = Modifier.testTag("batch_select_all_chip")
+                                            )
+                                            FilterChip(
+                                                selected = false,
+                                                enabled = selectedBookIds.isNotEmpty(),
+                                                onClick = { showMoveFolderDialog = true },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DriveFileMove,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                label = { Text("Pasta") },
+                                                modifier = Modifier.testTag("batch_move_folder_chip")
+                                            )
+                                            FilterChip(
+                                                selected = false,
+                                                enabled = selectedBookIds.isNotEmpty(),
+                                                onClick = { showDeleteSelectedDialog = true },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = if (selectedBookIds.isNotEmpty()) MaterialTheme.colorScheme.error else theme.onSurfaceVariant,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                label = {
+                                                    Text(
+                                                        "Eliminar",
+                                                        color = if (selectedBookIds.isNotEmpty()) MaterialTheme.colorScheme.error else theme.onSurfaceVariant
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("batch_delete_chip")
+                                            )
+                                            Box {
+                                                FilterChip(
+                                                    selected = false,
+                                                    enabled = selectedBookIds.isNotEmpty(),
+                                                    onClick = { showBatchMoreMenu = true },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.MoreVert,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    },
+                                                    label = { Text("Mais") },
+                                                    modifier = Modifier.testTag("batch_more_chip")
+                                                )
+                                                DropdownMenu(
+                                                    expanded = showBatchMoreMenu,
+                                                    onDismissRequest = { showBatchMoreMenu = false }
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Marcar como concluído") },
+                                                        leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
+                                                        onClick = {
+                                                            showBatchMoreMenu = false
+                                                            onSetBooksProgressBatch(selectedBookIds, true)
+                                                            isSelectionMode = false
+                                                            selectedBookIds = emptySet()
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Zerar progresso") },
+                                                        leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                                        onClick = {
+                                                            showBatchMoreMenu = false
+                                                            onSetBooksProgressBatch(selectedBookIds, false)
+                                                            isSelectionMode = false
+                                                            selectedBookIds = emptySet()
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Mover para Favoritos") },
+                                                        leadingIcon = { Icon(Icons.Rounded.Favorite, contentDescription = null) },
+                                                        onClick = {
+                                                            showBatchMoreMenu = false
+                                                            onMoveBooksToFolder(selectedBookIds, "Favoritos")
+                                                            isSelectionMode = false
+                                                            selectedBookIds = emptySet()
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Limpar áudio offline") },
+                                                        leadingIcon = { Icon(Icons.Rounded.CleaningServices, contentDescription = null) },
+                                                        onClick = {
+                                                            showBatchMoreMenu = false
+                                                            onDeleteOfflineAudioBatch(selectedBookIds)
+                                                            isSelectionMode = false
+                                                            selectedBookIds = emptySet()
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             AnimatedVisibility(visible = isEditMode) {
                                 FullHomeEditPanel(
@@ -398,7 +614,8 @@ fun LibraryScreen(
                                             mode = preferences.libraryLayoutMode,
                                             collectionTags = collectionTags,
                                             selectedCollection = selectedCollection,
-                                            onSelectCollection = { selectedCollection = it }
+                                            onSelectCollection = { selectedCollection = it },
+                                            onCreateFolderClick = { showCreateFolderDialog = true }
                                         )
                                     }
                                 }
@@ -420,10 +637,25 @@ fun LibraryScreen(
                                         columns = columns,
                                         books = filteredBooks,
                                         isEditMode = isEditMode,
+                                        isSelectionMode = isSelectionMode,
+                                        selectedBookIds = selectedBookIds,
                                         showProgress = preferences.showProgressOnCovers,
                                         onBookClick = { book ->
                                             if (isEditMode) editDialogBook = book
                                             else onOpenBook(book.id)
+                                        },
+                                        onToggleBookSelection = { book ->
+                                            selectedBookIds = if (book.id in selectedBookIds) {
+                                                selectedBookIds - book.id
+                                            } else {
+                                                selectedBookIds + book.id
+                                            }
+                                        },
+                                        onLongPressBook = { book ->
+                                            if (!isEditMode) {
+                                                isSelectionMode = true
+                                                selectedBookIds = selectedBookIds + book.id
+                                            }
                                         },
                                         onEdit = { editDialogBook = it },
                                         onChangeTag = { tagDialogBook = it },
@@ -967,6 +1199,139 @@ fun LibraryScreen(
         )
     }
 
+    if (showCreateFolderDialog) {
+        var newFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            icon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = theme.primary) },
+            title = { Text("Criar nova pasta") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it.take(32) },
+                    label = { Text("Nome da pasta / coleção") },
+                    placeholder = { Text("Ex.: Psicologia, Favoritos...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderName.trim().isNotEmpty(),
+                    onClick = {
+                        val clean = newFolderName.trim()
+                        onCreateFolder(clean)
+                        selectedCollection = clean
+                        showCreateFolderDialog = false
+                    }
+                ) {
+                    Text("Criar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showMoveFolderDialog) {
+        var newFolderInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showMoveFolderDialog = false },
+            icon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null, tint = theme.primary) },
+            title = { Text("Mover ${selectedBookIds.size} ${if (selectedBookIds.size == 1) "livro" else "livros"}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Escolha uma pasta existente ou crie uma nova abaixo:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        collectionTags.forEach { folder ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    onMoveBooksToFolder(selectedBookIds, folder)
+                                    isSelectionMode = false
+                                    selectedBookIds = emptySet()
+                                    showMoveFolderDialog = false
+                                },
+                                label = { Text(folder) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newFolderInput,
+                        onValueChange = { newFolderInput = it.take(32) },
+                        label = { Text("Ou criar nova pasta") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderInput.trim().isNotEmpty(),
+                    onClick = {
+                        onMoveBooksToFolder(selectedBookIds, newFolderInput.trim())
+                        isSelectionMode = false
+                        selectedBookIds = emptySet()
+                        showMoveFolderDialog = false
+                    }
+                ) {
+                    Text("Criar e mover")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMoveFolderDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showDeleteSelectedDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteSelectedDialog = false },
+            icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Eliminar livros selecionados?") },
+            text = {
+                Text(
+                    "Isso removerá ${selectedBookIds.size} ${if (selectedBookIds.size == 1) "livro" else "livros"}, seus destaques, favoritos e áudios offline da biblioteca."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteBooksBatch(selectedBookIds)
+                        isSelectionMode = false
+                        selectedBookIds = emptySet()
+                        showDeleteSelectedDialog = false
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSelectedDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
     googleCoverPickerTarget?.let { (targetBookId, searchQ) ->
         InAppGoogleSearchSheet(
             initialQuery = searchQ,
@@ -1155,6 +1520,7 @@ internal fun BookCoverArt(
     compact: Boolean = false,
     showTitleOverlay: Boolean = true,
     showBorder: Boolean = true,
+    showTopEndStatusBadge: Boolean = true,
     cornerRadiusDp: Int = if (compact) 12 else 16
 ) {
     val theme = LocalReaderTheme.current
@@ -1318,7 +1684,7 @@ internal fun BookCoverArt(
                         modifier = Modifier.padding(horizontal = if (compact) 4.dp else 7.dp, vertical = 2.dp)
                     )
                 }
-                if (!compact) {
+                if (!compact && showTopEndStatusBadge) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1391,12 +1757,16 @@ internal fun BookCoverArt(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BookGridCoverCard(
     book: BookEntity,
     isEditMode: Boolean,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     showProgress: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onEdit: () -> Unit,
     onChangeTag: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -1413,12 +1783,12 @@ internal fun BookGridCoverCard(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = theme.glassSurfaceStrong),
         border = BorderStroke(
-            width = if (isEditMode) 1.6.dp else 1.dp,
-            color = if (isEditMode) theme.primary else theme.glassBorder
+            width = if (isSelected || isEditMode) 2.dp else 1.dp,
+            color = if (isSelected || isEditMode) theme.primary else theme.glassBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag("book_card_${book.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1431,10 +1801,18 @@ internal fun BookGridCoverCard(
                     book = book,
                     showTitleOverlay = false,
                     showBorder = false,
+                    showTopEndStatusBadge = !isSelectionMode,
                     cornerRadiusDp = 0,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (isEditMode) {
+                if (isSelectionMode) {
+                    SelectionCheckboxBadge(
+                        selected = isSelected,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                    )
+                } else if (isEditMode) {
                     Surface(
                         onClick = onEdit,
                         color = theme.primary,
@@ -1728,25 +2106,38 @@ internal fun BookListGlassCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BookCompactShelfCard(
     book: BookEntity,
     isEditMode: Boolean,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     showProgress: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onEdit: () -> Unit,
+    onChangeTag: () -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
+    onGenerateSmartCover: () -> Unit = {},
+    onExport: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
+    var menuExpanded by remember(book.id) { mutableStateOf(false) }
     val pct = safeProgressPercent(book.progressPercent)
 
     Surface(
-        onClick = onClick,
         color = theme.glassSurface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, if (isEditMode) theme.primary else theme.glassBorder),
+        border = BorderStroke(
+            width = if (isSelected || isEditMode) 1.8.dp else 1.dp,
+            color = if (isSelected || isEditMode) theme.primary else theme.glassBorder
+        ),
         modifier = Modifier
             .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag("book_card_${book.id}")
     ) {
         Row(
@@ -1790,7 +2181,9 @@ internal fun BookCompactShelfCard(
                     )
                 }
             }
-            if (isEditMode) {
+            if (isSelectionMode) {
+                SelectionCheckboxBadge(selected = isSelected)
+            } else if (isEditMode) {
                 IconButton(onClick = onEdit) {
                     Icon(
                         Icons.Rounded.Edit,
@@ -1813,6 +2206,28 @@ internal fun BookCompactShelfCard(
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = theme.primary
                 )
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Opções do livro",
+                            tint = theme.onSurfaceVariant,
+                            modifier = Modifier.size(scaledIconSize(19.dp))
+                        )
+                    }
+                    BookActionsDropdown(
+                        book = book,
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onEdit = onEdit,
+                        onChangeTag = onChangeTag,
+                        onCheckUpdates = onCheckUpdates,
+                        onToggleAutoUpdate = onToggleAutoUpdate,
+                        onGenerateSmartCover = onGenerateSmartCover,
+                        onExport = onExport,
+                        onDelete = onDelete
+                    )
+                }
             }
         }
     }

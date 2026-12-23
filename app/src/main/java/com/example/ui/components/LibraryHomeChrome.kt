@@ -26,8 +26,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Headphones
@@ -83,11 +85,13 @@ fun LibraryHomeHeaderBar(
     booksCount: Int,
     activeColumns: Int,
     isEditMode: Boolean,
+    isSelectionMode: Boolean = false,
     hasWebOrFicBooks: Boolean,
     isCheckingUpdates: Boolean,
     isSignedIn: Boolean,
     onOpenLayoutPicker: () -> Unit,
     onToggleEditMode: () -> Unit,
+    onToggleSelectionMode: () -> Unit = {},
     onImportClick: () -> Unit = {},
     onCheckAllFicsUpdates: () -> Unit,
     onRequestSignIn: () -> Unit
@@ -97,24 +101,23 @@ fun LibraryHomeHeaderBar(
     val displayTitle = preferences.homeTitle.ifBlank { "GlowReader" }
     val colsSuffix = if (preferences.libraryGridColumns in 1..5) " • ${activeColumns} col" else ""
 
-    val isEditorial = mode == LibraryLayoutMode.EDITORIAL_MAGAZINE || mode == LibraryLayoutMode.SPLIT_FEATURE || mode == LibraryLayoutMode.ZEN_PAPER
-    val isCyber = mode == LibraryLayoutMode.NEON_CYBER || mode == LibraryLayoutMode.ARCHIVAL_LEDGER
-    val isMinimal = mode == LibraryLayoutMode.MINIMAL_INDEX || mode == LibraryLayoutMode.COMPACT
+    val isEditorial = mode == LibraryLayoutMode.SPLIT_FEATURE
+    val isCyber = mode == LibraryLayoutMode.NEON_CYBER
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val useSingleRowHeader = maxWidth >= 560.dp
 
             val brandIcon: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier
-                        .size(scaledIconSize(44.dp).coerceIn(38.dp, 58.dp))
+                        .size(scaledIconSize(38.dp).coerceIn(34.dp, 50.dp))
                         .shadow(
-                            elevation = if (isCyber) 16.dp else 10.dp,
-                            shape = RoundedCornerShape(if (isCyber) 10.dp else 14.dp),
+                            elevation = if (isCyber) 14.dp else 8.dp,
+                            shape = RoundedCornerShape(if (isCyber) 12.dp else 13.dp),
                             spotColor = theme.glowPrimary
                         )
-                        .clip(RoundedCornerShape(if (isCyber) 10.dp else 14.dp))
+                        .clip(RoundedCornerShape(if (isCyber) 12.dp else 13.dp))
                         .background(
                             Brush.linearGradient(
                                 listOf(theme.glowPrimary, theme.glowSecondary)
@@ -127,16 +130,16 @@ fun LibraryHomeHeaderBar(
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier
-                            .size(scaledIconSize(22.dp))
-                            .offset(y = 4.dp)
+                            .size(scaledIconSize(19.dp))
+                            .offset(y = 3.dp)
                     )
                     Icon(
                         imageVector = Icons.Rounded.Headphones,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier
-                            .size(scaledIconSize(17.dp))
-                            .offset(y = (-6).dp)
+                            .size(scaledIconSize(15.dp))
+                            .offset(y = (-5).dp)
                     )
                 }
             }
@@ -144,15 +147,8 @@ fun LibraryHomeHeaderBar(
             val titleEyebrowAndText: @Composable () -> Unit = {
                 if (isEditorial) {
                     Text(
-                        text = "EDIÇÃO LITERÁRIA",
+                        text = "EDIÇÃO EM DESTAQUE",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = theme.primary,
-                        maxLines = 1
-                    )
-                } else if (isCyber) {
-                    Text(
-                        text = "// LIBRARY.OS",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = theme.primary,
                         maxLines = 1
                     )
@@ -161,14 +157,10 @@ fun LibraryHomeHeaderBar(
                     text = displayTitle,
                     style = MaterialTheme.typography.headlineSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontFamily = when {
-                            isEditorial -> FontFamily.Serif
-                            isCyber -> FontFamily.Monospace
-                            else -> MaterialTheme.typography.headlineSmall.fontFamily
-                        }
+                        fontFamily = if (isEditorial) FontFamily.Serif else MaterialTheme.typography.headlineSmall.fontFamily
                     ),
                     color = theme.onBackground,
-                    maxLines = if (useSingleRowHeader) 1 else 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -213,6 +205,25 @@ fun LibraryHomeHeaderBar(
                         modifier = Modifier
                             .padding(8.dp)
                             .size(scaledIconSize(20.dp))
+                    )
+                }
+
+                Surface(
+                    onClick = onToggleSelectionMode,
+                    color = if (isSelectionMode) theme.primary else theme.glassSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, if (isSelectionMode) theme.primary else theme.glassBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_select_mode_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Checklist,
+                        contentDescription = if (isSelectionMode) "Sair da seleção múltipla" else "Selecionar vários livros",
+                        tint = if (isSelectionMode) theme.onPrimary else theme.onSurface,
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .size(scaledIconSize(19.dp))
                     )
                 }
 
@@ -307,9 +318,7 @@ fun LibraryHomeHeaderBar(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        if (!isMinimal) {
-                            brandIcon()
-                        }
+                        brandIcon()
                         Column {
                             titleEyebrowAndText()
                             Text(
@@ -346,9 +355,7 @@ fun LibraryHomeHeaderBar(
                                 .weight(1f)
                                 .padding(end = 6.dp)
                         ) {
-                            if (!isMinimal) {
-                                brandIcon()
-                            }
+                            brandIcon()
                             Column {
                                 titleEyebrowAndText()
                             }
@@ -381,7 +388,7 @@ fun LibraryHomeHeaderBar(
                 }
             }
         }
-        if (isMinimal || isEditorial) {
+        if (isEditorial) {
             HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
         }
     }
@@ -602,94 +609,18 @@ fun LibraryHeroForMode(
     val pct = safeProgressPercent(book.progressPercent)
 
     when (mode) {
-        LibraryLayoutMode.MINIMAL_INDEX,
-        LibraryLayoutMode.ZEN_PAPER,
-        LibraryLayoutMode.COMPACT -> {
-            Surface(
-                onClick = onResume,
-                color = theme.glassSurface,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, theme.glassBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("hero_continue_reading_card")
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    BookCoverArt(
-                        book = book,
-                        compact = true,
-                        showTitleOverlay = false,
-                        cornerRadiusDp = 10,
-                        modifier = Modifier
-                            .width(52.dp)
-                            .height(74.dp)
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "CONTINUAR LENDO • $pct%",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = theme.primary
-                        )
-                        Text(
-                            text = book.title,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = if (mode == LibraryLayoutMode.ZEN_PAPER) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = theme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${book.author} • Cap. ${book.currentChapterIndex + 1}/${book.totalChapters}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = theme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        SleekBookProgressBar(
-                            progress = safeProgressFraction(book.progressPercent),
-                            color = theme.primary,
-                            trackColor = theme.outline.copy(alpha = 0.25f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                        )
-                    }
-                    Surface(
-                        color = theme.primary,
-                        shape = CircleShape,
-                        modifier = Modifier.size(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Retomar leitura",
-                                tint = theme.onPrimary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        LibraryLayoutMode.NEON_CYBER,
-        LibraryLayoutMode.ARCHIVAL_LEDGER -> {
+        LibraryLayoutMode.NEON_CYBER -> {
             Card(
                 onClick = onResume,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = theme.glassSurfaceStrong),
-                border = BorderStroke(1.5.dp, theme.primary),
+                border = BorderStroke(
+                    width = 1.6.dp,
+                    brush = Brush.linearGradient(listOf(theme.glowPrimary, theme.glowSecondary))
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(16.dp, RoundedCornerShape(16.dp), spotColor = theme.glowPrimary)
+                    .shadow(16.dp, RoundedCornerShape(20.dp), spotColor = theme.glowPrimary)
                     .testTag("hero_continue_reading_card")
             ) {
                 Row(
@@ -702,7 +633,7 @@ fun LibraryHeroForMode(
                     BookCoverArt(
                         book = book,
                         showTitleOverlay = false,
-                        cornerRadiusDp = 10,
+                        cornerRadiusDp = 12,
                         modifier = Modifier
                             .width(72.dp)
                             .height(104.dp)
@@ -711,14 +642,22 @@ fun LibraryHeroForMode(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = ">> SESSÃO ATIVA [${book.format}] • $pct%",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = theme.primary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(theme.glowPrimary, theme.glowSecondary)))
+                            )
+                            Text(
+                                text = "Continuar lendo • $pct%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = theme.primary
+                            )
+                        }
                         Text(
                             text = book.title,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -887,8 +826,7 @@ fun LibraryStatsForMode(
     val webCount = books.count { !it.sourceUrl.isNullOrBlank() }
 
     val corner = when (mode) {
-        LibraryLayoutMode.NEON_CYBER, LibraryLayoutMode.ARCHIVAL_LEDGER -> 10.dp
-        LibraryLayoutMode.ZEN_PAPER, LibraryLayoutMode.MINIMAL_INDEX -> 14.dp
+        LibraryLayoutMode.NEON_CYBER -> 14.dp
         else -> 18.dp
     }
 
@@ -963,8 +901,8 @@ fun LibrarySearchForMode(
 ) {
     val theme = LocalReaderTheme.current
     val corner = when (mode) {
-        LibraryLayoutMode.NEON_CYBER, LibraryLayoutMode.ARCHIVAL_LEDGER -> 10.dp
-        LibraryLayoutMode.CAROUSEL_SHOWCASE, LibraryLayoutMode.MEDIA_CARDS -> 26.dp
+        LibraryLayoutMode.NEON_CYBER -> 14.dp
+        LibraryLayoutMode.CAROUSEL_SHOWCASE -> 26.dp
         else -> 18.dp
     }
     OutlinedTextField(
@@ -1004,11 +942,12 @@ fun LibraryFilterChipsForMode(
     mode: LibraryLayoutMode,
     collectionTags: List<String>,
     selectedCollection: String,
-    onSelectCollection: (String) -> Unit
+    onSelectCollection: (String) -> Unit,
+    onCreateFolderClick: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val corner = when (mode) {
-        LibraryLayoutMode.NEON_CYBER, LibraryLayoutMode.ARCHIVAL_LEDGER -> 8.dp
+        LibraryLayoutMode.NEON_CYBER -> 12.dp
         else -> 14.dp
     }
     Row(
@@ -1037,5 +976,29 @@ fun LibraryFilterChipsForMode(
                 label = { Text(tag) }
             )
         }
+        FilterChip(
+            selected = false,
+            onClick = onCreateFolderClick,
+            shape = RoundedCornerShape(corner),
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = null,
+                    tint = theme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = theme.primary.copy(alpha = 0.08f),
+                labelColor = theme.primary
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = false,
+                borderColor = theme.primary.copy(alpha = 0.35f)
+            ),
+            label = { Text("Nova pasta") },
+            modifier = Modifier.testTag("create_folder_chip")
+        )
     }
 }
