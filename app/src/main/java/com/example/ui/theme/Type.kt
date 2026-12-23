@@ -140,4 +140,4 @@ fun buildAppTypography(
     )
 }
 
-val AppTypography = buildAppTypography()
+val AppTypography: Typography by lazy { buildAppTypography() }
