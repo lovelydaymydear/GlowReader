@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -232,6 +234,7 @@ import com.example.ui.theme.ReaderThemeMode
 import com.example.ui.theme.resolveHighlightInk
 import com.example.ui.theme.scaledIconSize
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -781,13 +784,29 @@ fun ReaderScreen(
             pdfCurrentPageIdx = expectedPage
         }
     }
+    val latestAudioIsPlaying by rememberUpdatedState(audioState.isPlaying)
+    val latestIsContinuousMode by rememberUpdatedState(isContinuousMode)
     LaunchedEffect(isUserDraggingScroll, isUserDraggingLazy) {
         if (isUserDraggingScroll || isUserDraggingLazy) {
-            if (audioState.isPlaying) {
-                userBrowsingAwayFromTts = true
-            }
             scrollInteractionTick++
             narrationPillDismissed = false
+            if (!latestAudioIsPlaying) return@LaunchedEffect
+            val startScrollValue = scrollState.value
+            val startLazyIndex = lazyListState.firstVisibleItemIndex
+            val startLazyOffset = lazyListState.firstVisibleItemScrollOffset
+            val movedMeaningfully = withTimeoutOrNull(10_000L) {
+                snapshotFlow {
+                    if (latestIsContinuousMode) {
+                        lazyListState.firstVisibleItemIndex != startLazyIndex ||
+                            abs(lazyListState.firstVisibleItemScrollOffset - startLazyOffset) >= 24
+                    } else {
+                        abs(scrollState.value - startScrollValue) >= 24
+                    }
+                }.first { it }
+            } == true
+            if (movedMeaningfully && latestAudioIsPlaying) {
+                userBrowsingAwayFromTts = true
+            }
         }
     }
 
@@ -875,79 +894,259 @@ fun ReaderScreen(
     }
 
     val activeAudioRange = audioState.activeWordRange ?: audioState.activeSegmentRange
-    LaunchedEffect(
-        audioState.isPlaying,
-        audioState.activeChapterId,
-        activeTtsLayoutChapterId,
-        activeTtsTextLayout,
-        activeTtsLayoutCoords,
-        activeTtsMediaCoords,
-        activeTtsGlobalOffset,
-        readingViewportHeightPx,
-        activeAudioRange,
-        isContinuousMode,
-        continuousRows.size,
-        activeInnerTab
-    ) {
-        if (!audioState.isPlaying || activeInnerTab != ReaderInnerTab.READ) return@LaunchedEffect
-        if (isUserDraggingScroll || isUserDraggingLazy || userBrowsingAwayFromTts) return@LaunchedEffect
-        val activeChId = audioState.activeChapterId ?: return@LaunchedEffect
-        if (isContinuousMode && continuousRows.isNotEmpty()) {
-            val targetIdx = findContinuousRowIndexForAudio(
-                rows = continuousRows,
-                chapterId = activeChId,
-                audioCharOffset = activeAudioRange?.first
-            )
-            if (targetIdx in continuousRows.indices) {
-                val isItemVisible = lazyListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                if (!isItemVisible) {
-                    runCatching { lazyListState.animateScrollToItem(targetIdx) }
-                    delay(80L)
+    val latestActiveAudioChar by rememberUpdatedState(activeAudioRange?.first)
+    val latestActiveAudioRange by rememberUpdatedState(activeAudioRange)
+    val latestActiveChapterId by rememberUpdatedState(audioState.activeChapterId)
+    val latestActiveTtsLayoutChapterId by rememberUpdatedState(activeTtsLayoutChapterId)
+    val latestActiveTtsTextLayout by rememberUpdatedState(activeTtsTextLayout)
+    val latestActiveTtsLayoutCoords by rememberUpdatedState(activeTtsLayoutCoords)
+    val latestActiveTtsMediaCoords by rememberUpdatedState(activeTtsMediaCoords)
+    val latestActiveTtsGlobalOffset by rememberUpdatedState(activeTtsGlobalOffset)
+    val latestReadingViewportTop by rememberUpdatedState(readingViewportTopInRoot)
+    val latestReadingViewportHeight by rememberUpdatedState(readingViewportHeightPx)
+    val latestContinuousRows by rememberUpdatedState(continuousRows)
+    val latestCurrentChapterContentLen by rememberUpdatedState(currentChapter.contentText.length)
+    val latestUserBrowsingAway by rememberUpdatedState(userBrowsingAwayFromTts)
+    val latestIsUserDragging by rememberUpdatedState(isUserDraggingScroll || isUserDraggingLazy)
+
+    LaunchedEffect(audioState.isPlaying, activeInnerTab, isContinuousMode, isPdfNormalMode) {
+        if (isPdfNormalMode || !audioState.isPlaying || activeInnerTab != ReaderInnerTab.READ) {
+            return@LaunchedEffect
+        }
+        var activeAutoScrollJob: Job? = null
+        var fallbackScrollJob: Job? = null
+        var activeScrollDirection = 0
+        var activeScrollTargetDelta = 0f
+        var activeScrollChapterId: String? = null
+        var activeFallbackRangeKey: Pair<String, Int>? = null
+
+        fun cancelActiveScroll() {
+            activeAutoScrollJob?.cancel()
+            activeAutoScrollJob = null
+            activeScrollDirection = 0
+            activeScrollTargetDelta = 0f
+        }
+
+        fun cancelFallbackScroll() {
+            fallbackScrollJob?.cancel()
+            fallbackScrollJob = null
+            activeFallbackRangeKey = null
+        }
+
+        fun launchSmoothDelta(chapterId: String, delta: Float) {
+            val dir = if (delta >= 0f) 1 else -1
+            val currentJob = activeAutoScrollJob
+            if (currentJob?.isActive == true && activeScrollChapterId == chapterId) {
+                if (dir == activeScrollDirection && abs(delta - activeScrollTargetDelta) <= 120f) {
+                    return
                 }
             }
-        }
-        if (activeTtsLayoutChapterId != activeChId || readingViewportHeightPx <= 0f) return@LaunchedEffect
-        val range = activeAudioRange ?: return@LaunchedEffect
-        val layout = activeTtsTextLayout
-        val coords = activeTtsLayoutCoords
-        val mediaCoords = activeTtsMediaCoords?.takeIf { it.isAttached }
-        val textLen = layout?.layoutInput?.text?.length ?: 0
-        val rawMidRootY: Float? = if (
-            layout != null &&
-            coords != null &&
-            coords.isAttached &&
-            textLen > 0 &&
-            layout.lineCount > 0 &&
-            range.first in activeTtsGlobalOffset until (activeTtsGlobalOffset + textLen)
-        ) {
-            runCatching {
-                val localOffset = (range.first - activeTtsGlobalOffset).coerceIn(0, textLen - 1)
-                val line = layout.getLineForOffset(localOffset).coerceIn(0, layout.lineCount - 1)
-                val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
-                coords.localToRoot(Offset(0f, lineMidLocalY)).y
-            }.getOrNull()
-        } else if (mediaCoords != null) {
-            runCatching {
-                mediaCoords.localToRoot(Offset(0f, mediaCoords.size.height * 0.35f)).y
-            }.getOrNull()
-        } else {
-            null
-        }
-        val lineMidRootY = rawMidRootY ?: return@LaunchedEffect
-        val comfortTop = readingViewportTopInRoot + readingViewportHeightPx * 0.14f
-        val comfortBottom = readingViewportTopInRoot + readingViewportHeightPx * 0.58f
-        val desiredAnchorY = readingViewportTopInRoot + readingViewportHeightPx * 0.28f
-        if (lineMidRootY < comfortTop || lineMidRootY > comfortBottom) {
-            val delta = lineMidRootY - desiredAnchorY
-            if (abs(delta) > 8f) {
-                runCatching {
+            currentJob?.cancel()
+            activeScrollDirection = dir
+            activeScrollTargetDelta = delta
+            activeScrollChapterId = chapterId
+            activeAutoScrollJob = launch {
+                try {
                     if (isContinuousMode) {
-                        lazyListState.animateScrollBy(delta)
+                        lazyListState.animateScrollBy(
+                            value = delta,
+                            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                        )
                     } else {
-                        scrollState.animateScrollBy(delta)
+                        scrollState.animateScrollBy(
+                            value = delta,
+                            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                        )
+                    }
+                } finally {
+                    if (activeAutoScrollJob === coroutineContext[Job]) {
+                        activeAutoScrollJob = null
+                        activeScrollDirection = 0
+                        activeScrollTargetDelta = 0f
                     }
                 }
             }
+        }
+
+        fun launchScrollToItem(chapterId: String, targetIdx: Int) {
+            val currentJob = activeAutoScrollJob
+            if (currentJob?.isActive == true && activeScrollChapterId == chapterId) {
+                return
+            }
+            currentJob?.cancel()
+            activeScrollDirection = 0
+            activeScrollTargetDelta = 0f
+            activeScrollChapterId = chapterId
+            activeAutoScrollJob = launch {
+                try {
+                    lazyListState.animateScrollToItem(targetIdx)
+                } finally {
+                    if (activeAutoScrollJob === coroutineContext[Job]) {
+                        activeAutoScrollJob = null
+                        activeScrollDirection = 0
+                        activeScrollTargetDelta = 0f
+                    }
+                }
+            }
+        }
+
+        fun launchScrollToOffset(chapterId: String, targetOffset: Int) {
+            val currentJob = activeAutoScrollJob
+            if (currentJob?.isActive == true && activeScrollChapterId == chapterId) {
+                return
+            }
+            currentJob?.cancel()
+            activeScrollDirection = 0
+            activeScrollTargetDelta = 0f
+            activeScrollChapterId = chapterId
+            activeAutoScrollJob = launch {
+                try {
+                    scrollState.animateScrollTo(
+                        value = targetOffset,
+                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                    )
+                } finally {
+                    if (activeAutoScrollJob === coroutineContext[Job]) {
+                        activeAutoScrollJob = null
+                        activeScrollDirection = 0
+                        activeScrollTargetDelta = 0f
+                    }
+                }
+            }
+        }
+
+        try {
+            snapshotFlow {
+                val activeChId = latestActiveChapterId
+                val range = latestActiveAudioRange
+                val viewportTop = latestReadingViewportTop
+                val viewportH = latestReadingViewportHeight
+                val browsingAway = latestUserBrowsingAway
+                val dragging = latestIsUserDragging
+                val layoutChId = latestActiveTtsLayoutChapterId
+                val layout = latestActiveTtsTextLayout
+                val coords = latestActiveTtsLayoutCoords
+                val mediaCoords = latestActiveTtsMediaCoords
+                val globalOffset = latestActiveTtsGlobalOffset
+                val rowsSize = latestContinuousRows.size
+                Triple(
+                    Triple(activeChId, range?.first, dragging || browsingAway),
+                    Triple(layoutChId, globalOffset, rowsSize),
+                    Triple(viewportTop, viewportH, Triple(layout, coords, mediaCoords))
+                )
+            }.collect {
+                if (latestIsUserDragging || latestUserBrowsingAway) {
+                    cancelActiveScroll()
+                    cancelFallbackScroll()
+                    return@collect
+                }
+                val activeChId = latestActiveChapterId ?: return@collect
+                val range = latestActiveAudioRange
+                val viewportTop = latestReadingViewportTop
+                val viewportH = latestReadingViewportHeight
+                val rows = latestContinuousRows
+                val targetIdx = if (isContinuousMode && rows.isNotEmpty()) {
+                    findContinuousRowIndexForAudio(
+                        rows = rows,
+                        chapterId = activeChId,
+                        audioCharOffset = range?.first
+                    )
+                } else -1
+
+                if (isContinuousMode && targetIdx in rows.indices) {
+                    val isItemVisible = lazyListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                    if (!isItemVisible) {
+                        cancelFallbackScroll()
+                        launchScrollToItem(activeChId, targetIdx)
+                        return@collect
+                    }
+                }
+
+                if (viewportH <= 0f) return@collect
+
+                val layoutChId = latestActiveTtsLayoutChapterId
+                val layout = latestActiveTtsTextLayout
+                val coords = latestActiveTtsLayoutCoords
+                val mediaCoords = latestActiveTtsMediaCoords?.takeIf { it.isAttached }
+                val globalOffset = latestActiveTtsGlobalOffset
+                val textLen = layout?.layoutInput?.text?.length ?: 0
+                val rawMidRootY: Float? = if (layoutChId == activeChId && range != null) {
+                    when {
+                        layout != null &&
+                            coords != null &&
+                            coords.isAttached &&
+                            textLen > 0 &&
+                            layout.lineCount > 0 &&
+                            range.first in globalOffset..(globalOffset + textLen) -> {
+                            runCatching {
+                                val localOffset = (range.first - globalOffset).coerceIn(0, textLen - 1)
+                                val line = layout.getLineForOffset(localOffset).coerceIn(0, layout.lineCount - 1)
+                                val lineMidLocalY = (layout.getLineTop(line) + layout.getLineBottom(line)) * 0.5f
+                                coords.localToRoot(Offset(0f, lineMidLocalY)).y
+                            }.getOrNull()
+                        }
+                        mediaCoords != null -> runCatching {
+                            mediaCoords.localToRoot(Offset(0f, mediaCoords.size.height * 0.35f)).y
+                        }.getOrNull()
+                        else -> null
+                    }
+                } else null
+
+                if (rawMidRootY != null) {
+                    cancelFallbackScroll()
+                    val comfortTop = viewportTop + viewportH * 0.12f
+                    val comfortBottom = viewportTop + viewportH * 0.56f
+                    val desiredAnchorY = viewportTop + viewportH * 0.26f
+                    if (rawMidRootY < comfortTop || rawMidRootY > comfortBottom) {
+                        val delta = rawMidRootY - desiredAnchorY
+                        if (abs(delta) > 8f) {
+                            launchSmoothDelta(activeChId, delta)
+                        }
+                    }
+                } else if (range != null) {
+                    val key = activeChId to range.first
+                    if (activeFallbackRangeKey != key || fallbackScrollJob?.isActive != true) {
+                        cancelFallbackScroll()
+                        activeFallbackRangeKey = key
+                        fallbackScrollJob = launch {
+                            delay(180L)
+                            if (latestIsUserDragging || latestUserBrowsingAway || latestActiveChapterId != activeChId) {
+                                return@launch
+                            }
+                            if (isContinuousMode) {
+                                val currentRows = latestContinuousRows
+                                val fallbackIdx = findContinuousRowIndexForAudio(
+                                    rows = currentRows,
+                                    chapterId = activeChId,
+                                    audioCharOffset = range.first
+                                )
+                                if (fallbackIdx in currentRows.indices) {
+                                    val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == fallbackIdx }
+                                    val viewportBottomPx = lazyListState.layoutInfo.viewportEndOffset
+                                    val itemClippedOrOff = itemInfo == null ||
+                                        itemInfo.offset < 0 ||
+                                        (itemInfo.offset + itemInfo.size) > (viewportBottomPx * 0.65f).roundToInt()
+                                    if (itemClippedOrOff) {
+                                        launchScrollToItem(activeChId, fallbackIdx)
+                                    }
+                                }
+                            } else if (scrollState.maxValue > 0) {
+                                val contentLen = latestCurrentChapterContentLen.coerceAtLeast(1)
+                                val approxOffset = ((range.first.toFloat() / contentLen) * scrollState.maxValue)
+                                    .roundToInt()
+                                    .coerceIn(0, scrollState.maxValue)
+                                val currentVpH = latestReadingViewportHeight.coerceAtLeast(1f)
+                                if (abs(approxOffset - scrollState.value) > (currentVpH * 0.35f).roundToInt()) {
+                                    launchScrollToOffset(activeChId, approxOffset)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            cancelFallbackScroll()
+            cancelActiveScroll()
         }
     }
 
@@ -1200,9 +1399,9 @@ fun ReaderScreen(
         viewportHeightPx = readingViewportHeightPx
     )
 
-    LaunchedEffect(narrationReturnDirection) {
-        if (narrationReturnDirection == null && userBrowsingAwayFromTts) {
-            delay(900L)
+    LaunchedEffect(narrationReturnDirection, isUserDraggingScroll, isUserDraggingLazy) {
+        if (narrationReturnDirection == null && userBrowsingAwayFromTts && !isUserDraggingScroll && !isUserDraggingLazy) {
+            delay(600L)
             if (!isUserDraggingScroll && !isUserDraggingLazy) {
                 userBrowsingAwayFromTts = false
             }
@@ -2061,9 +2260,13 @@ fun ReaderScreen(
                                                             val chHeadings = remember(chItem.id, chItem.headingsJson, row.isTranslated) {
                                                                 if (row.isTranslated) emptyList() else parseChapterHeadingsJson(chItem.headingsJson)
                                                             }
-                                                            val isSliceAudioActive = audioState.activeChapterId == chItem.id &&
-                                                                activeAudioChar != null &&
-                                                                activeAudioChar in safeStart until safeEnd
+                                                            val segForSlice = if (audioState.activeChapterId == chItem.id) audioState.activeSegmentRange else null
+                                                            val wordForSlice = if (audioState.activeChapterId == chItem.id) audioState.activeWordRange else null
+                                                            val isSliceAudioActive = audioState.activeChapterId == chItem.id && (
+                                                                (wordForSlice != null && wordForSlice.first < safeEnd && wordForSlice.last >= safeStart) ||
+                                                                    (segForSlice != null && segForSlice.first < safeEnd && segForSlice.last >= safeStart) ||
+                                                                    (activeAudioChar != null && activeAudioChar in safeStart..safeEnd)
+                                                                )
                                                             val activeSelForCh = floatingMenuState
                                                                 ?.takeIf { it.chapterIndex == chItem.chapterIndex }
                                                                 ?.let { it.startOffset until it.endOffset }
@@ -2175,11 +2378,24 @@ fun ReaderScreen(
                                                                     },
                                                                     onTtsTextLayoutUpdate = if (isSliceAudioActive) {
                                                                         { layout, coords, localDelta ->
-                                                                            activeTtsMediaCoords = null
-                                                                            activeTtsTextLayout = layout
-                                                                            activeTtsLayoutCoords = coords
-                                                                            activeTtsLayoutChapterId = chItem.id
-                                                                            activeTtsGlobalOffset = safeStart + localDelta
+                                                                            val newGlobalStart = safeStart + localDelta
+                                                                            val newLen = layout?.layoutInput?.text?.length ?: 0
+                                                                            val curChar = latestActiveAudioChar
+                                                                            val newCoversChar = curChar != null && newLen > 0 &&
+                                                                                curChar in newGlobalStart..(newGlobalStart + newLen)
+                                                                            val existingLen = activeTtsTextLayout?.layoutInput?.text?.length ?: 0
+                                                                            val existingCoversChar = curChar != null &&
+                                                                                activeTtsLayoutChapterId == chItem.id &&
+                                                                                activeTtsLayoutCoords?.isAttached == true &&
+                                                                                existingLen > 0 &&
+                                                                                curChar in activeTtsGlobalOffset..(activeTtsGlobalOffset + existingLen)
+                                                                            if (newCoversChar || !existingCoversChar) {
+                                                                                activeTtsMediaCoords = null
+                                                                                activeTtsTextLayout = layout
+                                                                                activeTtsLayoutCoords = coords
+                                                                                activeTtsLayoutChapterId = chItem.id
+                                                                                activeTtsGlobalOffset = newGlobalStart
+                                                                            }
                                                                         }
                                                                     } else null
                                                                 )
@@ -2197,9 +2413,13 @@ fun ReaderScreen(
                                                             val chHeadings = remember(chItem.id, chItem.headingsJson) {
                                                                 parseChapterHeadingsJson(chItem.headingsJson)
                                                             }
-                                                            val isSliceAudioActive = audioState.activeChapterId == chItem.id &&
-                                                                activeAudioChar != null &&
-                                                                activeAudioChar in safeStart until safeEnd
+                                                            val segForSlice = if (audioState.activeChapterId == chItem.id) audioState.activeSegmentRange else null
+                                                            val wordForSlice = if (audioState.activeChapterId == chItem.id) audioState.activeWordRange else null
+                                                            val isSliceAudioActive = audioState.activeChapterId == chItem.id && (
+                                                                (wordForSlice != null && wordForSlice.first < safeEnd && wordForSlice.last >= safeStart) ||
+                                                                    (segForSlice != null && segForSlice.first < safeEnd && segForSlice.last >= safeStart) ||
+                                                                    (activeAudioChar != null && activeAudioChar in safeStart..safeEnd)
+                                                                )
                                                             val isSpeakingTranslation = audioState.activeChapterId == chItem.id &&
                                                                 audioState.activeBilingualPhase == "TRANSLATION" &&
                                                                 audioState.activeSegmentRange != null &&
@@ -2317,11 +2537,24 @@ fun ReaderScreen(
                                                                     },
                                                                     onTtsTextLayoutUpdate = if (isSliceAudioActive) {
                                                                         { layout, coords, localDelta ->
-                                                                            activeTtsMediaCoords = null
-                                                                            activeTtsTextLayout = layout
-                                                                            activeTtsLayoutCoords = coords
-                                                                            activeTtsLayoutChapterId = chItem.id
-                                                                            activeTtsGlobalOffset = safeStart + localDelta
+                                                                            val newGlobalStart = safeStart + localDelta
+                                                                            val newLen = layout?.layoutInput?.text?.length ?: 0
+                                                                            val curChar = latestActiveAudioChar
+                                                                            val newCoversChar = curChar != null && newLen > 0 &&
+                                                                                curChar in newGlobalStart..(newGlobalStart + newLen)
+                                                                            val existingLen = activeTtsTextLayout?.layoutInput?.text?.length ?: 0
+                                                                            val existingCoversChar = curChar != null &&
+                                                                                activeTtsLayoutChapterId == chItem.id &&
+                                                                                activeTtsLayoutCoords?.isAttached == true &&
+                                                                                existingLen > 0 &&
+                                                                                curChar in activeTtsGlobalOffset..(activeTtsGlobalOffset + existingLen)
+                                                                            if (newCoversChar || !existingCoversChar) {
+                                                                                activeTtsMediaCoords = null
+                                                                                activeTtsTextLayout = layout
+                                                                                activeTtsLayoutCoords = coords
+                                                                                activeTtsLayoutChapterId = chItem.id
+                                                                                activeTtsGlobalOffset = newGlobalStart
+                                                                            }
                                                                         }
                                                                     } else null
                                                                 )
@@ -2353,15 +2586,30 @@ fun ReaderScreen(
                                                         val ttsLayoutCb: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? =
                                                             if (isSpeakingThisBlock) {
                                                                 { layout, coords, globalOffset ->
-                                                                    activeTtsTextLayout = layout
-                                                                    activeTtsLayoutCoords = coords
-                                                                    activeTtsLayoutChapterId = chItem.id
-                                                                    activeTtsGlobalOffset = globalOffset
+                                                                    val newLen = layout?.layoutInput?.text?.length ?: 0
+                                                                    val curChar = latestActiveAudioChar
+                                                                    val newCoversChar = curChar != null && newLen > 0 &&
+                                                                        curChar in globalOffset..(globalOffset + newLen)
+                                                                    val existingLen = activeTtsTextLayout?.layoutInput?.text?.length ?: 0
+                                                                    val existingCoversChar = curChar != null &&
+                                                                        activeTtsLayoutChapterId == chItem.id &&
+                                                                        activeTtsLayoutCoords?.isAttached == true &&
+                                                                        existingLen > 0 &&
+                                                                        curChar in activeTtsGlobalOffset..(activeTtsGlobalOffset + existingLen)
+                                                                    if (newCoversChar || !existingCoversChar) {
+                                                                        activeTtsMediaCoords = null
+                                                                        activeTtsTextLayout = layout
+                                                                        activeTtsLayoutCoords = coords
+                                                                        activeTtsLayoutChapterId = chItem.id
+                                                                        activeTtsGlobalOffset = globalOffset
+                                                                    }
                                                                 }
                                                             } else null
                                                         val ttsMediaCb: ((LayoutCoordinates?) -> Unit)? =
                                                             if (isSpeakingThisBlock) {
                                                                 { coords ->
+                                                                    activeTtsTextLayout = null
+                                                                    activeTtsLayoutCoords = null
                                                                     activeTtsMediaCoords = coords
                                                                     activeTtsLayoutChapterId = chItem.id
                                                                 }
@@ -2570,15 +2818,30 @@ fun ReaderScreen(
                                                     val onTtsLayoutCh: ((TextLayoutResult?, LayoutCoordinates?, Int) -> Unit)? =
                                                         if (audioState.activeChapterId == currentChapter.id) {
                                                             { layout, coords, globalOffset ->
-                                                                activeTtsTextLayout = layout
-                                                                activeTtsLayoutCoords = coords
-                                                                activeTtsLayoutChapterId = currentChapter.id
-                                                                activeTtsGlobalOffset = globalOffset
+                                                                val newLen = layout?.layoutInput?.text?.length ?: 0
+                                                                val curChar = latestActiveAudioChar
+                                                                val newCoversChar = curChar != null && newLen > 0 &&
+                                                                    curChar in globalOffset..(globalOffset + newLen)
+                                                                val existingLen = activeTtsTextLayout?.layoutInput?.text?.length ?: 0
+                                                                val existingCoversChar = curChar != null &&
+                                                                    activeTtsLayoutChapterId == currentChapter.id &&
+                                                                    activeTtsLayoutCoords?.isAttached == true &&
+                                                                    existingLen > 0 &&
+                                                                    curChar in activeTtsGlobalOffset..(activeTtsGlobalOffset + existingLen)
+                                                                if (newCoversChar || !existingCoversChar) {
+                                                                    activeTtsMediaCoords = null
+                                                                    activeTtsTextLayout = layout
+                                                                    activeTtsLayoutCoords = coords
+                                                                    activeTtsLayoutChapterId = currentChapter.id
+                                                                    activeTtsGlobalOffset = globalOffset
+                                                                }
                                                             }
                                                         } else null
                                                     val onTtsMediaCh: ((LayoutCoordinates?) -> Unit)? =
                                                         if (audioState.activeChapterId == currentChapter.id) {
                                                             { coords ->
+                                                                activeTtsTextLayout = null
+                                                                activeTtsLayoutCoords = null
                                                                 activeTtsMediaCoords = coords
                                                                 activeTtsLayoutChapterId = currentChapter.id
                                                             }
