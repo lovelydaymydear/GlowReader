@@ -485,24 +485,28 @@ fun ModernAudiobookDock(
 
     @Composable
     fun ModeAndRateChips(
+        modifier: Modifier = Modifier,
         chipBg: Color = theme.surfaceVariant.copy(alpha = 0.65f),
         textColor: Color = theme.onSurface,
         rateColor: Color = theme.primary
     ) {
         Row(
+            modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Surface(
                 onClick = onOpenVoiceSynthesis,
                 color = chipBg,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.testTag("player_voice_synthesis_chip")
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .testTag("player_voice_synthesis_chip")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RecordVoiceOver,
@@ -514,7 +518,8 @@ fun ModernAudiobookDock(
                         text = voiceChipLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = textColor,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -529,7 +534,7 @@ fun ModernAudiobookDock(
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = rateColor,
                     maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                 )
             }
         }
@@ -537,10 +542,15 @@ fun ModernAudiobookDock(
 
     @Composable
     fun SleepAndDownloadIcons(tintColor: Color = theme.onSurfaceVariant) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
             IconButton(
                 onClick = onOpenRepeatSheet,
-                modifier = Modifier.testTag("dock_repeat_chapters_btn")
+                modifier = Modifier
+                    .size(30.dp)
+                    .testTag("dock_repeat_chapters_btn")
             ) {
                 Icon(
                     imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
@@ -550,7 +560,7 @@ fun ModernAudiobookDock(
                     },
                     contentDescription = "Repetição de capítulos",
                     tint = if (repeatState.isActive) theme.primary else tintColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
             IconButton(
@@ -666,30 +676,31 @@ fun ModernAudiobookDock(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = positionLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = theme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = etaLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = theme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                ModeAndRateChips()
-                                TransportButtons(playSize = 36.dp, playShape = CircleShape)
-                                SleepAndDownloadIcons()
-                            }
+                            Text(
+                                text = positionLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = theme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OfflineReadyBadge()
+                            Text(
+                                text = etaLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = theme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ModeAndRateChips(modifier = Modifier.weight(1f))
+                            TransportButtons(playSize = 36.dp, playShape = CircleShape)
+                            SleepAndDownloadIcons()
                         }
                         Spacer(modifier = Modifier.height(3.dp))
                         ModernAudioScrubber(
@@ -763,10 +774,10 @@ fun ModernAudiobookDock(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ModeAndRateChips()
+                            ModeAndRateChips(modifier = Modifier.weight(1f))
                             TransportButtons(playSize = 36.dp, playShape = CircleShape)
                             SleepAndDownloadIcons()
                         }
@@ -818,10 +829,10 @@ fun ModernAudiobookDock(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ModeAndRateChips()
+                            ModeAndRateChips(modifier = Modifier.weight(1f))
                             TransportButtons(
                                 playSize = 38.dp,
                                 playShape = CircleShape,
@@ -897,10 +908,11 @@ fun ModernAudiobookDock(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ModeAndRateChips(
+                                modifier = Modifier.weight(1f),
                                 chipBg = Color.White.copy(alpha = 0.10f),
                                 textColor = islandFg,
                                 rateColor = theme.glowPrimary
@@ -971,10 +983,10 @@ fun ModernAudiobookDock(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ModeAndRateChips()
+                            ModeAndRateChips(modifier = Modifier.weight(1f))
                             TransportButtons(
                                 playSize = 38.dp,
                                 playShape = RoundedCornerShape(12.dp),
@@ -1072,10 +1084,10 @@ fun ModernAudiobookDock(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ModeAndRateChips()
+                            ModeAndRateChips(modifier = Modifier.weight(1f))
                             TransportButtons(playSize = 34.dp, playShape = CircleShape)
                             SleepAndDownloadIcons()
                         }
@@ -1102,65 +1114,31 @@ fun ModernAudiobookDock(
                             height = 10.dp,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "$unitPrefix ${chapterIndex + 1}/$totalChapters • $musicClockLabel",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Medium,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = theme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = "$unitPrefix ${chapterIndex + 1}/$totalChapters • $musicClockLabel",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = theme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Surface(
-                                    onClick = onOpenVoiceSynthesis,
-                                    color = theme.surfaceVariant.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.testTag("player_voice_synthesis_chip")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.RecordVoiceOver,
-                                            contentDescription = "Síntese de voz",
-                                            tint = theme.primary,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = voiceChipLabel,
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    onClick = onCycleRate,
-                                    color = theme.surfaceVariant.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.testTag("cycle_speech_rate_chip")
-                                ) {
-                                    Text(
-                                        text = "${String.format("%.2g", speechRate)}x",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = theme.primary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
-                                }
+                                ModeAndRateChips(
+                                    modifier = Modifier.weight(1f),
+                                    chipBg = theme.surfaceVariant.copy(alpha = 0.5f)
+                                )
                                 TransportButtons(playSize = 32.dp, playShape = CircleShape)
                                 SleepAndDownloadIcons()
                             }
@@ -1252,10 +1230,13 @@ fun ModernAudiobookDock(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ModeAndRateChips(rateColor = theme.glowPrimary)
+                            ModeAndRateChips(
+                                modifier = Modifier.weight(1f),
+                                rateColor = theme.glowPrimary
+                            )
                             TransportButtons(
                                 playSize = 36.dp,
                                 playShape = CircleShape,
@@ -1319,10 +1300,10 @@ fun ModernAudiobookDock(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ModeAndRateChips()
+                                ModeAndRateChips(modifier = Modifier.weight(1f))
                                 SleepAndDownloadIcons()
                             }
                         }
@@ -1395,10 +1376,10 @@ fun ModernAudiobookDock(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ModeAndRateChips()
+                                ModeAndRateChips(modifier = Modifier.weight(1f))
                                 TransportButtons(
                                     playSize = 36.dp,
                                     playShape = CircleShape,
