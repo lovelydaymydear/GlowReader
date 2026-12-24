@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
@@ -143,6 +144,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -559,6 +561,8 @@ fun ReaderScreen(
     onAudiobookPlayerLayoutChange: (AudiobookPlayerLayout) -> Unit = {},
     isAudiobookFullscreen: Boolean = false,
     onAudiobookFullscreenChange: (Boolean) -> Unit = {},
+    isTtsFocusLockActive: Boolean = false,
+    onEnterTtsFocusLock: () -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
@@ -690,6 +694,32 @@ fun ReaderScreen(
     var isAutoScrolling by remember(book.id) { mutableStateOf(false) }
     var isReaderChromeHidden by remember(book.id) { mutableStateOf(preferences.autoHideTabsOnRead) }
     var showTopOverflowMenu by remember { mutableStateOf(false) }
+    var lastUserTouchTick by remember(book.id) { mutableIntStateOf(0) }
+
+    val anyFocusBlockingOverlayOpen = showChaptersSheet || showSmartSheet || showExportSheet ||
+        showAppearanceSheet || showBatchDownloadSheet || showSleepTimerSheet ||
+        showChapterRepeatSheet || showVoiceSynthesisSheet || showTranslatorSheet ||
+        editTextTarget != null || removeTextTarget != null || pronunciationTargetWord != null ||
+        googleSearchQuery != null || floatingMenuState != null || showTopOverflowMenu
+    LaunchedEffect(
+        preferences.ttsFocusLockAutoEnabled,
+        preferences.ttsFocusLockTimeoutSec,
+        audioState.isPlaying,
+        activeInnerTab,
+        isTtsFocusLockActive,
+        anyFocusBlockingOverlayOpen,
+        lastUserTouchTick
+    ) {
+        if (preferences.ttsFocusLockAutoEnabled &&
+            audioState.isPlaying &&
+            activeInnerTab == ReaderInnerTab.READ &&
+            !isTtsFocusLockActive &&
+            !anyFocusBlockingOverlayOpen
+        ) {
+            delay(preferences.ttsFocusLockTimeoutSec.coerceIn(5, 120) * 1000L)
+            onEnterTtsFocusLock()
+        }
+    }
 
     LaunchedEffect(sleepTimerExpiredEvent) {
         sleepTimerExpiredEvent.collect {
@@ -1562,6 +1592,16 @@ fun ReaderScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(book.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.any { it.pressed }) {
+                                lastUserTouchTick++
+                            }
+                        }
+                    }
+                }
                 .onGloballyPositioned { coords ->
                     rootPositionInWindow = coords.positionInRoot()
                 }
@@ -1903,6 +1943,14 @@ fun ReaderScreen(
                                                 onClick = {
                                                     showTopOverflowMenu = false
                                                     activeInnerTab = ReaderInnerTab.DEFINITIONS
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Modo Foco (Ecrã Bloqueado)") },
+                                                leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = theme.primary) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    onEnterTtsFocusLock()
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -3453,6 +3501,37 @@ fun ReaderScreen(
                         )
                     }
                 }
+            } else if (audioState.isPlaying && activeInnerTab == ReaderInnerTab.READ && !isTtsFocusLockActive) {
+                Surface(
+                    onClick = onEnterTtsFocusLock,
+                    color = theme.glassSurfaceStrong.copy(alpha = 0.84f),
+                    shape = CircleShape,
+                    border = BorderStroke(0.8.dp, theme.primary.copy(alpha = 0.45f)),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(top = 10.dp, start = 12.dp)
+                        .testTag("enter_tts_focus_lock_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = "Ativar Modo Foco",
+                            tint = theme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Modo Foco",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface
+                        )
+                    }
+                }
             }
 
             AnimatedVisibility(
@@ -3518,6 +3597,14 @@ fun ReaderScreen(
                             onClick = {
                                 showFloatingReaderMenu = false
                                 isReaderChromeHidden = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Modo Foco (Ecrã Bloqueado)") },
+                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = theme.primary) },
+                            onClick = {
+                                showFloatingReaderMenu = false
+                                onEnterTtsFocusLock()
                             }
                         )
                         DropdownMenuItem(

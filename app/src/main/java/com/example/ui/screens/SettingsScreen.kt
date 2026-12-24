@@ -239,6 +239,9 @@ fun SettingsScreen(
     onTtsSentencePauseMsChange: (Int) -> Unit = {},
     onTtsPreloadChaptersChange: (Boolean) -> Unit = {},
     onTtsPrefetchThreadsChange: (Int) -> Unit = {},
+    onTtsFocusLockAutoEnabledChange: (Boolean) -> Unit = {},
+    onTtsFocusLockTimeoutSecChange: (Int) -> Unit = {},
+    onTtsFocusLockDimScreenChange: (Boolean) -> Unit = {},
     totalOfflineAudioBytes: Long = 0L,
     onOfflineAudioRetentionDaysChange: (Int) -> Unit = {},
     onPreferLiveVoiceOnMismatchChange: (Boolean) -> Unit = {},
@@ -1656,6 +1659,61 @@ fun SettingsScreen(
                                 color = theme.onSurfaceVariant
                             )
                         }
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                        SettingsSwitchRow(
+                            title = "Ativar Modo Foco automaticamente (TTS)",
+                            subtitle = "Após inatividade enquanto o livro é narrado, mantém o ecrã ligado com frases grandes e palavras destacadas",
+                            checked = preferences.ttsFocusLockAutoEnabled,
+                            onCheckedChange = onTtsFocusLockAutoEnabledChange,
+                            tag = "settings_switch_tts_focus_lock_auto"
+                        )
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Tempo de espera para o Modo Foco",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (preferences.ttsFocusLockAutoEnabled) theme.onSurface else theme.onSurfaceVariant
+                            )
+                            val timeoutOptions = listOf(10 to "10s", 15 to "15s", 30 to "30s", 60 to "60s")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                timeoutOptions.forEach { (sec, label) ->
+                                    FilterChip(
+                                        selected = preferences.ttsFocusLockTimeoutSec == sec,
+                                        enabled = preferences.ttsFocusLockAutoEnabled,
+                                        onClick = { onTtsFocusLockTimeoutSecChange(sec) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                maxLines = 1,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_tts_focus_timeout_$sec")
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsSwitchRow(
+                            title = "Fundo escuro OLED e brilho reduzido",
+                            subtitle = "Escurece a tela no Modo Foco para poupar bateria e não incomodar à noite",
+                            checked = preferences.ttsFocusLockDimScreen,
+                            onCheckedChange = onTtsFocusLockDimScreenChange,
+                            tag = "settings_switch_tts_focus_lock_dim"
+                        )
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 
                         SettingsSwitchRow(
                             title = "Narrar imagens, tabelas e figuras no TTS",

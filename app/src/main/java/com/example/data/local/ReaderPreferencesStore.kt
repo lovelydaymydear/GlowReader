@@ -370,6 +370,9 @@ data class ReaderPreferences(
     val ttsPreloadChapters: Boolean = true,
     val ttsPrefetchThreads: Int = 0,
     val ttsReadFiguresAndTables: Boolean = true,
+    val ttsFocusLockAutoEnabled: Boolean = false,
+    val ttsFocusLockTimeoutSec: Int = 15,
+    val ttsFocusLockDimScreen: Boolean = true,
     val offlineAudioRetentionDays: Int = 0,
     val preferLiveVoiceOnMismatch: Boolean = true,
     val translationTargetLang: String = "Português",
@@ -473,6 +476,9 @@ class ReaderPreferencesStore(private val context: Context) {
         val TTS_PRELOAD_CHAPTERS = booleanPreferencesKey("tts_preload_chapters")
         val TTS_PREFETCH_THREADS = intPreferencesKey("tts_prefetch_threads")
         val TTS_READ_FIGURES_TABLES = booleanPreferencesKey("tts_read_figures_tables")
+        val TTS_FOCUS_LOCK_AUTO_ENABLED = booleanPreferencesKey("tts_focus_lock_auto_enabled")
+        val TTS_FOCUS_LOCK_TIMEOUT_SEC = intPreferencesKey("tts_focus_lock_timeout_sec")
+        val TTS_FOCUS_LOCK_DIM_SCREEN = booleanPreferencesKey("tts_focus_lock_dim_screen")
         val OFFLINE_AUDIO_RETENTION_DAYS = intPreferencesKey("offline_audio_retention_days")
         val PREFER_LIVE_VOICE_ON_MISMATCH = booleanPreferencesKey("prefer_live_voice_on_mismatch")
         val TRANSLATION_LANG = stringPreferencesKey("translation_lang")
@@ -791,6 +797,9 @@ class ReaderPreferencesStore(private val context: Context) {
             ttsPreloadChapters = prefs[Keys.TTS_PRELOAD_CHAPTERS] ?: true,
             ttsPrefetchThreads = (prefs[Keys.TTS_PREFETCH_THREADS] ?: 0).coerceIn(0, 4),
             ttsReadFiguresAndTables = prefs[Keys.TTS_READ_FIGURES_TABLES] ?: true,
+            ttsFocusLockAutoEnabled = prefs[Keys.TTS_FOCUS_LOCK_AUTO_ENABLED] ?: false,
+            ttsFocusLockTimeoutSec = (prefs[Keys.TTS_FOCUS_LOCK_TIMEOUT_SEC] ?: 15).coerceIn(5, 120),
+            ttsFocusLockDimScreen = prefs[Keys.TTS_FOCUS_LOCK_DIM_SCREEN] ?: true,
             offlineAudioRetentionDays = (prefs[Keys.OFFLINE_AUDIO_RETENTION_DAYS] ?: 0).coerceIn(0, 365),
             preferLiveVoiceOnMismatch = prefs[Keys.PREFER_LIVE_VOICE_ON_MISMATCH] ?: true,
             translationTargetLang = prefs[Keys.TRANSLATION_LANG] ?: "Português",
@@ -1236,6 +1245,18 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsPrefetchThreads(threads: Int) {
         context.readerDataStore.edit { it[Keys.TTS_PREFETCH_THREADS] = threads.coerceIn(0, 4) }
+    }
+
+    suspend fun setTtsFocusLockAutoEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_FOCUS_LOCK_AUTO_ENABLED] = enabled }
+    }
+
+    suspend fun setTtsFocusLockTimeoutSec(seconds: Int) {
+        context.readerDataStore.edit { it[Keys.TTS_FOCUS_LOCK_TIMEOUT_SEC] = seconds.coerceIn(5, 120) }
+    }
+
+    suspend fun setTtsFocusLockDimScreen(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TTS_FOCUS_LOCK_DIM_SCREEN] = enabled }
     }
 
     suspend fun setTranslationLanguage(language: String) {

@@ -4433,6 +4433,24 @@ class LuminaViewModel(
         }
     }
 
+    fun setTtsFocusLockAutoEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsFocusLockAutoEnabled(enabled)
+        }
+    }
+
+    fun setTtsFocusLockTimeoutSec(seconds: Int) {
+        viewModelScope.launch {
+            prefsStore.setTtsFocusLockTimeoutSec(seconds)
+        }
+    }
+
+    fun setTtsFocusLockDimScreen(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTtsFocusLockDimScreen(enabled)
+        }
+    }
+
     fun setTtsPreloadChapters(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setTtsPreloadChapters(enabled)

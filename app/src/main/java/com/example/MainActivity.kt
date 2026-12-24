@@ -944,6 +944,12 @@ private fun LuminaMainShell(
     }
 
     var isAudiobookFullscreen by remember { mutableStateOf(false) }
+    var isTtsFocusLockActive by remember { mutableStateOf(false) }
+    LaunchedEffect(currentTab, activeBook?.id) {
+        if (currentTab != AppTab.READER || activeBook == null) {
+            isTtsFocusLockActive = false
+        }
+    }
     val areNavPrefsLoaded = persistedNavBarCollapsed != null
     var pendingNavBarCollapsed by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(persistedNavBarCollapsed) {
@@ -1179,9 +1185,11 @@ private fun LuminaMainShell(
                                             pendingScrollTarget = pendingScrollTarget,
                                             geminiChatMessages = geminiChatMessages,
                                             isAudiobookFullscreen = isAudiobookFullscreen,
+                                            isTtsFocusLockActive = isTtsFocusLockActive,
                                             hasOuterBottomBar = showOuterBottomBar,
                                             viewModel = viewModel,
                                             onAudiobookFullscreenChange = { isAudiobookFullscreen = it },
+                                            onEnterTtsFocusLock = { isTtsFocusLockActive = true },
                                             onExportChaptersAudio = { indices, format ->
                                                 triggerAudioExport(indices, format, activeBook?.title)
                                             },
@@ -1361,6 +1369,45 @@ private fun LuminaMainShell(
                         onSelectTab = { currentTab = it },
                         onRestoreNav = { setAppNavBarCollapsed(false) }
                     )
+                }
+
+                val focusBook = activeBook
+                val focusChapter = remember(activeChapters, focusBook?.currentChapterIndex, audioState.activeChapterId) {
+                    activeChapters.firstOrNull { it.id == audioState.activeChapterId }
+                        ?: activeChapters.firstOrNull { it.chapterIndex == focusBook?.currentChapterIndex }
+                        ?: activeChapters.firstOrNull()
+                }
+                AnimatedVisibility(
+                    visible = isTtsFocusLockActive && currentTab == AppTab.READER && focusBook != null && focusChapter != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    if (focusBook != null && focusChapter != null) {
+                        val focusIdx = activeChapters.indexOfFirst { it.id == focusChapter.id }.coerceAtLeast(0)
+                        com.example.ui.components.TtsFocusLockOverlay(
+                            bookTitle = focusBook.title,
+                            chapter = focusChapter,
+                            chapterIndex = focusIdx,
+                            totalChapters = activeChapters.size.coerceAtLeast(1),
+                            audioState = audioState,
+                            dimScreen = preferences.ttsFocusLockDimScreen,
+                            fallbackCharOffset = focusBook.currentCharOffset,
+                            onTogglePlayPause = {
+                                val resumeOffset = if (audioState.isPlaying || audioState.activeChapterId == focusChapter.id) {
+                                    0
+                                } else {
+                                    focusBook.currentCharOffset
+                                }
+                                viewModel.togglePlayCurrentChapter(
+                                    startCharOffset = resumeOffset,
+                                    chapterIndexOverride = focusChapter.chapterIndex
+                                )
+                            },
+                            onSkipPrev = { viewModel.skipAudioSegment(-1) },
+                            onSkipNext = { viewModel.skipAudioSegment(1) },
+                            onUnlock = { isTtsFocusLockActive = false }
+                        )
+                    }
                 }
             }
         }
@@ -2204,9 +2251,11 @@ private fun ReaderTabHost(
     pendingScrollTarget: com.example.ui.PendingScrollTarget?,
     geminiChatMessages: List<com.example.ui.GeminiChatMessage>,
     isAudiobookFullscreen: Boolean,
+    isTtsFocusLockActive: Boolean,
     hasOuterBottomBar: Boolean,
     viewModel: LuminaViewModel,
     onAudiobookFullscreenChange: (Boolean) -> Unit,
+    onEnterTtsFocusLock: () -> Unit,
     onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit,
     onExportChaptersAudioToFolder: (List<Int>, AudioExportFormat) -> Unit,
     onOpenAiSettings: () -> Unit,
@@ -2327,6 +2376,8 @@ private fun ReaderTabHost(
         onAudiobookPlayerLayoutChange = bindings.audiobookPlayerLayoutChange,
         isAudiobookFullscreen = isAudiobookFullscreen,
         onAudiobookFullscreenChange = onAudiobookFullscreenChange,
+        isTtsFocusLockActive = isTtsFocusLockActive,
+        onEnterTtsFocusLock = onEnterTtsFocusLock,
         onAutoHideTabsOnReadChange = bindings.autoHideTabsOnReadChange,
         onTapWordQuickMenuChange = bindings.tapWordQuickMenuChange,
         onShowPageFrameChange = bindings.showPageFrameChange,
@@ -2708,6 +2759,9 @@ private fun SettingsTabHost(
             viewModel.setTtsPreloadChapters(enabled)
         },
         onTtsPrefetchThreadsChange = { threads -> viewModel.setTtsPrefetchThreads(threads) },
+        onTtsFocusLockAutoEnabledChange = { enabled -> viewModel.setTtsFocusLockAutoEnabled(enabled) },
+        onTtsFocusLockTimeoutSecChange = { sec -> viewModel.setTtsFocusLockTimeoutSec(sec) },
+        onTtsFocusLockDimScreenChange = { enabled -> viewModel.setTtsFocusLockDimScreen(enabled) },
         totalOfflineAudioBytes = totalOfflineAudioBytes,
         onOfflineAudioRetentionDaysChange = { days -> viewModel.setOfflineAudioRetentionDays(days) },
         onPreferLiveVoiceOnMismatchChange = { enabled -> viewModel.setPreferLiveVoiceOnMismatch(enabled) },
