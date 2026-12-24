@@ -207,111 +207,341 @@ object OcrPdfEngine {
         pageWidth: Float,
         onAssignedSide: ((T, Int) -> Unit)? = null
     ): List<T> {
-        if (items.size < 2) return items.map { it.payload }
+        if (items.size < 2) {
+            items.forEach { onAssignedSide?.invoke(it.payload, 0) }
+            return items.map { it.payload }
+        }
         val minX = items.minOf { it.left }
         val maxX = items.maxOf { it.right }
         val contentSpan = (maxX - minX).coerceAtLeast(pageWidth * 0.4f)
-        val sortedByY = items.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left })
+        val sortedHeights = items.map { it.height.coerceAtLeast(4f) }.sorted()
+        val medianH = sortedHeights[sortedHeights.size / 2].coerceIn(6f, 40f)
+        val minGutterWidth = max(6f, medianH * 0.55f)
+        val minHorizontalGap = max(8f, medianH * 0.90f)
+        val xPad = minOf(1.5f, minGutterWidth * 0.2f)
 
-        // Group into horizontal Y-rows so items sharing a row are evaluated together against candidate gutters.
-        val yRows = mutableListOf<MutableList<TwoColumnSpanItem<T>>>()
-        for (item in sortedByY) {
-            val prevRow = yRows.lastOrNull()
-            val tol = max(6f, item.height * 0.55f)
-            if (prevRow != null) {
-                val prevMidY = prevRow.map { (it.top + it.bottom) * 0.5f }.average().toFloat()
-                val curMidY = (item.top + item.bottom) * 0.5f
-                if (kotlin.math.abs(curMidY - prevMidY) <= tol) {
-                    prevRow.add(item)
-                    continue
-                }
-            }
-            yRows.add(mutableListOf(item))
-        }
+        val result = ArrayList<T>(items.size)
+        var nextSideId = 1
 
-        // Find the best vertical gutter in 38%..62% of the content width
-        val midPage = pageWidth * 0.5f
-        val candidates = (0..12).map { i -> minX + contentSpan * (0.38f + i * 0.02f) } + listOf(midPage)
-        var bestGutter = midPage
-        var bestScore = Int.MIN_VALUE
-        var bestDualRows = 0
-        for (g in candidates) {
-            val margin = max(4f, contentSpan * 0.01f)
-            var dualRows = 0
-            var cleanItems = 0
-            var crossPenalty = 0
-            for (row in yRows) {
-                val hasLeft = row.any { it.right <= g + margin }
-                val hasRight = row.any { it.left >= g - margin }
-                val crosses = row.count { it.left < g - margin && it.right > g + margin }
-                if (hasLeft && hasRight && crosses == 0) {
-                    dualRows++
-                }
-                cleanItems += row.count { it.right <= g + margin || it.left >= g - margin }
-                crossPenalty += crosses
-            }
-            val score = dualRows * 6 + cleanItems - crossPenalty * 2
-            if (score > bestScore || (score == bestScore && dualRows > bestDualRows)) {
-                bestScore = score
-                bestGutter = g
-                bestDualRows = dualRows
+        fun emitInRowOrder(region: List<TwoColumnSpanItem<T>>, side: Int) {
+            val sorted = region.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left })
+            for (item in sorted) {
+                onAssignedSide?.invoke(item.payload, side)
+                result.add(item.payload)
             }
         }
 
-        if (bestDualRows < 2) {
-            return sortedByY.map { it.payload }
+        fun distinctRowCount(region: List<TwoColumnSpanItem<T>>): Int {
+            val step = max(6f, medianH * 0.7f)
+            return region.map { (((it.top + it.bottom) * 0.5f) / step).toInt() }.distinct().size
         }
 
-        val margin = max(4f, contentSpan * 0.01f)
-        val result = mutableListOf<T>()
-        val bandRows = mutableListOf<List<TwoColumnSpanItem<T>>>()
-
-        fun flushBand() {
-            if (bandRows.isEmpty()) return
-            val allInBand = bandRows.flatten()
-            val leftItems = allInBand.filter { it.right <= bestGutter + margin }
-            val rightItems = allInBand.filter { it.left >= bestGutter - margin && it !in leftItems }
-            val distinctLeftRows = leftItems.map { ((it.top + it.bottom) * 0.5f / max(8f, it.height * 0.7f)).toInt() }.distinct().size
-            val distinctRightRows = rightItems.map { ((it.top + it.bottom) * 0.5f / max(8f, it.height * 0.7f)).toInt() }.distinct().size
-            val leftMinY = leftItems.minOfOrNull { it.top } ?: Float.MAX_VALUE
-            val leftMaxY = leftItems.maxOfOrNull { it.bottom } ?: Float.MIN_VALUE
-            val rightMinY = rightItems.minOfOrNull { it.top } ?: Float.MAX_VALUE
-            val rightMaxY = rightItems.maxOfOrNull { it.bottom } ?: Float.MIN_VALUE
-            val overlapY = minOf(leftMaxY, rightMaxY) > maxOf(leftMinY, rightMinY)
-
-            if (distinctLeftRows >= 2 && distinctRightRows >= 2 && overlapY) {
-                leftItems.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left }).forEach {
-                    onAssignedSide?.invoke(it.payload, 1)
-                    result.add(it.payload)
+        fun groupIntoRows(region: List<TwoColumnSpanItem<T>>): List<List<TwoColumnSpanItem<T>>> {
+            val sortedByY = region.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left })
+            val yRows = mutableListOf<MutableList<TwoColumnSpanItem<T>>>()
+            for (item in sortedByY) {
+                val prevRow = yRows.lastOrNull()
+                val tol = max(6f, item.height * 0.55f)
+                if (prevRow != null) {
+                    val prevMidY = prevRow.map { (it.top + it.bottom) * 0.5f }.average().toFloat()
+                    val curMidY = (item.top + item.bottom) * 0.5f
+                    if (kotlin.math.abs(curMidY - prevMidY) <= tol) {
+                        prevRow.add(item)
+                        continue
+                    }
                 }
-                rightItems.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left }).forEach {
-                    onAssignedSide?.invoke(it.payload, 2)
-                    result.add(it.payload)
+                yRows.add(mutableListOf(item))
+            }
+            return yRows
+        }
+
+        /**
+         * Finds clean vertical whitespace cuts splitting `region` into >= 2 columns.
+         * Returns sorted list of column buckets left-to-right when a valid multi-column split exists.
+         */
+        fun tryVerticalCut(region: List<TwoColumnSpanItem<T>>): List<List<TwoColumnSpanItem<T>>>? {
+            if (region.size < 4) return null
+            val rMinX = region.minOf { it.left }
+            val rMaxX = region.maxOf { it.right }
+            val rSpan = rMaxX - rMinX
+            if (rSpan < contentSpan * 0.28f) return null
+
+            // Merge X-intervals of items in this region to locate true full-height empty gutters
+            val intervals = region
+                .map { (it.left - xPad) to (it.right + xPad) }
+                .sortedBy { it.first }
+            val merged = mutableListOf<Pair<Float, Float>>()
+            for (iv in intervals) {
+                val last = merged.lastOrNull()
+                if (last == null || iv.first > last.second) {
+                    merged.add(iv)
+                } else if (iv.second > last.second) {
+                    merged[merged.lastIndex] = last.first to iv.second
                 }
-            } else {
-                bandRows.forEach { row ->
-                    row.sortedBy { it.left }.forEach {
-                        onAssignedSide?.invoke(it.payload, 0)
-                        result.add(it.payload)
+            }
+            if (merged.size < 2) return null
+
+            val cuts = mutableListOf<Float>()
+            for (i in 0 until merged.lastIndex) {
+                val gap = merged[i + 1].first - merged[i].second
+                if (gap >= minGutterWidth) {
+                    cuts.add((merged[i].second + merged[i + 1].first) * 0.5f)
+                }
+            }
+            if (cuts.isEmpty()) return null
+
+            // Bucket items into columns separated by the detected gutters
+            val buckets = Array(cuts.size + 1) { mutableListOf<TwoColumnSpanItem<T>>() }
+            for (item in region) {
+                val mid = (item.left + item.right) * 0.5f
+                var idx = 0
+                while (idx < cuts.size && mid > cuts[idx]) idx++
+                buckets[idx].add(item)
+            }
+            val nonEmpty = buckets.filter { it.isNotEmpty() }
+            if (nonEmpty.size < 2) return null
+
+            // Require at least two adjacent columns to hold multi-line content with vertical overlap
+            var validPair = false
+            for (i in 0 until nonEmpty.lastIndex) {
+                val a = nonEmpty[i]
+                val b = nonEmpty[i + 1]
+                val rowsA = distinctRowCount(a)
+                val rowsB = distinctRowCount(b)
+                val overlapY = minOf(a.maxOf { it.bottom }, b.maxOf { it.bottom }) >
+                    maxOf(a.minOf { it.top }, b.minOf { it.top })
+                if (rowsA >= 2 && rowsB >= 2 && overlapY) {
+                    validPair = true
+                    break
+                }
+            }
+            return if (validPair) nonEmpty else null
+        }
+
+        /**
+         * Handles textbook pages where a callout box or wrapped figure slightly shifts the column gutter
+         * between vertical bands (e.g., upper gutter at 51% and lower gutter at 56%).
+         * Accepts a split only when every row cleanly separates around the anchor gutter with no crossing items.
+         */
+        fun tryFlexVerticalCut(region: List<TwoColumnSpanItem<T>>): List<List<TwoColumnSpanItem<T>>>? {
+            if (region.size < 6) return null
+            val rMinX = region.minOf { it.left }
+            val rMaxX = region.maxOf { it.right }
+            val rSpan = rMaxX - rMinX
+            if (rSpan < contentSpan * 0.55f) return null
+
+            val yRows = groupIntoRows(region)
+            if (yRows.size < 4) return null
+
+            val bandTol = rSpan * 0.10f
+            val flexMinGap = max(4f, medianH * 0.45f)
+            var bestLeft: List<TwoColumnSpanItem<T>>? = null
+            var bestRight: List<TwoColumnSpanItem<T>>? = null
+            var bestDualRows = 0
+            var bestShiftSum = Float.MAX_VALUE
+
+            for (stepIdx in 0..25) {
+                val anchor = rMinX + rSpan * (0.25f + stepIdx * 0.02f)
+                val leftAcc = mutableListOf<TwoColumnSpanItem<T>>()
+                val rightAcc = mutableListOf<TwoColumnSpanItem<T>>()
+                var dualRows = 0
+                var shiftSum = 0f
+                var valid = true
+
+                for (row in yRows) {
+                    val sorted = row.sortedBy { it.left }
+                    if (sorted.size == 1) {
+                        val single = sorted[0]
+                        val fitsLeft = single.right <= anchor + bandTol
+                        val fitsRight = single.left >= anchor - bandTol
+                        when {
+                            fitsLeft && fitsRight -> {
+                                if ((single.left + single.right) * 0.5f < anchor) leftAcc.add(single)
+                                else rightAcc.add(single)
+                            }
+                            fitsLeft -> leftAcc.add(single)
+                            fitsRight -> rightAcc.add(single)
+                            else -> {
+                                valid = false
+                                break
+                            }
+                        }
+                        continue
+                    }
+                    // Find a gap in this row closest to `anchor` and within `bandTol`
+                    var splitIdx = -1
+                    var bestDist = Float.MAX_VALUE
+                    var runningMaxRight = sorted[0].right
+                    for (k in 0 until sorted.lastIndex) {
+                        if (sorted[k].right > runningMaxRight) runningMaxRight = sorted[k].right
+                        val gapLeft = runningMaxRight
+                        val gapRight = sorted[k + 1].left
+                        val gap = gapRight - gapLeft
+                        if (gap >= flexMinGap) {
+                            val dist = when {
+                                anchor < gapLeft -> gapLeft - anchor
+                                anchor > gapRight -> anchor - gapRight
+                                else -> 0f
+                            }
+                            if (dist <= bandTol && dist < bestDist) {
+                                bestDist = dist
+                                splitIdx = k
+                            }
+                        }
+                    }
+                    if (splitIdx < 0) {
+                        // Single-side row (e.g., all segments sit on left or all on right)
+                        val rowRight = sorted.maxOf { it.right }
+                        val rowLeft = sorted.minOf { it.left }
+                        val fitsLeft = rowRight <= anchor + bandTol
+                        val fitsRight = rowLeft >= anchor - bandTol
+                        when {
+                            fitsLeft && fitsRight -> {
+                                if ((rowLeft + rowRight) * 0.5f < anchor) leftAcc.addAll(sorted)
+                                else rightAcc.addAll(sorted)
+                            }
+                            fitsLeft -> leftAcc.addAll(sorted)
+                            fitsRight -> rightAcc.addAll(sorted)
+                            else -> {
+                                valid = false
+                                break
+                            }
+                        }
+                    } else {
+                        for (k in 0..splitIdx) leftAcc.add(sorted[k])
+                        for (k in (splitIdx + 1) until sorted.size) rightAcc.add(sorted[k])
+                        dualRows++
+                        shiftSum += bestDist
+                    }
+                }
+
+                if (!valid || dualRows < 3 || leftAcc.size < 2 || rightAcc.size < 2) continue
+                val rowsL = distinctRowCount(leftAcc)
+                val rowsR = distinctRowCount(rightAcc)
+                val overlapY = minOf(leftAcc.maxOf { it.bottom }, rightAcc.maxOf { it.bottom }) >
+                    maxOf(leftAcc.minOf { it.top }, rightAcc.minOf { it.top })
+                if (rowsL >= 2 && rowsR >= 2 && overlapY) {
+                    if (dualRows > bestDualRows || (dualRows == bestDualRows && shiftSum < bestShiftSum)) {
+                        bestDualRows = dualRows
+                        bestShiftSum = shiftSum
+                        bestLeft = leftAcc
+                        bestRight = rightAcc
                     }
                 }
             }
-            bandRows.clear()
+            return if (bestLeft != null && bestRight != null) listOf(bestLeft, bestRight) else null
         }
 
-        for (row in yRows) {
-            val hasCrossing = row.any { it.left < bestGutter - margin && it.right > bestGutter + margin }
-            if (hasCrossing) {
-                flushBand()
-                row.sortedBy { it.left }.forEach {
-                    onAssignedSide?.invoke(it.payload, 0)
-                    result.add(it.payload)
+        /**
+         * Finds clean horizontal whitespace cuts splitting `region` into stacked vertical bands.
+         */
+        fun tryHorizontalCut(region: List<TwoColumnSpanItem<T>>): List<List<TwoColumnSpanItem<T>>>? {
+            if (region.size < 2) return null
+            val sorted = region.sortedWith(compareBy<TwoColumnSpanItem<T>> { it.top }.thenBy { it.left })
+            val bands = mutableListOf<MutableList<TwoColumnSpanItem<T>>>()
+            var curBand = mutableListOf(sorted[0])
+            var curMaxBottom = sorted[0].bottom
+            for (i in 1 until sorted.size) {
+                val item = sorted[i]
+                if (item.top - curMaxBottom >= minHorizontalGap) {
+                    bands.add(curBand)
+                    curBand = mutableListOf(item)
+                    curMaxBottom = item.bottom
+                } else {
+                    curBand.add(item)
+                    if (item.bottom > curMaxBottom) curMaxBottom = item.bottom
                 }
-            } else {
-                bandRows.add(row)
             }
+            bands.add(curBand)
+            return bands.takeIf { it.size >= 2 }
         }
-        flushBand()
+
+        /**
+         * Splits a region into Y-bands separated by items that span across the dominant column gutter,
+         * used only when full-height vertical and horizontal whitespace cuts cannot separate columns.
+         */
+        fun trySpanRowSplit(region: List<TwoColumnSpanItem<T>>): List<List<TwoColumnSpanItem<T>>>? {
+            if (region.size < 4) return null
+            val yRows = groupIntoRows(region)
+            if (yRows.size < 2) return null
+
+            val rMinX = region.minOf { it.left }
+            val rMaxX = region.maxOf { it.right }
+            val rSpan = (rMaxX - rMinX).coerceAtLeast(1f)
+            val spanThreshold = rSpan * 0.60f
+
+            val hasWideRow = yRows.any { row -> row.any { (it.right - it.left) >= spanThreshold } }
+            if (!hasWideRow) return null
+
+            val groups = mutableListOf<MutableList<TwoColumnSpanItem<T>>>()
+            var acc = mutableListOf<TwoColumnSpanItem<T>>()
+            for (row in yRows) {
+                val isWide = row.any { (it.right - it.left) >= spanThreshold }
+                if (isWide) {
+                    if (acc.isNotEmpty()) {
+                        groups.add(acc)
+                        acc = mutableListOf()
+                    }
+                    groups.add(row.toMutableList())
+                } else {
+                    acc.addAll(row)
+                }
+            }
+            if (acc.isNotEmpty()) groups.add(acc)
+            return groups.takeIf { it.size >= 2 }
+        }
+
+        fun solve(region: List<TwoColumnSpanItem<T>>, depth: Int, inheritedSide: Int) {
+            if (region.isEmpty()) return
+            if (region.size == 1 || depth > 10) {
+                emitInRowOrder(region, inheritedSide)
+                return
+            }
+
+            // 1. Prefer full-height vertical column cut first so columns stay intact even when paragraph gaps align
+            val vCols = tryVerticalCut(region)
+            if (vCols != null) {
+                for (col in vCols) {
+                    val colSide = nextSideId++
+                    solve(col, depth + 1, colSide)
+                }
+                return
+            }
+
+            // 2. Next try flexible per-row vertical gutter cut (handles callout boxes shifting the gutter slightly)
+            val flexCols = tryFlexVerticalCut(region)
+            if (flexCols != null) {
+                for (col in flexCols) {
+                    val colSide = nextSideId++
+                    solve(col, depth + 1, colSide)
+                }
+                return
+            }
+
+            // 3. Next try horizontal whitespace cut to isolate headers, footers, callout boxes, and column bands
+            val hBands = tryHorizontalCut(region)
+            if (hBands != null) {
+                for (band in hBands) {
+                    val bandHasMultiCol = band.size >= 4 && (tryVerticalCut(band) != null || tryFlexVerticalCut(band) != null)
+                    val bandSide = if (bandHasMultiCol) 0 else inheritedSide
+                    solve(band, depth + 1, bandSide)
+                }
+                return
+            }
+
+            // 4. Fallback: isolate wide spanning rows (e.g., tightly spaced title/box over multi-column text)
+            val spanGroups = trySpanRowSplit(region)
+            if (spanGroups != null) {
+                for (grp in spanGroups) {
+                    solve(grp, depth + 1, 0)
+                }
+                return
+            }
+
+            emitInRowOrder(region, inheritedSide)
+        }
+
+        solve(items, depth = 0, inheritedSide = 0)
         return result
     }
 

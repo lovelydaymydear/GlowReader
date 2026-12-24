@@ -1299,8 +1299,11 @@ object PdfLayoutExtractor {
         activeLeft: Float,
         activeWidth: Float
     ): List<List<TextRun>> {
-        if (displayRuns.isEmpty()) return emptyList()
-        val sortedByY = displayRuns.sortedWith(compareByDescending<TextRun> { it.yPt }.thenBy { it.xPt })
+        val nonBlankRuns = displayRuns.filter { run ->
+            run.text.any { ch -> !ch.isWhitespace() && ch != '\u0000' }
+        }
+        if (nonBlankRuns.isEmpty()) return emptyList()
+        val sortedByY = nonBlankRuns.sortedWith(compareByDescending<TextRun> { it.yPt }.thenBy { it.xPt })
         val yRows = mutableListOf<MutableList<TextRun>>()
         for (run in sortedByY) {
             val tolerance = max(4.5f, run.fontSizePt * 0.48f)
@@ -1351,8 +1354,8 @@ object PdfLayoutExtractor {
                     groupRight = runRight
                 } else {
                     val gap = run.xPt - groupRight
-                    val maxFont = max(run.fontSizePt, currentGroup.last().fontSizePt)
-                    val colSplitGap = max(16f, maxFont * 1.55f)
+                    val minFont = min(run.fontSizePt, currentGroup.last().fontSizePt)
+                    val colSplitGap = max(6.5f, minFont * 0.68f)
                     if (gap > colSplitGap) {
                         flushGroup()
                         currentGroup.add(run)
@@ -1386,9 +1389,15 @@ object PdfLayoutExtractor {
         for (seg in orderedSegments) {
             val prev = prevSeg
             val tol = max(4.5f, seg.fontSizePt * 0.48f)
+            val maxJoinGap = if (prev != null) {
+                max(6.5f, min(seg.fontSizePt, prev.fontSizePt) * 0.68f)
+            } else 6.5f
+            val horizGap = if (prev != null) seg.leftPt - prev.rightPt else Float.MAX_VALUE
             val sameBaseline = prev != null &&
                 prev.columnSide == seg.columnSide &&
-                abs(seg.yPt - prev.yPt) <= tol
+                abs(seg.yPt - prev.yPt) <= tol &&
+                horizGap >= -seg.fontSizePt * 0.6f &&
+                horizGap <= maxJoinGap
             if (sameBaseline && mergedLines.isNotEmpty()) {
                 mergedLines.last().addAll(seg.runs)
             } else {
