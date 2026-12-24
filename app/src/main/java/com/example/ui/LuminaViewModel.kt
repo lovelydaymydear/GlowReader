@@ -126,10 +126,36 @@ sealed interface AiTaskState<out T> {
     data class Error(val message: String) : AiTaskState<Nothing>
 }
 
+enum class AppSnackbarAction {
+    UNDO_READER_TEXT_EDIT
+}
+
 sealed interface AppEvent {
-    data class ShowMessage(val text: String) : AppEvent
+    data class ShowMessage(
+        val text: String,
+        val actionLabel: String? = null,
+        val action: AppSnackbarAction? = null
+    ) : AppEvent
     data class LaunchIntent(val intent: Intent) : AppEvent
     data class OpenBookInReader(val bookId: String) : AppEvent
+}
+
+private sealed interface ReaderTextUndoEntry {
+    val bookId: String
+    val summary: String
+
+    data class ChapterEdit(
+        override val bookId: String,
+        override val summary: String,
+        val previousChapter: ChapterEntity,
+        val previousHighlights: List<HighlightEntity>
+    ) : ReaderTextUndoEntry
+
+    data class SkippedTtsWord(
+        override val bookId: String,
+        override val summary: String,
+        val word: String
+    ) : ReaderTextUndoEntry
 }
 
 data class ChapterSearchMatch(
@@ -469,6 +495,15 @@ class LuminaViewModel(
 
     private val _isDeletingAccount = MutableStateFlow(false)
     val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
+    private val _readerTextUndoStack = MutableStateFlow<List<ReaderTextUndoEntry>>(emptyList())
+    val canUndoReaderTextEdit: StateFlow<Boolean> = combine(_readerTextUndoStack, _activeBookId) { stack, bookId ->
+        stack.any { entry -> bookId == null || entry.bookId == bookId || entry is ReaderTextUndoEntry.SkippedTtsWord }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val lastReaderTextUndoLabel: StateFlow<String?> = combine(_readerTextUndoStack, _activeBookId) { stack, bookId ->
+        stack.lastOrNull { entry -> bookId == null || entry.bookId == bookId || entry is ReaderTextUndoEntry.SkippedTtsWord }?.summary
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _smartInsightState = MutableStateFlow<AiTaskState<SmartChapterInsight>>(AiTaskState.Idle)
     val smartInsightState: StateFlow<AiTaskState<SmartChapterInsight>> = _smartInsightState.asStateFlow()
@@ -3201,32 +3236,99 @@ class LuminaViewModel(
         chapterIndex: Int,
         startOffset: Int,
         endOffset: Int,
-        replacement: String
+        replacement: String,
+        applyToAllInChapter: Boolean = false,
+        editTranslatedText: Boolean = false
     ) {
         val chapter = activeChapters.value.firstOrNull { it.chapterIndex == chapterIndex }
             ?: activeChapters.value.getOrNull(chapterIndex)
             ?: return
-        val content = chapter.contentText
-        val safeStart = startOffset.coerceIn(0, content.length)
-        val safeEnd = endOffset.coerceIn(safeStart, content.length)
-        if (safeEnd <= safeStart) return
-        val newText = buildString {
-            append(content.substring(0, safeStart))
-            append(replacement)
-            append(content.substring(safeEnd))
-        }.replace(Regex(" {2,}"), " ")
-        val updated = chapter.copy(
-            contentText = newText,
-            audioFilePath = null,
-            wordTimingsJson = null
-        )
+        val chapterHighlights = activeBookHighlights.value.filter { it.chapterIndex == chapter.chapterIndex }
+        val result = com.example.engine.applyChapterTextEdit(
+            chapter = chapter,
+            highlights = chapterHighlights,
+            startOffset = startOffset,
+            endOffset = endOffset,
+            replacement = replacement,
+            applyToAllOccurrences = applyToAllInChapter,
+            editTranslatedText = editTranslatedText
+        ) ?: return
+        val sourceText = if (editTranslatedText) chapter.translatedText.orEmpty() else chapter.contentText
+        val s = startOffset.coerceIn(0, sourceText.length)
+        val e = endOffset.coerceIn(s, sourceText.length)
+        val preview = sourceText.substring(s, e).trim().take(28)
+        val summary = if (replacement.isEmpty()) {
+            if (result.occurrenceCount > 1) "Remoção (${result.occurrenceCount}x) \"$preview\"" else "Remoção \"$preview\""
+        } else {
+            if (result.occurrenceCount > 1) "Edição (${result.occurrenceCount}x) \"$preview\"" else "Edição \"$preview\""
+        }
+        _readerTextUndoStack.update { current ->
+            (current + ReaderTextUndoEntry.ChapterEdit(
+                bookId = chapter.bookId,
+                summary = summary,
+                previousChapter = chapter,
+                previousHighlights = chapterHighlights
+            )).takeLast(25)
+        }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                dao.upsertChapter(updated)
+                dao.upsertChapter(result.updatedChapter)
+                result.removedHighlightIds.forEach { hlId ->
+                    dao.deleteHighlightById(hlId)
+                }
+                result.updatedHighlights.forEach { hl ->
+                    dao.upsertHighlight(hl)
+                }
             }
             ttsManager.stopAllPlayback()
-            val msg = if (replacement.isEmpty()) "Trecho removido do texto e da narração." else "Texto atualizado com sucesso."
-            _events.emit(AppEvent.ShowMessage(msg))
+            val msg = when {
+                replacement.isEmpty() && result.occurrenceCount > 1 ->
+                    "${result.occurrenceCount} ocorrências removidas do capítulo e da narração."
+                replacement.isEmpty() ->
+                    "Trecho removido do parágrafo e da narração."
+                result.occurrenceCount > 1 ->
+                    "${result.occurrenceCount} ocorrências atualizadas no capítulo."
+                else ->
+                    "Trecho atualizado com sucesso."
+            }
+            _events.emit(
+                AppEvent.ShowMessage(
+                    text = msg,
+                    actionLabel = "Desfazer",
+                    action = AppSnackbarAction.UNDO_READER_TEXT_EDIT
+                )
+            )
+        }
+    }
+
+    fun undoLastReaderTextEdit() {
+        val currentBookId = _activeBookId.value
+        val stack = _readerTextUndoStack.value
+        val targetIdx = stack.indexOfLast { entry ->
+            currentBookId == null || entry.bookId == currentBookId || entry is ReaderTextUndoEntry.SkippedTtsWord
+        }
+        if (targetIdx < 0) return
+        val entry = stack[targetIdx]
+        _readerTextUndoStack.update { list ->
+            if (targetIdx in list.indices) list.toMutableList().apply { removeAt(targetIdx) } else list
+        }
+        viewModelScope.launch {
+            when (entry) {
+                is ReaderTextUndoEntry.ChapterEdit -> {
+                    withContext(Dispatchers.IO) {
+                        dao.upsertChapter(entry.previousChapter)
+                        entry.previousHighlights.forEach { hl ->
+                            dao.upsertHighlight(hl)
+                        }
+                    }
+                    ttsManager.stopAllPlayback()
+                    _events.emit(AppEvent.ShowMessage("Alteração desfeita: ${entry.summary}."))
+                }
+                is ReaderTextUndoEntry.SkippedTtsWord -> {
+                    prefsStore.removeSkippedTtsWord(entry.word)
+                    _events.emit(AppEvent.ShowMessage("\"${entry.word}\" voltou a ser lida na narração."))
+                }
+            }
         }
     }
 
@@ -4920,9 +5022,28 @@ class LuminaViewModel(
     }
 
     fun addSkippedTtsWord(rawWord: String) {
+        val clean = rawWord.trim()
+        if (clean.isEmpty()) return
+        val alreadyExists = preferences.value.skippedTtsWords.any { it.equals(clean, ignoreCase = true) }
+        val activeId = _activeBookId.value.orEmpty()
         viewModelScope.launch {
-            prefsStore.addSkippedTtsWord(rawWord)
-            _events.emit(AppEvent.ShowMessage("\"${rawWord.trim()}\" será pulada na narração."))
+            prefsStore.addSkippedTtsWord(clean)
+            if (!alreadyExists) {
+                _readerTextUndoStack.update { current ->
+                    (current + ReaderTextUndoEntry.SkippedTtsWord(
+                        bookId = activeId,
+                        summary = "Pular \"$clean\"",
+                        word = clean
+                    )).takeLast(25)
+                }
+            }
+            _events.emit(
+                AppEvent.ShowMessage(
+                    text = "\"$clean\" será pulada na narração.",
+                    actionLabel = if (!alreadyExists) "Desfazer" else null,
+                    action = if (!alreadyExists) AppSnackbarAction.UNDO_READER_TEXT_EDIT else null
+                )
+            )
         }
     }
 

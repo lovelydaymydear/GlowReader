@@ -461,7 +461,7 @@ fun InReaderSelectionPanel(
                 )
             }
 
-            // Action strip: Dicionário (opens inline inside reader!), Pesquisar, Ouvir, Marcar
+            // Action strip 1: Tradução, Dicionário, Ouvir e Pesquisa
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -487,6 +487,15 @@ fun InReaderSelectionPanel(
                     modifier = Modifier.testTag("inline_dictionary_button")
                 )
                 AssistChip(
+                    onClick = {
+                        onListenFromHere()
+                        onDismiss()
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Ouvir daqui") },
+                    modifier = Modifier.testTag("inline_listen_from_here_button")
+                )
+                AssistChip(
                     onClick = onSearchInBook,
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("No livro") },
@@ -497,48 +506,6 @@ fun InReaderSelectionPanel(
                     leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Google") },
                     modifier = Modifier.testTag("inline_google_search_button")
-                )
-                AssistChip(
-                    onClick = {
-                        onListenFromHere()
-                        onDismiss()
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Ouvir daqui") },
-                    modifier = Modifier.testTag("inline_listen_from_here_button")
-                )
-                AssistChip(
-                    onClick = onCopySelectedText,
-                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Copiar") },
-                    modifier = Modifier.testTag("inline_copy_button")
-                )
-                AssistChip(
-                    onClick = onEditSelectedText,
-                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Editar") },
-                    modifier = Modifier.testTag("inline_edit_text_button")
-                )
-                AssistChip(
-                    onClick = {
-                        onSkipWordForTts()
-                        onDismiss()
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Pular ao ler") },
-                    modifier = Modifier.testTag("inline_skip_word_button")
-                )
-                AssistChip(
-                    onClick = onRemoveSelectedText,
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Remover") },
-                    modifier = Modifier.testTag("inline_remove_text_button")
-                )
-                AssistChip(
-                    onClick = onEditPronunciation,
-                    leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Pronúncia") },
-                    modifier = Modifier.testTag("inline_pronunciation_button")
                 )
                 val savedNoteHl = overlappingHighlights.firstOrNull { it.noteText.isNotBlank() }
                 if (savedNoteHl != null) {
@@ -552,6 +519,48 @@ fun InReaderSelectionPanel(
                         modifier = Modifier.testTag("inline_listen_note_button")
                     )
                 }
+            }
+
+            // Action strip 2: Editar, Remover, Pular palavra, Pronúncia, Copiar, Marcar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(
+                    onClick = onEditSelectedText,
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Editar") },
+                    modifier = Modifier.testTag("inline_edit_text_button")
+                )
+                AssistChip(
+                    onClick = onRemoveSelectedText,
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Remover") },
+                    modifier = Modifier.testTag("inline_remove_text_button")
+                )
+                AssistChip(
+                    onClick = {
+                        onSkipWordForTts()
+                        onDismiss()
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Pular ao ler") },
+                    modifier = Modifier.testTag("inline_skip_word_button")
+                )
+                AssistChip(
+                    onClick = onEditPronunciation,
+                    leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Pronúncia") },
+                    modifier = Modifier.testTag("inline_pronunciation_button")
+                )
+                AssistChip(
+                    onClick = onCopySelectedText,
+                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Copiar") },
+                    modifier = Modifier.testTag("inline_copy_button")
+                )
                 AssistChip(
                     onClick = {
                         onAddBookmarkHere()

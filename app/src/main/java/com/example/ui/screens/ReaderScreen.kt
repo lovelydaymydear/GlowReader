@@ -52,13 +52,17 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -93,6 +97,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -450,6 +455,14 @@ private data class FloatingSelectionMenuState(
     val selectedText: String
 )
 
+private data class ChapterTextEditTarget(
+    val chapterIndex: Int,
+    val startOffset: Int,
+    val endOffset: Int,
+    val originalText: String,
+    val isTranslatedText: Boolean = false
+)
+
 private enum class ReaderInnerTab(val label: String, val tag: String) {
     READ("Leitura", "reader_tab_read"),
     SEARCH("Pesquisar", "reader_tab_search"),
@@ -612,7 +625,10 @@ fun ReaderScreen(
     onTranslateEntireBook: (String) -> Unit = {},
     onCancelBookTranslation: () -> Unit = {},
     onListenFromHereOffset: (Int, Int) -> Unit = { off, chIdx -> onTogglePlayPause(off, chIdx) },
-    onEditChapterTextRange: (Int, Int, Int, String) -> Unit = { _, _, _, _ -> },
+    onEditChapterTextRange: (Int, Int, Int, String, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    canUndoReaderTextEdit: Boolean = false,
+    lastReaderTextUndoLabel: String? = null,
+    onUndoReaderTextEdit: () -> Unit = {},
     onSkipWordForTts: (String) -> Unit = {},
     onLookupDictionaryWithSource: (String, String, String?) -> Unit = { t, s, _ -> onLookupDictionary(t, s) },
     onTranslateSelectionInline: (String, String) -> Unit = { _, _ -> },
@@ -685,8 +701,8 @@ fun ReaderScreen(
     var showChapterRepeatSheet by remember { mutableStateOf(false) }
     var showVoiceSynthesisSheet by remember { mutableStateOf(false) }
     var showTranslatorSheet by remember { mutableStateOf(false) }
-    var editTextTarget by remember { mutableStateOf<Triple<Int, Pair<Int, Int>, String>?>(null) }
-    var removeTextTarget by remember { mutableStateOf<Triple<Int, Pair<Int, Int>, String>?>(null) }
+    var editTextTarget by remember { mutableStateOf<ChapterTextEditTarget?>(null) }
+    var removeTextTarget by remember { mutableStateOf<ChapterTextEditTarget?>(null) }
     var pronunciationTargetWord by remember { mutableStateOf<String?>(null) }
     var googleSearchQuery by remember { mutableStateOf<String?>(null) }
     var activeSelection by remember(book.id) { mutableStateOf<ActiveTextSelection?>(null) }
@@ -1720,6 +1736,19 @@ fun ReaderScreen(
                                             }
                                         }
                                     }
+                                    if (canUndoReaderTextEdit) {
+                                        IconButton(
+                                            onClick = onUndoReaderTextEdit,
+                                            modifier = Modifier.testTag("reader_top_undo_edit_button")
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Rounded.Undo,
+                                                contentDescription = lastReaderTextUndoLabel?.let { "Desfazer: $it" } ?: "Desfazer alteração no texto",
+                                                tint = theme.primary,
+                                                modifier = Modifier.size(scaledIconSize(21.dp))
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = { showChaptersSheet = true },
                                         modifier = Modifier.testTag("reader_top_chapters_button")
@@ -1772,6 +1801,30 @@ fun ReaderScreen(
                                             expanded = showTopOverflowMenu,
                                             onDismissRequest = { showTopOverflowMenu = false }
                                         ) {
+                                            if (canUndoReaderTextEdit) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            lastReaderTextUndoLabel?.let { "Desfazer ($it)" }
+                                                                ?: "Desfazer última alteração",
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.AutoMirrored.Rounded.Undo,
+                                                            contentDescription = null,
+                                                            tint = theme.primary
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showTopOverflowMenu = false
+                                                        onUndoReaderTextEdit()
+                                                    },
+                                                    modifier = Modifier.testTag("reader_overflow_undo_edit_btn")
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
@@ -2199,13 +2252,25 @@ fun ReaderScreen(
                                             onListenFromHereOffset(charOff, chIdx)
                                         },
                                         onEditPdfText = { chIdx, startOff, endOff, txt ->
-                                            editTextTarget = Triple(chIdx, startOff to endOff, txt)
+                                            editTextTarget = ChapterTextEditTarget(
+                                                chapterIndex = chIdx,
+                                                startOffset = startOff,
+                                                endOffset = endOff,
+                                                originalText = txt,
+                                                isTranslatedText = false
+                                            )
                                         },
                                         onSkipWordForTts = { word ->
                                             onSkipWordForTts(word)
                                         },
                                         onRemovePdfTextRange = { chIdx, startOff, endOff, txt ->
-                                            removeTextTarget = Triple(chIdx, startOff to endOff, txt)
+                                            removeTextTarget = ChapterTextEditTarget(
+                                                chapterIndex = chIdx,
+                                                startOffset = startOff,
+                                                endOffset = endOff,
+                                                originalText = txt,
+                                                isTranslatedText = false
+                                            )
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -3336,14 +3401,30 @@ fun ReaderScreen(
                                     pronunciationTargetWord = sel.selectedText
                                 },
                                 onEditSelectedText = {
-                                    editTextTarget = Triple(sel.chapterIndex, sel.startOffset to sel.endOffset, sel.selectedText)
+                                    val ch = chapters.firstOrNull { it.chapterIndex == sel.chapterIndex }
+                                    val isTrans = ch != null && sel.chapterText != ch.contentText && sel.chapterText == ch.translatedText
+                                    editTextTarget = ChapterTextEditTarget(
+                                        chapterIndex = sel.chapterIndex,
+                                        startOffset = sel.startOffset,
+                                        endOffset = sel.endOffset,
+                                        originalText = sel.selectedText,
+                                        isTranslatedText = isTrans
+                                    )
                                 },
                                 onSkipWordForTts = {
                                     onSkipWordForTts(sel.selectedText)
                                     activeSelection = null
                                 },
                                 onRemoveSelectedText = {
-                                    removeTextTarget = Triple(sel.chapterIndex, sel.startOffset to sel.endOffset, sel.selectedText)
+                                    val ch = chapters.firstOrNull { it.chapterIndex == sel.chapterIndex }
+                                    val isTrans = ch != null && sel.chapterText != ch.contentText && sel.chapterText == ch.translatedText
+                                    removeTextTarget = ChapterTextEditTarget(
+                                        chapterIndex = sel.chapterIndex,
+                                        startOffset = sel.startOffset,
+                                        endOffset = sel.endOffset,
+                                        originalText = sel.selectedText,
+                                        isTranslatedText = isTrans
+                                    )
                                     activeSelection = null
                                 },
                                 onCopySelectedText = {
@@ -3711,6 +3792,34 @@ fun ReaderScreen(
                                 pronunciationTargetWord = sel.selectedText
                             }
                         },
+                        onEditText = {
+                            val ch = chapters.firstOrNull { it.chapterIndex == menu.chapterIndex }
+                            val isTrans = ch != null && menu.chapterText != ch.contentText && menu.chapterText == ch.translatedText
+                            editTextTarget = ChapterTextEditTarget(
+                                chapterIndex = menu.chapterIndex,
+                                startOffset = menu.startOffset,
+                                endOffset = menu.endOffset,
+                                originalText = menu.selectedText,
+                                isTranslatedText = isTrans
+                            )
+                            floatingMenuState = null
+                        },
+                        onSkipWord = {
+                            onSkipWordForTts(menu.selectedText)
+                            floatingMenuState = null
+                        },
+                        onRemoveText = {
+                            val ch = chapters.firstOrNull { it.chapterIndex == menu.chapterIndex }
+                            val isTrans = ch != null && menu.chapterText != ch.contentText && menu.chapterText == ch.translatedText
+                            removeTextTarget = ChapterTextEditTarget(
+                                chapterIndex = menu.chapterIndex,
+                                startOffset = menu.startOffset,
+                                endOffset = menu.endOffset,
+                                originalText = menu.selectedText,
+                                isTranslatedText = isTrans
+                            )
+                            floatingMenuState = null
+                        },
                         onOpenMorePanel = {
                             val sel = selectionFromFloatingMenu(openDictionary = false)
                             if (sel != null) {
@@ -3992,27 +4101,82 @@ fun ReaderScreen(
             onDismiss = { showTranslatorSheet = false }
         )
     }
-    editTextTarget?.let { (chIdx, range, origText) ->
-        var editedValue by remember(chIdx, range, origText) { mutableStateOf(origText) }
+    editTextTarget?.let { target ->
+        var editedValue by remember(target) { mutableStateOf(target.originalText) }
+        var applyToAllInChapter by remember(target) { mutableStateOf(false) }
+        val chapterObj = remember(target.chapterIndex, chapters) {
+            chapters.firstOrNull { it.chapterIndex == target.chapterIndex }
+        }
+        val sourceText = remember(chapterObj, target.isTranslatedText) {
+            if (target.isTranslatedText) chapterObj?.translatedText.orEmpty() else chapterObj?.contentText.orEmpty()
+        }
+        val occurrenceCount = remember(sourceText, target) {
+            val s = target.startOffset.coerceIn(0, sourceText.length)
+            val e = target.endOffset.coerceIn(s, sourceText.length)
+            val slice = sourceText.substring(s, e)
+            if (slice.isNotBlank() && !slice.contains('\n') && slice.length <= 80) {
+                com.example.engine.findChapterTextMatchRanges(sourceText, slice).size
+            } else 1
+        }
         AlertDialog(
             onDismissRequest = { editTextTarget = null },
             title = { Text("Editar trecho do texto") },
             text = {
-                OutlinedTextField(
-                    value = editedValue,
-                    onValueChange = { editedValue = it },
-                    label = { Text("Texto corrigido") },
-                    minLines = 2,
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_chapter_text_input")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editedValue,
+                        onValueChange = { editedValue = it },
+                        label = { Text("Texto corrigido") },
+                        minLines = 2,
+                        maxLines = 6,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_chapter_text_input")
+                    )
+                    Text(
+                        text = if (applyToAllInChapter && occurrenceCount > 1) {
+                            "Substituirá todas as $occurrenceCount ocorrências iguais neste capítulo. Você poderá desfazer logo depois."
+                        } else {
+                            "Altera apenas esta seleção no parágrafo. Você poderá desfazer logo depois."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (occurrenceCount > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { applyToAllInChapter = !applyToAllInChapter }
+                                .padding(vertical = 4.dp)
+                                .testTag("edit_chapter_apply_all_toggle"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = applyToAllInChapter,
+                                onCheckedChange = { applyToAllInChapter = it }
+                            )
+                            Text(
+                                text = "Aplicar a todas as $occurrenceCount ocorrências neste capítulo",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onEditChapterTextRange(chIdx, range.first, range.second, editedValue)
+                        onEditChapterTextRange(
+                            target.chapterIndex,
+                            target.startOffset,
+                            target.endOffset,
+                            editedValue,
+                            applyToAllInChapter,
+                            target.isTranslatedText
+                        )
                         editTextTarget = null
                         activeSelection = null
                     },
@@ -4028,19 +4192,70 @@ fun ReaderScreen(
             }
         )
     }
-    removeTextTarget?.let { (chIdx, range, origText) ->
+    removeTextTarget?.let { target ->
+        var applyToAllInChapter by remember(target) { mutableStateOf(false) }
+        val chapterObj = remember(target.chapterIndex, chapters) {
+            chapters.firstOrNull { it.chapterIndex == target.chapterIndex }
+        }
+        val sourceText = remember(chapterObj, target.isTranslatedText) {
+            if (target.isTranslatedText) chapterObj?.translatedText.orEmpty() else chapterObj?.contentText.orEmpty()
+        }
+        val occurrenceCount = remember(sourceText, target) {
+            val s = target.startOffset.coerceIn(0, sourceText.length)
+            val e = target.endOffset.coerceIn(s, sourceText.length)
+            val slice = sourceText.substring(s, e)
+            if (slice.isNotBlank() && !slice.contains('\n') && slice.length <= 80) {
+                com.example.engine.findChapterTextMatchRanges(sourceText, slice).size
+            } else 1
+        }
         AlertDialog(
             onDismissRequest = { removeTextTarget = null },
             title = { Text("Remover trecho?") },
             text = {
-                Text(
-                    "O trecho \"${origText.take(80)}${if (origText.length > 80) "…" else ""}\" será removido do capítulo e da narração."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val snippet = "${target.originalText.take(80)}${if (target.originalText.length > 80) "…" else ""}"
+                    Text(
+                        text = if (applyToAllInChapter && occurrenceCount > 1) {
+                            "Todas as $occurrenceCount ocorrências de \"$snippet\" serão removidas deste capítulo e da narração. Você poderá desfazer logo depois."
+                        } else {
+                            "Apenas esta ocorrência de \"$snippet\" no parágrafo será removida do texto e da narração. Você poderá desfazer logo depois."
+                        }
+                    )
+                    if (occurrenceCount > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { applyToAllInChapter = !applyToAllInChapter }
+                                .padding(vertical = 4.dp)
+                                .testTag("remove_chapter_apply_all_toggle"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = applyToAllInChapter,
+                                onCheckedChange = { applyToAllInChapter = it }
+                            )
+                            Text(
+                                text = "Remover todas as $occurrenceCount ocorrências neste capítulo",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onEditChapterTextRange(chIdx, range.first, range.second, "")
+                        onEditChapterTextRange(
+                            target.chapterIndex,
+                            target.startOffset,
+                            target.endOffset,
+                            "",
+                            applyToAllInChapter,
+                            target.isTranslatedText
+                        )
                         removeTextTarget = null
                         activeSelection = null
                     },
@@ -5555,6 +5770,9 @@ private fun FloatingCustomSelectionToolbar(
     onGoogleSearch: () -> Unit,
     onListen: () -> Unit,
     onPronunciation: () -> Unit,
+    onEditText: () -> Unit,
+    onSkipWord: () -> Unit,
+    onRemoveText: () -> Unit,
     onOpenMorePanel: () -> Unit,
     onCopy: () -> Unit,
     onSelectAll: () -> Unit,
@@ -5681,55 +5899,73 @@ private fun FloatingCustomSelectionToolbar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 AssistChip(
+                    onClick = onEditText,
+                    label = { Text("Editar", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("floating_edit_text_chip")
+                )
+                AssistChip(
+                    onClick = onRemoveText,
+                    label = { Text("Remover", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("floating_remove_text_chip")
+                )
+                AssistChip(
+                    onClick = onSkipWord,
+                    label = { Text("Pular ao ler", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("floating_skip_word_chip")
+                )
+                AssistChip(
                     onClick = onDictionary,
                     label = { Text("Dicionário", maxLines = 1) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
-                )
-                AssistChip(
-                    onClick = onSearch,
-                    label = { Text("Pesquisar", maxLines = 1) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
-                )
-                AssistChip(
-                    onClick = onGoogleSearch,
-                    label = { Text("Google", maxLines = 1) },
-                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.testTag("floating_dictionary_chip")
                 )
                 AssistChip(
                     onClick = onListen,
                     label = { Text("Ouvir", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.testTag("floating_listen_chip")
+                )
+                AssistChip(
+                    onClick = onSearch,
+                    label = { Text("Pesquisar", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("floating_search_chip")
+                )
+                AssistChip(
+                    onClick = onGoogleSearch,
+                    label = { Text("Google", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("floating_google_chip")
                 )
                 AssistChip(
                     onClick = onPronunciation,
                     label = { Text("Pronúncia", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.testTag("floating_pronunciation_chip")
                 )
                 AssistChip(
                     onClick = onOpenMorePanel,
                     label = { Text("Nota & IA", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.testTag("floating_more_panel_chip")
                 )
                 AssistChip(
                     onClick = onCopy,
                     label = { Text("Copiar", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.testTag("floating_copy_chip")
                 )
                 AssistChip(
                     onClick = onSelectAll,
                     label = { Text("Tudo", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.testTag("floating_select_all_chip")
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Fechar menu", modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar menu", modifier = Modifier.size(18.dp))
                 }
             }
         }

@@ -72,8 +72,10 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -133,6 +135,7 @@ import com.example.engine.DownloadNotificationBridge
 import com.example.engine.NotesExportFormat
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.AppEvent
+import com.example.ui.AppSnackbarAction
 import com.example.ui.LuminaViewModel
 import com.example.ui.OptionalGoogleSignInSheet
 import com.example.ui.attemptAutoSignIn
@@ -924,10 +927,26 @@ private fun LuminaMainShell(
     }
 
     LaunchedEffect(viewModel) {
+        var activeSnackbarJob: kotlinx.coroutines.Job? = null
         viewModel.events.collect { event ->
             when (event) {
                 is AppEvent.ShowMessage -> {
-                    snackbarHostState.showSnackbar(event.text)
+                    activeSnackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    activeSnackbarJob = launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = event.text,
+                            actionLabel = event.actionLabel,
+                            withDismissAction = event.actionLabel != null,
+                            duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            when (event.action) {
+                                AppSnackbarAction.UNDO_READER_TEXT_EDIT -> viewModel.undoLastReaderTextEdit()
+                                null -> Unit
+                            }
+                        }
+                    }
                 }
                 is AppEvent.LaunchIntent -> {
                     runCatching { context.startActivity(event.intent) }
@@ -2351,6 +2370,8 @@ private fun ReaderTabHost(
 ) {
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
+    val canUndoReaderTextEdit by viewModel.canUndoReaderTextEdit.collectAsStateWithLifecycle()
+    val lastReaderTextUndoLabel by viewModel.lastReaderTextUndoLabel.collectAsStateWithLifecycle()
     val currentVoiceSig = rememberCurrentVoiceSignature(preferences, audioState, viewModel)
     val chapterRepeatActions = rememberChapterRepeatActions(viewModel)
     val bindings = remember(viewModel, onRequestNotifPermission) {
@@ -2508,6 +2529,9 @@ private fun ReaderTabHost(
         onCancelBookTranslation = bindings.cancelBookTranslation,
         onListenFromHereOffset = bindings.listenFromHereOffset,
         onEditChapterTextRange = bindings.editChapterTextRange,
+        canUndoReaderTextEdit = canUndoReaderTextEdit,
+        lastReaderTextUndoLabel = lastReaderTextUndoLabel,
+        onUndoReaderTextEdit = bindings.undoReaderTextEdit,
         onSkipWordForTts = bindings.skipWordForTts,
         onLookupDictionaryWithSource = bindings.lookupDictionaryWithSource,
         onTranslateSelectionInline = bindings.translateSelectionInline,
@@ -2666,7 +2690,8 @@ private class ReaderHostBindings(
     val listenFromHereOffset: (Int, Int) -> Unit = { offset, chIdx ->
         viewModel.togglePlayCurrentChapter(offset, chIdx, forceStart = true)
     }
-    val editChapterTextRange: (Int, Int, Int, String) -> Unit = viewModel::editOrRemoveChapterRange
+    val editChapterTextRange: (Int, Int, Int, String, Boolean, Boolean) -> Unit = viewModel::editOrRemoveChapterRange
+    val undoReaderTextEdit: () -> Unit = viewModel::undoLastReaderTextEdit
     val skipWordForTts: (String) -> Unit = viewModel::addSkippedTtsWord
     val lookupDictionaryWithSource: (String, String, String?) -> Unit = { term, sentence, src ->
         viewModel.lookupWordOrPhrase(term, sentence, src)
