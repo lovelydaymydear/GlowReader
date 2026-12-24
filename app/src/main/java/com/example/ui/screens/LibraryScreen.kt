@@ -176,6 +176,7 @@ private val COVER_COLOR_PRESETS = listOf(
 @Composable
 fun LibraryScreen(
     books: List<BookEntity>,
+    isBooksLoaded: Boolean = true,
     preferences: ReaderPreferences,
     isImporting: Boolean,
     webImportProgress: Pair<Int, Int>? = null,
@@ -294,6 +295,7 @@ fun LibraryScreen(
                             LibraryHomeHeaderBar(
                                 preferences = preferences,
                                 booksCount = books.size,
+                                isBooksLoaded = isBooksLoaded,
                                 activeColumns = columns,
                                 isEditMode = isEditMode,
                                 isSelectionMode = isSelectionMode,
@@ -623,7 +625,21 @@ fun LibraryScreen(
                             }
 
                             HomeSectionType.BOOKS -> {
-                                if (filteredBooks.isEmpty()) {
+                                if (filteredBooks.isEmpty() && !isBooksLoaded) {
+                                    items(
+                                        count = columns.coerceIn(1, 3),
+                                        key = { "home_sec_skeleton_$it" }
+                                    ) {
+                                        Surface(
+                                            color = theme.glassSurface.copy(alpha = 0.45f),
+                                            shape = RoundedCornerShape(18.dp),
+                                            border = BorderStroke(0.8.dp, theme.glassBorder.copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(210.dp)
+                                        ) {}
+                                    }
+                                } else if (filteredBooks.isEmpty()) {
                                     item(
                                         key = "home_sec_empty",
                                         span = { GridItemSpan(columns) }

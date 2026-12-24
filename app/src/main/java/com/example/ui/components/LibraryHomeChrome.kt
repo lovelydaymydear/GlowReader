@@ -83,6 +83,7 @@ import kotlin.math.roundToInt
 fun LibraryHomeHeaderBar(
     preferences: ReaderPreferences,
     booksCount: Int,
+    isBooksLoaded: Boolean = true,
     activeColumns: Int,
     isEditMode: Boolean,
     isSelectionMode: Boolean = false,
@@ -165,7 +166,11 @@ fun LibraryHomeHeaderBar(
                 )
             }
 
-            val subtitleText = "$booksCount ${if (booksCount == 1) "título" else "títulos"} • ${mode.labelPt}$colsSuffix"
+            val subtitleText = if (!isBooksLoaded && booksCount == 0) {
+                "${mode.labelPt}$colsSuffix"
+            } else {
+                "$booksCount ${if (booksCount == 1) "título" else "títulos"} • ${mode.labelPt}$colsSuffix"
+            }
 
             val importButton: @Composable () -> Unit = {
                 Surface(

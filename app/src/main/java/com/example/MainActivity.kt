@@ -503,6 +503,7 @@ private fun LuminaMainShell(
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val books by viewModel.books.collectAsStateWithLifecycle()
+    val isBooksLoaded by viewModel.isBooksLoaded.collectAsStateWithLifecycle()
     val activeBook by viewModel.activeBook.collectAsStateWithLifecycle()
     val activeChapters by viewModel.activeChapters.collectAsStateWithLifecycle()
     val activeHighlights by viewModel.activeChapterHighlights.collectAsStateWithLifecycle()
@@ -1111,6 +1112,7 @@ private fun LuminaMainShell(
                                     AppTab.LIBRARY -> {
                                         LibraryTabHost(
                                             books = books,
+                                            isBooksLoaded = isBooksLoaded,
                                             preferences = preferences,
                                             isImporting = isImporting,
                                             webImportProgress = webImportProgress,
@@ -2117,6 +2119,7 @@ private fun AppNavEdgeHandleOverlay(
 @Composable
 private fun LibraryTabHost(
     books: List<BookEntity>,
+    isBooksLoaded: Boolean,
     preferences: ReaderPreferences,
     isImporting: Boolean,
     webImportProgress: Pair<Int, Int>?,
@@ -2130,6 +2133,7 @@ private fun LibraryTabHost(
 ) {
     LibraryScreen(
         books = books,
+        isBooksLoaded = isBooksLoaded,
         preferences = preferences,
         isImporting = isImporting,
         webImportProgress = webImportProgress,

@@ -103,6 +103,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -262,10 +263,15 @@ class LuminaViewModel(
             runCatching { prefsStore.readBootPreferences() }.getOrDefault(ReaderPreferences())
         )
 
+    private val _isBooksLoaded = MutableStateFlow(false)
+    val isBooksLoaded: StateFlow<Boolean> = _isBooksLoaded.asStateFlow()
+
     val books: StateFlow<List<BookEntity>> = dao.observeBooks()
+        .onEach { _isBooksLoaded.value = true }
         .catch { err ->
             if (err is CancellationException) throw err
             Log.e(TAG, "Books flow error", err)
+            _isBooksLoaded.value = true
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
