@@ -184,6 +184,7 @@ fun LibraryScreen(
     isSignedIn: Boolean,
     cloudSyncError: String?,
     onRequestSignIn: () -> Unit,
+    onOpenAccountSheet: () -> Unit = onRequestSignIn,
     onOpenBook: (String) -> Unit,
     onImportFileClick: () -> Unit,
     onImportWebUrl: (String, Boolean?) -> Unit,
@@ -321,7 +322,8 @@ fun LibraryScreen(
                                 },
                                 onImportClick = { showImportSheet = true },
                                 onCheckAllFicsUpdates = onCheckAllFicsUpdates,
-                                onRequestSignIn = onRequestSignIn
+                                onRequestSignIn = onRequestSignIn,
+                                onOpenAccountSheet = onOpenAccountSheet
                             )
 
                             AnimatedVisibility(visible = isSelectionMode) {

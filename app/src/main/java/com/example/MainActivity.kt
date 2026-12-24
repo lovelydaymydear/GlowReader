@@ -142,6 +142,7 @@ import com.example.ui.screens.NotesAndBookmarksScreen
 import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.sheets.ExportBookSheet
+import com.example.ui.sheets.GoogleAccountSheet
 import com.example.ui.sheets.NeuralVoiceActions
 import com.example.ui.sheets.PlayerSpeechSynthesisSheet
 import com.example.ui.signOutUser
@@ -440,7 +441,9 @@ private fun AppContent(
 
     LuminaMainShell(
         isSignedIn = currentUser != null,
+        userDisplayName = currentUser?.displayName,
         userEmail = currentUser?.email,
+        userPhotoUrl = currentUser?.photoUrl?.toString(),
         bootPrefs = bootPrefs,
         persistedNavBarCollapsed = persistedNavBarCollapsed,
         onRequestSignIn = { showOptionalSignInSheet = true },
@@ -463,7 +466,9 @@ private fun AppContent(
 @Composable
 private fun LuminaMainShell(
     isSignedIn: Boolean,
+    userDisplayName: String?,
     userEmail: String?,
+    userPhotoUrl: String?,
     bootPrefs: ReaderPreferences,
     persistedNavBarCollapsed: Boolean?,
     onRequestSignIn: () -> Unit,
@@ -500,6 +505,7 @@ private fun LuminaMainShell(
         )
     }
     var exportSheetBook by remember { mutableStateOf<BookEntity?>(null) }
+    var showAccountSheet by remember { mutableStateOf(false) }
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val books by viewModel.books.collectAsStateWithLifecycle()
@@ -543,6 +549,7 @@ private fun LuminaMainShell(
     val webImportProgress by viewModel.webImportProgress.collectAsStateWithLifecycle()
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
     val smartInsightState by viewModel.smartInsightState.collectAsStateWithLifecycle()
     val smartIndexState by viewModel.smartIndexState.collectAsStateWithLifecycle()
     val translationState by viewModel.translationState.collectAsStateWithLifecycle()
@@ -1126,6 +1133,7 @@ private fun LuminaMainShell(
                                             isSignedIn = isSignedIn,
                                             cloudSyncError = cloudSyncError,
                                             onRequestSignIn = onRequestSignIn,
+                                            onOpenAccountSheet = { showAccountSheet = true },
                                             viewModel = viewModel,
                                             onImportFileClick = {
                                                 openDocumentLauncher.launch(
@@ -1472,6 +1480,29 @@ private fun LuminaMainShell(
             onOpenExternalEpub = { viewModel.openInExternalReader(preferPdf = false) },
             onOpenExternalPdf = { viewModel.openInExternalReader(preferPdf = true) },
             onDismiss = { exportSheetBook = null }
+        )
+    }
+
+    if (showAccountSheet && isSignedIn) {
+        GoogleAccountSheet(
+            displayName = userDisplayName,
+            userEmail = userEmail,
+            photoUrl = userPhotoUrl,
+            booksCount = books.size,
+            highlightsCount = allHighlights.size,
+            preferences = preferences,
+            isSyncing = isCloudSyncing,
+            cloudSyncError = cloudSyncError,
+            onSyncNow = { viewModel.syncCloudNow() },
+            onOpenCloudSettings = {
+                showAccountSheet = false
+                currentTab = AppTab.SETTINGS
+            },
+            onSignOut = {
+                showAccountSheet = false
+                signOutUser(credentialManager, scope)
+            },
+            onDismiss = { showAccountSheet = false }
         )
     }
 
@@ -2174,6 +2205,7 @@ private fun LibraryTabHost(
     isSignedIn: Boolean,
     cloudSyncError: String?,
     onRequestSignIn: () -> Unit,
+    onOpenAccountSheet: () -> Unit = onRequestSignIn,
     viewModel: LuminaViewModel,
     onImportFileClick: () -> Unit,
     onOpenExportSheet: (BookEntity) -> Unit
@@ -2188,6 +2220,7 @@ private fun LibraryTabHost(
         isSignedIn = isSignedIn,
         cloudSyncError = cloudSyncError,
         onRequestSignIn = onRequestSignIn,
+        onOpenAccountSheet = onOpenAccountSheet,
         onOpenBook = { id -> viewModel.openBook(id) },
         onImportFileClick = onImportFileClick,
         onImportWebUrl = { url, autoUpdate -> viewModel.importWebUrl(url, autoUpdate) },

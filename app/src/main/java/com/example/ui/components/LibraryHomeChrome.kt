@@ -95,7 +95,8 @@ fun LibraryHomeHeaderBar(
     onToggleSelectionMode: () -> Unit = {},
     onImportClick: () -> Unit = {},
     onCheckAllFicsUpdates: () -> Unit,
-    onRequestSignIn: () -> Unit
+    onRequestSignIn: () -> Unit,
+    onOpenAccountSheet: () -> Unit = onRequestSignIn
 ) {
     val theme = LocalReaderTheme.current
     val mode = preferences.libraryLayoutMode
@@ -293,7 +294,7 @@ fun LibraryHomeHeaderBar(
                 }
 
                 Surface(
-                    onClick = { if (!isSignedIn) onRequestSignIn() },
+                    onClick = { if (isSignedIn) onOpenAccountSheet() else onRequestSignIn() },
                     color = if (isSignedIn) theme.primaryContainer.copy(alpha = 0.85f) else theme.glassSurface,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, theme.glassBorder),
@@ -303,7 +304,7 @@ fun LibraryHomeHeaderBar(
                 ) {
                     Icon(
                         imageVector = if (isSignedIn) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
-                        contentDescription = if (isSignedIn) "Nuvem conectada" else "Conectar Google",
+                        contentDescription = if (isSignedIn) "Perfil e nuvem Google" else "Conectar Google",
                         tint = if (isSignedIn) theme.onPrimaryContainer else theme.primary,
                         modifier = Modifier
                             .padding(8.dp)

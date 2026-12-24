@@ -462,6 +462,9 @@ class LuminaViewModel(
     private val _cloudSyncError = MutableStateFlow<String?>(null)
     val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
+    private val _isCloudSyncing = MutableStateFlow(false)
+    val isCloudSyncing: StateFlow<Boolean> = _isCloudSyncing.asStateFlow()
+
     private val _smartInsightState = MutableStateFlow<AiTaskState<SmartChapterInsight>>(AiTaskState.Idle)
     val smartInsightState: StateFlow<AiTaskState<SmartChapterInsight>> = _smartInsightState.asStateFlow()
 
@@ -5043,6 +5046,84 @@ class LuminaViewModel(
             }
             if (meta != null && canSyncHistory) {
                 syncCloudAction("livro concluído") { cloudSync.saveBookReadingMeta(meta) }
+            }
+        }
+    }
+
+    fun syncCloudNow() {
+        if (!isCloudSyncEnabled) {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Conecte sua conta Google para sincronizar."))
+            }
+            return
+        }
+        if (_isCloudSyncing.value) return
+        if (!canSyncBooks && !canSyncProgress && !canSyncHighlights && !canSyncHistory) {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Ative pelo menos um item de sincronização nas Definições."))
+            }
+            return
+        }
+
+        _isCloudSyncing.value = true
+        _cloudSyncError.value = null
+        viewModelScope.launch {
+            var hadFailure = false
+            var syncedCount = 0
+            try {
+                if (canSyncBooks) {
+                    val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
+                    for (b in localBooks) {
+                        if (!canSyncBooks) break
+                        if (syncCloudAction("livro") { cloudSync.syncNewBook(b) }) syncedCount++ else hadFailure = true
+                    }
+                }
+                if (canSyncProgress) {
+                    val localBookmarks = withContext(Dispatchers.IO) { dao.observeAllBookmarks().first() }
+                    for (bm in localBookmarks) {
+                        if (!canSyncProgress) break
+                        if (syncCloudAction("marcador") { cloudSync.saveBookmark(bm) }) syncedCount++ else hadFailure = true
+                    }
+                }
+                if (canSyncHighlights) {
+                    val localHighlights = withContext(Dispatchers.IO) { dao.observeAllHighlights().first() }
+                    for (hl in localHighlights) {
+                        if (!canSyncHighlights) break
+                        if (syncCloudAction("destaque") { cloudSync.saveHighlight(hl) }) syncedCount++ else hadFailure = true
+                    }
+                }
+                if (canSyncHistory) {
+                    val sessions = withContext(Dispatchers.IO) { dao.observeAllReadingSessions().first().take(120) }
+                    for (s in sessions) {
+                        if (!canSyncHistory) break
+                        if (syncCloudAction("sessão") { cloudSync.saveReadingSession(s) }) syncedCount++ else hadFailure = true
+                    }
+                    val metas = withContext(Dispatchers.IO) { dao.observeAllBookReadingMeta().first() }
+                    for (m in metas) {
+                        if (!canSyncHistory) break
+                        if (syncCloudAction("status do livro") { cloudSync.saveBookReadingMeta(m) }) syncedCount++ else hadFailure = true
+                    }
+                    val rems = withContext(Dispatchers.IO) { dao.observeAllReadingReminders().first() }
+                    for (r in rems) {
+                        if (!canSyncHistory) break
+                        if (syncCloudAction("lembrete") { cloudSync.saveReadingReminder(r) }) syncedCount++ else hadFailure = true
+                    }
+                }
+
+                val message = when {
+                    hadFailure -> "Sincronização parcial — verifique a ligação."
+                    syncedCount == 0 -> "Tudo já está sincronizado na nuvem."
+                    else -> "Nuvem sincronizada com sucesso."
+                }
+                _events.emit(AppEvent.ShowMessage(message))
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                Log.w(TAG, "Manual cloud sync failed", err)
+                _cloudSyncError.value = err.localizedMessage ?: "Falha temporária na sincronização."
+                _events.emit(AppEvent.ShowMessage("Não foi possível sincronizar agora."))
+            } finally {
+                _isCloudSyncing.value = false
             }
         }
     }
