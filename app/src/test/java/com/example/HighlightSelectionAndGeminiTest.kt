@@ -250,4 +250,165 @@ class HighlightSelectionAndGeminiTest {
             server.close()
         }
     }
+
+    @Test
+    fun geminiApi503HighDemand_switchesToNextAvailableModelAndExplainsSharedLoadIfAllBusy() = runBlocking {
+        val seenPaths = mutableListOf<String>()
+        val forceAll503 = java.util.concurrent.atomic.AtomicBoolean(false)
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    val input = socket.getInputStream()
+                    var requestLine = ""
+                    var contentLength = 0
+                    val lineBuf = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        lineBuf.reset()
+                        while (true) {
+                            val b = input.read()
+                            if (b < 0 || b == '\n'.code) break
+                            if (b != '\r'.code) lineBuf.write(b)
+                        }
+                        val line = lineBuf.toString(Charsets.UTF_8.name())
+                        if (requestLine.isEmpty()) requestLine = line
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLength > 0) {
+                        val bodyBytes = ByteArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val r = input.read(bodyBytes, read, contentLength - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                    }
+                    val path = requestLine.substringAfter(" ").substringBefore(" ")
+                    seenPaths.add(path)
+                    val (status, jsonBody) = when {
+                        path.endsWith("/models") -> {
+                            "200 OK" to """{"models":[]}"""
+                        }
+                        forceAll503.get() -> {
+                            "503 Service Unavailable" to """{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}"""
+                        }
+                        path.contains("gemini-3.5-flash-lite") -> {
+                            "503 Service Unavailable" to """{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}"""
+                        }
+                        else -> {
+                            "200 OK" to """{"candidates":[{"content":{"parts":[{"text":"Conexão OK."}]}}]}"""
+                        }
+                    }
+                    val resp = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${jsonBody.toByteArray().size}\r\nConnection: close\r\n\r\n$jsonBody"
+                    socket.getOutputStream().write(resp.toByteArray())
+                    socket.getOutputStream().flush()
+                    socket.close()
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val service = GeminiReaderService().apply {
+                geminiBaseUrlOverride = "http://127.0.0.1:${server.localPort}"
+            }
+            val singleKeySettings = UserAiSettings(
+                provider = AiProviderOption.GEMINI_API,
+                geminiApiKeys = listOf(GeminiApiKeyEntry("id1", "Chave Única", "single-user-key")),
+                activeGeminiKeyId = "id1"
+            )
+
+            // 1) Primary model returns 503 high demand -> automatically falls back to next model and succeeds
+            val recovered = service.testConnection(singleKeySettings)
+            assertTrue("Expected 503 failover to next model to succeed, got $recovered", recovered.isSuccess)
+            assertTrue(
+                "Expected at least 2 model attempts after 503, got $seenPaths",
+                seenPaths.size >= 2 && seenPaths.first().contains("gemini-3.5-flash-lite")
+            )
+
+            // 2) When all models return 503 -> returns friendly congestion error reassuring user
+            seenPaths.clear()
+            forceAll503.set(true)
+            val allBusy = service.testConnection(singleKeySettings)
+            assertTrue("Expected failure when all models return 503", allBusy.isFailure)
+            val errMsg = allBusy.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected friendly congestion error message, got: $errMsg", errMsg.contains("503") && errMsg.contains("sua chave"))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun geminiApiSingleKeyPerModel429_fallsBackToAlternateModelBeforeFailing() = runBlocking {
+        val seenPaths = mutableListOf<String>()
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    val input = socket.getInputStream()
+                    var requestLine = ""
+                    var contentLength = 0
+                    val lineBuf = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        lineBuf.reset()
+                        while (true) {
+                            val b = input.read()
+                            if (b < 0 || b == '\n'.code) break
+                            if (b != '\r'.code) lineBuf.write(b)
+                        }
+                        val line = lineBuf.toString(Charsets.UTF_8.name())
+                        if (requestLine.isEmpty()) requestLine = line
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLength > 0) {
+                        val bodyBytes = ByteArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val r = input.read(bodyBytes, read, contentLength - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                    }
+                    val path = requestLine.substringAfter(" ").substringBefore(" ")
+                    seenPaths.add(path)
+                    val (status, jsonBody) = if (path.contains("gemini-2.5-flash-lite")) {
+                        "200 OK" to """{"candidates":[{"content":{"parts":[{"text":"Conexão OK."}]}}]}"""
+                    } else {
+                        "429 Too Many Requests" to """{"error":{"code":429,"message":"Quota exceeded for model","status":"RESOURCE_EXHAUSTED"}}"""
+                    }
+                    val resp = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${jsonBody.toByteArray().size}\r\nConnection: close\r\n\r\n$jsonBody"
+                    socket.getOutputStream().write(resp.toByteArray())
+                    socket.getOutputStream().flush()
+                    socket.close()
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val service = GeminiReaderService().apply {
+                geminiBaseUrlOverride = "http://127.0.0.1:${server.localPort}"
+            }
+            val singleKeySettings = UserAiSettings(
+                provider = AiProviderOption.GEMINI_API,
+                geminiApiKeys = listOf(GeminiApiKeyEntry("id1", "Chave Única", "single-user-key")),
+                activeGeminiKeyId = "id1"
+            )
+            val result = service.testConnection(singleKeySettings)
+            assertTrue("Expected single-key per-model 429 to fall back to gemini-2.5-flash-lite, got $result", result.isSuccess)
+            assertTrue("Expected gemini-2.5-flash-lite to be reached, got $seenPaths", seenPaths.any { it.contains("gemini-2.5-flash-lite") })
+        } finally {
+            server.close()
+        }
+    }
 }
