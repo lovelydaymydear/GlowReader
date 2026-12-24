@@ -1071,7 +1071,7 @@ class DocumentConversionEngine(private val context: Context) {
             availableHeapBytes() < 96L * 1024L * 1024L -> 4L * 1024L * 1024L
             else -> 6L * 1024L * 1024L
         }
-        val maxExtractPages = if (fileLen > 24L * 1024L * 1024L) 160 else 300
+        val maxExtractPages = 2000
         val (extractedPages, pdfOutlines) = if (fileLen > 0L) {
             runCatching {
                 PdfLayoutExtractor.extractPagesAndOutlinesFromFile(
@@ -1215,7 +1215,20 @@ class DocumentConversionEngine(private val context: Context) {
             .eachCount()
         val repeatedTitleKeys = normalizedTitleCounts.filterValues { it >= 3 }.keys
 
-        val needsRepair = existingChapters.any { ch ->
+        val missingTextPageIndices = if (pdfFile != null) {
+            existingChapters.mapNotNull { ch ->
+                val pageIdx = if (ch.pdfPageIndex >= 0) ch.pdfPageIndex else ch.chapterIndex
+                val txt = ch.contentText
+                val isPlaceholderOrGarbled = txt.isBlank() ||
+                    OcrPdfEngine.isScannedPlaceholderText(txt) ||
+                    PdfLayoutExtractor.isLikelyGarbledPdfText(txt)
+                if (isPlaceholderOrGarbled) pageIdx else null
+            }.toSet()
+        } else {
+            emptySet()
+        }
+
+        val needsRepair = missingTextPageIndices.isNotEmpty() || existingChapters.any { ch ->
             val t = ch.title.trim()
             val base = baseTitleBeforeContinuation(t).lowercase().trim()
             GENERIC_PAGE_TITLE_REGEX.matches(t) ||
@@ -1225,6 +1238,42 @@ class DocumentConversionEngine(private val context: Context) {
         }
         if (!needsRepair) {
             return@withContext null
+        }
+
+        val repairedPagesByIdx: Map<Int, ExtractedPdfPage> = if (pdfFile != null && missingTextPageIndices.isNotEmpty()) {
+            runCatching {
+                PdfLayoutExtractor.extractPagesFromFile(
+                    pdfFile = pdfFile,
+                    maxPages = maxOf(existingChapters.size, 2000).coerceAtMost(2000),
+                    pageIndices = if (missingTextPageIndices.size * 4 < existingChapters.size) {
+                        missingTextPageIndices
+                    } else {
+                        null
+                    }
+                ).associateBy { it.pageIndex }
+            }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+
+        val repairedNormalizedByIdx = HashMap<Int, String>(repairedPagesByIdx.size)
+        repairedPagesByIdx.forEach { (pIdx, ex) ->
+            val norm = ex.cleanText.takeIf { it.isNotBlank() }
+                ?.let { normalizeAndOrganizeBookText(it, isPdfOrOcr = true) }
+                ?.takeIf { !PdfLayoutExtractor.isLikelyGarbledPdfText(it) }
+            if (!norm.isNullOrBlank()) repairedNormalizedByIdx[pIdx] = norm
+        }
+
+        val effectiveRunningNoise = if (repairedNormalizedByIdx.isNotEmpty()) {
+            detectRepeatingPdfHeadersFooters(
+                pageTexts = existingChapters.map { ch ->
+                    val pIdx = if (ch.pdfPageIndex >= 0) ch.pdfPageIndex else ch.chapterIndex
+                    repairedNormalizedByIdx[pIdx] ?: ch.contentText
+                },
+                bookTitleHint = book.title
+            )
+        } else {
+            runningNoise
         }
 
         val outlines = if (pdfFile != null) {
@@ -1238,6 +1287,7 @@ class DocumentConversionEngine(private val context: Context) {
             }.getOrDefault(emptyList())
         } else emptyList()
         val outlinesByPage = outlines.groupBy { it.pageIndex }
+        val maxBoxLimit = if (availableHeapBytes() < 48L * 1024L * 1024L) 520 else 950
 
         var changedAny = false
         val outlineAndTextUpdated = existingChapters.map { ch ->
@@ -1246,19 +1296,23 @@ class DocumentConversionEngine(private val context: Context) {
             val outlineHeadings = pageOutlines.map { bm ->
                 ChapterHeading(title = bm.title, charOffset = 0, level = bm.level)
             }
-            val cleanedText = if (runningNoise.isNotEmpty()) {
-                stripRunningHeaderFooterFromText(ch.contentText, runningNoise).ifBlank { ch.contentText }
+            val extractedPage = repairedPagesByIdx[pageIdx]
+            val recoveredText = repairedNormalizedByIdx[pageIdx]
+            val usedRecoveredText = recoveredText != null && pageIdx in missingTextPageIndices
+            val baseText = if (usedRecoveredText) recoveredText else ch.contentText
+            val cleanedText = if (effectiveRunningNoise.isNotEmpty()) {
+                stripRunningHeaderFooterFromText(baseText, effectiveRunningNoise).ifBlank { baseText }
             } else {
-                ch.contentText
+                baseText
             }
             val currentHeadings = parseChapterHeadingsJson(ch.headingsJson)
-                .filterNot { isLikelyBookRunningHeader(it.title, book.title, runningNoise) }
+                .filterNot { isLikelyBookRunningHeader(it.title, book.title, effectiveRunningNoise) }
             val extractedFresh = extractSubchapterHeadings(
                 text = cleanedText,
                 chapterTitle = outlineHeadings.firstOrNull()?.title.orEmpty(),
                 bookTitleHint = book.title,
-                repeatingNoise = runningNoise
-            ).filterNot { isLikelyBookRunningHeader(it.title, book.title, runningNoise) }
+                repeatingNoise = effectiveRunningNoise
+            ).filterNot { isLikelyBookRunningHeader(it.title, book.title, effectiveRunningNoise) }
 
             val mergedHeadings = mergeHeadings(
                 outlineHeadings,
@@ -1268,11 +1322,11 @@ class DocumentConversionEngine(private val context: Context) {
                 ?: pageOutlines.firstOrNull()?.title
                 ?: mergedHeadings.firstOrNull {
                     it.level == 1 && it.charOffset < 750 &&
-                        !isLikelyBookRunningHeader(it.title, book.title, runningNoise)
+                        !isLikelyBookRunningHeader(it.title, book.title, effectiveRunningNoise)
                 }?.title
                 ?: mergedHeadings.firstOrNull {
                     it.level <= 2 && it.charOffset < 360 &&
-                        !isLikelyBookRunningHeader(it.title, book.title, runningNoise)
+                        !isLikelyBookRunningHeader(it.title, book.title, effectiveRunningNoise)
                 }?.title
 
             val curTitleTrim = ch.title.trim()
@@ -1280,7 +1334,7 @@ class DocumentConversionEngine(private val context: Context) {
             val isBadOrPlaceholderTitle = GENERIC_PAGE_TITLE_REGEX.matches(curTitleTrim) ||
                 CONTINUATION_PAGE_TITLE_REGEX.matches(curTitleTrim) ||
                 curBaseLower in repeatedTitleKeys ||
-                isLikelyBookRunningHeader(curTitleTrim, book.title, runningNoise)
+                isLikelyBookRunningHeader(curTitleTrim, book.title, effectiveRunningNoise)
 
             val fallbackPageTitle = "Página ${pageIdx + 1}"
             val newTitle = if (isBadOrPlaceholderTitle) {
@@ -1289,14 +1343,24 @@ class DocumentConversionEngine(private val context: Context) {
                 ch.title
             }
             val newHeadingsJson = encodeChapterHeadingsJson(mergedHeadings)
-            val newBoxesJson = if (cleanedText != ch.contentText && !ch.pdfWordBoxesJson.isNullOrBlank()) {
-                val parsed = com.example.data.local.parsePdfWordBoxesJson(ch.pdfWordBoxesJson)
-                val preserveCalibrated = parsed.isNotEmpty() && parsed.all { it.calibrated && !it.needsOcrUpgrade }
-                encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, cleanedText, markCalibrated = preserveCalibrated))
-            } else {
-                ch.pdfWordBoxesJson
+            val newBoxesJson = when {
+                usedRecoveredText && extractedPage != null && extractedPage.wordBoxes.isNotEmpty() -> {
+                    val limited = extractedPage.wordBoxes.take(maxBoxLimit)
+                    val aligned = if (cleanedText != extractedPage.cleanText) {
+                        OcrPdfEngine.alignOcrBoxesToChapterText(limited, cleanedText, markCalibrated = false)
+                    } else {
+                        limited
+                    }
+                    encodePdfWordBoxesJson(aligned)
+                }
+                cleanedText != ch.contentText && !ch.pdfWordBoxesJson.isNullOrBlank() -> {
+                    val parsed = com.example.data.local.parsePdfWordBoxesJson(ch.pdfWordBoxesJson)
+                    val preserveCalibrated = parsed.isNotEmpty() && parsed.all { it.calibrated && !it.needsOcrUpgrade }
+                    encodePdfWordBoxesJson(OcrPdfEngine.alignOcrBoxesToChapterText(parsed, cleanedText, markCalibrated = preserveCalibrated))
+                }
+                else -> ch.pdfWordBoxesJson
             }
-            if (newTitle != ch.title || newHeadingsJson != ch.headingsJson || cleanedText != ch.contentText) {
+            if (newTitle != ch.title || newHeadingsJson != ch.headingsJson || cleanedText != ch.contentText || newBoxesJson != ch.pdfWordBoxesJson) {
                 changedAny = true
                 ch.copy(
                     title = newTitle,
@@ -1343,7 +1407,7 @@ class DocumentConversionEngine(private val context: Context) {
                     } else {
                         3L * 1024L * 1024L
                     }
-                    PdfLayoutExtractor.extractPagesFromFile(pdfFile, maxBudgetBytes = maxPdfBytes, maxPages = 1000)
+                    PdfLayoutExtractor.extractPagesFromFile(pdfFile, maxBudgetBytes = maxPdfBytes, maxPages = 2000)
                 }.getOrDefault(emptyList()).associateBy { it.pageIndex }
             } else {
                 emptyMap()

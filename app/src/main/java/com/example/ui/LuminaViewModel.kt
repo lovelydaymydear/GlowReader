@@ -2406,6 +2406,43 @@ class LuminaViewModel(
         val book = activeBook.value ?: return
         viewModelScope.launch {
             withContext(Dispatchers.IO) { dao.updatePdfReflowMode(book.id, enabled) }
+            if (enabled && book.format.equals("PDF", ignoreCase = true) && !book.localFilePath.isNullOrBlank()) {
+                val chapters = activeChapters.value
+                val curChapter = chapters.firstOrNull { it.chapterIndex == book.currentChapterIndex }
+                    ?: chapters.getOrNull(book.currentChapterIndex)
+                val needsFastExtract = curChapter != null && (
+                    curChapter.contentText.isBlank() ||
+                        com.example.engine.OcrPdfEngine.isScannedPlaceholderText(curChapter.contentText) ||
+                        com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(curChapter.contentText)
+                    )
+                if (needsFastExtract && curChapter != null) {
+                    val pageIdx = if (curChapter.pdfPageIndex >= 0) curChapter.pdfPageIndex else curChapter.chapterIndex
+                    val pdfFile = java.io.File(book.localFilePath)
+                    val recovered = withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.example.engine.PdfLayoutExtractor.extractSinglePageFromFile(pdfFile, pageIdx)
+                                ?.takeIf { it.cleanText.isNotBlank() }
+                        }.getOrNull()
+                    }
+                    if (recovered != null) {
+                        val normalized = com.example.engine.DocumentConversionEngine
+                            .normalizeAndOrganizeBookText(recovered.cleanText, isPdfOrOcr = true)
+                            .takeIf { it.isNotBlank() && !com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(it) }
+                        if (normalized != null) {
+                            val updated = curChapter.copy(
+                                contentText = normalized,
+                                pdfWordBoxesJson = encodePdfWordBoxesJson(recovered.wordBoxes),
+                                pdfPageIndex = pageIdx
+                            )
+                            withContext(Dispatchers.IO) { dao.upsertChapter(updated) }
+                        }
+                    }
+                }
+                if (chapters.isNotEmpty() && chapters.any { com.example.engine.OcrPdfEngine.isScannedPlaceholderText(it.contentText) }) {
+                    repairedPdfOutlineBookIds.remove(book.id)
+                    scheduleBackgroundPdfRepair(book, chapters)
+                }
+            }
         }
     }
 
@@ -3529,6 +3566,43 @@ class LuminaViewModel(
                 viewModelScope.launch {
                     try {
                     val pageIdx = if (chapter.pdfPageIndex >= 0) chapter.pdfPageIndex else chapter.chapterIndex
+                    val pdfFile = java.io.File(book.localFilePath ?: "")
+                    // Fast path: try direct xref text-layer extraction before falling back to bitmap OCR
+                    if (pdfFile.exists() && pdfFile.length() > 0L) {
+                        val directExtracted = withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.example.engine.PdfLayoutExtractor.extractSinglePageFromFile(pdfFile, pageIdx)
+                                    ?.takeIf { it.cleanText.isNotBlank() }
+                            }.getOrNull()
+                        }
+                        if (directExtracted != null) {
+                            val directClean = com.example.engine.DocumentConversionEngine
+                                .normalizeAndOrganizeBookText(directExtracted.cleanText, isPdfOrOcr = true)
+                                .takeIf {
+                                    it.isNotBlank() &&
+                                        !com.example.engine.PdfLayoutExtractor.isLikelyGarbledPdfText(it)
+                                }
+                            if (directClean != null) {
+                                val updated = chapter.copy(
+                                    contentText = directClean,
+                                    pdfWordBoxesJson = encodePdfWordBoxesJson(directExtracted.wordBoxes),
+                                    pdfPageIndex = pageIdx
+                                )
+                                withContext(Dispatchers.IO) { dao.upsertChapter(updated) }
+                                ttsManager.togglePlayPause(
+                                    chapterId = updated.id,
+                                    chapterText = directClean,
+                                    offlineAudioPath = null,
+                                    wordTimingsJson = null,
+                                    startCharOffset = 0,
+                                    mediaRanges = emptyList(),
+                                    forceStart = true,
+                                    onChapterCompleted = onChapterDone
+                                )
+                                return@launch
+                            }
+                        }
+                    }
                     val ocrLang = preferences.value.ocrLanguage
                     _isImporting.value = true
                     _events.emit(AppEvent.ShowMessage("Extraindo texto da pág. ${pageIdx + 1} ($ocrLang) para leitura em voz..."))
@@ -3536,7 +3610,6 @@ class LuminaViewModel(
                     val res = try {
                         bmp = withContext(Dispatchers.IO) {
                             runCatching {
-                                val pdfFile = java.io.File(book.localFilePath ?: return@runCatching null)
                                 if (!pdfFile.exists()) return@runCatching null
                                 android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                                     android.graphics.pdf.PdfRenderer(pfd).use { renderer ->

@@ -164,17 +164,46 @@ object PdfLayoutExtractor {
         pdfFile: java.io.File,
         maxPageBudgetBytes: Long = 6L * 1024L * 1024L,
         maxOutlineBudgetBytes: Long = 6L * 1024L * 1024L,
-        maxPages: Int = 300
+        maxPages: Int = 2000,
+        pageIndices: Set<Int>? = null
     ): Pair<List<ExtractedPdfPage>, List<PdfOutlineBookmark>> {
+        if (pdfFile.exists() && pdfFile.length() > 0L) {
+            val xrefResult = runCatching {
+                PdfXrefReader.open(pdfFile)?.use { reader ->
+                    val pages = extractPagesWithXref(reader, maxPages = maxPages, targetPageIndices = pageIndices)
+                    val outlines = extractOutlinesWithXref(reader)
+                    if (pages.isNotEmpty() || outlines.isNotEmpty()) pages to outlines else null
+                }
+            }.getOrNull()
+            if (xrefResult != null) return xrefResult
+        }
         val budget = maxOf(maxPageBudgetBytes, maxOutlineBudgetBytes)
         val bytes = readPdfBudgetBytes(pdfFile, budget)
         if (bytes.isEmpty()) return emptyList<ExtractedPdfPage>() to emptyList()
         return extractPagesAndOutlines(bytes, maxPages = maxPages)
     }
 
+    fun extractSinglePageFromFile(
+        pdfFile: java.io.File,
+        pageIndex: Int
+    ): ExtractedPdfPage? {
+        if (pageIndex < 0 || !pdfFile.exists() || pdfFile.length() <= 0L) return null
+        val xrefPage = runCatching {
+            PdfXrefReader.open(pdfFile)?.use { reader ->
+                extractPagesWithXref(reader, maxPages = pageIndex + 1, targetPageIndices = setOf(pageIndex))
+                    .firstOrNull { it.pageIndex == pageIndex }
+            }
+        }.getOrNull()
+        if (xrefPage != null) return xrefPage
+        return runCatching {
+            extractPagesFromFile(pdfFile, maxPages = pageIndex + 1)
+                .firstOrNull { it.pageIndex == pageIndex }
+        }.getOrNull()
+    }
+
     fun extractPagesAndOutlines(
         pdfBytes: ByteArray,
-        maxPages: Int = 300
+        maxPages: Int = 2000
     ): Pair<List<ExtractedPdfPage>, List<PdfOutlineBookmark>> {
         if (pdfBytes.isEmpty()) return emptyList<ExtractedPdfPage>() to emptyList()
         val objects = parseAndUnpackObjects(pdfBytes)
@@ -187,6 +216,14 @@ object PdfLayoutExtractor {
         pdfFile: java.io.File,
         maxBudgetBytes: Long = 6L * 1024L * 1024L
     ): List<PdfOutlineBookmark> {
+        if (pdfFile.exists() && pdfFile.length() > 0L) {
+            val xrefOutlines = runCatching {
+                PdfXrefReader.open(pdfFile)?.use { reader ->
+                    extractOutlinesWithXref(reader)
+                }
+            }.getOrNull()
+            if (!xrefOutlines.isNullOrEmpty()) return xrefOutlines
+        }
         val bytes = readPdfBudgetBytes(pdfFile, maxBudgetBytes)
         if (bytes.isEmpty()) return emptyList()
         return extractOutlines(bytes)
@@ -196,6 +233,167 @@ object PdfLayoutExtractor {
         if (pdfBytes.isEmpty()) return emptyList()
         val objects = parseAndUnpackObjects(pdfBytes)
         return extractOutlinesWithParsedObjects(objects)
+    }
+
+    private fun extractPagesWithXref(
+        reader: PdfXrefReader,
+        maxPages: Int = 2000,
+        targetPageIndices: Set<Int>? = null
+    ): List<ExtractedPdfPage> {
+        val safeMaxPages = maxPages.coerceIn(1, 2000)
+        val orderedPageNums = resolveOrderedPageObjNumsXref(reader)
+        if (orderedPageNums.isEmpty()) return emptyList()
+
+        val limit = min(orderedPageNums.size, safeMaxPages)
+        val cmapCache = HashMap<Int, Map<Int, String>?>()
+        val fallbackCMap = LinkedHashMap<Int, String>()
+        val result = ArrayList<ExtractedPdfPage>(targetPageIndices?.size ?: limit)
+        val maxContentInflate = if (availableHeapBytes() < 64L * 1024L * 1024L) {
+            1 * 1024 * 1024
+        } else {
+            4 * 1024 * 1024
+        }
+
+        val headerLookup: (Int) -> String? = { reader.readHeader(it) }
+
+        for (pageIdx in 0 until limit) {
+            if (targetPageIndices != null && pageIdx !in targetPageIndices) continue
+            val pageObjNum = orderedPageNums[pageIdx]
+            val pageHeader = reader.readHeader(pageObjNum) ?: continue
+            val mediaBox = parseEffectivePageBoxLookup(pageHeader, headerLookup) ?: floatArrayOf(0f, 0f, 595f, 842f)
+            val rotationDeg = parsePageRotationDegLookup(pageHeader, headerLookup)
+
+            val fontCMaps = LinkedHashMap<String, Map<Int, String>>()
+            val singlePageMerged = LinkedHashMap<Int, String>()
+            val namedFontRefs = collectNamedFontRefsLookup(pageHeader, headerLookup)
+            for ((fontKey, fontObjNum) in namedFontRefs) {
+                val fontHeader = reader.readHeader(fontObjNum) ?: continue
+                val toUniRef = TO_UNICODE_REF_REGEX
+                    .find(fontHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                var cmapForFont: Map<Int, String>? = null
+                if (toUniRef != null) {
+                    cmapForFont = if (cmapCache.containsKey(toUniRef)) {
+                        cmapCache[toUniRef]
+                    } else {
+                        val inflated = reader.readStreamBytes(toUniRef, maxOutputBytes = 256 * 1024)
+                        val parsed = inflated?.let { bytes ->
+                            val sText = String(bytes, Charsets.ISO_8859_1)
+                            if (sText.contains("beginbfchar") || sText.contains("beginbfrange")) {
+                                parseCMap(sText).takeIf { it.isNotEmpty() }
+                            } else null
+                        }
+                        if (parsed != null && fallbackCMap.size < 4096) {
+                            parsed.forEach { (k, v) -> fallbackCMap.putIfAbsent(k, v) }
+                        }
+                        if (cmapCache.size < 1024) cmapCache[toUniRef] = parsed
+                        parsed
+                    }
+                }
+                if (cmapForFont.isNullOrEmpty()) {
+                    cmapForFont = resolveFontEncodingFallbackMapLookup(fontHeader, headerLookup)
+                }
+                if (!cmapForFont.isNullOrEmpty()) {
+                    if (fontKey.isNotEmpty()) fontCMaps[fontKey] = cmapForFont
+                    if (singlePageMerged.isEmpty()) singlePageMerged.putAll(cmapForFont)
+                }
+            }
+            val activeFallback = when {
+                fontCMaps.size == 1 -> fontCMaps.values.first()
+                singlePageMerged.isNotEmpty() -> singlePageMerged
+                else -> fallbackCMap
+            }
+
+            val streamRefs = collectContentStreamRefs(pageHeader)
+            val streams = streamRefs.distinct().take(16).mapNotNull { refId ->
+                val bytes = try {
+                    reader.readStreamBytes(refId, maxOutputBytes = maxContentInflate)
+                } catch (_: OutOfMemoryError) {
+                    System.gc()
+                    null
+                } ?: return@mapNotNull null
+                String(bytes, Charsets.ISO_8859_1)
+            }
+
+            val extracted = try {
+                buildPageFromContentStreams(
+                    pageIndex = pageIdx,
+                    streams = streams,
+                    mediaBox = mediaBox,
+                    fontCMaps = fontCMaps,
+                    fallbackCMap = activeFallback,
+                    rotationDeg = rotationDeg
+                )
+            } catch (_: OutOfMemoryError) {
+                System.gc()
+                ExtractedPdfPage(pageIdx, "", emptyList(), hasImageObjects = false)
+            }
+            result.add(extracted)
+        }
+        return result
+    }
+
+    private fun extractOutlinesWithXref(reader: PdfXrefReader): List<PdfOutlineBookmark> {
+        val rootNum = Regex("/Root\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(reader.trailerHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val catalogHeader = rootNum?.let { reader.readHeader(it) }
+            ?.takeIf { CATALOG_TYPE_REGEX.containsMatchIn(it) }
+            ?: return emptyList()
+
+        val orderedPageNums = resolveOrderedPageObjNumsXref(reader)
+        if (orderedPageNums.isEmpty()) return emptyList()
+        val pageObjToIdx = HashMap<Int, Int>(orderedPageNums.size)
+        orderedPageNums.forEachIndexed { idx, objNum -> pageObjToIdx[objNum] = idx }
+
+        val objMapView = object : AbstractMap<Int, PdfObjectInfo>() {
+            override val entries: Set<Map.Entry<Int, PdfObjectInfo>> get() = emptySet()
+            override fun get(key: Int): PdfObjectInfo? {
+                val h = reader.readHeader(key) ?: return null
+                return PdfObjectInfo(key, h)
+            }
+            override fun containsKey(key: Int): Boolean = reader.hasObject(key)
+        }
+
+        val catalogObj = PdfObjectInfo(rootNum, catalogHeader)
+        return extractOutlinesFromCatalog(catalogObj, objMapView, pageObjToIdx)
+    }
+
+    private fun resolveOrderedPageObjNumsXref(reader: PdfXrefReader): List<Int> {
+        val rootNum = Regex("/Root\\s+(\\d+)\\s+\\d+\\s+R")
+            .find(reader.trailerHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val catalogHeader = rootNum?.let { reader.readHeader(it) }
+        val rootPagesNum = catalogHeader?.let {
+            Regex("/Pages\\s+(\\d+)\\s+\\d+\\s+R").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        } ?: return emptyList()
+
+        val ordered = mutableListOf<Int>()
+        val visited = HashSet<Int>()
+
+        fun extractBracketBodyAfterKey(text: String, key: String): String? {
+            val kIdx = text.indexOf(key)
+            if (kIdx < 0) return null
+            val open = text.indexOf('[', startIndex = kIdx + key.length)
+            if (open < 0 || open - (kIdx + key.length) > 16) return null
+            val close = text.indexOf(']', startIndex = open + 1)
+            if (close <= open) return null
+            return text.substring(open + 1, close)
+        }
+
+        fun traverse(objNum: Int) {
+            if (!visited.add(objNum) || visited.size > 10_000 || ordered.size >= 4000) return
+            val hdr = reader.readHeader(objNum) ?: return
+            val isPagesNode = Regex("/Type\\s*/Pages\\b").containsMatchIn(hdr) || hdr.contains("/Kids")
+            if (isPagesNode && hdr.contains("/Kids")) {
+                val kidsBody = extractBracketBodyAfterKey(hdr, "/Kids").orEmpty()
+                Regex("(\\d+)\\s+\\d+\\s+R").findAll(kidsBody).forEach { ref ->
+                    ref.groupValues[1].toIntOrNull()?.let { traverse(it) }
+                }
+            } else if (Regex("/Type\\s*/Page\\b").containsMatchIn(hdr) || hdr.contains("/Contents")) {
+                ordered.add(objNum)
+            }
+        }
+
+        traverse(rootPagesNum)
+        return ordered
     }
 
     private fun extractOutlinesWithParsedObjects(objects: Map<Int, PdfObjectInfo>): List<PdfOutlineBookmark> {
@@ -208,6 +406,14 @@ object PdfLayoutExtractor {
         val pageObjToIdx = HashMap<Int, Int>(pageObjs.size)
         pageObjs.forEachIndexed { idx, obj -> pageObjToIdx[obj.objNum] = idx }
 
+        return extractOutlinesFromCatalog(catalog, objects, pageObjToIdx)
+    }
+
+    private fun extractOutlinesFromCatalog(
+        catalog: PdfObjectInfo,
+        objects: Map<Int, PdfObjectInfo>,
+        pageObjToIdx: Map<Int, Int>
+    ): List<PdfOutlineBookmark> {
         val namedDests = collectNamedDestinations(catalog, objects, pageObjToIdx)
 
         val outlinesRef = OUTLINE_ROOT_REF_REGEX
@@ -238,7 +444,7 @@ object PdfLayoutExtractor {
                         pageObjToIdx = pageObjToIdx,
                         namedDests = namedDests
                     )
-                    if (pageIdx != null && pageIdx in pageObjs.indices) {
+                    if (pageIdx != null && pageIdx in 0 until pageObjToIdx.size) {
                         val key = pageIdx to decodedTitle.lowercase()
                         if (seenPerPage.add(key)) {
                             result.add(
@@ -268,14 +474,24 @@ object PdfLayoutExtractor {
     fun extractPagesFromFile(
         pdfFile: java.io.File,
         maxBudgetBytes: Long = 5L * 1024L * 1024L,
-        maxPages: Int = 140
+        maxPages: Int = 2000,
+        pageIndices: Set<Int>? = null
     ): List<ExtractedPdfPage> {
+        if (pdfFile.exists() && pdfFile.length() > 0L) {
+            val xrefPages = runCatching {
+                PdfXrefReader.open(pdfFile)?.use { reader ->
+                    extractPagesWithXref(reader, maxPages = maxPages, targetPageIndices = pageIndices)
+                        .takeIf { it.isNotEmpty() }
+                }
+            }.getOrNull()
+            if (xrefPages != null) return xrefPages
+        }
         val bytes = readPdfBudgetBytes(pdfFile, maxBudgetBytes)
         if (bytes.isEmpty()) return emptyList()
         return extractPages(bytes, maxPages = maxPages)
     }
 
-    fun extractPages(pdfBytes: ByteArray, maxPages: Int = 140): List<ExtractedPdfPage> {
+    fun extractPages(pdfBytes: ByteArray, maxPages: Int = 2000): List<ExtractedPdfPage> {
         if (pdfBytes.isEmpty()) return emptyList()
         val objects = parseAndUnpackObjects(pdfBytes)
         return extractPagesWithParsedObjects(pdfBytes, objects, maxPages = maxPages)
@@ -284,9 +500,9 @@ object PdfLayoutExtractor {
     private fun extractPagesWithParsedObjects(
         pdfBytes: ByteArray,
         objects: Map<Int, PdfObjectInfo>,
-        maxPages: Int = 140
+        maxPages: Int = 2000
     ): List<ExtractedPdfPage> {
-        val safeMaxPages = maxPages.coerceIn(1, 350)
+        val safeMaxPages = maxPages.coerceIn(1, 2000)
 
         // Collect only CMaps explicitly referenced by /ToUnicode (never inflate images/fonts)
         val toUnicodeObjIds = LinkedHashSet<Int>()
@@ -511,7 +727,7 @@ object PdfLayoutExtractor {
         return map
     }
 
-    private fun findStreamKeyword(slice: String): Int {
+    internal fun findStreamKeyword(slice: String): Int {
         var idx = 0
         while (idx < slice.length) {
             val found = slice.indexOf("stream", startIndex = idx)
@@ -585,20 +801,20 @@ object PdfLayoutExtractor {
         cmapsByObj: Map<Int, Map<Int, String>>,
         fallbackCMap: Map<Int, String>
     ): ExtractedPdfPage {
-        val mediaBox = parseEffectivePageBox(pageObj.header, objects) ?: floatArrayOf(0f, 0f, 595f, 842f)
-        val rotationDeg = parsePageRotationDeg(pageObj.header, objects)
+        val headerLookup: (Int) -> String? = { objects[it]?.header }
+        val mediaBox = parseEffectivePageBoxLookup(pageObj.header, headerLookup) ?: floatArrayOf(0f, 0f, 595f, 842f)
+        val rotationDeg = parsePageRotationDegLookup(pageObj.header, headerLookup)
 
         val fontCMaps = LinkedHashMap<String, Map<Int, String>>()
         val singlePageMerged = LinkedHashMap<Int, String>()
-        val namedFontRefs = collectNamedFontRefsFromObject(pageObj, objects)
+        val namedFontRefs = collectNamedFontRefsLookup(pageObj.header, headerLookup)
         for ((fontKey, fontObjNum) in namedFontRefs) {
             val fontObj = objects[fontObjNum] ?: continue
-            val toUniRef = Regex("/ToUnicode\\s+(\\d+)\\s+\\d+\\s+R")
+            val toUniRef = TO_UNICODE_REF_REGEX
                 .find(fontObj.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            val cmapForFont = if (toUniRef != null) {
-                cmapsByObj[toUniRef]
-            } else {
-                resolveFontEncodingFallbackMap(fontObj, objects)
+            var cmapForFont = toUniRef?.let { cmapsByObj[it] }
+            if (cmapForFont.isNullOrEmpty()) {
+                cmapForFont = resolveFontEncodingFallbackMapLookup(fontObj.header, headerLookup)
             }
             if (!cmapForFont.isNullOrEmpty()) {
                 if (fontKey.isNotEmpty()) fontCMaps[fontKey] = cmapForFont
@@ -611,13 +827,24 @@ object PdfLayoutExtractor {
             else -> fallbackCMap
         }
 
+        val streamRefs = collectContentStreamRefs(pageObj.header)
+        val streams = streamRefs.distinct().take(16).mapNotNull { refId ->
+            val raw = objects[refId]?.sliceStream(pdfBytes) ?: return@mapNotNull null
+            val bytes = tryInflate(raw, maxOutputBytes = 2 * 1024 * 1024) ?: raw
+            String(bytes, Charsets.ISO_8859_1)
+        }
+
+        return buildPageFromContentStreams(pageIndex, streams, mediaBox, fontCMaps, activeFallback, rotationDeg)
+    }
+
+    private fun collectContentStreamRefs(pageHeader: String): List<Int> {
         val streamRefs = mutableListOf<Int>()
-        val contentsIdx = pageObj.header.indexOf("/Contents")
+        val contentsIdx = pageHeader.indexOf("/Contents")
         val arrayBody = if (contentsIdx >= 0) {
-            val open = pageObj.header.indexOf('[', startIndex = contentsIdx + 9)
+            val open = pageHeader.indexOf('[', startIndex = contentsIdx + 9)
             if (open >= 0 && open - (contentsIdx + 9) <= 16) {
-                val close = pageObj.header.indexOf(']', startIndex = open + 1)
-                if (close > open) pageObj.header.substring(open + 1, close) else null
+                val close = pageHeader.indexOf(']', startIndex = open + 1)
+                if (close > open) pageHeader.substring(open + 1, close) else null
             } else null
         } else null
         if (arrayBody != null) {
@@ -625,27 +852,20 @@ object PdfLayoutExtractor {
                 m.groupValues[1].toIntOrNull()?.let { streamRefs.add(it) }
             }
         } else {
-            Regex("/Contents\\s+(\\d+)\\s+\\d+\\s+R").find(pageObj.header)?.let { m ->
+            Regex("/Contents\\s+(\\d+)\\s+\\d+\\s+R").find(pageHeader)?.let { m ->
                 m.groupValues[1].toIntOrNull()?.let { streamRefs.add(it) }
             }
         }
-
-        val streams = streamRefs.distinct().take(8).mapNotNull { refId ->
-            val raw = objects[refId]?.sliceStream(pdfBytes) ?: return@mapNotNull null
-            val bytes = tryInflate(raw, maxOutputBytes = 512 * 1024) ?: raw
-            String(bytes, Charsets.ISO_8859_1)
-        }
-
-        return buildPageFromContentStreams(pageIndex, streams, mediaBox, fontCMaps, activeFallback, rotationDeg)
+        return streamRefs
     }
 
-    private fun resolveFontEncodingFallbackMap(
-        fontObj: PdfObjectInfo,
-        objects: Map<Int, PdfObjectInfo>
+    private fun resolveFontEncodingFallbackMapLookup(
+        fontHeader: String,
+        lookupHeader: (Int) -> String?
     ): Map<Int, String>? {
         val encRef = Regex("/Encoding\\s+(\\d+)\\s+\\d+\\s+R")
-            .find(fontObj.header)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val encHeader = encRef?.let { objects[it]?.header } ?: fontObj.header
+            .find(fontHeader)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val encHeader = encRef?.let { lookupHeader(it) } ?: fontHeader
         if (!encHeader.contains("/Differences") && !encHeader.contains("/MacRomanEncoding")) {
             return null
         }
@@ -674,7 +894,7 @@ object PdfLayoutExtractor {
                     if (numStr.isNotEmpty()) {
                         code = numStr.toIntOrNull() ?: code
                     } else if (glyph.isNotEmpty()) {
-                        POSTSCRIPT_GLYPH_TO_UNICODE[glyph]?.let { uni ->
+                        resolveGlyphNameToUnicode(glyph)?.let { uni ->
                             map[code] = uni
                         }
                         code++
@@ -685,9 +905,19 @@ object PdfLayoutExtractor {
         return map.takeIf { it.isNotEmpty() }
     }
 
-    private fun collectNamedFontRefsFromObject(
-        pageObj: PdfObjectInfo,
-        objects: Map<Int, PdfObjectInfo>
+    private fun resolveGlyphNameToUnicode(glyph: String): String? {
+        POSTSCRIPT_GLYPH_TO_UNICODE[glyph]?.let { return it }
+        if (glyph.startsWith("uni") && glyph.length == 7) {
+            val cp = glyph.substring(3).toIntOrNull(16) ?: return null
+            if (cp in 0x0020..0xFFFF) return cp.toChar().toString()
+        }
+        if (glyph.length == 1) return glyph
+        return null
+    }
+
+    private fun collectNamedFontRefsLookup(
+        pageHeader: String,
+        lookupHeader: (Int) -> String?
     ): List<Pair<String, Int>> {
         val visited = mutableSetOf<Int>()
         val fontRefs = mutableListOf<Pair<String, Int>>()
@@ -725,7 +955,7 @@ object PdfLayoutExtractor {
             }
             val fontObjRef = Regex("/Font\\s+(\\d+)\\s+\\d+\\s+R").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (fontObjRef != null && visited.add(fontObjRef)) {
-                objects[fontObjRef]?.header?.let { h ->
+                lookupHeader(fontObjRef)?.let { h ->
                     namedRefRegex.findAll(h).forEach { m ->
                         m.groupValues[2].toIntOrNull()?.let { objId ->
                             fontRefs.add(m.groupValues[1] to objId)
@@ -735,17 +965,17 @@ object PdfLayoutExtractor {
             }
             val resRef = Regex("/Resources\\s+(\\d+)\\s+\\d+\\s+R").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (resRef != null && visited.add(resRef)) {
-                objects[resRef]?.header?.let { scanText(it, depth + 1) }
+                lookupHeader(resRef)?.let { scanText(it, depth + 1) }
             }
         }
 
-        scanText(pageObj.header, 0)
+        scanText(pageHeader, 0)
         return fontRefs.distinct()
     }
 
-    private fun parseBoxInChain(
+    private fun parseBoxInChainLookup(
         header: String,
-        objects: Map<Int, PdfObjectInfo>,
+        lookupHeader: (Int) -> String?,
         boxKeyRegex: Regex
     ): FloatArray? {
         var curHeader: String? = header
@@ -765,18 +995,18 @@ object PdfLayoutExtractor {
             }
             val parentRef = Regex("/Parent\\s+(\\d+)\\s+\\d+\\s+R").find(h)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (parentRef == null || !visited.add(parentRef)) break
-            curHeader = objects[parentRef]?.header
+            curHeader = lookupHeader(parentRef)
         }
         return null
     }
 
-    private fun parseEffectivePageBox(header: String, objects: Map<Int, PdfObjectInfo>): FloatArray? {
+    private fun parseEffectivePageBoxLookup(header: String, lookupHeader: (Int) -> String?): FloatArray? {
         val cropRegex = Regex("/CropBox\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s*\\]")
         val mediaRegex = Regex("/MediaBox\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s*\\]")
-        return parseBoxInChain(header, objects, cropRegex) ?: parseBoxInChain(header, objects, mediaRegex)
+        return parseBoxInChainLookup(header, lookupHeader, cropRegex) ?: parseBoxInChainLookup(header, lookupHeader, mediaRegex)
     }
 
-    private fun parsePageRotationDeg(header: String, objects: Map<Int, PdfObjectInfo>): Int {
+    private fun parsePageRotationDegLookup(header: String, lookupHeader: (Int) -> String?): Int {
         val rotRegex = Regex("/Rotate\\s+(-?\\d+)\\b")
         var curHeader: String? = header
         val visited = HashSet<Int>()
@@ -793,7 +1023,7 @@ object PdfLayoutExtractor {
             }
             val parentRef = Regex("/Parent\\s+(\\d+)\\s+\\d+\\s+R").find(h)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (parentRef == null || !visited.add(parentRef)) break
-            curHeader = objects[parentRef]?.header
+            curHeader = lookupHeader(parentRef)
         }
         return 0
     }
@@ -842,12 +1072,21 @@ object PdfLayoutExtractor {
         val boxWidth = (mediaBox[2] - mediaBox[0]).coerceAtLeast(100f)
         val boxHeight = (mediaBox[3] - mediaBox[1]).coerceAtLeast(100f)
 
+        // Exclude invisible bleed/printer slug text outside the visible CropBox/MediaBox
+        val visibleRuns = rawRuns.filter { run ->
+            val runRight = run.xPt + run.approxWidthPt
+            val runTop = run.yPt + run.fontSizePt
+            val runBot = run.yPt - run.fontSizePt * 0.5f
+            runRight >= boxLeft - 6f && run.xPt <= mediaBox[2] + 6f &&
+                runTop >= boxBottom - 6f && runBot <= mediaBox[3] + 6f
+        }.ifEmpty { rawRuns }
+
         val displayRuns = if (rotationDeg == 0) {
-            rawRuns
+            visibleRuns
         } else {
             val dispW = if (rotationDeg == 90 || rotationDeg == 270) boxHeight else boxWidth
             val dispH = if (rotationDeg == 90 || rotationDeg == 270) boxWidth else boxHeight
-            rawRuns.map { run ->
+            visibleRuns.map { run ->
                 val u0 = ((run.xPt - boxLeft) / boxWidth).coerceIn(0f, 1f)
                 val u1 = (((run.xPt + run.approxWidthPt) - boxLeft) / boxWidth).coerceIn(u0, 1f)
                 val vTop = (1f - (((run.yPt + run.fontSizePt * 0.88f) - boxBottom) / boxHeight)).coerceIn(0f, 1f)
@@ -1165,8 +1404,7 @@ object PdfLayoutExtractor {
         fontCMaps: Map<String, Map<Int, String>>,
         fallbackCMap: Map<Int, String>
     ): List<TextRun> {
-        val tokens = tokenizeContentStream(content)
-        val runs = ArrayList<TextRun>(min(tokens.size / 3, 1500))
+        val runs = ArrayList<TextRun>(min(content.length / 16 + 16, 4000))
 
         val ctmStack = ArrayDeque<FloatArray>()
         val stateStack = ArrayDeque<FloatArray>()
@@ -1193,8 +1431,8 @@ object PdfLayoutExtractor {
             tm = multiplyMatrices(floatArrayOf(1f, 0f, 0f, 1f, dt, 0f), tm)
         }
 
-        for (tok in tokens) {
-            if (runs.size >= 3_000) break
+        forEachContentStreamToken(content) { tok ->
+            if (runs.size >= 10_000) return@forEachContentStreamToken false
             when (tok) {
                 "q" -> {
                     if (ctmStack.size < 64) {
@@ -1244,7 +1482,7 @@ object PdfLayoutExtractor {
                     if (operands.size >= 2) {
                         val fName = operands[operands.size - 2].trimStart('/')
                         if (fName.isNotBlank()) activeFontName = fName
-                        fontSize = abs(num(0)).takeIf { it in 2f..180f } ?: fontSize
+                        fontSize = abs(num(0)).takeIf { it in 0.01f..500f } ?: fontSize
                     }
                     operands.clear()
                 }
@@ -1369,7 +1607,7 @@ object PdfLayoutExtractor {
                         }
 
                         for (part in tokenizeTjArray(rawArr)) {
-                            if (runs.size >= 3_000) break
+                            if (runs.size >= 10_000) break
                             if (part.startsWith("(") || part.startsWith("<")) {
                                 partSb.append(decodePdfTextOperand(part, activeMap))
                             } else {
@@ -1400,15 +1638,15 @@ object PdfLayoutExtractor {
                     }
                 }
             }
+            true
         }
         return runs
     }
 
-    private fun tokenizeContentStream(s: String): List<String> {
-        val out = ArrayList<String>(min(s.length / 4 + 16, 16_384))
+    private inline fun forEachContentStreamToken(s: String, onToken: (String) -> Boolean) {
         var i = 0
         val n = s.length
-        while (i < n && out.size < 16_384) {
+        while (i < n) {
             val ch = s[i]
             when {
                 ch.isWhitespace() -> i++
@@ -1428,17 +1666,17 @@ object PdfLayoutExtractor {
                             i++
                         }
                     }
-                    out.add(s.substring(start, i))
+                    if (!onToken(s.substring(start, i.coerceAtMost(n)))) return
                 }
                 ch == '<' -> {
                     if (i + 1 < n && s[i + 1] == '<') {
-                        out.add("<<")
+                        if (!onToken("<<")) return
                         i += 2
                     } else {
                         val start = i++
                         while (i < n && s[i] != '>') i++
                         if (i < n) i++
-                        out.add(s.substring(start, i))
+                        if (!onToken(s.substring(start, i.coerceAtMost(n)))) return
                     }
                 }
                 ch == '>' -> {
@@ -1471,23 +1709,29 @@ object PdfLayoutExtractor {
                             else -> i++
                         }
                     }
-                    out.add(s.substring(start, i))
+                    if (!onToken(s.substring(start, i.coerceAtMost(n)))) return
                 }
                 else -> {
                     val start = i++
-                    while (i < n && !s[i].isWhitespace() && s[i] !in charArrayOf('(', ')', '<', '>', '[', ']', '%', '/')) {
+                    while (i < n && !s[i].isWhitespace() && s[i] !in CONTENT_DELIMITERS) {
                         i++
                     }
-                    out.add(s.substring(start, i))
+                    if (!onToken(s.substring(start, i.coerceAtMost(n)))) return
                 }
             }
         }
-        return out
     }
+
+    private val CONTENT_DELIMITERS = charArrayOf('(', ')', '<', '>', '[', ']', '%', '/')
 
     private fun tokenizeTjArray(rawArr: String): List<String> {
         val inner = rawArr.removePrefix("[").removeSuffix("]")
-        return tokenizeContentStream(inner)
+        val out = ArrayList<String>(16)
+        forEachContentStreamToken(inner) { tok ->
+            out.add(tok)
+            out.size < 4096
+        }
+        return out
     }
 
     private fun sanitizeDecodedPdfString(raw: String): String {
@@ -1504,7 +1748,8 @@ object PdfLayoutExtractor {
         if (token.startsWith("(") && token.endsWith(")")) {
             val inner = token.substring(1, token.length - 1)
             val bytes = parseLiteralPdfStringBytes(inner)
-            if (cmap.isNotEmpty() && bytes.size >= 2 && bytes.size % 2 == 0) {
+            val hasTwoByteKeys = cmap.keys.any { it > 0xFF }
+            if (cmap.isNotEmpty() && hasTwoByteKeys && bytes.size >= 2 && bytes.size % 2 == 0) {
                 val mapped = StringBuilder()
                 var hits = 0
                 for (i in bytes.indices step 2) {
@@ -1766,7 +2011,7 @@ object PdfLayoutExtractor {
         )
     }
 
-    private fun tryInflate(compressed: ByteArray, maxOutputBytes: Int = 512 * 1024): ByteArray? {
+    internal fun tryInflate(compressed: ByteArray, maxOutputBytes: Int = 512 * 1024): ByteArray? {
         return try {
             val inflater = Inflater()
             inflater.setInput(compressed)
