@@ -47,7 +47,9 @@ import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.GeminiReaderService
 import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
+import com.example.data.remote.DeleteAccountResult
 import com.example.data.remote.SmartIndexEntry
+import com.example.data.remote.friendlyFirestoreSyncMessage
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
@@ -464,6 +466,9 @@ class LuminaViewModel(
 
     private val _isCloudSyncing = MutableStateFlow(false)
     val isCloudSyncing: StateFlow<Boolean> = _isCloudSyncing.asStateFlow()
+
+    private val _isDeletingAccount = MutableStateFlow(false)
+    val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
 
     private val _smartInsightState = MutableStateFlow<AiTaskState<SmartChapterInsight>>(AiTaskState.Idle)
     val smartInsightState: StateFlow<AiTaskState<SmartChapterInsight>> = _smartInsightState.asStateFlow()
@@ -985,7 +990,7 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud books sync warning", root)
-                            _cloudSyncError.value = root.localizedMessage
+                            _cloudSyncError.value = friendlyFirestoreSyncMessage(root)
                             emit(Result.failure(root))
                         }
                         .collect { result ->
@@ -1016,7 +1021,7 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud highlights sync warning", root)
-                            _cloudSyncError.value = root.localizedMessage
+                            _cloudSyncError.value = friendlyFirestoreSyncMessage(root)
                             emit(Result.failure(root))
                         }
                         .collect { result ->
@@ -1067,7 +1072,7 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud bookmarks sync warning", root)
-                            _cloudSyncError.value = root.localizedMessage
+                            _cloudSyncError.value = friendlyFirestoreSyncMessage(root)
                             emit(Result.failure(root))
                         }
                         .collect { result ->
@@ -5144,6 +5149,14 @@ class LuminaViewModel(
             var hadFailure = false
             var syncedCount = 0
             try {
+                val uid = currentUserId.orEmpty()
+                val pingRes = cloudSync.pingCloudConnection(uid)
+                if (pingRes.isFailure) {
+                    val err = pingRes.exceptionOrNull()
+                    _cloudSyncError.value = friendlyFirestoreSyncMessage(err)
+                    _events.emit(AppEvent.ShowMessage("Não foi possível ligar aos servidores da nuvem agora."))
+                    return@launch
+                }
                 if (canSyncBooks) {
                     val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                     for (b in localBooks) {
@@ -5193,7 +5206,7 @@ class LuminaViewModel(
                 throw err
             } catch (err: Exception) {
                 Log.w(TAG, "Manual cloud sync failed", err)
-                _cloudSyncError.value = err.localizedMessage ?: "Falha temporária na sincronização."
+                _cloudSyncError.value = friendlyFirestoreSyncMessage(err)
                 _events.emit(AppEvent.ShowMessage("Não foi possível sincronizar agora."))
             } finally {
                 _isCloudSyncing.value = false
@@ -5520,27 +5533,90 @@ class LuminaViewModel(
         }
     }
 
-    fun deleteGoogleAccount(onDeleted: () -> Unit) {
+    fun deleteGoogleAccount(
+        onRequiresReauth: () -> Unit = {},
+        onDeleted: () -> Unit
+    ) {
+        if (_isDeletingAccount.value) return
+        _isDeletingAccount.value = true
         viewModelScope.launch {
-            booksSyncJob?.cancel()
-            highlightsSyncJob?.cancel()
-            bookmarksSyncJob?.cancel()
-            readingSessionsSyncJob?.cancel()
-            readingMetaSyncJob?.cancel()
-            readingRemindersSyncJob?.cancel()
-            val res = withContext(Dispatchers.IO) {
-                cloudSync.deleteUserCloudDataAndAccount()
+            try {
+                booksSyncJob?.cancel()
+                highlightsSyncJob?.cancel()
+                bookmarksSyncJob?.cancel()
+                readingSessionsSyncJob?.cancel()
+                readingMetaSyncJob?.cancel()
+                readingRemindersSyncJob?.cancel()
+                val res = withContext(Dispatchers.IO) {
+                    cloudSync.deleteUserCloudDataAndAccount()
+                }
+                when (res) {
+                    is DeleteAccountResult.Success -> {
+                        _cloudSyncError.value = null
+                        _events.emit(AppEvent.ShowMessage("Conta Google eliminada com sucesso."))
+                        onDeleted()
+                    }
+                    is DeleteAccountResult.RequiresRecentLogin -> {
+                        _events.emit(
+                            AppEvent.ShowMessage(
+                                "Por segurança, confirme a sua conta Google para concluir a eliminação."
+                            )
+                        )
+                        onRequiresReauth()
+                    }
+                    is DeleteAccountResult.Failure -> {
+                        _events.emit(AppEvent.ShowMessage(res.message))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isDeletingAccount.value = false
             }
-            res.onSuccess {
-                _cloudSyncError.value = null
-                _events.emit(AppEvent.ShowMessage("Conta Google e dados na nuvem eliminados com sucesso."))
-                onDeleted()
-            }.onFailure { err ->
-                _events.emit(
-                    AppEvent.ShowMessage(
-                        err.localizedMessage ?: "Não foi possível eliminar a conta Google."
+        }
+    }
+
+    fun reauthenticateAndDeleteGoogleAccount(idToken: String, onDeleted: () -> Unit) {
+        if (_isDeletingAccount.value) return
+        _isDeletingAccount.value = true
+        viewModelScope.launch {
+            try {
+                val reauthRes = withContext(Dispatchers.IO) {
+                    cloudSync.reauthenticateWithGoogle(idToken)
+                }
+                if (reauthRes.isFailure) {
+                    val err = reauthRes.exceptionOrNull()
+                    _events.emit(
+                        AppEvent.ShowMessage(
+                            err?.localizedMessage ?: "Não foi possível confirmar a sua conta Google."
+                        )
                     )
-                )
+                    return@launch
+                }
+                val res = withContext(Dispatchers.IO) {
+                    cloudSync.deleteUserCloudDataAndAccount()
+                }
+                when (res) {
+                    is DeleteAccountResult.Success -> {
+                        _cloudSyncError.value = null
+                        _events.emit(AppEvent.ShowMessage("Conta Google eliminada com sucesso."))
+                        onDeleted()
+                    }
+                    is DeleteAccountResult.RequiresRecentLogin -> {
+                        _events.emit(
+                            AppEvent.ShowMessage(
+                                "Não foi possível confirmar a sessão recente. Saia e entre novamente antes de eliminar."
+                            )
+                        )
+                    }
+                    is DeleteAccountResult.Failure -> {
+                        _events.emit(AppEvent.ShowMessage(res.message))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isDeletingAccount.value = false
             }
         }
     }
@@ -5741,14 +5817,14 @@ class LuminaViewModel(
             } else {
                 val err = res.exceptionOrNull()
                 Log.w(TAG, "Cloud sync failed ($actionName)", err)
-                _cloudSyncError.value = "Sincronização ($actionName): ${err?.localizedMessage ?: "falha temporária"}"
+                _cloudSyncError.value = "Sincronização ($actionName): ${friendlyFirestoreSyncMessage(err)}"
                 false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Cloud sync threw ($actionName)", e)
-            _cloudSyncError.value = "Sincronização ($actionName): ${e.localizedMessage ?: "falha temporária"}"
+            _cloudSyncError.value = "Sincronização ($actionName): ${friendlyFirestoreSyncMessage(e)}"
             false
         }
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,9 +29,11 @@ import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SyncProblem
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,10 +45,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,14 +82,17 @@ fun GoogleAccountSheet(
     highlightsCount: Int,
     preferences: ReaderPreferences,
     isSyncing: Boolean,
+    isDeletingAccount: Boolean = false,
     cloudSyncError: String?,
     onSyncNow: () -> Unit,
     onOpenCloudSettings: () -> Unit,
     onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showConfirmDelete by remember { mutableStateOf(false) }
 
     val resolvedName = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Conta Google"
     val resolvedEmail = userEmail?.trim()?.takeIf { it.isNotEmpty() } ?: "Sincronização na nuvem"
@@ -279,7 +289,7 @@ fun GoogleAccountSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        maxLines = 3,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -320,11 +330,10 @@ fun GoogleAccountSheet(
                                     color = theme.onSurface
                                 )
                                 Text(
-                                    text = if (booksCount == 1) "livro na biblioteca" else "livros na biblioteca",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = if (booksCount == 1) "livro" else "livros",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = theme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -358,11 +367,10 @@ fun GoogleAccountSheet(
                                     color = theme.onSurface
                                 )
                                 Text(
-                                    text = if (highlightsCount == 1) "destaque guardado" else "destaques guardados",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = if (highlightsCount == 1) "destaque" else "destaques",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = theme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -462,10 +470,12 @@ fun GoogleAccountSheet(
                         onDismiss()
                         onOpenCloudSettings()
                     },
+                    enabled = !isDeletingAccount,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, theme.glassBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.15f)
                         .height(48.dp)
                         .testTag("account_sheet_settings_btn")
                 ) {
@@ -490,23 +500,25 @@ fun GoogleAccountSheet(
                         onDismiss()
                         onSignOut()
                     },
+                    enabled = !isDeletingAccount,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.85f)
                         .height(48.dp)
                         .testTag("account_sheet_sign_out_btn")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Logout,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = theme.onSurface,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Sair da conta",
-                        color = MaterialTheme.colorScheme.error,
+                        text = "Sair",
+                        color = theme.onSurface,
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -514,8 +526,77 @@ fun GoogleAccountSheet(
                 }
             }
 
+            // Account deletion action (always accessible from profile sheet)
+            TextButton(
+                onClick = { showConfirmDelete = true },
+                enabled = !isDeletingAccount && !isSyncing,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("account_sheet_delete_account_btn")
+            ) {
+                if (isDeletingAccount) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.error,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "A eliminar conta...",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Eliminar conta Google",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
         }
+    }
+
+    if (showConfirmDelete) {
+        AlertDialog(
+            onDismissRequest = { showConfirmDelete = false },
+            title = { Text("Eliminar conta Google?") },
+            text = {
+                Text(
+                    "Esta ação elimina a sua conta associada ao app e remove os dados sincronizados na nuvem quando a ligação estiver disponível. Os livros guardados localmente neste aparelho permanecem intactos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmDelete = false
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("account_sheet_confirm_delete_btn")
+                ) {
+                    Text("Eliminar conta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDelete = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 

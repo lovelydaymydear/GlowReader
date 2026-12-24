@@ -76,6 +76,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -291,6 +292,53 @@ fun signOutUser(
                 runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
+        }
+    }
+}
+
+fun requestGoogleIdToken(
+    context: Context,
+    credentialManager: CredentialManager?,
+    scope: CoroutineScope,
+    onToken: (String) -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    if (credentialManager == null) {
+        onError("Google Sign-In indisponível neste dispositivo.")
+        return
+    }
+    val clientId = resolveWebClientId(context)
+    if (clientId == null) {
+        onError(AUTH_MISSING_CLIENT_ID_MESSAGE)
+        return
+    }
+    val activityContext = context.findActivity() ?: run {
+        onError("Contexto de Activity inválido para confirmar sua conta.")
+        return
+    }
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    scope.launch {
+        try {
+            val cred = credentialManager.getCredential(activityContext, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                onToken(token)
+            } else {
+                onError("Tipo de credencial inesperado ao confirmar sua conta.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(AUTH_TAG, "Reautenticação Google cancelada ou recusada: ${e.message}", e)
+            onCancelled()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(AUTH_TAG, "Falha ao obter token Google para reautenticação", e)
+            onError(e.localizedMessage ?: "Não foi possível confirmar sua conta Google.")
         }
     }
 }

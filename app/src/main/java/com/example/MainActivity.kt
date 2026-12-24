@@ -145,6 +145,7 @@ import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.GoogleAccountSheet
 import com.example.ui.sheets.NeuralVoiceActions
 import com.example.ui.sheets.PlayerSpeechSynthesisSheet
+import com.example.ui.requestGoogleIdToken
 import com.example.ui.signOutUser
 import com.example.ui.theme.AppNavIconSet
 import com.example.ui.theme.AppTabPosition
@@ -160,6 +161,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class AppTab(
     val label: String,
@@ -419,7 +421,7 @@ private fun AppContent(
                         if (databaseId.isNotBlank()) {
                             FirebaseFirestore.getInstance(databaseId)
                         } else {
-                            FirebaseFirestore.getInstance()
+                            null
                         }
                     }.getOrNull()
                     val dao = LuminaDatabase.getInstance(app).readerDao()
@@ -550,6 +552,7 @@ private fun LuminaMainShell(
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
     val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
     val smartInsightState by viewModel.smartInsightState.collectAsStateWithLifecycle()
     val smartIndexState by viewModel.smartIndexState.collectAsStateWithLifecycle()
     val translationState by viewModel.translationState.collectAsStateWithLifecycle()
@@ -1308,9 +1311,28 @@ private fun LuminaMainShell(
                                             onRequestSignIn = onRequestSignIn,
                                             onSignOut = { signOutUser(credentialManager, scope) },
                                             onDeleteAccount = {
-                                                viewModel.deleteGoogleAccount {
-                                                    signOutUser(credentialManager, scope)
-                                                }
+                                                viewModel.deleteGoogleAccount(
+                                                    onRequiresReauth = {
+                                                        requestGoogleIdToken(
+                                                            context = context,
+                                                            credentialManager = credentialManager,
+                                                            scope = scope,
+                                                            onToken = { token ->
+                                                                viewModel.reauthenticateAndDeleteGoogleAccount(token) {
+                                                                    signOutUser(credentialManager, scope)
+                                                                }
+                                                            },
+                                                            onError = { msg ->
+                                                                scope.launch {
+                                                                    snackbarHostState.showSnackbar(msg)
+                                                                }
+                                                            }
+                                                        )
+                                                    },
+                                                    onDeleted = {
+                                                        signOutUser(credentialManager, scope)
+                                                    }
+                                                )
                                             }
                                         )
                                     }
@@ -1492,6 +1514,7 @@ private fun LuminaMainShell(
             highlightsCount = allHighlights.size,
             preferences = preferences,
             isSyncing = isCloudSyncing,
+            isDeletingAccount = isDeletingAccount,
             cloudSyncError = cloudSyncError,
             onSyncNow = { viewModel.syncCloudNow() },
             onOpenCloudSettings = {
@@ -1501,6 +1524,32 @@ private fun LuminaMainShell(
             onSignOut = {
                 showAccountSheet = false
                 signOutUser(credentialManager, scope)
+            },
+            onDeleteAccount = {
+                viewModel.deleteGoogleAccount(
+                    onRequiresReauth = {
+                        requestGoogleIdToken(
+                            context = context,
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onToken = { token ->
+                                viewModel.reauthenticateAndDeleteGoogleAccount(token) {
+                                    showAccountSheet = false
+                                    signOutUser(credentialManager, scope)
+                                }
+                            },
+                            onError = { msg ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            }
+                        )
+                    },
+                    onDeleted = {
+                        showAccountSheet = false
+                        signOutUser(credentialManager, scope)
+                    }
+                )
             },
             onDismiss = { showAccountSheet = false }
         )
