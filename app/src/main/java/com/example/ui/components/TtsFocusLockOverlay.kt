@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -26,14 +27,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -50,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -67,6 +73,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -404,102 +411,202 @@ fun TtsFocusLockOverlay(
                 )
             }
 
-            // Center: large highlighted sentence with dimmed previous/next context
-            Column(
+            // Center: auto-scrolling large highlighted sentence with dimmed previous/next context
+            val sentenceScrollState = rememberScrollState()
+            var currentTextLayout by remember(chapter.id, sentenceWindow.current) {
+                mutableStateOf<TextLayoutResult?>(null)
+            }
+            var previousBlockHeightPx by remember { mutableIntStateOf(0) }
+            var viewportHeightPx by remember { mutableIntStateOf(0) }
+
+            val fadeBaseColor = if (dimScreen) Color(0xFF05070B) else theme.background
+
+            LaunchedEffect(
+                sentenceWindow.current,
+                sentenceWindow.currentRange,
+                audioState.activeWordRange,
+                isThisChapterAudio,
+                currentTextLayout,
+                previousBlockHeightPx,
+                viewportHeightPx,
+                sentenceScrollState.maxValue
+            ) {
+                val layout = currentTextLayout ?: return@LaunchedEffect
+                if (viewportHeightPx <= 0) return@LaunchedEffect
+                val maxScroll = sentenceScrollState.maxValue
+                if (maxScroll <= 0) {
+                    if (sentenceScrollState.value != 0) sentenceScrollState.scrollTo(0)
+                    return@LaunchedEffect
+                }
+                val textLen = layout.layoutInput.text.length
+                val activeWord = if (isThisChapterAudio) audioState.activeWordRange else null
+                val targetScroll = if (activeWord != null && !sentenceWindow.currentRange.isEmpty() && textLen > 0) {
+                    val localStart = (activeWord.first - sentenceWindow.currentRange.first)
+                        .coerceIn(0, textLen - 1)
+                    val line = layout.getLineForOffset(localStart)
+                    val lineCenterY = (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f
+                    (previousBlockHeightPx + lineCenterY - viewportHeightPx * 0.45f)
+                        .roundToInt()
+                        .coerceIn(0, maxScroll)
+                } else {
+                    (previousBlockHeightPx - (viewportHeightPx * 0.22f))
+                        .roundToInt()
+                        .coerceIn(0, maxScroll)
+                }
+                val delta = kotlin.math.abs(targetScroll - sentenceScrollState.value)
+                if (delta >= 10) {
+                    sentenceScrollState.animateScrollTo(
+                        value = targetScroll,
+                        animationSpec = tween(durationMillis = if (delta > viewportHeightPx / 2) 380 else 260)
+                    )
+                }
+            }
+
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 640.dp)
                     .weight(1f)
-                    .padding(vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                    .padding(vertical = 12.dp)
+                    .onSizeChanged { viewportHeightPx = it.height }
             ) {
-                if (sentenceWindow.previous.isNotBlank()) {
-                    Text(
-                        text = sentenceWindow.previous,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp
-                        ),
-                        color = mutedInk.copy(alpha = 0.34f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    )
-                    Spacer(modifier = Modifier.height(22.dp))
-                }
-
-                AnimatedContent(
-                    targetState = sentenceWindow.current,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "focusSentenceTransition"
-                ) { displaySentence ->
-                    val styledText = remember(
-                        displaySentence,
-                        sentenceWindow.currentRange,
-                        audioState.activeWordRange,
-                        isThisChapterAudio,
-                        wordHighlightBg,
-                        wordHighlightFg,
-                        primaryInk
-                    ) {
-                        buildHighlightedFocusSentence(
-                            sentence = displaySentence.ifBlank { chapter.title },
-                            sentenceRange = sentenceWindow.currentRange,
-                            activeWordRange = if (isThisChapterAudio) audioState.activeWordRange else null,
-                            highlightBg = wordHighlightBg,
-                            highlightFg = wordHighlightFg,
-                            baseColor = primaryInk
-                        )
-                    }
-                    Text(
-                        text = styledText,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 27.sp,
-                            lineHeight = 40.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = primaryInk,
-                        textAlign = TextAlign.Center,
+                val minViewportHeight = maxHeight
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(sentenceScrollState, enabled = false)
+                        .heightIn(min = minViewportHeight)
+                        .padding(vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("tts_focus_current_sentence")
-                    )
+                            .onSizeChanged { previousBlockHeightPx = it.height },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (sentenceWindow.previous.isNotBlank()) {
+                            Text(
+                                text = sentenceWindow.previous,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 16.sp,
+                                    lineHeight = 24.sp
+                                ),
+                                color = mutedInk.copy(alpha = 0.34f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = sentenceWindow.current,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        label = "focusSentenceTransition"
+                    ) { displaySentence ->
+                        val styledText = remember(
+                            displaySentence,
+                            sentenceWindow.currentRange,
+                            audioState.activeWordRange,
+                            isThisChapterAudio,
+                            wordHighlightBg,
+                            wordHighlightFg,
+                            primaryInk
+                        ) {
+                            buildHighlightedFocusSentence(
+                                sentence = displaySentence.ifBlank { chapter.title },
+                                sentenceRange = sentenceWindow.currentRange,
+                                activeWordRange = if (isThisChapterAudio) audioState.activeWordRange else null,
+                                highlightBg = wordHighlightBg,
+                                highlightFg = wordHighlightFg,
+                                baseColor = primaryInk
+                            )
+                        }
+                        Text(
+                            text = styledText,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 27.sp,
+                                lineHeight = 40.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = primaryInk,
+                            textAlign = TextAlign.Center,
+                            onTextLayout = { layoutResult ->
+                                if (displaySentence == sentenceWindow.current) {
+                                    currentTextLayout = layoutResult
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tts_focus_current_sentence")
+                        )
+                    }
+
+                    val translated = audioState.activeTranslatedSnippet.takeIf {
+                        isThisChapterAudio && !it.isNullOrBlank()
+                    }
+                    if (translated != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = translated,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 16.sp,
+                                lineHeight = 24.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = accentColor.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (sentenceWindow.next.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(22.dp))
+                        Text(
+                            text = sentenceWindow.next,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 16.sp,
+                                lineHeight = 24.sp
+                            ),
+                            color = mutedInk.copy(alpha = 0.34f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
                 }
 
-                val translated = audioState.activeTranslatedSnippet.takeIf {
-                    isThisChapterAudio && !it.isNullOrBlank()
-                }
-                if (translated != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = translated,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = accentColor.copy(alpha = 0.85f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+                // Soft edge fade gradients when content scrolls vertically
+                if (sentenceScrollState.canScrollBackward) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(fadeBaseColor, Color.Transparent)
+                                )
+                            )
                     )
                 }
-
-                if (sentenceWindow.next.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(22.dp))
-                    Text(
-                        text = sentenceWindow.next,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp
-                        ),
-                        color = mutedInk.copy(alpha = 0.34f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                if (sentenceScrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, fadeBaseColor)
+                                )
+                            )
                     )
                 }
             }
