@@ -50,6 +50,7 @@ import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.DeleteAccountResult
 import com.example.data.remote.SmartIndexEntry
 import com.example.data.remote.friendlyFirestoreSyncMessage
+import com.example.data.remote.isFirestoreTransportFailure
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
@@ -1026,6 +1027,18 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud books sync warning", root)
+                            if (isFirestoreTransportFailure(root)) {
+                                val restRes = cloudSync.fetchCloudBooksRest(uid)
+                                if (restRes.isSuccess) {
+                                    _cloudSyncError.value = null
+                                    emit(restRes)
+                                    return@catch
+                                }
+                                val restErr = restRes.exceptionOrNull()
+                                _cloudSyncError.value = friendlyFirestoreSyncMessage(restErr ?: root)
+                                emit(Result.failure(restErr ?: root))
+                                return@catch
+                            }
                             _cloudSyncError.value = friendlyFirestoreSyncMessage(root)
                             emit(Result.failure(root))
                         }
@@ -1057,6 +1070,18 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud highlights sync warning", root)
+                            if (isFirestoreTransportFailure(root)) {
+                                val restRes = cloudSync.fetchCloudHighlightsRest(uid)
+                                if (restRes.isSuccess) {
+                                    _cloudSyncError.value = null
+                                    emit(restRes)
+                                    return@catch
+                                }
+                                val restErr = restRes.exceptionOrNull()
+                                _cloudSyncError.value = friendlyFirestoreSyncMessage(restErr ?: root)
+                                emit(Result.failure(restErr ?: root))
+                                return@catch
+                            }
                             _cloudSyncError.value = friendlyFirestoreSyncMessage(root)
                             emit(Result.failure(root))
                         }
@@ -1108,6 +1133,18 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud bookmarks sync warning", root)
+                            if (isFirestoreTransportFailure(root)) {
+                                val restRes = cloudSync.fetchCloudBookmarksRest(uid)
+                                if (restRes.isSuccess) {
+                                    _cloudSyncError.value = null
+                                    emit(restRes)
+                                    return@catch
+                                }
+                                val restErr = restRes.exceptionOrNull()
+                                _cloudSyncError.value = friendlyFirestoreSyncMessage(restErr ?: root)
+                                emit(Result.failure(restErr ?: root))
+                                return@catch
+                            }
                             _cloudSyncError.value = friendlyFirestoreSyncMessage(root)
                             emit(Result.failure(root))
                         }
@@ -5289,6 +5326,9 @@ class LuminaViewModel(
                     _events.emit(AppEvent.ShowMessage("Não foi possível ligar aos servidores da nuvem agora."))
                     return@launch
                 }
+                if (cloudSync.isUsingRestFallback) {
+                    pullCloudStateViaRest(uid)
+                }
                 if (canSyncBooks) {
                     val localBooks = withContext(Dispatchers.IO) { dao.observeBooks().first() }
                     for (b in localBooks) {
@@ -5328,6 +5368,9 @@ class LuminaViewModel(
                     }
                 }
 
+                if (!hadFailure) {
+                    _cloudSyncError.value = null
+                }
                 val message = when {
                     hadFailure -> "Sincronização parcial — verifique a ligação."
                     syncedCount == 0 -> "Tudo já está sincronizado na nuvem."
@@ -5342,6 +5385,122 @@ class LuminaViewModel(
                 _events.emit(AppEvent.ShowMessage("Não foi possível sincronizar agora."))
             } finally {
                 _isCloudSyncing.value = false
+            }
+        }
+    }
+
+    private suspend fun pullCloudStateViaRest(uid: String) {
+        if (canSyncBooks || canSyncProgress) {
+            cloudSync.fetchCloudBooksRest(uid).getOrNull()?.let { reconcileCloudBooks(it) }
+        }
+        if (canSyncProgress) {
+            cloudSync.fetchCloudBookmarksRest(uid).getOrNull()?.forEach { cb ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        dao.upsertBookmark(
+                            BookmarkEntity(
+                                id = cb.id,
+                                bookId = cb.bookId,
+                                chapterIndex = cb.chapterIndex.toInt(),
+                                charOffset = cb.charOffset.toInt(),
+                                title = cb.title,
+                                snippet = cb.snippet,
+                                smart = cb.smart,
+                                createdAtMillis = cb.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        if (canSyncHighlights) {
+            cloudSync.fetchCloudHighlightsRest(uid).getOrNull()?.forEach { ch ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        dao.upsertHighlight(
+                            HighlightEntity(
+                                id = ch.id,
+                                bookId = ch.bookId,
+                                bookTitle = ch.bookTitle,
+                                chapterIndex = ch.chapterIndex.toInt(),
+                                chapterTitle = ch.chapterTitle,
+                                startOffset = ch.startOffset.toInt(),
+                                endOffset = ch.endOffset.toInt(),
+                                selectedText = ch.selectedText,
+                                noteText = ch.noteText,
+                                colorKey = ch.colorKey,
+                                createdAtMillis = ch.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        if (canSyncHistory) {
+            cloudSync.fetchCloudReadingSessionsRest(uid).getOrNull()?.let { list ->
+                withContext(Dispatchers.IO) {
+                    list.forEach { cs ->
+                        runCatching {
+                            dao.upsertReadingSession(
+                                ReadingSessionEntity(
+                                    id = cs.id,
+                                    bookId = cs.bookId,
+                                    bookTitle = cs.bookTitle,
+                                    chapterIndex = cs.chapterIndex.toInt(),
+                                    chapterTitle = cs.chapterTitle,
+                                    mode = if (cs.mode == "AUDIO") "AUDIO" else "READ",
+                                    dayKey = cs.dayKey,
+                                    startedAtMillis = cs.startedAtMillis,
+                                    endedAtMillis = cs.endedAtMillis,
+                                    durationSeconds = cs.durationSeconds.toInt(),
+                                    speechRate = cs.speechRate.toFloat(),
+                                    chaptersCompletedDelta = cs.chaptersCompletedDelta.toInt()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            cloudSync.fetchCloudReadingMetaRest(uid).getOrNull()?.let { list ->
+                withContext(Dispatchers.IO) {
+                    list.forEach { cm ->
+                        runCatching {
+                            dao.upsertBookReadingMeta(
+                                BookReadingMetaEntity(
+                                    bookId = cm.bookId.ifBlank { cm.id },
+                                    status = cm.status,
+                                    startedDateKey = cm.startedDateKey,
+                                    finishedDateKey = cm.finishedDateKey,
+                                    targetFinishDateKey = cm.targetFinishDateKey,
+                                    avgMinutesPerChapter = cm.avgMinutesPerChapter.toInt().coerceIn(3, 180),
+                                    updatedAtMillis = cm.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            cloudSync.fetchCloudReadingRemindersRest(uid).getOrNull()?.let { list ->
+                withContext(Dispatchers.IO) {
+                    val mapped = list.map { cr ->
+                        ReadingReminderEntity(
+                            id = cr.id,
+                            title = cr.title,
+                            bookId = cr.bookId,
+                            bookTitle = cr.bookTitle,
+                            hour = cr.hour.toInt().coerceIn(0, 23),
+                            minute = cr.minute.toInt().coerceIn(0, 59),
+                            daysMask = cr.daysMask.toInt() and 0b1111111,
+                            oneTimeDateKey = cr.oneTimeDateKey,
+                            autoStartAudio = cr.autoStartAudio,
+                            enabled = cr.enabled,
+                            createdAtMillis = cr.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                            updatedAtMillis = cr.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                        )
+                    }
+                    mapped.forEach { dao.upsertReadingReminder(it) }
+                    ReadingReminderScheduler.rescheduleAll(ttsManager.appContext, mapped)
+                }
             }
         }
     }

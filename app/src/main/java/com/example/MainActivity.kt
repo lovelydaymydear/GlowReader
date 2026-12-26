@@ -414,13 +414,13 @@ private fun AppContent(
                     val app = checkNotNull(this[APPLICATION_KEY]) {
                         "APPLICATION_KEY missing from CreationExtras"
                     }
+                    val databaseId = runCatching {
+                        app.getString(R.string.firestore_database_id)
+                    }.getOrNull().orEmpty()
                     val firestore = runCatching {
                         if (com.google.firebase.FirebaseApp.getApps(app).isEmpty()) {
                             com.google.firebase.FirebaseApp.initializeApp(app)
                         }
-                        val databaseId = runCatching {
-                            app.getString(R.string.firestore_database_id)
-                        }.getOrNull().orEmpty()
                         if (databaseId.isNotBlank()) {
                             FirebaseFirestore.getInstance(databaseId)
                         } else {
@@ -431,7 +431,11 @@ private fun AppContent(
                     LuminaViewModel(
                         currentUserId = userIdForVm,
                         dao = dao,
-                        cloudSync = CloudSyncRepository(firestore, firebaseAuth),
+                        cloudSync = CloudSyncRepository(
+                            db = firestore,
+                            auth = firebaseAuth,
+                            databaseId = databaseId.takeIf { it.isNotBlank() }
+                        ),
                         prefsStore = prefsStore,
                         conversionEngine = DocumentConversionEngine(app),
                         exportEngine = BookExportEngine(app),
