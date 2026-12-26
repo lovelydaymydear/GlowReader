@@ -87,6 +87,8 @@ internal class BatchAudioExportCoordinator(
     @Volatile
     private var activeToken: Long = 0L
     @Volatile
+    private var discardedUpToToken: Long = 0L
+    @Volatile
     private var activeJob: Job? = null
     @Volatile
     private var activeNotifTaskId: String? = null
@@ -99,6 +101,8 @@ internal class BatchAudioExportCoordinator(
     private var externalState: BatchDownloadState? = null
     @Volatile
     private var audioState: BatchDownloadState = BatchDownloadState()
+    @Volatile
+    private var lastCancelledMessage: String? = null
 
     private fun loadPausedTask(): ResumableBatchChapterTask? =
         runCatching { ResumableBatchChapterTask.decode(checkpointPrefs.getString(KEY_PAUSED_CHAPTERS, null)) }.getOrNull()
@@ -122,11 +126,17 @@ internal class BatchAudioExportCoordinator(
         val ext = externalState
         val audio = audioState
         val paused = pausedTask
+        val cancelledMsg = lastCancelledMessage
         _state.value = when {
-            audio.isDownloading -> audio.copy(queuedCount = queued, pausedTask = paused)
-            ext != null && ext.isDownloading -> ext.copy(queuedCount = queued, pausedTask = paused)
-            else -> BatchDownloadState(queuedCount = queued, pausedTask = paused)
+            audio.isDownloading -> audio.copy(queuedCount = queued, pausedTask = paused, lastCancelledMessage = null)
+            ext != null && ext.isDownloading -> ext.copy(queuedCount = queued, pausedTask = paused, lastCancelledMessage = null)
+            else -> BatchDownloadState(queuedCount = queued, pausedTask = paused, lastCancelledMessage = cancelledMsg)
         }
+    }
+
+    fun dismissCancelledMessage() {
+        lastCancelledMessage = null
+        publishState()
     }
 
     private fun updateAudioState(next: BatchDownloadState) {
@@ -167,8 +177,10 @@ internal class BatchAudioExportCoordinator(
 
     fun cancelAll() {
         val wasAudioRunning = audioState.isDownloading
+        val wasExtRunning = externalState?.isDownloading == true
         val notifId = activeNotifTaskId
         val savedPaused = pausedTask
+        val shouldShowPaused = wasAudioRunning && savedPaused != null && savedPaused.remainingChapterIndices.isNotEmpty()
         jobTokenCounter.incrementAndGet()
         activeToken = 0L
         externalToken = 0L
@@ -181,26 +193,43 @@ internal class BatchAudioExportCoordinator(
         externalJob?.cancel()
         externalJob = null
         externalState = null
-        if (notifId != null) {
-            if (wasAudioRunning && savedPaused != null && savedPaused.remainingChapterIndices.isNotEmpty()) {
+        if (shouldShowPaused) {
+            lastCancelledMessage = null
+            ttsManager.cancelActiveChapterDownload(
+                "Download pausado (${savedPaused!!.completedChapters}/${savedPaused.totalChapters} salvos)."
+            )
+            if (notifId != null) {
                 DownloadNotificationBridge.pauseTask(
                     context = appContext,
                     taskId = notifId,
                     pausedTitle = "Download pausado",
                     pausedDetail = "${savedPaused.completedChapters}/${savedPaused.totalChapters} concluídos. Abra o app para continuar."
                 )
-            } else {
-                DownloadNotificationBridge.completeTask(appContext, notifId)
+            }
+        } else {
+            ttsManager.cancelActiveChapterDownload("Download de áudio cancelado.")
+            if (wasAudioRunning || wasExtRunning || notifId != null) {
+                lastCancelledMessage = "Download de áudio cancelado."
+                DownloadNotificationBridge.cancelTask(
+                    context = appContext,
+                    taskId = notifId,
+                    cancelledTitle = "Download cancelado",
+                    cancelledDetail = "O download de áudio foi cancelado."
+                )
             }
         }
         activeNotifTaskId = null
         audioState = BatchDownloadState()
         publishState()
-        if (wasAudioRunning && savedPaused != null && savedPaused.remainingChapterIndices.isNotEmpty()) {
+        if (shouldShowPaused) {
             DownloadNotificationBridge.downloadScope.launch {
                 emitMessage(
-                    "Download pausado (${savedPaused.completedChapters}/${savedPaused.totalChapters} salvos). Toque em Continuar quando quiser."
+                    "Download pausado (${savedPaused!!.completedChapters}/${savedPaused.totalChapters} salvos). Toque em Continuar quando quiser."
                 )
+            }
+        } else if (wasAudioRunning || wasExtRunning) {
+            DownloadNotificationBridge.downloadScope.launch {
+                emitMessage("Download de áudio cancelado.")
             }
         }
         DownloadNotificationBridge.downloadScope.launch {
@@ -210,12 +239,16 @@ internal class BatchAudioExportCoordinator(
 
     /**
      * Truly cancels all active and queued audio downloads/exports and clears any saved
-     * resume checkpoint so the job does not remain stuck as paused.
+     * resume checkpoint so the job does not remain stuck as paused or resurrect after unwind.
      */
     fun cancelAndDiscardAll() {
+        val wasRunning = audioState.isDownloading || externalState?.isDownloading == true || activeJob != null
+        val prevBookTitle = audioState.downloadingBookTitle.ifBlank { externalState?.downloadingBookTitle.orEmpty() }
         val notifId = activeNotifTaskId
+        val prevActiveToken = activeToken
+        val nextBoundary = jobTokenCounter.incrementAndGet()
+        discardedUpToToken = maxOf(discardedUpToToken, prevActiveToken, nextBoundary - 1L)
         clearPausedTask()
-        jobTokenCounter.incrementAndGet()
         activeToken = 0L
         externalToken = 0L
         synchronized(queueLock) {
@@ -227,14 +260,26 @@ internal class BatchAudioExportCoordinator(
         externalJob?.cancel()
         externalJob = null
         externalState = null
-        if (notifId != null) {
-            DownloadNotificationBridge.completeTask(appContext, notifId)
-        }
         activeNotifTaskId = null
+        val cancelMsg = if (prevBookTitle.isNotBlank()) {
+            "Download cancelado: $prevBookTitle"
+        } else {
+            "Download de áudio cancelado."
+        }
+        lastCancelledMessage = cancelMsg
         audioState = BatchDownloadState()
+        ttsManager.cancelActiveChapterDownload(cancelMsg)
         publishState()
+        if (notifId != null || wasRunning) {
+            DownloadNotificationBridge.cancelTask(
+                context = appContext,
+                taskId = notifId,
+                cancelledTitle = "Download cancelado",
+                cancelledDetail = cancelMsg
+            )
+        }
         DownloadNotificationBridge.downloadScope.launch {
-            emitMessage("Download de áudio cancelado.")
+            emitMessage(cancelMsg)
             ttsManager.releaseBackgroundDownloadEngine()
         }
     }
@@ -512,7 +557,8 @@ internal class BatchAudioExportCoordinator(
             return
         }
 
-        // Reflect active download synchronously on the calling frame before IO starts.
+        // Clear stale cancel banner and reflect active download synchronously before IO starts.
+        lastCancelledMessage = null
         updateAudioState(initialState)
         DownloadNotificationBridge.downloadScope.launch { emitMessage(startedMessage) }
         launchAudioTask(task)
@@ -729,11 +775,19 @@ internal class BatchAudioExportCoordinator(
                 }
             }
         } catch (e: CancellationException) {
-            if (remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
+            val wasDiscarded = token <= discardedUpToToken
+            if (!wasDiscarded && remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
                 persistProgressCheckpoint()
             }
             if (activeNotifTaskId == taskId) {
-                if (remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
+                if (wasDiscarded) {
+                    DownloadNotificationBridge.cancelTask(
+                        context = appContext,
+                        taskId = taskId,
+                        cancelledTitle = "Download cancelado",
+                        cancelledDetail = if (bookTitle.isNotBlank()) "Download cancelado: $bookTitle" else "O download de áudio foi cancelado."
+                    )
+                } else if (remainingIndices.isNotEmpty() && (targets.size > 1 || task.initialCompletedOffset > 0)) {
                     DownloadNotificationBridge.pauseTask(
                         context = appContext,
                         taskId = taskId,
@@ -741,7 +795,12 @@ internal class BatchAudioExportCoordinator(
                         pausedDetail = "$completedOverall/$overallTotal concluídos. Abra o app para continuar."
                     )
                 } else {
-                    DownloadNotificationBridge.completeTask(appContext, taskId)
+                    DownloadNotificationBridge.cancelTask(
+                        context = appContext,
+                        taskId = taskId,
+                        cancelledTitle = "Download cancelado",
+                        cancelledDetail = if (bookTitle.isNotBlank()) "Download cancelado: $bookTitle" else "O download de áudio foi cancelado."
+                    )
                 }
                 activeNotifTaskId = null
             }
@@ -923,7 +982,12 @@ internal class BatchAudioExportCoordinator(
             }
         } catch (e: CancellationException) {
             if (activeNotifTaskId == taskId) {
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                DownloadNotificationBridge.cancelTask(
+                    context = appContext,
+                    taskId = taskId,
+                    cancelledTitle = "Exportação cancelada",
+                    cancelledDetail = "Exportação de ${book.title} cancelada."
+                )
                 activeNotifTaskId = null
             }
             throw e
@@ -1084,7 +1148,12 @@ internal class BatchAudioExportCoordinator(
             }
         } catch (e: CancellationException) {
             if (activeNotifTaskId == taskId) {
-                DownloadNotificationBridge.completeTask(appContext, taskId)
+                DownloadNotificationBridge.cancelTask(
+                    context = appContext,
+                    taskId = taskId,
+                    cancelledTitle = "Exportação cancelada",
+                    cancelledDetail = "Exportação de ${book.title} cancelada."
+                )
                 activeNotifTaskId = null
             }
             throw e

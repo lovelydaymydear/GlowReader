@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -444,6 +445,8 @@ class TtsAudiobookManager(context: Context) {
     private val msLiveSemaphore = Semaphore(2)
     private val msPrefetchSemaphore = Semaphore(4)
     private val onlineBoundarySemaphore = Semaphore(1)
+    private val activeChapterDownloadId = AtomicLong(0L)
+    @Volatile private var chapterDownloadCancelRequested: Boolean = false
     @Volatile private var consecutiveOnlineFailures: Int = 0
     @Volatile private var consecutiveRustFailures: Int = 0
     @Volatile private var consecutiveSilentLiveCompletions: Int = 0
@@ -3698,6 +3701,25 @@ class TtsAudiobookManager(context: Context) {
         runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
     }
 
+    /**
+     * Immediately marks any active chapter audiobook download as cancelled in UI state
+     * and aborts an in-flight isolated Android TTS synthesis call so the UI never stays
+     * stuck showing "Cancelar" while background work unwinds.
+     */
+    fun cancelActiveChapterDownload(cancelledMessage: String = "Download de áudio cancelado.") {
+        chapterDownloadCancelRequested = true
+        activeChapterDownloadId.incrementAndGet()
+        runCatching { downloadTts?.stop() }
+        _state.update {
+            if (!it.isDownloadingAudio) it
+            else it.copy(
+                isDownloadingAudio = false,
+                downloadProgress = 0f,
+                statusMessage = if (it.isPlaying) it.statusMessage else cancelledMessage
+            )
+        }
+    }
+
     private suspend fun releaseIsolatedDownloadTts() {
         val old = downloadTts
         downloadTts = null
@@ -3919,30 +3941,35 @@ class TtsAudiobookManager(context: Context) {
             )
         }
 
+        val myDownloadId = activeChapterDownloadId.incrementAndGet()
+        chapterDownloadCancelRequested = false
         val activeRate = _state.value.speechRate
         val activePitch = _state.value.pitch
 
         withContext(Dispatchers.Main.immediate) {
-            _state.update {
-                it.copy(
-                    isDownloadingAudio = true,
-                    downloadProgress = 0.05f,
-                    statusMessage = if (it.isPlaying) {
-                        it.statusMessage
-                    } else {
-                        when {
-                            usingNeuralOffline -> "Gerando audiolivro com destaque via Voz Neural Offline..."
-                            usingRustNative -> "Gerando audiolivro com destaque via Voz Online..."
-                            else -> "Sintetizando audiolivro offline com destaque..."
+            if (activeChapterDownloadId.get() == myDownloadId) {
+                _state.update {
+                    it.copy(
+                        isDownloadingAudio = true,
+                        downloadProgress = 0.05f,
+                        statusMessage = if (it.isPlaying) {
+                            it.statusMessage
+                        } else {
+                            when {
+                                usingNeuralOffline -> "Gerando audiolivro com destaque via Voz Neural Offline..."
+                                usingRustNative -> "Gerando audiolivro com destaque via Voz Online..."
+                                else -> "Sintetizando audiolivro offline com destaque..."
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
         onProgress(0.05f)
 
         val tempFiles = java.util.Collections.synchronizedList(mutableListOf<File>())
         try {
+            currentCoroutineContext().ensureActive()
             val segments = segmentText(
                 chapterText,
                 if (readFiguresAndTables) emptyList() else mediaRanges,
@@ -3956,73 +3983,71 @@ class TtsAudiobookManager(context: Context) {
             val completedSegs = AtomicInteger(0)
 
             suspend fun reportSegDone() {
+                if (activeChapterDownloadId.get() != myDownloadId || chapterDownloadCancelRequested) return
                 val frac = (completedSegs.incrementAndGet().toFloat() / totalSegs).coerceIn(0f, 1f)
                 onProgress(frac)
                 withContext(Dispatchers.Main.immediate) {
-                    _state.update { it.copy(downloadProgress = frac) }
+                    if (activeChapterDownloadId.get() == myDownloadId && !chapterDownloadCancelRequested) {
+                        _state.update { it.copy(downloadProgress = frac) }
+                    }
                 }
             }
 
             val synthesizedParts: List<DownloadedSegmentPart> = if (usingRustNative) {
-                val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 6)
+                val parallelSemaphore = Semaphore(if (_state.value.isPlaying) 2 else 8)
                 coroutineScope {
                     segments.mapIndexed { idx, segment ->
                         async(Dispatchers.IO) {
-                            parallelSemaphore.withPermit {
-                                val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
-                                tempFiles.add(partFile)
-                                val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
-                                var exactBoundaries: List<MsWordBoundary>? = null
-                                var leadingTrimmedMsForSegment = 0L
-                                var segDurationMsKnown = 0L
+                            currentCoroutineContext().ensureActive()
+                            val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
+                            tempFiles.add(partFile)
+                            val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
+                            var exactBoundaries: List<MsWordBoundary>? = null
+                            var leadingTrimmedMsForSegment = 0L
+                            var segDurationMsKnown = 0L
 
-                                if (!hasSpeakableContent(spokenMapping.spokenText)) {
-                                    writePcm16MonoWavFile(ByteArray(4800), AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
-                                    segDurationMsKnown = 100L
-                                } else {
-                                    val voiceName = resolveMsVoiceForSegment(segment)
-                                    // Prefer parallel Microsoft Edge WebSocket synthesis first so live Rust playback
-                                    // is never stalled and chapter downloads run up to 6x faster.
-                                    val msDirect = msClient.synthesizeSpeechToMp3WithBoundaries(
+                            if (!hasSpeakableContent(spokenMapping.spokenText)) {
+                                writePcm16MonoWavFile(ByteArray(4800), AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                                segDurationMsKnown = 100L
+                            } else {
+                                val voiceName = resolveMsVoiceForSegment(segment)
+                                // Release the network semaphore before MediaCodec MP3 decoding so
+                                // subsequent WebSocket fetches overlap with local audio decoding.
+                                val msDirect = parallelSemaphore.withPermit {
+                                    currentCoroutineContext().ensureActive()
+                                    msClient.synthesizeSpeechToMp3WithBoundaries(
                                         text = spokenMapping.spokenText,
                                         voiceShortName = voiceName,
                                         speechRate = activeRate,
                                         pitch = activePitch
                                     ).getOrNull()
-                                    val pcm48 = msDirect?.mp3File?.let { MicrosoftTtsClient.decodeMp3ToMono48kPcm(it) }
-                                    if (msDirect != null && pcm48 != null && pcm48.isNotEmpty()) {
-                                        val pcm24Shorts = AudioExportEngine.downsample48kBytesTo24kShorts(pcm48)
-                                        val pcm24Bytes = ByteArray(pcm24Shorts.size * 2)
-                                        ByteBuffer.wrap(pcm24Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm24Shorts)
-                                        writePcm16MonoWavFile(pcm24Bytes, AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
-                                        segDurationMsKnown = (pcm24Shorts.size * 1000L) / AudioExportEngine.TARGET_VOICE_SAMPLE_RATE
-                                        exactBoundaries = msDirect.wordBoundaries.takeIf { it.isNotEmpty() }
-                                    } else if (canRust) {
-                                        val rustRes = synthesizeSegmentViaRustNativeToWav(
-                                            segment = segment,
-                                            spokenText = spokenMapping.spokenText,
-                                            voice = voiceName,
-                                            speechRate = activeRate,
-                                            pitch = activePitch,
-                                            outWavFile = partFile
-                                        )
-                                        val leadMs = rustRes.getOrNull()
-                                        if (leadMs != null && partFile.exists()) {
-                                            leadingTrimmedMsForSegment = leadMs
-                                        } else {
-                                            val okBg = synthesizeSegmentWithDedicatedBackgroundTts(
-                                                targetPkg = activeEnginePkg,
-                                                segment = segment,
-                                                outFile = partFile,
-                                                speechRate = activeRate,
-                                                pitch = activePitch,
-                                                fallbackEngine = if (_state.value.isPlaying) null else engine
-                                            )
-                                            if (!okBg || !partFile.exists()) {
-                                                val rustErr = rustRes.exceptionOrNull()?.localizedMessage ?: "Falha na voz online."
-                                                error("Falha ao sintetizar segmento ${idx + 1}: $rustErr")
-                                            }
-                                        }
+                                }
+                                currentCoroutineContext().ensureActive()
+                                val pcm24Shorts = msDirect?.mp3File?.let {
+                                    MicrosoftTtsClient.decodeMp3ToMonoShorts(
+                                        it,
+                                        AudioExportEngine.TARGET_VOICE_SAMPLE_RATE
+                                    )
+                                }
+                                if (msDirect != null && pcm24Shorts != null && pcm24Shorts.isNotEmpty()) {
+                                    val pcm24Bytes = ByteArray(pcm24Shorts.size * 2)
+                                    ByteBuffer.wrap(pcm24Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm24Shorts)
+                                    writePcm16MonoWavFile(pcm24Bytes, AudioExportEngine.TARGET_VOICE_SAMPLE_RATE, partFile)
+                                    segDurationMsKnown = (pcm24Shorts.size * 1000L) / AudioExportEngine.TARGET_VOICE_SAMPLE_RATE
+                                    exactBoundaries = msDirect.wordBoundaries.takeIf { it.isNotEmpty() }
+                                } else if (canRust) {
+                                    val rustRes = synthesizeSegmentViaRustNativeToWav(
+                                        segment = segment,
+                                        spokenText = spokenMapping.spokenText,
+                                        voice = voiceName,
+                                        speechRate = activeRate,
+                                        pitch = activePitch,
+                                        outWavFile = partFile
+                                    )
+                                    currentCoroutineContext().ensureActive()
+                                    val leadMs = rustRes.getOrNull()
+                                    if (leadMs != null && partFile.exists()) {
+                                        leadingTrimmedMsForSegment = leadMs
                                     } else {
                                         val okBg = synthesizeSegmentWithDedicatedBackgroundTts(
                                             targetPkg = activeEnginePkg,
@@ -4033,31 +4058,46 @@ class TtsAudiobookManager(context: Context) {
                                             fallbackEngine = if (_state.value.isPlaying) null else engine
                                         )
                                         if (!okBg || !partFile.exists()) {
-                                            error("Falha ao sintetizar segmento ${idx + 1}.")
+                                            val rustErr = rustRes.exceptionOrNull()?.localizedMessage ?: "Falha na voz online."
+                                            error("Falha ao sintetizar segmento ${idx + 1}: $rustErr")
                                         }
                                     }
-                                    if (exactBoundaries == null) {
-                                        exactBoundaries = msClient.lookupCachedWordBoundaries(
-                                            spokenMapping.spokenText, voiceName, activeRate, activePitch
-                                        )
+                                } else {
+                                    val okBg = synthesizeSegmentWithDedicatedBackgroundTts(
+                                        targetPkg = activeEnginePkg,
+                                        segment = segment,
+                                        outFile = partFile,
+                                        speechRate = activeRate,
+                                        pitch = activePitch,
+                                        fallbackEngine = if (_state.value.isPlaying) null else engine
+                                    )
+                                    if (!okBg || !partFile.exists()) {
+                                        error("Falha ao sintetizar segmento ${idx + 1}.")
                                     }
                                 }
-                                reportSegDone()
-                                DownloadedSegmentPart(
-                                    index = idx,
-                                    segment = segment,
-                                    partFile = partFile,
-                                    spokenMapping = spokenMapping,
-                                    exactBoundaries = exactBoundaries,
-                                    leadingTrimmedMs = leadingTrimmedMsForSegment,
-                                    durationMs = segDurationMsKnown
-                                )
+                                if (exactBoundaries == null) {
+                                    exactBoundaries = msClient.lookupCachedWordBoundaries(
+                                        spokenMapping.spokenText, voiceName, activeRate, activePitch
+                                    )
+                                }
                             }
+                            currentCoroutineContext().ensureActive()
+                            reportSegDone()
+                            DownloadedSegmentPart(
+                                index = idx,
+                                segment = segment,
+                                partFile = partFile,
+                                spokenMapping = spokenMapping,
+                                exactBoundaries = exactBoundaries,
+                                leadingTrimmedMs = leadingTrimmedMsForSegment,
+                                durationMs = segDurationMsKnown
+                            )
                         }
                     }.awaitAll().sortedBy { it.index }
                 }
             } else {
                 segments.mapIndexed { idx, segment ->
+                    currentCoroutineContext().ensureActive()
                     val partFile = File(audioDir, "${chapterId}_part_${idx}_${System.nanoTime()}.wav")
                     tempFiles.add(partFile)
                     val spokenMapping = applyPronunciationRules(segment.text, pronunciationRules)
@@ -4265,37 +4305,60 @@ class TtsAudiobookManager(context: Context) {
 
             val timingsJson = encodeWordTimings(capturedTimings)
             withContext(Dispatchers.Main.immediate) {
-                _state.update {
-                    it.copy(
-                        isDownloadingAudio = false,
-                        downloadProgress = 1f,
-                        statusMessage = if (it.isPlaying) {
-                            it.statusMessage
-                        } else {
-                            "Audiolivro com destaque salvo em formato compacto."
-                        }
-                    )
+                if (activeChapterDownloadId.get() == myDownloadId) {
+                    _state.update {
+                        it.copy(
+                            isDownloadingAudio = false,
+                            downloadProgress = 1f,
+                            statusMessage = if (it.isPlaying) {
+                                it.statusMessage
+                            } else {
+                                "Audiolivro com destaque salvo em formato compacto."
+                            }
+                        )
+                    }
                 }
             }
             onProgress(1f)
             // Keep isolated download TTS binding warm across consecutive chapters in a batch;
             // BatchAudioExportCoordinator calls releaseBackgroundDownloadEngine() when the queue drains.
             Result.success(finalAudioFile.absolutePath to timingsJson)
-        } catch (e: Exception) {
-            runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
-            tempFiles.forEach { runCatching { it.delete() } }
-            Log.e(TAG, "Failed to synthesize offline audiobook", e)
-            withContext(Dispatchers.Main.immediate) {
-                _state.update {
-                    it.copy(
-                        isDownloadingAudio = false,
-                        downloadProgress = 0f,
-                        statusMessage = if (it.isPlaying) {
-                            it.statusMessage
-                        } else {
-                            e.localizedMessage ?: "Erro ao baixar áudio."
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
+                tempFiles.forEach { runCatching { it.delete() } }
+                if (activeChapterDownloadId.get() == myDownloadId) {
+                    withContext(Dispatchers.Main.immediate) {
+                        _state.update {
+                            it.copy(
+                                isDownloadingAudio = false,
+                                downloadProgress = 0f,
+                                statusMessage = if (it.isPlaying) it.statusMessage else "Download de áudio cancelado."
+                            )
                         }
-                    )
+                    }
+                }
+            }
+            throw e
+        } catch (e: Exception) {
+            withContext(NonCancellable) {
+                runCatching { downloadTtsMutex.withLock { releaseIsolatedDownloadTts() } }
+                tempFiles.forEach { runCatching { it.delete() } }
+            }
+            Log.e(TAG, "Failed to synthesize offline audiobook", e)
+            if (activeChapterDownloadId.get() == myDownloadId) {
+                withContext(Dispatchers.Main.immediate) {
+                    _state.update {
+                        it.copy(
+                            isDownloadingAudio = false,
+                            downloadProgress = 0f,
+                            statusMessage = if (it.isPlaying) {
+                                it.statusMessage
+                            } else {
+                                e.localizedMessage ?: "Erro ao baixar áudio."
+                            }
+                        )
+                    }
                 }
             }
             Result.failure(e)

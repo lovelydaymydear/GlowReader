@@ -172,6 +172,31 @@ object DownloadNotificationBridge {
         dispatchServiceUpdate(appCtx)
     }
 
+    fun cancelTask(
+        context: Context,
+        taskId: String?,
+        cancelledTitle: String = "Download cancelado",
+        cancelledDetail: String = "O download foi cancelado."
+    ) {
+        val appCtx = context.applicationContext
+        if (taskId != null) {
+            tasks.remove(taskId)
+            cancelCallbacks.remove(taskId)
+            _activeTasks.value = tasks.values.toList()
+        }
+        if (cancelledTitle.isNotBlank()) {
+            postCompletionNotification(
+                context = appCtx,
+                title = cancelledTitle,
+                detail = cancelledDetail,
+                isError = false,
+                iconOverride = android.R.drawable.ic_menu_close_clear_cancel,
+                timeoutAfterMs = 8_000L
+            )
+        }
+        dispatchServiceUpdate(appCtx)
+    }
+
     fun cancelAllTasks(context: Context) {
         val callbacks = cancelCallbacks.values.toList()
         tasks.clear()
@@ -463,7 +488,8 @@ object DownloadNotificationBridge {
         title: String,
         detail: String,
         isError: Boolean,
-        iconOverride: Int? = null
+        iconOverride: Int? = null,
+        timeoutAfterMs: Long? = null
     ) {
         if (!canPostNotifications(context)) return
         ensureChannels(context)
@@ -478,7 +504,11 @@ object DownloadNotificationBridge {
         )
         val iconRes = iconOverride ?: if (isError) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(context, DownloadForegroundService.CHANNEL_ID)
+            Notification.Builder(context, DownloadForegroundService.CHANNEL_ID).apply {
+                if (timeoutAfterMs != null && timeoutAfterMs > 0L) {
+                    setTimeoutAfter(timeoutAfterMs)
+                }
+            }
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(context)

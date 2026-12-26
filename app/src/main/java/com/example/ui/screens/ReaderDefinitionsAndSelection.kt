@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -1525,6 +1526,7 @@ fun BatchAudioDownloadSheet(
     onCancelAndDiscardDownload: () -> Unit = onCancelDownload,
     onResumePausedDownload: () -> Unit = {},
     onDiscardPausedDownload: () -> Unit = {},
+    onDismissCancelledMessage: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var selectedIndices by remember(bookTitle, chapters.size) {
@@ -1773,7 +1775,10 @@ fun BatchAudioDownloadSheet(
                 }
             }
 
-            if (batchDownloadState.isDownloading || audioState.isDownloadingAudio) {
+            val isCancelPending = !batchDownloadState.isDownloading &&
+                audioState.isDownloadingAudio &&
+                !batchDownloadState.lastCancelledMessage.isNullOrBlank()
+            if (batchDownloadState.isDownloading || (audioState.isDownloadingAudio && !isCancelPending)) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                     shape = RoundedCornerShape(14.dp),
@@ -1848,6 +1853,63 @@ fun BatchAudioDownloadSheet(
                     }
                 }
             } else {
+                val cancelledMsg = batchDownloadState.lastCancelledMessage
+                if (!cancelledMsg.isNullOrBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("batch_cancelled_download_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cancel,
+                                contentDescription = "Download cancelado",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (isCancelPending) "Cancelando download..." else "Download cancelado",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = cancelledMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!isCancelPending) {
+                                IconButton(
+                                    onClick = onDismissCancelledMessage,
+                                    modifier = Modifier.testTag("batch_cancelled_dismiss_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Fechar aviso de cancelamento",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 val paused = batchDownloadState.pausedTask
                 if (paused != null && paused.remainingChapterIndices.isNotEmpty()) {
                     val pausedPct = safeProgressPercent(paused.progressFraction)

@@ -191,7 +191,8 @@ data class BatchDownloadState(
     val downloadingBookTitle: String = "",
     val downloadingChapterId: String? = null,
     val queuedCount: Int = 0,
-    val pausedTask: com.example.engine.ResumableBatchChapterTask? = null
+    val pausedTask: com.example.engine.ResumableBatchChapterTask? = null,
+    val lastCancelledMessage: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1824,7 +1825,13 @@ class LuminaViewModel(
                     }
                 )
             } catch (e: CancellationException) {
-                com.example.engine.DownloadNotificationBridge.completeTask(appCtx, taskId)
+                com.example.engine.DownloadNotificationBridge.cancelTask(
+                    context = appCtx,
+                    taskId = taskId,
+                    cancelledTitle = "Download cancelado",
+                    cancelledDetail = "O download do livro da web foi cancelado."
+                )
+                _events.tryEmit(AppEvent.ShowMessage("Download do livro da web cancelado."))
                 _isImporting.value = false
                 _webImportProgress.value = null
                 throw e
@@ -4283,6 +4290,10 @@ class LuminaViewModel(
 
     fun discardPausedBatchAudioDownload() {
         batchAudioCoordinator.discardPausedChapters()
+    }
+
+    fun dismissBatchDownloadCancelledMessage() {
+        batchAudioCoordinator.dismissCancelledMessage()
     }
 
     fun switchTtsEngine(packageName: String) {

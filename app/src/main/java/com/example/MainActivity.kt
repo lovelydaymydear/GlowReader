@@ -2435,6 +2435,7 @@ private fun ReaderTabHost(
         onCancelAndDiscardBatchDownload = bindings.cancelAndDiscardBatchDownload,
         onResumePausedBatchDownload = bindings.resumePausedBatchDownload,
         onDiscardPausedBatchDownload = bindings.discardPausedBatchDownload,
+        onDismissCancelledBatchDownload = bindings.dismissCancelledBatchDownload,
         onCycleSpeechRate = { bindings.cycleSpeechRate(preferences.ttsSpeechRate) },
         onSwitchTtsEngine = bindings.switchTtsEngine,
         onTtsUseMicrosoftOnlineChange = bindings.ttsUseMicrosoftOnlineChange,
@@ -2589,6 +2590,7 @@ private class ReaderHostBindings(
     val cancelAndDiscardBatchDownload: () -> Unit = viewModel::cancelAndDiscardBatchAudioDownload
     val resumePausedBatchDownload: () -> Unit = viewModel::resumePausedBatchAudioDownload
     val discardPausedBatchDownload: () -> Unit = viewModel::discardPausedBatchAudioDownload
+    val dismissCancelledBatchDownload: () -> Unit = viewModel::dismissBatchDownloadCancelledMessage
     fun cycleSpeechRate(currentRate: Float) {
         val nextRate = when {
             currentRate < 1.0f -> 1.0f

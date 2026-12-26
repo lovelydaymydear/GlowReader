@@ -7,7 +7,9 @@ import android.media.MediaFormat
 import android.util.Log
 import com.exemplo.edgetts.native.EdgeTtsNative
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -83,19 +85,41 @@ class MicrosoftTtsClient(private val context: Context) {
     @Volatile
     private var hasSyncedServerClock: Boolean = false
 
+    @Volatile
+    private var lastClockSyncAttemptAtMs: Long = 0L
+
+    private val clockSyncLock = Any()
+
+    private val quickHttpClient by lazy {
+        client.newBuilder()
+            .callTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
     private fun syncServerClockFromHttp(force: Boolean = false) {
         if (hasSyncedServerClock && !force) return
-        runCatching {
-            val req = Request.Builder()
-                .url(VOICES_LIST_URL)
-                .header("User-Agent", EDGE_USER_AGENT)
-                .header("Origin", EDGE_ORIGIN)
-                .header("Cookie", "muid=$currentMuid;")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (updateClockSkewFromResponse(resp)) {
-                    hasSyncedServerClock = true
+        val now = System.currentTimeMillis()
+        if (!force && now - lastClockSyncAttemptAtMs < 15_000L) return
+        synchronized(clockSyncLock) {
+            val innerNow = System.currentTimeMillis()
+            if (hasSyncedServerClock && !force) return
+            if (force && hasSyncedServerClock && innerNow - lastClockSyncAttemptAtMs < 30_000L) return
+            if (!force && innerNow - lastClockSyncAttemptAtMs < 15_000L) return
+            lastClockSyncAttemptAtMs = innerNow
+            runCatching {
+                val req = Request.Builder()
+                    .url(VOICES_LIST_URL)
+                    .header("User-Agent", EDGE_USER_AGENT)
+                    .header("Origin", EDGE_ORIGIN)
+                    .header("Cookie", "muid=$currentMuid;")
+                    .get()
+                    .build()
+                quickHttpClient.newCall(req).execute().use { resp ->
+                    if (updateClockSkewFromResponse(resp)) {
+                        hasSyncedServerClock = true
+                    }
                 }
             }
         }
@@ -191,18 +215,30 @@ class MicrosoftTtsClient(private val context: Context) {
         runCatching { pruneCacheIfLarge() }
 
         if (!hasSyncedServerClock) {
+            currentCoroutineContext().ensureActive()
             syncServerClockFromHttp(force = false)
         }
 
         var res: Result<Pair<ByteArray, List<MsWordBoundary>>> =
             Result.failure(IllegalStateException("Falha ao conectar na voz neural Microsoft."))
+        var sawAuthRejection = false
         for (attempt in 0..2) {
+            currentCoroutineContext().ensureActive()
             if (attempt > 0) {
-                currentMuid = generateMuid()
-                syncServerClockFromHttp(force = true)
-                delay(if (attempt == 1) 240L else 550L)
+                if (sawAuthRejection) {
+                    currentMuid = generateMuid()
+                    syncServerClockFromHttp(force = true)
+                } else if (!hasSyncedServerClock) {
+                    syncServerClockFromHttp(force = false)
+                }
+                delay(if (attempt == 1) 180L else 420L)
             }
-            val attemptRes = withTimeoutOrNull(18_000L) {
+            val attemptTimeoutMs = when (attempt) {
+                0 -> 12_000L
+                1 -> 14_000L
+                else -> 15_000L
+            }
+            val attemptRes = withTimeoutOrNull(attemptTimeoutMs) {
                 executeWebSocketSynthesis(cleanText, safeVoice, safeRate, safePitch)
             } ?: Result.failure(IllegalStateException("Tempo esgotado ao conectar na voz neural Microsoft."))
 
@@ -215,6 +251,12 @@ class MicrosoftTtsClient(private val context: Context) {
                     Result.failure(IllegalStateException("Áudio Microsoft retornou vazio ou inválido."))
                 } else {
                     attemptRes
+                }
+                val errMsg = res.exceptionOrNull()?.message.orEmpty()
+                sawAuthRejection = errMsg.contains("403")
+                // Fail over faster on non-403 timeouts/errors so the downloader doesn't stall ~54s per segment.
+                if (attempt == 1 && !sawAuthRejection) {
+                    break
                 }
             }
         }
@@ -726,7 +768,7 @@ class MicrosoftTtsClient(private val context: Context) {
             }
         }
 
-        fun decodeMp3ToMono48kPcm(mp3File: File): ByteArray? {
+        fun decodeMp3ToMonoShorts(mp3File: File, targetSampleRate: Int = 24000): ShortArray? {
             val decoded = decodeMp3ToRawPcm(mp3File) ?: return null
             val raw = decoded.pcmBytes
             val sampleCount = raw.size / 2
@@ -737,7 +779,7 @@ class MicrosoftTtsClient(private val context: Context) {
             if (monoCount <= 0) return null
             val mono = ShortArray(monoCount)
             if (ch == 1) {
-                for (i in 0 until monoCount) mono[i] = bb.getShort(i * 2)
+                bb.asShortBuffer().get(mono, 0, monoCount)
             } else {
                 for (i in 0 until monoCount) {
                     val l = bb.getShort(i * 4).toInt()
@@ -746,14 +788,17 @@ class MicrosoftTtsClient(private val context: Context) {
                 }
             }
             val srcRate = decoded.sampleRate.coerceAtLeast(8000)
-            val outMono = if (srcRate == 48000) {
+            return if (srcRate == targetSampleRate) {
                 mono
             } else {
-                AudioExportEngine.resampleLinear(mono, srcRate, 48000)
+                AudioExportEngine.resampleLinear(mono, srcRate, targetSampleRate)
             }
+        }
+
+        fun decodeMp3ToMono48kPcm(mp3File: File): ByteArray? {
+            val outMono = decodeMp3ToMonoShorts(mp3File, 48000) ?: return null
             val outBytes = ByteArray(outMono.size * 2)
-            val outBb = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in outMono.indices) outBb.putShort(i * 2, outMono[i])
+            ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(outMono)
             return outBytes
         }
 

@@ -530,6 +530,7 @@ fun ReaderScreen(
     onCancelAndDiscardBatchDownload: () -> Unit = onCancelBatchDownload,
     onResumePausedBatchDownload: () -> Unit = {},
     onDiscardPausedBatchDownload: () -> Unit = {},
+    onDismissCancelledBatchDownload: () -> Unit = {},
     onCycleSpeechRate: () -> Unit,
     onSwitchTtsEngine: (String) -> Unit,
     onTtsUseMicrosoftOnlineChange: (Boolean) -> Unit = {},
@@ -3903,6 +3904,7 @@ fun ReaderScreen(
             onCancelAndDiscardDownload = onCancelAndDiscardBatchDownload,
             onResumePausedDownload = onResumePausedBatchDownload,
             onDiscardPausedDownload = onDiscardPausedBatchDownload,
+            onDismissCancelledMessage = onDismissCancelledBatchDownload,
             onDismiss = { showBatchDownloadSheet = false }
         )
     }
