@@ -25,7 +25,7 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
-          sdkmanager --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" "platform-tools" "build-tools;36.0.0" "platforms;android-36" > /dev/null 2>&1 || true
+          sdkmanager --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1"
 
       - name: Configurar Rust e ferramentas nativas
         uses: dtolnay/rust-toolchain@stable
