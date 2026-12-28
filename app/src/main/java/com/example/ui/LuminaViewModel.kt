@@ -663,20 +663,19 @@ class LuminaViewModel(
         ) {
             ttsManager.setNeuralVoices(prefs.ttsNeuralVoiceId, prefs.ttsNeuralDialogueVoiceId)
         }
-        if (previous == null || previous.ttsOnlineBackend != prefs.ttsOnlineBackend) {
-            ttsManager.setOnlineBackend(prefs.ttsOnlineBackend)
-        }
-        if (prefs.ttsNeuralOfflineEnabled) {
-            if (previous == null || previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled) {
-                ttsManager.setNeuralOfflineEnabled(true)
-            }
-        } else {
-            if (previous == null || previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled) {
-                ttsManager.setNeuralOfflineEnabled(false)
-            }
-            if (previous == null || previous.ttsUseMicrosoftOnline != prefs.ttsUseMicrosoftOnline) {
-                ttsManager.setEngineSource(prefs.ttsUseMicrosoftOnline)
-            }
+        if (previous == null ||
+            previous.ttsOnlineBackend != prefs.ttsOnlineBackend ||
+            previous.ttsNeuralOfflineEnabled != prefs.ttsNeuralOfflineEnabled ||
+            previous.ttsUseMicrosoftOnline != prefs.ttsUseMicrosoftOnline
+        ) {
+            ttsManager.switchTtsSource(
+                microsoftOnline = if (prefs.ttsNeuralOfflineEnabled) false else prefs.ttsUseMicrosoftOnline,
+                neuralOffline = prefs.ttsNeuralOfflineEnabled,
+                onlineBackend = prefs.ttsOnlineBackend,
+                systemEnginePackage = if (!prefs.ttsNeuralOfflineEnabled && !prefs.ttsUseMicrosoftOnline) prefs.ttsEnginePackage else null,
+                preferredAndroidVoice = if (!prefs.ttsNeuralOfflineEnabled && !prefs.ttsUseMicrosoftOnline) prefs.ttsVoiceName else null,
+                initSystemEngineIfNeeded = previous != null
+            )
         }
         if (previous == null || previous.ttsVoiceQuality != prefs.ttsVoiceQuality) {
             ttsManager.setVoiceQuality(prefs.ttsVoiceQuality)
@@ -886,15 +885,18 @@ class LuminaViewModel(
         ttsManager.setDialogueVoiceConfig(profile.ttsDialogueVoiceEnabled, profile.androidDialogueVoiceName)
         ttsManager.setMicrosoftVoices(profile.msNarrationVoiceShortName, profile.msDialogueVoiceShortName)
         ttsManager.setNeuralVoices(profile.ttsNeuralVoiceId, profile.ttsNeuralDialogueVoiceId)
-        ttsManager.setOnlineBackend(profile.ttsOnlineBackend)
-        if (profile.ttsNeuralOfflineEnabled) {
-            ttsManager.setNeuralOfflineEnabled(true)
-        } else {
-            ttsManager.setNeuralOfflineEnabled(false)
-            ttsManager.setEngineSource(profile.ttsUseMicrosoftOnline)
-        }
+        ttsManager.switchTtsSource(
+            microsoftOnline = if (profile.ttsNeuralOfflineEnabled) false else profile.ttsUseMicrosoftOnline,
+            neuralOffline = profile.ttsNeuralOfflineEnabled,
+            onlineBackend = profile.ttsOnlineBackend,
+            systemEnginePackage = if (!profile.ttsNeuralOfflineEnabled && !profile.ttsUseMicrosoftOnline) profile.ttsEnginePackage else null,
+            preferredAndroidVoice = if (!profile.ttsNeuralOfflineEnabled && !profile.ttsUseMicrosoftOnline) profile.ttsVoiceName else null
+        )
         val currentEnginePkg = ttsManager.state.value.activeEnginePackage
-        if (!profile.ttsEnginePackage.isNullOrBlank() && profile.ttsEnginePackage != currentEnginePkg) {
+        if ((profile.ttsNeuralOfflineEnabled || profile.ttsUseMicrosoftOnline) &&
+            !profile.ttsEnginePackage.isNullOrBlank() &&
+            profile.ttsEnginePackage != currentEnginePkg
+        ) {
             ttsManager.initEngine(profile.ttsEnginePackage, profile.ttsVoiceName)
         } else if (!profile.ttsVoiceName.isNullOrBlank()) {
             ttsManager.selectVoice(profile.ttsVoiceName)
@@ -4335,11 +4337,16 @@ class LuminaViewModel(
 
     fun switchTtsEngine(packageName: String) {
         viewModelScope.launch {
+            ttsManager.switchTtsSource(
+                microsoftOnline = false,
+                neuralOffline = false,
+                systemEnginePackage = packageName,
+                preferredAndroidVoice = null,
+                forceReinitSystemEngine = true,
+                resetDialogueVoice = true,
+                dialogueVoiceEnabledOverride = preferences.value.ttsDialogueVoiceEnabled
+            )
             prefsStore.switchToSystemEngine(packageName)
-            ttsManager.setNeuralOfflineEnabled(false)
-            ttsManager.setEngineSource(false)
-            ttsManager.setDialogueVoiceConfig(preferences.value.ttsDialogueVoiceEnabled, null)
-            ttsManager.initEngine(packageName, preferredVoiceName = null)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsEnginePackage = packageName,
@@ -4576,21 +4583,17 @@ class LuminaViewModel(
 
     fun setTtsUseMicrosoftOnline(enabled: Boolean) {
         viewModelScope.launch {
+            val prefs = if (!enabled) prefsStore.preferences.first() else null
+            ttsManager.switchTtsSource(
+                microsoftOnline = enabled,
+                neuralOffline = false,
+                systemEnginePackage = prefs?.ttsEnginePackage,
+                preferredAndroidVoice = prefs?.ttsVoiceName
+            )
             prefsStore.setTtsSourceMode(
                 useOnline = enabled,
                 neuralOfflineEnabled = false
             )
-            ttsManager.setNeuralOfflineEnabled(false)
-            ttsManager.setEngineSource(enabled)
-            if (!enabled) {
-                val prefs = prefsStore.preferences.first()
-                val audioSt = ttsManager.state.value
-                val pkgMismatch = !prefs.ttsEnginePackage.isNullOrBlank() &&
-                    prefs.ttsEnginePackage != audioSt.activeEnginePackage
-                if (!audioSt.isReady || pkgMismatch) {
-                    ttsManager.initEngine(prefs.ttsEnginePackage, prefs.ttsVoiceName)
-                }
-            }
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsUseMicrosoftOnline = enabled,
@@ -4603,14 +4606,16 @@ class LuminaViewModel(
     fun setTtsOnlineBackend(backend: String) {
         val clean = if (backend.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
         viewModelScope.launch {
+            ttsManager.switchTtsSource(
+                microsoftOnline = true,
+                neuralOffline = false,
+                onlineBackend = clean
+            )
             prefsStore.setTtsSourceMode(
                 useOnline = true,
                 onlineBackend = clean,
                 neuralOfflineEnabled = false
             )
-            ttsManager.setNeuralOfflineEnabled(false)
-            ttsManager.setOnlineBackend(clean)
-            ttsManager.setEngineSource(true)
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsOnlineBackend = clean,
@@ -4623,17 +4628,18 @@ class LuminaViewModel(
 
     fun setTtsNeuralOfflineEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            val keepOnline = if (enabled) false else preferences.value.ttsUseMicrosoftOnline
+            val currentPrefs = prefsStore.preferences.first()
+            val keepOnline = if (enabled) false else currentPrefs.ttsUseMicrosoftOnline
+            ttsManager.switchTtsSource(
+                microsoftOnline = keepOnline,
+                neuralOffline = enabled,
+                systemEnginePackage = if (!enabled && !keepOnline) currentPrefs.ttsEnginePackage else null,
+                preferredAndroidVoice = if (!enabled && !keepOnline) currentPrefs.ttsVoiceName else null
+            )
             prefsStore.setTtsSourceMode(
                 useOnline = keepOnline,
                 neuralOfflineEnabled = enabled
             )
-            if (enabled) {
-                ttsManager.setNeuralOfflineEnabled(true)
-            } else {
-                ttsManager.setNeuralOfflineEnabled(false)
-                ttsManager.setEngineSource(keepOnline)
-            }
             saveActiveBookVoiceProfileSnapshot {
                 it.copy(
                     ttsNeuralOfflineEnabled = enabled,

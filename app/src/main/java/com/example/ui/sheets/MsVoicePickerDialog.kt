@@ -67,7 +67,7 @@ fun MsVoicePickerBottomSheet(
     var selectedLangFilter by remember { mutableStateOf("Todos") }
 
     val languageGroups = remember(voices) {
-        val primary = listOf("Todos", "Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano", "Japonês")
+        val primary = listOf("Todos", "Multilíngue", "Português", "Inglês", "Espanhol", "Francês", "Alemão", "Italiano", "Japonês")
         val others = voices.map { it.languageLabelPt.substringBefore(" (") }
             .distinct()
             .filter { it !in primary }
@@ -77,8 +77,12 @@ fun MsVoicePickerBottomSheet(
 
     val filtered = remember(voices, search, selectedLangFilter) {
         voices.filter { v ->
-            val matchesLang = selectedLangFilter == "Todos" ||
-                v.languageLabelPt.startsWith(selectedLangFilter, ignoreCase = true)
+            val matchesLang = when (selectedLangFilter) {
+                "Todos" -> true
+                "Multilíngue" -> v.shortName.contains("Multilingual", ignoreCase = true) ||
+                    v.displayName.contains("Multilíngue", ignoreCase = true)
+                else -> v.languageLabelPt.startsWith(selectedLangFilter, ignoreCase = true)
+            }
             val q = search.trim()
             val matchesSearch = q.isBlank() ||
                 v.displayName.contains(q, ignoreCase = true) ||
@@ -131,7 +135,7 @@ fun MsVoicePickerBottomSheet(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Buscar idioma, país ou nome (ex.: Francisca, pt-PT, Ava)...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text("Buscar idioma ou nome (ex.: Remy, Giuseppe, Ava)...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(scaledIconSize(20.dp))) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),

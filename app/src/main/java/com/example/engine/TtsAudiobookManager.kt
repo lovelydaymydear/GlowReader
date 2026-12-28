@@ -221,6 +221,10 @@ class TtsAudiobookManager(context: Context) {
     private val prefetchSlotCursor = AtomicInteger(0)
     private val enginesRejectingSecondaryPrefetch = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var pendingAndroidIdlePreload: (() -> Unit)? = null
+    @Volatile private var pendingResumeChapterId: String? = null
+    @Volatile private var pendingResumeCharOffset: Int? = null
+    @Volatile private var isInitializingSystemEngine: Boolean = false
+    @Volatile private var initializingEnginePackage: String? = null
     private val segmentMeasuredDurationsMs = ConcurrentHashMap<Int, Long>()
     private var mediaPlayer: MediaPlayer? = null
     private var audioTrack: AudioTrack? = null
@@ -510,8 +514,13 @@ class TtsAudiobookManager(context: Context) {
     private fun resolveActiveCharOffset(): Int {
         val st = _state.value
         val activeRange = st.activeWordRange ?: st.activeSegmentRange
-        if (activeRange != null) return activeRange.first.coerceAtLeast(0)
-        return currentSegments.getOrNull(st.currentSegmentIndex)?.startChar ?: 0
+        return resolveResumeCharOffset(
+            activeChapterId = st.activeChapterId,
+            pendingResumeChapterId = pendingResumeChapterId,
+            pendingResumeCharOffset = pendingResumeCharOffset,
+            activeRangeStart = activeRange?.first,
+            fallbackSegmentStart = currentSegments.getOrNull(st.currentSegmentIndex)?.startChar
+        )
     }
 
     private fun findSegmentIndexForCharOffset(charOffset: Int): Int {
@@ -1390,6 +1399,144 @@ class TtsAudiobookManager(context: Context) {
         bilingualAutoVoice = autoVoice
         translatedMsVoice = translatedMsVoiceShortName.trim().takeIf { it.isNotEmpty() }
         translatedAndroidVoice = translatedAndroidVoiceName.trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun switchTtsSource(
+        microsoftOnline: Boolean,
+        neuralOffline: Boolean,
+        onlineBackend: String? = null,
+        systemEnginePackage: String? = null,
+        preferredAndroidVoice: String? = null,
+        forceReinitSystemEngine: Boolean = false,
+        resetDialogueVoice: Boolean = false,
+        dialogueVoiceEnabledOverride: Boolean? = null,
+        initSystemEngineIfNeeded: Boolean = true
+    ) {
+        val targetNeural = neuralOffline
+        val targetOnline = !neuralOffline && microsoftOnline
+        val targetBackend = onlineBackend?.let {
+            if (it.equals("MICROSOFT", ignoreCase = true)) "MICROSOFT" else "RUST"
+        } ?: ttsOnlineBackend
+        val targetPkgResolved = systemEnginePackage?.trim()?.takeIf { it.isNotBlank() }
+            ?: _state.value.activeEnginePackage
+
+        val sameModeAndBackend = useNeuralOffline == targetNeural &&
+            useMicrosoftOnline == targetOnline &&
+            ttsOnlineBackend == targetBackend
+        val sameDialogueReset = !resetDialogueVoice || androidDialogueVoiceName == null
+        val sameDialogueEnabled = dialogueVoiceEnabledOverride == null ||
+            dialogueVoiceEnabled == dialogueVoiceEnabledOverride
+        if (sameModeAndBackend && sameDialogueReset && sameDialogueEnabled && !forceReinitSystemEngine) {
+            if (targetNeural || targetOnline || !initSystemEngineIfNeeded) {
+                return
+            }
+            val systemReadyOrInitializing = (tts != null && _state.value.isReady &&
+                (targetPkgResolved.isNullOrBlank() || targetPkgResolved == _state.value.activeEnginePackage)) ||
+                (isInitializingSystemEngine && targetPkgResolved == initializingEnginePackage)
+            if (systemReadyOrInitializing) {
+                return
+            }
+        }
+
+        val prevTransition = isTransitioningChapter
+        val curChId = _state.value.activeChapterId
+        val wasPlayingChapter = (_state.value.isPlaying && !isBilingualActive) ||
+            (pendingResumeChapterId != null && pendingResumeChapterId == curChId)
+        val wasPlayingNotes = _notesAudioState.value.isPlaying && notesQueue.isNotEmpty()
+        val activeNoteIdx = _notesAudioState.value.currentIndex
+        val savedOffset = resolveActiveCharOffset()
+
+        if (wasPlayingChapter) {
+            isTransitioningChapter = true
+        }
+        try {
+            if (wasPlayingChapter) {
+                pausePlaybackInternal(abandonFocus = false)
+            }
+            if (wasPlayingNotes) {
+                stopNotesPcmPlayback()
+                runCatching { tts?.stop() }
+            } else if (_notesAudioState.value.isActive) {
+                stopNotesPcmPlayback()
+            }
+            releaseOfflineMediaPlayerIfActive()
+
+            engineSupportsRangeStart = false
+            useNeuralOffline = targetNeural
+            useMicrosoftOnline = targetOnline
+            ttsOnlineBackend = targetBackend
+            if (dialogueVoiceEnabledOverride != null) {
+                dialogueVoiceEnabled = dialogueVoiceEnabledOverride
+            }
+            if (resetDialogueVoice) {
+                androidDialogueVoiceName = null
+            }
+            resetOnlineSessionHealth(resetRustFallback = true)
+            clearNativePrefetchCache()
+            prefetchedMsSegments.clear()
+            resegmentCurrentChapter()
+
+            val targetSegIdx = if (curChId != null && currentSegments.isNotEmpty()) {
+                findSegmentIndexForCharOffset(savedOffset)
+            } else {
+                0
+            }
+            _state.update {
+                it.copy(
+                    isNeuralOfflineMode = targetNeural,
+                    isMicrosoftOnlineMode = targetOnline,
+                    ttsOnlineBackend = targetBackend,
+                    isOfflineAudioMode = false,
+                    statusMessage = null,
+                    totalSegments = currentSegments.size,
+                    currentSegmentIndex = if (curChId != null && currentSegments.isNotEmpty()) {
+                        targetSegIdx
+                    } else {
+                        it.currentSegmentIndex
+                    }
+                )
+            }
+
+            if (!targetNeural && !targetOnline) {
+                val needInit = initSystemEngineIfNeeded && (
+                    forceReinitSystemEngine ||
+                        tts == null ||
+                        !_state.value.isReady ||
+                        (!targetPkgResolved.isNullOrBlank() && targetPkgResolved != _state.value.activeEnginePackage)
+                    )
+                if (needInit) {
+                    val resumeCh = if (wasPlayingChapter && curChId != null) curChId else null
+                    val resumeOff = if (resumeCh != null) savedOffset else null
+                    pendingResumeChapterId = resumeCh
+                    pendingResumeCharOffset = resumeOff
+                    initEngine(
+                        enginePackage = targetPkgResolved,
+                        preferredVoiceName = preferredAndroidVoice,
+                        resumeChapterId = resumeCh,
+                        resumeCharOffset = resumeOff
+                    )
+                } else {
+                    pendingResumeChapterId = null
+                    pendingResumeCharOffset = null
+                    if (wasPlayingChapter && curChId != null && currentSegments.isNotEmpty()) {
+                        playLiveTtsFromSegment(curChId, targetSegIdx)
+                    } else if (wasPlayingNotes && notesQueue.isNotEmpty()) {
+                        speakNoteAtIndex(activeNoteIdx)
+                    }
+                }
+            } else {
+                pendingResumeChapterId = null
+                pendingResumeCharOffset = null
+                if (wasPlayingChapter && curChId != null && currentSegments.isNotEmpty()) {
+                    playLiveTtsFromSegment(curChId, targetSegIdx)
+                } else if (wasPlayingNotes && notesQueue.isNotEmpty()) {
+                    speakNoteAtIndex(activeNoteIdx)
+                }
+            }
+        } finally {
+            isTransitioningChapter = prevTransition
+            syncNotificationState(forceNotify = true)
+        }
     }
 
     fun setEngineSource(microsoftOnline: Boolean) {
@@ -3047,10 +3194,21 @@ class TtsAudiobookManager(context: Context) {
         )
     }
 
-    fun initEngine(enginePackage: String?, preferredVoiceName: String? = null) {
+    fun initEngine(
+        enginePackage: String?,
+        preferredVoiceName: String? = null,
+        resumeChapterId: String? = null,
+        resumeCharOffset: Int? = null
+    ) {
         hasRequestedEngineInit = true
+        if (resumeChapterId != null && resumeCharOffset != null) {
+            pendingResumeChapterId = resumeChapterId
+            pendingResumeCharOffset = resumeCharOffset
+        }
         _state.update { it.copy(isReady = false) }
         val targetPkg = enginePackage?.trim()?.takeIf { it.isNotBlank() }
+        isInitializingSystemEngine = true
+        initializingEnginePackage = targetPkg
         val previousPkg = _state.value.activeEnginePackage
         val samePackageAsBefore = targetPkg == null || targetPkg == previousPkg
         val preservedVoice = preferredVoiceName?.trim()?.takeIf { it.isNotBlank() }
@@ -3153,15 +3311,42 @@ class TtsAudiobookManager(context: Context) {
                             statusMessage = null
                         )
                     }
+                    if (createdEngineHolder[0] !== tts) {
+                        return@OnInitListener
+                    }
+                    isInitializingSystemEngine = false
+                    initializingEnginePackage = null
                     val deferredPreload = pendingAndroidIdlePreload
                     pendingAndroidIdlePreload = null
                     if (deferredPreload != null && preloadChaptersEnabled && !useMicrosoftOnline && !useNeuralOffline) {
                         scope.launch { deferredPreload.invoke() }
                     }
-                    if (_notesAudioState.value.isPlaying && notesQueue.isNotEmpty() && !useMicrosoftOnline && !useNeuralOffline) {
+                    val rChId = pendingResumeChapterId
+                    val rOffset = pendingResumeCharOffset
+                    if (!useMicrosoftOnline && !useNeuralOffline &&
+                        rChId != null && rOffset != null &&
+                        _state.value.activeChapterId == rChId &&
+                        currentSegments.isNotEmpty()
+                    ) {
+                        pendingResumeChapterId = null
+                        pendingResumeCharOffset = null
+                        scope.launch(Dispatchers.Main.immediate) {
+                            if (!useMicrosoftOnline && !useNeuralOffline &&
+                                _state.value.activeChapterId == rChId &&
+                                currentSegments.isNotEmpty()
+                            ) {
+                                val targetSegIdx = findSegmentIndexForCharOffset(rOffset)
+                                playLiveTtsFromSegment(rChId, targetSegIdx)
+                            }
+                        }
+                    } else if (_notesAudioState.value.isPlaying && notesQueue.isNotEmpty() && !useMicrosoftOnline && !useNeuralOffline) {
                         speakNoteAtIndex(_notesAudioState.value.currentIndex)
                     }
                 }.onFailure { err ->
+                    if (createdEngineHolder[0] === tts || tts == null) {
+                        isInitializingSystemEngine = false
+                        initializingEnginePackage = null
+                    }
                     Log.e(TAG, "TTS post-init configuration error", err)
                     _state.update {
                         it.copy(
@@ -3172,6 +3357,10 @@ class TtsAudiobookManager(context: Context) {
                     }
                 }
             } else {
+                if (createdEngineHolder[0] === tts || tts == null) {
+                    isInitializingSystemEngine = false
+                    initializingEnginePackage = null
+                }
                 Log.e(TAG, "TTS initialization failed with status $status (pkg=$targetPkg)")
                 _state.update {
                     it.copy(
@@ -3312,7 +3501,12 @@ class TtsAudiobookManager(context: Context) {
                 resumeOfflineMediaPlayer()
                 return
             }
-            if (currentSegments.isNotEmpty() && current.activeSegmentRange != null && current.currentSegmentIndex in currentSegments.indices) {
+            if (shouldResumeAtCurrentSegment(
+                    segmentCount = currentSegments.size,
+                    currentSegmentIndex = current.currentSegmentIndex,
+                    hasActiveSegmentRange = current.activeSegmentRange != null
+                )
+            ) {
                 playLiveTtsFromSegment(chapterId, current.currentSegmentIndex)
                 return
             }
@@ -3492,6 +3686,8 @@ class TtsAudiobookManager(context: Context) {
 
     fun pausePlayback() {
         pausedByTransientFocusLoss = false
+        pendingResumeChapterId = null
+        pendingResumeCharOffset = null
         pausePlaybackInternal(abandonFocus = true)
     }
 
@@ -3541,6 +3737,8 @@ class TtsAudiobookManager(context: Context) {
 
     fun stopAllPlayback() {
         playbackGeneration++
+        pendingResumeChapterId = null
+        pendingResumeCharOffset = null
         cancelLiveStallWatchdog()
         msPlaybackJob?.cancel()
         stopPreviewAudio()
@@ -4713,6 +4911,10 @@ class TtsAudiobookManager(context: Context) {
     ) {
         resetOnlineSessionHealth(resetRustFallback = false)
         if (currentText != text || _state.value.activeChapterId != chapterId || currentExcludedMediaRanges != mediaRanges) {
+            if (_state.value.activeChapterId != chapterId) {
+                pendingResumeChapterId = null
+                pendingResumeCharOffset = null
+            }
             currentText = text
             currentExcludedMediaRanges = mediaRanges
             segmentMeasuredDurationsMs.clear()
@@ -4876,8 +5078,6 @@ class TtsAudiobookManager(context: Context) {
                     _state.update {
                         it.copy(
                             isPlaying = false,
-                            activeSegmentRange = null,
-                            activeWordRange = null,
                             statusMessage = msg
                         )
                     }
@@ -4892,8 +5092,6 @@ class TtsAudiobookManager(context: Context) {
             _state.update {
                 it.copy(
                     isPlaying = false,
-                    activeSegmentRange = null,
-                    activeWordRange = null,
                     statusMessage = "Motor de voz TTS indisponível neste dispositivo."
                 )
             }
@@ -4925,8 +5123,6 @@ class TtsAudiobookManager(context: Context) {
             _state.update {
                 it.copy(
                     isPlaying = false,
-                    activeSegmentRange = null,
-                    activeWordRange = null,
                     statusMessage = msg
                 )
             }
@@ -8350,6 +8546,31 @@ class TtsAudiobookManager(context: Context) {
         private const val NATIVE_PCM_SAMPLE_RATE = 48000
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
         private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
+
+        internal fun shouldResumeAtCurrentSegment(
+            segmentCount: Int,
+            currentSegmentIndex: Int,
+            hasActiveSegmentRange: Boolean
+        ): Boolean = segmentCount > 0 &&
+            currentSegmentIndex in 0 until segmentCount &&
+            (hasActiveSegmentRange || currentSegmentIndex > 0)
+
+        internal fun resolveResumeCharOffset(
+            activeChapterId: String?,
+            pendingResumeChapterId: String?,
+            pendingResumeCharOffset: Int?,
+            activeRangeStart: Int?,
+            fallbackSegmentStart: Int?
+        ): Int {
+            if (pendingResumeChapterId != null &&
+                pendingResumeChapterId == activeChapterId &&
+                pendingResumeCharOffset != null
+            ) {
+                return pendingResumeCharOffset.coerceAtLeast(0)
+            }
+            if (activeRangeStart != null) return activeRangeStart.coerceAtLeast(0)
+            return (fallbackSegmentStart ?: 0).coerceAtLeast(0)
+        }
 
         internal fun resolveNotesVoiceRouteStatic(
             neuralEnabled: Boolean,
