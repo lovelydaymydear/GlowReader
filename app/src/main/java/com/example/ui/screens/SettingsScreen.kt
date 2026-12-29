@@ -264,7 +264,10 @@ fun SettingsScreen(
     onCloudSyncHistoryChange: (Boolean) -> Unit = {},
     onSignInClick: () -> Unit,
     onSignOut: () -> Unit,
-    onDeleteAccount: () -> Unit = {}
+    onDeleteAccount: () -> Unit = {},
+    onOpenWebDavSync: () -> Unit = {},
+    onExportJsonBackup: () -> Unit = {},
+    onImportJsonBackup: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
@@ -2786,6 +2789,55 @@ fun SettingsScreen(
                                     text = "Conectar com o Google (Opcional)",
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+                        }
+
+                        HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+                        Text(
+                            text = "Sincronização alternativa (sem Google)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Use WebDAV (Koofr, Nextcloud, pCloud, InfiniCLOUD ou servidor próprio) ou exporte/importe um ficheiro JSON.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onOpenWebDavSync,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_webdav_sync_button")
+                        ) {
+                            Icon(Icons.Rounded.CloudQueue, contentDescription = null, tint = theme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Configurar / sincronizar WebDAV")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onExportJsonBackup,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_export_json_button")
+                            ) {
+                                Text("Exportar JSON", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onImportJsonBackup,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_import_json_button")
+                            ) {
+                                Text("Importar JSON", maxLines = 1)
                             }
                         }
                     }

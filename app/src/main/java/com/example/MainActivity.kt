@@ -148,6 +148,7 @@ import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.GoogleAccountSheet
 import com.example.ui.sheets.NeuralVoiceActions
 import com.example.ui.sheets.PlayerSpeechSynthesisSheet
+import com.example.ui.sheets.WebDavSyncDialog
 import com.example.ui.requestGoogleIdToken
 import com.example.ui.signOutUser
 import com.example.ui.theme.AppNavIconSet
@@ -515,6 +516,8 @@ private fun LuminaMainShell(
     }
     var exportSheetBook by remember { mutableStateOf<BookEntity?>(null) }
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
+    val webDavState by viewModel.webDavState.collectAsStateWithLifecycle()
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val books by viewModel.books.collectAsStateWithLifecycle()
@@ -1356,6 +1359,13 @@ private fun LuminaMainShell(
                                                         signOutUser(credentialManager, scope)
                                                     }
                                                 )
+                                            },
+                                            onOpenWebDavSync = { showWebDavDialog = true },
+                                            onExportJsonBackup = {
+                                                exportLocalBackupLauncher.launch("glowreader-backup.json")
+                                            },
+                                            onImportJsonBackup = {
+                                                importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                             }
                                         )
                                     }
@@ -1574,7 +1584,28 @@ private fun LuminaMainShell(
                     }
                 )
             },
+            onOpenWebDavSync = { showWebDavDialog = true },
+            onExportJsonBackup = {
+                exportLocalBackupLauncher.launch("glowreader-backup.json")
+            },
+            onImportJsonBackup = {
+                importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
             onDismiss = { showAccountSheet = false }
+        )
+    }
+
+    if (showWebDavDialog) {
+        WebDavSyncDialog(
+            state = webDavState,
+            onSaveAndSync = { url, user, pass, file ->
+                viewModel.saveAndSyncWebDav(url, user, pass, file)
+            },
+            onTestConnection = { url, user, pass, file ->
+                viewModel.testWebDavConnection(url, user, pass, file)
+            },
+            onClearConfig = { viewModel.clearWebDavConfig() },
+            onDismiss = { showWebDavDialog = false }
         )
     }
 
@@ -2782,7 +2813,10 @@ private fun SettingsTabHost(
     onRequestNotifPermission: () -> Unit,
     onRequestSignIn: () -> Unit,
     onSignOut: () -> Unit,
-    onDeleteAccount: () -> Unit
+    onDeleteAccount: () -> Unit,
+    onOpenWebDavSync: () -> Unit = {},
+    onExportJsonBackup: () -> Unit = {},
+    onImportJsonBackup: () -> Unit = {}
 ) {
     val totalOfflineAudioBytes by viewModel.totalOfflineAudioBytes.collectAsStateWithLifecycle()
     SettingsScreen(
@@ -2899,6 +2933,9 @@ private fun SettingsTabHost(
         onCloudSyncHistoryChange = { enabled -> viewModel.setCloudSyncHistoryEnabled(enabled) },
         onSignInClick = onRequestSignIn,
         onSignOut = onSignOut,
-        onDeleteAccount = onDeleteAccount
+        onDeleteAccount = onDeleteAccount,
+        onOpenWebDavSync = onOpenWebDavSync,
+        onExportJsonBackup = onExportJsonBackup,
+        onImportJsonBackup = onImportJsonBackup
     )
 }

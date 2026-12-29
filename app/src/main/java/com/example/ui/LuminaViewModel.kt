@@ -49,6 +49,11 @@ import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.DeleteAccountResult
 import com.example.data.remote.SmartIndexEntry
+import com.example.data.remote.WebDavConfig
+import com.example.data.remote.WebDavConfigStore
+import com.example.data.remote.WebDavSyncClient
+import com.example.data.remote.WebDavUiState
+import com.example.data.remote.WebDavUrlValidator
 import com.example.data.remote.friendlyFirestoreSyncMessage
 import com.example.data.remote.shouldTryRestFallback
 import com.example.engine.AudioExportEngine
@@ -497,6 +502,23 @@ class LuminaViewModel(
 
     private val _isDeletingAccount = MutableStateFlow(false)
     val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
+    private val webDavConfigStore by lazy { WebDavConfigStore(ttsManager.appContext) }
+    private val webDavClient by lazy { WebDavSyncClient() }
+    private val _webDavState = MutableStateFlow(loadInitialWebDavState())
+    val webDavState: StateFlow<WebDavUiState> = _webDavState.asStateFlow()
+
+    private fun loadInitialWebDavState(): WebDavUiState {
+        val saved = runCatching { webDavConfigStore.load() }.getOrNull()
+        val lastSync = runCatching { webDavConfigStore.loadLastSyncAt() }.getOrNull()
+        return WebDavUiState(
+            configured = saved != null,
+            serverUrl = saved?.serverUrl.orEmpty(),
+            username = saved?.username.orEmpty(),
+            remoteFileName = saved?.remoteFileName ?: WebDavConfig.DEFAULT_FILE_NAME,
+            lastSyncAtMillis = lastSync
+        )
+    }
 
     private val _readerTextUndoStack = MutableStateFlow<List<ReaderTextUndoEntry>>(emptyList())
     val canUndoReaderTextEdit: StateFlow<Boolean> = combine(_readerTextUndoStack, _activeBookId) { stack, bookId ->
@@ -5675,26 +5697,89 @@ class LuminaViewModel(
         }
     }
 
+    private suspend fun buildLocalBackupPayload(): com.example.engine.LocalBackupPayload {
+        val prefs = preferences.value
+        val localBooks = dao.observeBooks().first()
+        return com.example.engine.LocalBackupPayload(
+            version = com.example.engine.LocalBackupPayload.CURRENT_VERSION,
+            exportedAtMillis = System.currentTimeMillis(),
+            books = localBooks.map { b ->
+                com.example.engine.LocalBackupBookProgress(
+                    id = b.id,
+                    title = b.title,
+                    author = b.author,
+                    format = b.format,
+                    coverColorHex = b.coverColorHex,
+                    sourceUrl = b.sourceUrl,
+                    collectionTag = b.collectionTag,
+                    totalChapters = b.totalChapters,
+                    currentChapterIndex = b.currentChapterIndex,
+                    currentCharOffset = b.currentCharOffset,
+                    progressPercent = b.progressPercent,
+                    lastReadAtMillis = b.lastReadAtMillis
+                )
+            },
+            sessions = dao.observeAllReadingSessions().first(),
+            bookMeta = dao.observeAllBookReadingMeta().first(),
+            reminders = dao.observeAllReadingReminders().first(),
+            highlights = dao.observeAllHighlights().first(),
+            bookmarks = dao.observeAllBookmarks().first(),
+            goalSettings = com.example.engine.LocalBackupGoalSettings(
+                dailyGoalMinutes = prefs.readingDailyGoalMinutes,
+                dailyGoalChapters = prefs.readingDailyGoalChapters,
+                goalUnit = prefs.readingGoalUnit,
+                restDaysMask = prefs.readingRestDaysMask,
+                restDateKeys = prefs.readingRestDateKeys,
+                annualGoalBooks = prefs.annualReadingGoalBooks
+            )
+        )
+    }
+
+    private suspend fun applyLocalBackupPayload(payload: com.example.engine.LocalBackupPayload): Int {
+        var updatedBooks = 0
+        payload.books.forEach { remoteBook ->
+            val existing = dao.getBookById(remoteBook.id)
+            if (existing != null && remoteBook.lastReadAtMillis > existing.lastReadAtMillis) {
+                dao.updateProgress(
+                    bookId = existing.id,
+                    chapterIndex = remoteBook.currentChapterIndex.coerceIn(0, (existing.totalChapters - 1).coerceAtLeast(0)),
+                    charOffset = remoteBook.currentCharOffset.coerceAtLeast(0),
+                    progress = remoteBook.progressPercent.coerceIn(0.0, 1.0),
+                    timestamp = remoteBook.lastReadAtMillis
+                )
+                if (remoteBook.collectionTag.isNotBlank() && remoteBook.collectionTag != existing.collectionTag) {
+                    dao.updateCollectionTag(existing.id, remoteBook.collectionTag)
+                }
+                updatedBooks++
+            }
+        }
+        payload.sessions.forEach { dao.upsertReadingSession(it) }
+        payload.bookMeta.forEach { dao.upsertBookReadingMeta(it) }
+        payload.reminders.forEach { dao.upsertReadingReminder(it) }
+        payload.highlights.forEach { dao.upsertHighlight(it) }
+        payload.bookmarks.forEach { dao.upsertBookmark(it) }
+        payload.goalSettings?.let { g ->
+            prefsStore.restoreReadingHabitPreferences(
+                dailyGoalMinutes = g.dailyGoalMinutes,
+                dailyGoalChapters = g.dailyGoalChapters,
+                goalUnit = g.goalUnit,
+                restDaysMask = g.restDaysMask,
+                restDateKeys = g.restDateKeys,
+                annualGoalBooks = g.annualGoalBooks
+            )
+        }
+        ReadingReminderScheduler.rescheduleAll(
+            ttsManager.appContext,
+            dao.getAllEnabledReadingReminders()
+        )
+        return updatedBooks
+    }
+
     fun exportLocalBackupToUri(destinationUri: Uri) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val prefs = preferences.value
-                    val payload = com.example.engine.LocalBackupPayload(
-                        sessions = dao.observeAllReadingSessions().first(),
-                        bookMeta = dao.observeAllBookReadingMeta().first(),
-                        reminders = dao.observeAllReadingReminders().first(),
-                        highlights = dao.observeAllHighlights().first(),
-                        bookmarks = dao.observeAllBookmarks().first(),
-                        goalSettings = com.example.engine.LocalBackupGoalSettings(
-                            dailyGoalMinutes = prefs.readingDailyGoalMinutes,
-                            dailyGoalChapters = prefs.readingDailyGoalChapters,
-                            goalUnit = prefs.readingGoalUnit,
-                            restDaysMask = prefs.readingRestDaysMask,
-                            restDateKeys = prefs.readingRestDateKeys,
-                            annualGoalBooks = prefs.annualReadingGoalBooks
-                        )
-                    )
+                    val payload = buildLocalBackupPayload()
                     val json = com.example.engine.LocalBackupEngine.encodeToJson(payload)
                     ttsManager.appContext.contentResolver.openOutputStream(destinationUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
                         writer.write(json)
@@ -5705,7 +5790,7 @@ class LuminaViewModel(
             result.onSuccess { p ->
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Backup exportado: ${p.sessions.size} sessões, ${p.reminders.size} lembretes e ${p.highlights.size} destaques."
+                        "Backup exportado: ${p.books.size} livros, ${p.highlights.size} destaques e ${p.sessions.size} sessões."
                     )
                 )
             }.onFailure { err ->
@@ -5723,36 +5808,163 @@ class LuminaViewModel(
                         ?.use { it.readText() }
                         ?: error("Não foi possível ler o arquivo selecionado.")
                     val payload = com.example.engine.LocalBackupEngine.decodeFromJson(rawJson).getOrThrow()
-                    payload.sessions.forEach { dao.upsertReadingSession(it) }
-                    payload.bookMeta.forEach { dao.upsertBookReadingMeta(it) }
-                    payload.reminders.forEach { dao.upsertReadingReminder(it) }
-                    payload.highlights.forEach { dao.upsertHighlight(it) }
-                    payload.bookmarks.forEach { dao.upsertBookmark(it) }
-                    payload.goalSettings?.let { g ->
-                        prefsStore.restoreReadingHabitPreferences(
-                            dailyGoalMinutes = g.dailyGoalMinutes,
-                            dailyGoalChapters = g.dailyGoalChapters,
-                            goalUnit = g.goalUnit,
-                            restDaysMask = g.restDaysMask,
-                            restDateKeys = g.restDateKeys,
-                            annualGoalBooks = g.annualGoalBooks
-                        )
-                    }
-                    ReadingReminderScheduler.rescheduleAll(
-                        ttsManager.appContext,
-                        dao.getAllEnabledReadingReminders()
-                    )
-                    payload
+                    val updatedBooks = applyLocalBackupPayload(payload)
+                    payload to updatedBooks
                 }
             }
-            result.onSuccess { p ->
+            result.onSuccess { (p, updatedBooks) ->
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Backup restaurado: ${p.sessions.size} sessões, ${p.reminders.size} lembretes e ${p.highlights.size} destaques."
+                        "Backup restaurado: $updatedBooks livros atualizados, ${p.highlights.size} destaques e ${p.sessions.size} sessões."
                     )
                 )
             }.onFailure { err ->
                 _events.emit(AppEvent.ShowMessage("Backup inválido: ${err.message ?: "erro ao restaurar"}"))
+            }
+        }
+    }
+
+    private fun resolveWebDavConfig(
+        serverUrl: String,
+        username: String,
+        password: String,
+        fileName: String
+    ): Result<WebDavConfig> = runCatching {
+        val trimmedUrl = serverUrl.trim().trimEnd('/')
+        val trimmedUser = username.trim()
+        require(trimmedUrl.isNotBlank()) { "Informe o URL do servidor WebDAV." }
+        require(trimmedUser.isNotBlank()) { "Informe o utilizador WebDAV." }
+        val resolvedPassword = password.ifBlank {
+            webDavConfigStore.load()?.password.orEmpty()
+        }
+        require(resolvedPassword.isNotBlank()) { "Informe a palavra-passe WebDAV." }
+        val safeFile = WebDavUrlValidator.sanitizeFileName(fileName)
+        // Validate URL format & HTTPS policy up front.
+        WebDavUrlValidator.buildTargetFileUrl(trimmedUrl, safeFile).getOrThrow()
+        WebDavConfig(
+            serverUrl = trimmedUrl,
+            username = trimmedUser,
+            password = resolvedPassword,
+            remoteFileName = safeFile
+        )
+    }
+
+    fun testWebDavConnection(
+        serverUrl: String,
+        username: String,
+        password: String,
+        fileName: String
+    ) {
+        if (_webDavState.value.isSyncing) return
+        val config = resolveWebDavConfig(serverUrl, username, password, fileName).getOrElse { err ->
+            _webDavState.value = _webDavState.value.copy(
+                lastError = err.message ?: "Configuração WebDAV inválida.",
+                lastSuccessMessage = null
+            )
+            return
+        }
+        _webDavState.value = _webDavState.value.copy(
+            isSyncing = true,
+            lastError = null,
+            lastSuccessMessage = null
+        )
+        viewModelScope.launch {
+            val res = webDavClient.testConnection(config)
+            res.onSuccess {
+                _webDavState.value = _webDavState.value.copy(
+                    isSyncing = false,
+                    serverUrl = config.serverUrl,
+                    username = config.username,
+                    remoteFileName = config.remoteFileName,
+                    lastError = null,
+                    lastSuccessMessage = "Ligação WebDAV validada com sucesso."
+                )
+            }.onFailure { err ->
+                _webDavState.value = _webDavState.value.copy(
+                    isSyncing = false,
+                    lastError = err.message ?: "Falha ao testar ligação WebDAV.",
+                    lastSuccessMessage = null
+                )
+            }
+        }
+    }
+
+    fun saveAndSyncWebDav(
+        serverUrl: String,
+        username: String,
+        password: String,
+        fileName: String
+    ) {
+        if (_webDavState.value.isSyncing) return
+        val config = resolveWebDavConfig(serverUrl, username, password, fileName).getOrElse { err ->
+            _webDavState.value = _webDavState.value.copy(
+                lastError = err.message ?: "Configuração WebDAV inválida.",
+                lastSuccessMessage = null
+            )
+            return
+        }
+        runCatching { webDavConfigStore.save(config) }.onFailure { err ->
+            _webDavState.value = _webDavState.value.copy(
+                lastError = "Não foi possível guardar credenciais: ${err.message}",
+                lastSuccessMessage = null
+            )
+            return
+        }
+        _webDavState.value = _webDavState.value.copy(
+            configured = true,
+            serverUrl = config.serverUrl,
+            username = config.username,
+            remoteFileName = config.remoteFileName,
+            lastError = null,
+            lastSuccessMessage = null
+        )
+        performWebDavSync(config)
+    }
+
+    fun clearWebDavConfig() {
+        runCatching { webDavConfigStore.clear() }
+        _webDavState.value = WebDavUiState(lastSuccessMessage = "Configuração WebDAV removida.")
+    }
+
+    private fun performWebDavSync(config: WebDavConfig) {
+        _webDavState.value = _webDavState.value.copy(
+            isSyncing = true,
+            lastError = null,
+            lastSuccessMessage = null
+        )
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val localPayload = buildLocalBackupPayload()
+                    val remotePayload = webDavClient.downloadBackup(config).getOrThrow()
+                    val merged = if (remotePayload != null) {
+                        com.example.engine.LocalBackupEngine.mergePayloads(localPayload, remotePayload)
+                    } else {
+                        localPayload
+                    }
+                    val updatedBooks = if (remotePayload != null) applyLocalBackupPayload(merged) else 0
+                    webDavClient.uploadBackup(config, merged).getOrThrow()
+                    val now = System.currentTimeMillis()
+                    webDavConfigStore.saveLastSyncAt(now)
+                    Triple(merged, updatedBooks, now)
+                }
+            }
+            res.onSuccess { (merged, updatedBooks, now) ->
+                val msg = "Sincronizado via WebDAV: ${merged.books.size} livros ($updatedBooks atualizados), ${merged.highlights.size} destaques e ${merged.sessions.size} sessões."
+                _webDavState.value = _webDavState.value.copy(
+                    configured = true,
+                    isSyncing = false,
+                    lastSyncAtMillis = now,
+                    lastError = null,
+                    lastSuccessMessage = msg
+                )
+                _events.emit(AppEvent.ShowMessage("Sincronização WebDAV concluída."))
+            }.onFailure { err ->
+                _webDavState.value = _webDavState.value.copy(
+                    isSyncing = false,
+                    lastError = err.message ?: "Falha na sincronização WebDAV.",
+                    lastSuccessMessage = null
+                )
             }
         }
     }

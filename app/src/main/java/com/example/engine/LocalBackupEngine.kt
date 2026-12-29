@@ -17,9 +17,25 @@ data class LocalBackupGoalSettings(
     val annualGoalBooks: Int
 )
 
+data class LocalBackupBookProgress(
+    val id: String,
+    val title: String,
+    val author: String,
+    val format: String,
+    val coverColorHex: String = "#1B2238",
+    val sourceUrl: String? = null,
+    val collectionTag: String = "Todos",
+    val totalChapters: Int = 1,
+    val currentChapterIndex: Int = 0,
+    val currentCharOffset: Int = 0,
+    val progressPercent: Double = 0.0,
+    val lastReadAtMillis: Long = 0L
+)
+
 data class LocalBackupPayload(
     val version: Int = CURRENT_VERSION,
     val exportedAtMillis: Long = System.currentTimeMillis(),
+    val books: List<LocalBackupBookProgress> = emptyList(),
     val sessions: List<ReadingSessionEntity> = emptyList(),
     val bookMeta: List<BookReadingMetaEntity> = emptyList(),
     val reminders: List<ReadingReminderEntity> = emptyList(),
@@ -28,11 +44,92 @@ data class LocalBackupPayload(
     val goalSettings: LocalBackupGoalSettings? = null
 ) {
     companion object {
-        const val CURRENT_VERSION = 1
+        const val CURRENT_VERSION = 2
     }
 }
 
 object LocalBackupEngine {
+
+    fun mergePayloads(
+        local: LocalBackupPayload,
+        remote: LocalBackupPayload
+    ): LocalBackupPayload {
+        val booksById = LinkedHashMap<String, LocalBackupBookProgress>()
+        (local.books + remote.books).forEach { candidate ->
+            val existing = booksById[candidate.id]
+            if (existing == null) {
+                booksById[candidate.id] = candidate
+            } else {
+                val winner = if (candidate.lastReadAtMillis >= existing.lastReadAtMillis) candidate else existing
+                val other = if (winner === candidate) existing else candidate
+                booksById[candidate.id] = winner.copy(
+                    sourceUrl = winner.sourceUrl?.takeIf { it.isNotBlank() } ?: other.sourceUrl,
+                    collectionTag = winner.collectionTag.takeIf { it.isNotBlank() } ?: other.collectionTag
+                )
+            }
+        }
+
+        val sessionsById = LinkedHashMap<String, ReadingSessionEntity>()
+        (local.sessions + remote.sessions).forEach { candidate ->
+            val existing = sessionsById[candidate.id]
+            if (existing == null ||
+                candidate.endedAtMillis > existing.endedAtMillis ||
+                (candidate.endedAtMillis == existing.endedAtMillis && candidate.durationSeconds > existing.durationSeconds)
+            ) {
+                sessionsById[candidate.id] = candidate
+            }
+        }
+
+        val metaByBookId = LinkedHashMap<String, BookReadingMetaEntity>()
+        (local.bookMeta + remote.bookMeta).forEach { candidate ->
+            val existing = metaByBookId[candidate.bookId]
+            if (existing == null || candidate.updatedAtMillis >= existing.updatedAtMillis) {
+                metaByBookId[candidate.bookId] = candidate
+            }
+        }
+
+        val remindersById = LinkedHashMap<String, ReadingReminderEntity>()
+        (local.reminders + remote.reminders).forEach { candidate ->
+            val existing = remindersById[candidate.id]
+            if (existing == null || candidate.updatedAtMillis >= existing.updatedAtMillis) {
+                remindersById[candidate.id] = candidate
+            }
+        }
+
+        val highlightsById = LinkedHashMap<String, HighlightEntity>()
+        (local.highlights + remote.highlights).forEach { candidate ->
+            val existing = highlightsById[candidate.id]
+            if (existing == null || candidate.createdAtMillis >= existing.createdAtMillis) {
+                highlightsById[candidate.id] = candidate
+            }
+        }
+
+        val bookmarksById = LinkedHashMap<String, BookmarkEntity>()
+        (local.bookmarks + remote.bookmarks).forEach { candidate ->
+            val existing = bookmarksById[candidate.id]
+            if (existing == null || candidate.createdAtMillis >= existing.createdAtMillis) {
+                bookmarksById[candidate.id] = candidate
+            }
+        }
+
+        val mergedGoals = if (remote.exportedAtMillis >= local.exportedAtMillis) {
+            remote.goalSettings ?: local.goalSettings
+        } else {
+            local.goalSettings ?: remote.goalSettings
+        }
+
+        return LocalBackupPayload(
+            version = LocalBackupPayload.CURRENT_VERSION,
+            exportedAtMillis = maxOf(System.currentTimeMillis(), local.exportedAtMillis, remote.exportedAtMillis),
+            books = booksById.values.toList(),
+            sessions = sessionsById.values.toList(),
+            bookMeta = metaByBookId.values.toList(),
+            reminders = remindersById.values.toList(),
+            highlights = highlightsById.values.toList(),
+            bookmarks = bookmarksById.values.toList(),
+            goalSettings = mergedGoals
+        )
+    }
 
     fun encodeToJson(payload: LocalBackupPayload): String {
         val root = JSONObject()
@@ -53,6 +150,27 @@ object LocalBackupEngine {
                 }
             )
         }
+
+        val booksArr = JSONArray()
+        payload.books.forEach { b ->
+            booksArr.put(
+                JSONObject().apply {
+                    put("id", b.id)
+                    put("title", b.title)
+                    put("author", b.author)
+                    put("format", b.format)
+                    put("coverColorHex", b.coverColorHex)
+                    if (!b.sourceUrl.isNullOrBlank()) put("sourceUrl", b.sourceUrl)
+                    put("collectionTag", b.collectionTag)
+                    put("totalChapters", b.totalChapters.coerceAtLeast(1))
+                    put("currentChapterIndex", b.currentChapterIndex.coerceAtLeast(0))
+                    put("currentCharOffset", b.currentCharOffset.coerceAtLeast(0))
+                    put("progressPercent", b.progressPercent.coerceIn(0.0, 1.0))
+                    put("lastReadAtMillis", b.lastReadAtMillis.coerceAtLeast(0L))
+                }
+            )
+        }
+        root.put("books", booksArr)
 
         val sessionsArr = JSONArray()
         payload.sessions.forEach { s ->
@@ -158,6 +276,33 @@ object LocalBackupEngine {
         val root = JSONObject(trimmed)
         val version = root.optInt("version", 1)
         require(version in 1..10) { "Versão de backup não suportada ($version)." }
+
+        val books = buildList {
+            val arr = root.optJSONArray("books") ?: return@buildList
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                if (id.isEmpty()) continue
+                add(
+                    LocalBackupBookProgress(
+                        id = id,
+                        title = o.optString("title").trim().ifBlank { "Livro" },
+                        author = o.optString("author").trim(),
+                        format = o.optString("format").trim().ifBlank { "EPUB" },
+                        coverColorHex = o.optString("coverColorHex").trim().ifBlank { "#1B2238" },
+                        sourceUrl = o.optString("sourceUrl").takeIf { it.isNotBlank() },
+                        collectionTag = o.optString("collectionTag").trim().ifBlank { "Todos" },
+                        totalChapters = o.optInt("totalChapters", 1).coerceAtLeast(1),
+                        currentChapterIndex = o.optInt("currentChapterIndex", 0).coerceAtLeast(0),
+                        currentCharOffset = o.optInt("currentCharOffset", 0).coerceAtLeast(0),
+                        progressPercent = o.optDouble("progressPercent", 0.0).let {
+                            if (it.isNaN() || it.isInfinite()) 0.0 else it.coerceIn(0.0, 1.0)
+                        },
+                        lastReadAtMillis = o.optLong("lastReadAtMillis", 0L).coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
 
         val goalSettings = root.optJSONObject("goalSettings")?.let { g ->
             val restArr = g.optJSONArray("restDateKeys")
@@ -305,6 +450,7 @@ object LocalBackupEngine {
         LocalBackupPayload(
             version = version,
             exportedAtMillis = root.optLong("exportedAtMillis", System.currentTimeMillis()),
+            books = books,
             sessions = sessions,
             bookMeta = bookMeta,
             reminders = reminders,

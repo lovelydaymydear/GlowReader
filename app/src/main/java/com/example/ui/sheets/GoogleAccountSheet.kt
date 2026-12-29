@@ -88,6 +88,9 @@ fun GoogleAccountSheet(
     onOpenCloudSettings: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit = {},
+    onOpenWebDavSync: () -> Unit = {},
+    onExportJsonBackup: () -> Unit = {},
+    onImportJsonBackup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
@@ -563,6 +566,96 @@ fun GoogleAccountSheet(
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1
                     )
+                }
+            }
+
+            HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Alternativa sem Google",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = theme.onSurface
+                )
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenWebDavSync()
+                    },
+                    enabled = !isDeletingAccount,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("account_sheet_webdav_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Sincronizar via WebDAV (Koofr/Nextcloud)",
+                        color = theme.onSurface,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onExportJsonBackup()
+                        },
+                        enabled = !isDeletingAccount,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, theme.glassBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("account_sheet_export_json_btn")
+                    ) {
+                        Text(
+                            text = "Exportar JSON",
+                            color = theme.onSurface,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onImportJsonBackup()
+                        },
+                        enabled = !isDeletingAccount,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, theme.glassBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("account_sheet_import_json_btn")
+                    ) {
+                        Text(
+                            text = "Importar JSON",
+                            color = theme.onSurface,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
