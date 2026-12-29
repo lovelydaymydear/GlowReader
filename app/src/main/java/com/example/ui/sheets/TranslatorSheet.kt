@@ -49,6 +49,7 @@ import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.TranslationDisplayMode
 import com.example.ui.AiTaskState
+import com.example.ui.BookTranslationTask
 import com.example.ui.theme.LocalReaderTheme
 
 /**
@@ -70,8 +71,12 @@ fun TranslatorSheet(
     onSelectWordEngine: (String) -> Unit,
     onBilingualAutoVoiceChange: (Boolean) -> Unit,
     onTranslateChapter: (String) -> Unit,
+    onCancelChapterTranslation: () -> Unit = {},
     onTranslateEntireBook: (String) -> Unit,
+    onRetranslateEntireBook: (String) -> Unit = { onTranslateEntireBook(it) },
     onCancelBookTranslation: () -> Unit,
+    backgroundBookTranslations: List<BookTranslationTask> = emptyList(),
+    onCancelBackgroundBookTranslation: (String) -> Unit = {},
     onToggleTranslatedView: (Boolean) -> Unit,
     onSelectTranslationDisplayMode: (TranslationDisplayMode) -> Unit = { mode ->
         onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
@@ -202,6 +207,16 @@ fun TranslatorSheet(
                             )
                         }
                     }
+
+                    Text(
+                        text = if (preferences.preferredTranslatorEngine == "AUTO") {
+                            "Modo Auto: tenta Google, depois MyMemory e LibreTranslate se um falhar."
+                        } else {
+                            "Cada motor funciona de forma independente (não mistura com Google nem outros tradutores)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -211,7 +226,7 @@ fun TranslatorSheet(
             ) {
                 Button(
                     onClick = { onTranslateChapter(selectedLang) },
-                    enabled = !isChapterBusy && !isBookBusy,
+                    enabled = !isChapterBusy,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("translate_chapter_action")
@@ -233,14 +248,46 @@ fun TranslatorSheet(
                 }
             }
 
+            if (hasTranslation && !isBookBusy && totalChapters > 0) {
+                OutlinedButton(
+                    onClick = { onRetranslateEntireBook(selectedLang) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("retranslate_book_action")
+                ) {
+                    Text("Retraduzir livro completo ($selectedLang)")
+                }
+            }
+
             if (isChapterBusy) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(
-                        text = if (translationState is AiTaskState.Streaming) "Recebendo tradução..." else "Traduzindo capítulo...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.onSurfaceVariant
-                    )
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = theme.primary.copy(alpha = 0.08f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (translationState is AiTaskState.Streaming) "Recebendo tradução..." else "Traduzindo capítulo...",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = theme.primary
+                            )
+                            OutlinedButton(
+                                onClick = onCancelChapterTranslation,
+                                modifier = Modifier.testTag("cancel_chapter_translation_button")
+                            ) {
+                                Text("Parar")
+                            }
+                        }
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
 
@@ -262,15 +309,66 @@ fun TranslatorSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Traduzindo livro: $done / $total capítulos",
+                                "Traduzindo este livro: $done / $total capítulos",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = theme.primary
                             )
-                            OutlinedButton(onClick = onCancelBookTranslation) {
+                            OutlinedButton(
+                                onClick = onCancelBookTranslation,
+                                modifier = Modifier.testTag("cancel_book_translation_button")
+                            ) {
                                 Text("Parar")
                             }
                         }
                         LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            if (backgroundBookTranslations.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = theme.background),
+                    border = BorderStroke(1.dp, theme.outline.copy(alpha = 0.25f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Outros livros a traduzir em segundo plano (não bloqueiam este livro):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurfaceVariant
+                        )
+                        backgroundBookTranslations.forEach { bgTask ->
+                            val bgFrac = if (bgTask.total > 0) (bgTask.done.toFloat() / bgTask.total.toFloat()).coerceIn(0f, 1f) else 0f
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = bgTask.bookTitle,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = theme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "${bgTask.done}/${bgTask.total} • ${bgTask.targetLang}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = theme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(onClick = { onCancelBackgroundBookTranslation(bgTask.bookId) }) {
+                                        Text("Parar")
+                                    }
+                                }
+                                LinearProgressIndicator(progress = { bgFrac }, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
                     }
                 }
             }

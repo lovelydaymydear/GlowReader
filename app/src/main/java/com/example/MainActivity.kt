@@ -2405,6 +2405,7 @@ private fun ReaderTabHost(
 ) {
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
+    val activeBackgroundBookTranslations by viewModel.activeBackgroundBookTranslations.collectAsStateWithLifecycle()
     val canUndoReaderTextEdit by viewModel.canUndoReaderTextEdit.collectAsStateWithLifecycle()
     val lastReaderTextUndoLabel by viewModel.lastReaderTextUndoLabel.collectAsStateWithLifecycle()
     val currentVoiceSig = rememberCurrentVoiceSignature(preferences, audioState, viewModel)
@@ -2562,7 +2563,11 @@ private fun ReaderTabHost(
         onBilingualAutoVoiceChange = bindings.bilingualAutoVoiceChange,
         bookTranslationProgress = bookTranslationProgress,
         onTranslateEntireBook = bindings.translateEntireBook,
+        onRetranslateEntireBook = bindings.retranslateEntireBook,
         onCancelBookTranslation = bindings.cancelBookTranslation,
+        onCancelChapterTranslation = bindings.cancelChapterTranslation,
+        backgroundBookTranslations = activeBackgroundBookTranslations,
+        onCancelBackgroundBookTranslation = bindings.cancelBackgroundBookTranslation,
         onListenFromHereOffset = bindings.listenFromHereOffset,
         onEditChapterTextRange = bindings.editChapterTextRange,
         canUndoReaderTextEdit = canUndoReaderTextEdit,
@@ -2722,8 +2727,11 @@ private class ReaderHostBindings(
     val preferredTranslatorEngineChange: (String) -> Unit = viewModel::setPreferredTranslatorEngine
     val preferredWordTranslatorEngineChange: (String) -> Unit = viewModel::setPreferredWordTranslatorEngine
     val bilingualAutoVoiceChange: (Boolean) -> Unit = viewModel::setBilingualAutoVoice
-    val translateEntireBook: (String) -> Unit = viewModel::translateEntireBook
-    val cancelBookTranslation: () -> Unit = viewModel::cancelBookTranslation
+    val translateEntireBook: (String) -> Unit = { lang -> viewModel.translateEntireBook(lang, forceRetranslate = false) }
+    val retranslateEntireBook: (String) -> Unit = { lang -> viewModel.translateEntireBook(lang, forceRetranslate = true) }
+    val cancelBookTranslation: () -> Unit = { viewModel.cancelBookTranslation(null) }
+    val cancelChapterTranslation: () -> Unit = { viewModel.cancelChapterTranslation(null) }
+    val cancelBackgroundBookTranslation: (String) -> Unit = { bookId -> viewModel.cancelBookTranslation(bookId) }
     val listenFromHereOffset: (Int, Int) -> Unit = { offset, chIdx ->
         viewModel.togglePlayCurrentChapter(offset, chIdx, forceStart = true)
     }

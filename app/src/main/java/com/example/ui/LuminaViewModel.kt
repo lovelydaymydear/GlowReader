@@ -96,7 +96,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -120,9 +123,13 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface AiTaskState<out T> {
     data object Idle : AiTaskState<Nothing>
@@ -131,6 +138,17 @@ sealed interface AiTaskState<out T> {
     data class Success<T>(val data: T) : AiTaskState<T>
     data class Error(val message: String) : AiTaskState<Nothing>
 }
+
+data class BookTranslationTask(
+    val bookId: String,
+    val bookTitle: String,
+    val targetLang: String,
+    val engine: String,
+    val done: Int,
+    val total: Int,
+    val failedChapters: Int = 0,
+    val partialChapters: Int = 0
+)
 
 enum class AppSnackbarAction {
     UNDO_READER_TEXT_EDIT
@@ -623,9 +641,36 @@ class LuminaViewModel(
     private val _isRepairingReflow = MutableStateFlow(false)
     val isRepairingReflow: StateFlow<Boolean> = _isRepairingReflow.asStateFlow()
 
-    private val _bookTranslationProgress = MutableStateFlow<Pair<Int, Int>?>(null)
-    val bookTranslationProgress: StateFlow<Pair<Int, Int>?> = _bookTranslationProgress.asStateFlow()
-    private var bookTranslationJob: Job? = null
+    private val _bookTranslationsById = MutableStateFlow<Map<String, BookTranslationTask>>(emptyMap())
+    val bookTranslationsById: StateFlow<Map<String, BookTranslationTask>> = _bookTranslationsById.asStateFlow()
+    val bookTranslationProgress: StateFlow<Pair<Int, Int>?> = combine(_bookTranslationsById, _activeBookId) { map, bookId ->
+        val task = if (bookId != null) map[bookId] else null
+        task?.let { it.done to it.total }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val activeBackgroundBookTranslations: StateFlow<List<BookTranslationTask>> = combine(_bookTranslationsById, _activeBookId) { map, bookId ->
+        map.values.filter { it.bookId != bookId }.sortedBy { it.bookTitle.lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val bookTranslationJobs = ConcurrentHashMap<String, Job>()
+    private val chapterTranslationJobs = ConcurrentHashMap<String, Job>()
+    private val chapterTranslationStatesById = ConcurrentHashMap<String, AiTaskState<String>>()
+
+    private fun updateChapterTranslationState(chapterId: String, bookId: String, state: AiTaskState<String>) {
+        if (state is AiTaskState.Idle) {
+            chapterTranslationStatesById.remove(chapterId)
+        } else {
+            chapterTranslationStatesById[chapterId] = state
+        }
+        val activeBook = activeBook.value
+        val activeChapter = if (activeBook?.id == bookId) {
+            activeChapters.value.firstOrNull { it.chapterIndex == activeBook.currentChapterIndex }
+                ?: activeChapters.value.getOrNull(activeBook.currentChapterIndex)
+        } else {
+            null
+        }
+        if (activeBook?.id == bookId && activeChapter?.id == chapterId) {
+            _translationState.value = state
+        }
+    }
 
     init {
         runCatching {
@@ -1525,7 +1570,7 @@ class LuminaViewModel(
             _activeBookId.value = bookId
             _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
             _smartInsightState.value = AiTaskState.Idle
-            _translationState.value = AiTaskState.Idle
+            _translationState.value = targetCh?.let { chapterTranslationStatesById[it.id] } ?: AiTaskState.Idle
             _events.emit(AppEvent.OpenBookInReader(bookId))
             ensureBookStartedMeta(bookId)
             scheduleBackgroundPdfRepair(book, chapters)
@@ -2467,7 +2512,7 @@ class LuminaViewModel(
         if (!returningToActiveAudioChapter) {
             _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
             _smartInsightState.value = AiTaskState.Idle
-            _translationState.value = AiTaskState.Idle
+            _translationState.value = chapterTranslationStatesById[targetCh.id] ?: AiTaskState.Idle
         }
         _pendingScrollRatio.value = scrollRatio
         _pendingScrollTarget.value = PendingScrollTarget(resolvedIdx, safeOffset, scrollRatio)
@@ -3173,7 +3218,11 @@ class LuminaViewModel(
         val chapter = activeChapters.value.firstOrNull { it.chapterIndex == book.currentChapterIndex }
             ?: activeChapters.value.getOrNull(book.currentChapterIndex)
             ?: return
-        viewModelScope.launch {
+        val bookId = book.id
+        val chapterId = chapter.id
+        // Cancel any previous translation for this specific chapter so switching engines or retrying is instant.
+        chapterTranslationJobs.remove(chapterId)?.cancel()
+        val job = viewModelScope.launch {
             prefsStore.setTranslationLanguage(targetLang)
             if (engineOverride != null) {
                 prefsStore.setPreferredTranslatorEngine(engineOverride)
@@ -3188,25 +3237,27 @@ class LuminaViewModel(
                 prefsStore.setTranslationDisplayMode(targetDisplayMode)
             }
             _showTranslatedChapter.value = (targetDisplayMode == TranslationDisplayMode.TRANSLATED)
-            _translationState.value = AiTaskState.Loading
+            updateChapterTranslationState(chapterId, bookId, AiTaskState.Loading)
             val accumulated = StringBuilder()
 
-            val chosenEngine = engineOverride ?: preferences.value.preferredTranslatorEngine
+            val chosenEngine = OnlineTranslatorFallback.normalizeEngineKey(
+                engineOverride ?: preferences.value.preferredTranslatorEngine
+            )
             val aiSettings = preferences.value.aiSettings
             val hasAi = aiSettings.provider != AiProviderOption.NONE &&
                 (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
 
-            val tryAiFirst = chosenEngine == "AI"
-            if (tryAiFirst && hasAi) {
-                try {
+            try {
+                val tryAiOnly = chosenEngine == "AI"
+                if (tryAiOnly && hasAi) {
                     geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
                         .collect { chunk ->
                             accumulated.append(chunk)
-                            _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                            updateChapterTranslationState(chapterId, bookId, AiTaskState.Streaming(accumulated.toString()))
                         }
                     val finalText = accumulated.toString().trim()
                     if (finalText.isNotBlank()) {
-                        _translationState.value = AiTaskState.Success(finalText)
+                        updateChapterTranslationState(chapterId, bookId, AiTaskState.Success(finalText))
                         withContext(Dispatchers.IO) {
                             dao.upsertChapter(
                                 chapter.copy(
@@ -3216,88 +3267,196 @@ class LuminaViewModel(
                             )
                         }
                         return@launch
+                    } else {
+                        updateChapterTranslationState(chapterId, bookId, AiTaskState.Error("A IA devolveu uma tradução vazia."))
+                        return@launch
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _translationState.value = AiTaskState.Error(
-                        e.localizedMessage ?: "Falha na tradução com IA."
+                } else if (tryAiOnly && !hasAi) {
+                    updateChapterTranslationState(
+                        chapterId,
+                        bookId,
+                        AiTaskState.Error("Configure um provedor de IA em Definições > IA ou escolha Google/Auto no tradutor.")
                     )
                     return@launch
                 }
-            } else if (tryAiFirst && !hasAi) {
-                _translationState.value = AiTaskState.Error(
-                    "Configure um provedor de IA em Definições > IA ou escolha Google/Auto no tradutor."
-                )
-                return@launch
-            }
 
-            val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang, chosenEngine)
-            webRes.onSuccess { finalText ->
-                _translationState.value = AiTaskState.Success(finalText)
-                withContext(Dispatchers.IO) {
-                    dao.upsertChapter(
-                        chapter.copy(
-                            translatedText = finalText,
-                            translatedLanguage = targetLang
+                val webRes = OnlineTranslatorFallback.translateTextDetailed(chapter.contentText, targetLang, chosenEngine)
+                webRes.onSuccess { detailed ->
+                    withContext(Dispatchers.IO) {
+                        dao.upsertChapter(
+                            chapter.copy(
+                                translatedText = detailed.text,
+                                translatedLanguage = targetLang
+                            )
+                        )
+                    }
+                    if (!detailed.isComplete) {
+                        updateChapterTranslationState(chapterId, bookId, AiTaskState.Success(detailed.text))
+                        _events.emit(
+                            AppEvent.ShowMessage(
+                                "Capítulo traduzido com aviso: ${detailed.failedSegments} trecho(s) não traduzido(s) pelo ${OnlineTranslatorFallback.translatorDisplayName(chosenEngine)}."
+                            )
+                        )
+                    } else {
+                        updateChapterTranslationState(chapterId, bookId, AiTaskState.Success(detailed.text))
+                    }
+                }.onFailure { err ->
+                    updateChapterTranslationState(
+                        chapterId,
+                        bookId,
+                        AiTaskState.Error(err.localizedMessage ?: "Não foi possível traduzir este capítulo.")
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (chapterTranslationStatesById[chapterId] is AiTaskState.Loading ||
+                    chapterTranslationStatesById[chapterId] is AiTaskState.Streaming
+                ) {
+                    updateChapterTranslationState(chapterId, bookId, AiTaskState.Idle)
+                }
+                throw e
+            } catch (e: Exception) {
+                updateChapterTranslationState(
+                    chapterId,
+                    bookId,
+                    AiTaskState.Error(e.localizedMessage ?: "Falha na tradução do capítulo.")
+                )
+            } finally {
+                if (chapterTranslationJobs[chapterId] === coroutineContext[Job]) {
+                    chapterTranslationJobs.remove(chapterId)
+                }
+            }
+        }
+        chapterTranslationJobs[chapterId] = job
+    }
+
+    fun cancelChapterTranslation(chapterId: String? = null) {
+        val targetChapterId = chapterId ?: run {
+            val book = activeBook.value ?: return
+            (activeChapters.value.firstOrNull { it.chapterIndex == book.currentChapterIndex }
+                ?: activeChapters.value.getOrNull(book.currentChapterIndex))?.id
+        } ?: return
+        chapterTranslationJobs.remove(targetChapterId)?.cancel()
+        val bookId = activeBook.value?.id.orEmpty()
+        updateChapterTranslationState(targetChapterId, bookId, AiTaskState.Idle)
+    }
+
+    fun translateEntireBook(targetLang: String, forceRetranslate: Boolean = false) {
+        val book = activeBook.value ?: return
+        val bookId = book.id
+        val bookTitle = book.title
+        val chaptersSnapshot = activeChapters.value
+        if (chaptersSnapshot.isEmpty()) return
+
+        // Only cancel a previous run for THIS SAME book; other books keep running independently.
+        bookTranslationJobs.remove(bookId)?.cancel()
+
+        val chosenEngine = OnlineTranslatorFallback.normalizeEngineKey(
+            preferences.value.preferredTranslatorEngine.let { if (it == "AI") "AUTO" else it }
+        )
+        val total = chaptersSnapshot.size
+
+        val job = viewModelScope.launch {
+            prefsStore.setTranslationLanguage(targetLang)
+            val doneCounter = AtomicInteger(0)
+            val failedCounter = AtomicInteger(0)
+            val partialCounter = AtomicInteger(0)
+            val lastFailureReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+            fun publishProgress() {
+                _bookTranslationsById.update { current ->
+                    current + (
+                        bookId to BookTranslationTask(
+                            bookId = bookId,
+                            bookTitle = bookTitle,
+                            targetLang = targetLang,
+                            engine = chosenEngine,
+                            done = doneCounter.get(),
+                            total = total,
+                            failedChapters = failedCounter.get(),
+                            partialChapters = partialCounter.get()
                         )
                     )
                 }
-            }.onFailure { err ->
-                _translationState.value = AiTaskState.Error(
-                    err.localizedMessage ?: "Não foi possível traduzir este capítulo."
-                )
             }
-        }
-    }
 
-    fun translateEntireBook(targetLang: String) {
-        val chapters = activeChapters.value
-        if (chapters.isEmpty()) return
-        bookTranslationJob?.cancel()
-        bookTranslationJob = viewModelScope.launch {
-            prefsStore.setTranslationLanguage(targetLang)
-            val engine = preferences.value.preferredTranslatorEngine.let { if (it == "AI") "AUTO" else it }
-            val total = chapters.size
-            var done = 0
-            _bookTranslationProgress.value = 0 to total
+            publishProgress()
+            val chapterSemaphore = Semaphore(2)
             try {
-                for (chapter in chapters) {
-                    if (chapter.contentText.isBlank() ||
-                        (!chapter.translatedText.isNullOrBlank() && chapter.translatedLanguage == targetLang)
-                    ) {
-                        done++
-                        _bookTranslationProgress.value = done to total
-                        continue
-                    }
-                    val webRes = OnlineTranslatorFallback.translateText(chapter.contentText, targetLang, engine)
-                    webRes.onSuccess { finalText ->
-                        withContext(Dispatchers.IO) {
-                            dao.upsertChapter(
-                                chapter.copy(
-                                    translatedText = finalText,
-                                    translatedLanguage = targetLang
+                coroutineScope {
+                    chaptersSnapshot.map { chapter ->
+                        async {
+                            chapterSemaphore.withPermit {
+                                val alreadyGood = !forceRetranslate &&
+                                    !chapter.translatedText.isNullOrBlank() &&
+                                    chapter.translatedLanguage == targetLang &&
+                                    !OnlineTranslatorFallback.looksMostlyUntranslated(chapter.contentText, chapter.translatedText)
+
+                                if (chapter.contentText.isBlank() || alreadyGood) {
+                                    doneCounter.incrementAndGet()
+                                    publishProgress()
+                                    return@withPermit
+                                }
+
+                                val webRes = OnlineTranslatorFallback.translateTextDetailed(
+                                    chapter.contentText,
+                                    targetLang,
+                                    chosenEngine
                                 )
-                            )
+                                webRes.onSuccess { detailed ->
+                                    withContext(Dispatchers.IO) {
+                                        dao.upsertChapter(
+                                            chapter.copy(
+                                                translatedText = detailed.text,
+                                                translatedLanguage = targetLang
+                                            )
+                                        )
+                                    }
+                                    if (!detailed.isComplete) {
+                                        partialCounter.incrementAndGet()
+                                        detailed.lastErrorMessage?.let { lastFailureReason.set(it) }
+                                    }
+                                }.onFailure { err ->
+                                    failedCounter.incrementAndGet()
+                                    lastFailureReason.set(err.localizedMessage ?: "erro de ligação")
+                                }
+                                doneCounter.incrementAndGet()
+                                publishProgress()
+                            }
                         }
-                    }
-                    done++
-                    _bookTranslationProgress.value = done to total
+                    }.awaitAll()
                 }
-                _events.emit(AppEvent.ShowMessage("Tradução do livro concluída ($done/$total capítulos)."))
+
+                val failed = failedCounter.get()
+                val partial = partialCounter.get()
+                val engineLabel = OnlineTranslatorFallback.translatorDisplayName(chosenEngine)
+                val msg = when {
+                    failed == total -> "Falha ao traduzir «$bookTitle» com $engineLabel: ${lastFailureReason.get().orEmpty()}".trim()
+                    failed > 0 || partial > 0 -> buildString {
+                        append("Tradução de «$bookTitle» concluída com avisos ($total cap.): ")
+                        if (failed > 0) append("$failed falharam ")
+                        if (partial > 0) append("$partial com trechos por traduzir")
+                        append(". Tente novamente com outro motor se desejar.")
+                    }
+                    else -> "Tradução completa de «$bookTitle» ($total/$total capítulos)."
+                }
+                _events.emit(AppEvent.ShowMessage(msg))
             } catch (e: CancellationException) {
-                _events.emit(AppEvent.ShowMessage("Tradução do livro cancelada."))
+                _events.emit(AppEvent.ShowMessage("Tradução de «$bookTitle» cancelada."))
                 throw e
             } finally {
-                _bookTranslationProgress.value = null
+                if (bookTranslationJobs[bookId] === coroutineContext[Job]) {
+                    bookTranslationJobs.remove(bookId)
+                }
+                _bookTranslationsById.update { it - bookId }
             }
         }
+        bookTranslationJobs[bookId] = job
     }
 
-    fun cancelBookTranslation() {
-        bookTranslationJob?.cancel()
-        bookTranslationJob = null
-        _bookTranslationProgress.value = null
+    fun cancelBookTranslation(bookId: String? = null) {
+        val targetId = bookId ?: _activeBookId.value ?: return
+        bookTranslationJobs.remove(targetId)?.cancel()
+        _bookTranslationsById.update { it - targetId }
     }
 
     fun editOrRemoveChapterRange(
@@ -3421,16 +3580,22 @@ class LuminaViewModel(
             val hasAi = aiSettings.provider != AiProviderOption.NONE &&
                 (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
 
-            val resultText = if (engine == "AI" && hasAi) {
+            val chosenWordEngine = OnlineTranslatorFallback.normalizeEngineKey(engine)
+            val resultText = if (chosenWordEngine == "AI") {
+                if (!hasAi) {
+                    _dictionaryState.value = AiTaskState.Error(
+                        "Configure um provedor de IA em Definições > IA ou escolha Google/MyMemory/LibreTranslate para palavras."
+                    )
+                    return@launch
+                }
                 val aiRes = runCatching { geminiService.lookupWordOrPhrase(clean, clean, targetLang) }.getOrNull()
                 if (aiRes != null && aiRes.isSuccess) {
                     _dictionaryState.value = AiTaskState.Success(aiRes.getOrThrow())
                     return@launch
                 }
-                OnlineTranslatorFallback.translateText(clean, targetLang, "AUTO")
+                Result.failure(aiRes?.exceptionOrNull() ?: IllegalStateException("Falha ao traduzir seleção com IA."))
             } else {
-                val webEngine = if (engine == "AI") "AUTO" else engine
-                OnlineTranslatorFallback.translateText(clean, targetLang, webEngine)
+                OnlineTranslatorFallback.translateText(clean, targetLang, chosenWordEngine)
             }
 
             resultText.onSuccess { translated ->
@@ -3920,17 +4085,23 @@ class LuminaViewModel(
             try {
             var translated = chapter.translatedText
             if (translated.isNullOrBlank()) {
-                _translationState.value = AiTaskState.Loading
+                val bookIdForState = chapter.bookId
+                val chosenEngine = OnlineTranslatorFallback.normalizeEngineKey(preferences.value.preferredTranslatorEngine)
+                updateChapterTranslationState(chapter.id, bookIdForState, AiTaskState.Loading)
                 val aiSettings = preferences.value.aiSettings
                 val hasAi = aiSettings.provider != AiProviderOption.NONE &&
                     (!aiSettings.provider.requiresApiKey || aiSettings.apiKeyFor().isNotBlank())
-                if (hasAi) {
+                if (chosenEngine == "AI" && hasAi) {
                     val accumulated = StringBuilder()
                     try {
                         geminiService.translateChapterStream(chapter.title, chapter.contentText, targetLang)
                             .collect { chunk ->
                                 accumulated.append(chunk)
-                                _translationState.value = AiTaskState.Streaming(accumulated.toString())
+                                updateChapterTranslationState(
+                                    chapter.id,
+                                    bookIdForState,
+                                    AiTaskState.Streaming(accumulated.toString())
+                                )
                             }
                         val finalText = accumulated.toString().trim()
                         if (finalText.isNotBlank()) {
@@ -3938,20 +4109,47 @@ class LuminaViewModel(
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        updateChapterTranslationState(
+                            chapter.id,
+                            bookIdForState,
+                            AiTaskState.Error(e.localizedMessage ?: "Falha ao traduzir com IA.")
+                        )
+                        _events.emit(AppEvent.ShowMessage("Não foi possível traduzir este capítulo com IA."))
+                        return@launch
                     }
+                } else if (chosenEngine == "AI") {
+                    updateChapterTranslationState(
+                        chapter.id,
+                        bookIdForState,
+                        AiTaskState.Error("Configure um provedor de IA ou escolha outro tradutor.")
+                    )
+                    _events.emit(AppEvent.ShowMessage("Configure um provedor de IA ou escolha outro tradutor."))
+                    return@launch
                 }
                 if (translated.isNullOrBlank()) {
-                    val webRes = OnlineTranslatorFallback.translateText(
+                    val webRes = OnlineTranslatorFallback.translateTextDetailed(
                         chapter.contentText,
                         targetLang,
-                        preferences.value.preferredTranslatorEngine.let { if (it == "AI") "AUTO" else it }
+                        chosenEngine
                     )
                     if (webRes.isSuccess) {
-                        translated = webRes.getOrThrow()
+                        val detailed = webRes.getOrThrow()
+                        translated = detailed.text
+                        if (!detailed.isComplete) {
+                            _events.emit(
+                                AppEvent.ShowMessage(
+                                    "Aviso: ${detailed.failedSegments} trecho(s) não foram traduzidos pelo ${OnlineTranslatorFallback.translatorDisplayName(chosenEngine)}."
+                                )
+                            )
+                        }
                     } else {
-                        _translationState.value = AiTaskState.Error(
-                            webRes.exceptionOrNull()?.localizedMessage ?: "Erro ao traduzir para narração."
+                        updateChapterTranslationState(
+                            chapter.id,
+                            bookIdForState,
+                            AiTaskState.Error(
+                                webRes.exceptionOrNull()?.localizedMessage ?: "Erro ao traduzir para narração."
+                            )
                         )
                         _events.emit(AppEvent.ShowMessage("Não foi possível traduzir este capítulo para áudio."))
                         return@launch
@@ -3959,7 +4157,7 @@ class LuminaViewModel(
                 }
                 val resolvedTrans = translated
                 if (!resolvedTrans.isNullOrBlank()) {
-                    _translationState.value = AiTaskState.Success(resolvedTrans)
+                    updateChapterTranslationState(chapter.id, bookIdForState, AiTaskState.Success(resolvedTrans))
                     withContext(Dispatchers.IO) {
                         dao.upsertChapter(
                             chapter.copy(
@@ -4018,7 +4216,8 @@ class LuminaViewModel(
         val now = System.currentTimeMillis()
         _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
         _smartInsightState.value = AiTaskState.Idle
-        _translationState.value = AiTaskState.Idle
+        val nextCh = chapters.firstOrNull { it.chapterIndex == nextIdx }
+        _translationState.value = nextCh?.let { chapterTranslationStatesById[it.id] } ?: AiTaskState.Idle
         // Start next chapter playback immediately so page/chapter transitions don't stall on disk or cloud sync.
         togglePlayCurrentChapter(startCharOffset = 0, chapterIndexOverride = nextIdx, forceStart = true)
         viewModelScope.launch {

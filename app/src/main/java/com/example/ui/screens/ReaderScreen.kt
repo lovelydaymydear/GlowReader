@@ -624,7 +624,11 @@ fun ReaderScreen(
     onBilingualAutoVoiceChange: (Boolean) -> Unit = {},
     bookTranslationProgress: Pair<Int, Int>? = null,
     onTranslateEntireBook: (String) -> Unit = {},
+    onRetranslateEntireBook: (String) -> Unit = onTranslateEntireBook,
     onCancelBookTranslation: () -> Unit = {},
+    onCancelChapterTranslation: () -> Unit = {},
+    backgroundBookTranslations: List<com.example.ui.BookTranslationTask> = emptyList(),
+    onCancelBackgroundBookTranslation: (String) -> Unit = {},
     onListenFromHereOffset: (Int, Int) -> Unit = { off, chIdx -> onTogglePlayPause(off, chIdx) },
     onEditChapterTextRange: (Int, Int, Int, String, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     canUndoReaderTextEdit: Boolean = false,
@@ -4081,8 +4085,12 @@ fun ReaderScreen(
             onSelectWordEngine = onPreferredWordTranslatorEngineChange,
             onBilingualAutoVoiceChange = onBilingualAutoVoiceChange,
             onTranslateChapter = onTranslateChapter,
+            onCancelChapterTranslation = onCancelChapterTranslation,
             onTranslateEntireBook = onTranslateEntireBook,
+            onRetranslateEntireBook = onRetranslateEntireBook,
             onCancelBookTranslation = onCancelBookTranslation,
+            backgroundBookTranslations = backgroundBookTranslations,
+            onCancelBackgroundBookTranslation = onCancelBackgroundBookTranslation,
             onToggleTranslatedView = { show ->
                 onToggleTranslatedView(show)
                 showTranslatorSheet = false

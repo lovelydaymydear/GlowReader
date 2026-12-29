@@ -562,8 +562,10 @@ fun ReaderGeminiTab(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                "AUTO" to "Automático (IA / Google)",
-                                "GOOGLE_WEB" to "Google Tradutor Direto",
+                                "AUTO" to "Auto",
+                                "GOOGLE_WEB" to "Google",
+                                "MYMEMORY" to "MyMemory",
+                                "LIBRETRANSLATE" to "LibreTranslate",
                                 "AI" to "Somente IA Ativa"
                             ).forEach { (key, label) ->
                                 FilterChip(

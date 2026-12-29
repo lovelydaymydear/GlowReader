@@ -439,31 +439,84 @@ class GeminiReaderService {
         chapterText: String,
         targetLanguage: String
     ): Flow<String> {
-        val truncated = chapterText.take(16_000)
-        val prompt = """
-            Traduza fielmente o capítulo abaixo para $targetLanguage, preservando o tom literário, parágrafos e formatação natural de leitura.
-            Retorne apenas o texto traduzido (começando pelo título traduzido), sem comentários extras.
-
-            Título: $chapterTitle
-
-            $truncated
-        """.trimIndent()
-
         val settings = userAiSettings
         if (settings.provider == AiProviderOption.NONE) {
             return flow {
                 error("Nenhum provedor de IA selecionado. Escolha um provedor nas Definições.")
             }
         }
-        return if (shouldUseFirebaseDefault(settings)) {
-            streamFirebaseWithFailover(prompt).catch { error ->
-                if (error is CancellationException) throw error
-                Log.e(TAG, "Chapter translation stream failed", error)
-                throw mapAiThrowableToFriendly(error)
+
+        val chunks = splitAiTranslationChunks(chapterText, maxChars = 10_000)
+        return flow {
+            if (chunks.isEmpty()) {
+                return@flow
             }
-        } else {
-            streamCustomProviderText(settings, prompt)
+            chunks.forEachIndexed { idx, chunk ->
+                if (idx > 0) emit("\n\n")
+                val headerLine = if (idx == 0) {
+                    "Retorne apenas o texto traduzido (começando pelo título traduzido), sem comentários extras.\n\nTítulo: $chapterTitle\n\n"
+                } else {
+                    "Continue a tradução fielmente sem repetir trechos anteriores e sem comentários extras.\n\n"
+                }
+                val prompt = """
+                    Traduza fielmente o trecho abaixo para $targetLanguage, preservando o tom literário, parágrafos e formatação natural de leitura.
+                    $headerLine$chunk
+                """.trimIndent()
+
+                val chunkFlow = if (shouldUseFirebaseDefault(settings)) {
+                    streamFirebaseWithFailover(prompt).catch { error ->
+                        if (error is CancellationException) throw error
+                        Log.e(TAG, "Chapter translation stream failed", error)
+                        throw mapAiThrowableToFriendly(error)
+                    }
+                } else {
+                    streamCustomProviderText(settings, prompt)
+                }
+                chunkFlow.collect { emit(it) }
+            }
         }
+    }
+
+    private fun splitAiTranslationChunks(text: String, maxChars: Int): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.length <= maxChars) return listOf(trimmed)
+        val paragraphs = trimmed.split(Regex("""(?:\r?\n[ \t]*){2,}"""))
+        val chunks = mutableListOf<String>()
+        val buf = StringBuilder()
+        for (p in paragraphs) {
+            val part = p.trim()
+            if (part.isEmpty()) continue
+            if (part.length > maxChars) {
+                if (buf.isNotEmpty()) {
+                    chunks.add(buf.toString().trim())
+                    buf.clear()
+                }
+                var cursor = 0
+                while (cursor < part.length) {
+                    val end = (cursor + maxChars).coerceAtMost(part.length)
+                    val cut = if (end < part.length) {
+                        val safeBreak = part.lastIndexOf('\n', end).takeIf { it > cursor + maxChars / 2 }
+                            ?: part.lastIndexOf(". ", end).takeIf { it > cursor + maxChars / 2 }?.plus(1)
+                            ?: part.lastIndexOf(' ', end).takeIf { it > cursor + maxChars / 2 }
+                            ?: end
+                        safeBreak
+                    } else end
+                    chunks.add(part.substring(cursor, cut).trim())
+                    cursor = cut
+                }
+            } else {
+                val extra = if (buf.isEmpty()) part.length else part.length + 2
+                if (buf.isNotEmpty() && buf.length + extra > maxChars) {
+                    chunks.add(buf.toString().trim())
+                    buf.clear()
+                }
+                if (buf.isNotEmpty()) buf.append("\n\n")
+                buf.append(part)
+            }
+        }
+        if (buf.isNotEmpty()) chunks.add(buf.toString().trim())
+        return chunks
     }
 
     suspend fun lookupWordOrPhrase(
