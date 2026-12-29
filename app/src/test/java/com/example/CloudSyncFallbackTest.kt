@@ -11,6 +11,7 @@ import com.example.data.remote.FirestoreRestFallback.Companion.toCloudReadingSes
 import com.example.data.remote.RestFirestoreDoc
 import com.example.data.remote.friendlyFirestoreSyncMessage
 import com.example.data.remote.isFirestoreTransportFailure
+import com.example.data.remote.shouldTryRestFallback
 import com.google.firebase.firestore.FirebaseFirestoreException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -44,6 +45,29 @@ class CloudSyncFallbackTest {
         assertEquals(403, ex.httpCode)
         assertEquals("PERMISSION_DENIED", ex.grpcStatus)
         assertEquals("Missing or insufficient permissions.", ex.message)
+
+        val detailedRaw = """
+            {
+              "error": {
+                "code": 403,
+                "message": "Permission denied on the service.",
+                "status": "PERMISSION_DENIED",
+                "details": [
+                  {
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "reason": "SERVICE_DISABLED",
+                    "metadata": {
+                      "service": "firestore.googleapis.com",
+                      "consumer": "projects/123"
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val detailedEx = FirestoreRestFallback.parseFirestoreErrorResponse(403, detailedRaw)
+        assertEquals("SERVICE_DISABLED", detailedEx.reason)
+        assertTrue(detailedEx.detailSummary.orEmpty().contains("firestore.googleapis.com"))
     }
 
     @Test
@@ -64,6 +88,31 @@ class CloudSyncFallbackTest {
 
         val invalidTokenErr = FirestoreRestException(403, "PERMISSION_DENIED", "Provided token is invalid.")
         assertTrue(friendlyFirestoreSyncMessage(invalidTokenErr).contains("App Check"))
+
+        val serviceDeniedErr = FirestoreRestException(
+            403,
+            "PERMISSION_DENIED",
+            "Permission denied on the service.",
+            reason = "SERVICE_DISABLED",
+            detailSummary = "SERVICE_DISABLED, svc=firestore.googleapis.com"
+        )
+        val serviceDeniedMsg = friendlyFirestoreSyncMessage(serviceDeniedErr)
+        assertTrue(serviceDeniedMsg.contains("bloqueou o acesso ao serviço"))
+        assertTrue(serviceDeniedMsg.contains("SERVICE_DISABLED"))
+
+        assertTrue(
+            shouldTryRestFallback(
+                FirebaseFirestoreException(
+                    "Permission denied on the service.",
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED
+                )
+            )
+        )
+        assertFalse(
+            shouldTryRestFallback(
+                FirestoreRestException(403, "PERMISSION_DENIED", "Permission denied on the service.")
+            )
+        )
 
         assertTrue(
             FirestoreRestFallback.isFailedPreconditionError(

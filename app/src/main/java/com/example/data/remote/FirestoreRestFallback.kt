@@ -20,7 +20,9 @@ import java.util.concurrent.TimeUnit
 class FirestoreRestException(
     val httpCode: Int,
     val grpcStatus: String?,
-    override val message: String
+    override val message: String,
+    val reason: String? = null,
+    val detailSummary: String? = null
 ) : IOException(message)
 
 internal data class RestFirestoreDoc(
@@ -328,7 +330,34 @@ internal class FirestoreRestFallback(
             val status = errorObj?.optString("status")?.takeIf { it.isNotBlank() }
             val message = errorObj?.optString("message")?.takeIf { it.isNotBlank() }
                 ?: "HTTP $httpCode ao contactar o servidor da nuvem."
-            return FirestoreRestException(httpCode = httpCode, grpcStatus = status, message = message)
+            var reason: String? = null
+            var detailSummary: String? = null
+            val details = errorObj?.optJSONArray("details")
+            if (details != null) {
+                for (i in 0 until details.length()) {
+                    val d = details.optJSONObject(i) ?: continue
+                    val r = d.optString("reason").takeIf { it.isNotBlank() }
+                    val meta = d.optJSONObject("metadata")
+                    val service = meta?.optString("service")?.takeIf { it.isNotBlank() }
+                    val consumer = meta?.optString("consumer")?.takeIf { it.isNotBlank() }
+                    if (r != null && reason == null) {
+                        reason = r
+                        detailSummary = listOfNotNull(
+                            r,
+                            service?.let { "svc=$it" },
+                            consumer?.let { "consumer=$it" }
+                        ).joinToString(", ")
+                    }
+                    if (reason != null && detailSummary != null) break
+                }
+            }
+            return FirestoreRestException(
+                httpCode = httpCode,
+                grpcStatus = status,
+                message = message,
+                reason = reason,
+                detailSummary = detailSummary
+            )
         }
 
         private fun isNotFoundError(err: Throwable?): Boolean {

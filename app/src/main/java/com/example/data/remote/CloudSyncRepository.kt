@@ -79,6 +79,18 @@ internal fun isFirestoreTransportFailure(error: Throwable?): Boolean {
         rawMsg.contains("unable to resolve host")
 }
 
+internal fun shouldTryRestFallback(error: Throwable?): Boolean {
+    if (error == null) return false
+    if (isFirestoreTransportFailure(error)) return true
+    val causes = generateSequence(error) { it.cause }.toList()
+    // Never loop REST -> REST.
+    if (causes.any { it is FirestoreRestException }) return false
+    val fsErr = causes.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+    if (fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) return true
+    val rawMsg = (fsErr?.message ?: error.localizedMessage ?: error.message).orEmpty().lowercase()
+    return rawMsg.contains("permission denied on the service")
+}
+
 internal fun friendlyFirestoreSyncMessage(error: Throwable?): String {
     if (error == null) return "Falha temporária ao sincronizar com a nuvem."
     val causes = generateSequence(error) { it.cause }.toList()
@@ -88,19 +100,46 @@ internal fun friendlyFirestoreSyncMessage(error: Throwable?): String {
         .orEmpty()
         .trim()
     val rawMsg = rawDisplayMsg.lowercase()
+    val reasonUpper = restErr?.reason?.uppercase().orEmpty()
+    val sourceTag = when {
+        restErr != null && !restErr.detailSummary.isNullOrBlank() -> "REST ${restErr.httpCode}: ${restErr.detailSummary}"
+        restErr != null && !reasonUpper.isBlank() -> "REST ${restErr.httpCode}: $reasonUpper"
+        restErr != null -> "REST ${restErr.httpCode}"
+        fsErr != null -> "SDK ${fsErr.code.name}"
+        else -> ""
+    }
     val isAppCheckIssue = rawMsg.contains("app check") ||
         rawMsg.contains("appcheck") ||
         rawMsg.contains("app_check") ||
         rawMsg.contains("attestation") ||
+        reasonUpper.contains("APP_CHECK") ||
+        reasonUpper.contains("APPCHECK") ||
         (
             rawMsg.contains("token is invalid") &&
                 restErr?.httpCode != 401 &&
                 fsErr?.code != FirebaseFirestoreException.Code.UNAUTHENTICATED &&
                 !rawMsg.contains("unauthenticated")
             )
+    val isServiceDeniedIssue = rawMsg.contains("permission denied on the service") ||
+        reasonUpper in setOf(
+            "SERVICE_DISABLED",
+            "CONSUMER_INVALID",
+            "CONSUMER_SUSPENDED",
+            "API_KEY_INVALID",
+            "API_KEY_ANDROID_APP_BLOCKED",
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+            "IAM_PERMISSION_DENIED"
+        )
     return when {
         isAppCheckIssue ->
             "A verificação de segurança da app (App Check) bloqueou a ligação nesta versão de teste."
+        isServiceDeniedIssue -> {
+            val detail = listOfNotNull(
+                rawDisplayMsg.takeIf { it.isNotBlank() }?.replace(Regex("\\s+"), " ")?.take(70),
+                sourceTag.takeIf { it.isNotBlank() }
+            ).joinToString(" | ")
+            "O servidor da nuvem bloqueou o acesso ao serviço ($detail)."
+        }
         restErr?.httpCode == 401 ||
             restErr?.grpcStatus == "UNAUTHENTICATED" ||
             fsErr?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
@@ -117,10 +156,12 @@ internal fun friendlyFirestoreSyncMessage(error: Throwable?): String {
                 rawMsg == "missing or insufficient permissions" ||
                 rawMsg.contains("permission_denied") && rawMsg.length < 40
             if (isGeneric) {
-                "Sem permissão para sincronizar esta conta na nuvem. Saia e entre novamente com o Google."
+                val suffix = if (sourceTag.isNotBlank()) " [$sourceTag]" else ""
+                "Sem permissão para sincronizar esta conta na nuvem$suffix. Saia e entre novamente com o Google."
             } else {
                 val hint = rawDisplayMsg.replace(Regex("\\s+"), " ").take(80)
-                "Sem permissão para sincronizar esta conta na nuvem ($hint). Saia e entre novamente com o Google."
+                val suffix = if (sourceTag.isNotBlank()) " | $sourceTag" else ""
+                "Sem permissão para sincronizar esta conta na nuvem ($hint$suffix). Saia e entre novamente com o Google."
             }
         }
         restErr?.httpCode == 429 ||
@@ -319,7 +360,7 @@ class CloudSyncRepository internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isFirestoreTransportFailure(e) && restFallback != null) {
+            if (shouldTryRestFallback(e) && restFallback != null) {
                 val restRes = withRestAuth(userId, restBlock)
                 if (restRes.isSuccess) {
                     markRestPreferred()
@@ -441,7 +482,7 @@ class CloudSyncRepository internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isFirestoreTransportFailure(e) && restFallback != null) {
+            if (shouldTryRestFallback(e) && restFallback != null) {
                 val restRes = withRestAuth(userId) { rest, token -> rest.ping(userId, token) }
                 if (restRes.isSuccess) {
                     markRestPreferred()
@@ -461,21 +502,21 @@ class CloudSyncRepository internal constructor(
         if (userId.isBlank()) return Result.success(emptyList())
         return withRestAuth(userId) { rest, token ->
             rest.listDocuments(userId, "books", token).map { docs -> docs.map { it.toCloudBook() } }
-        }
+        }.onSuccess { markRestPreferred() }
     }
 
     suspend fun fetchCloudHighlightsRest(userId: String): Result<List<CloudHighlight>> {
         if (userId.isBlank()) return Result.success(emptyList())
         return withRestAuth(userId) { rest, token ->
             rest.listDocuments(userId, "highlights", token).map { docs -> docs.map { it.toCloudHighlight() } }
-        }
+        }.onSuccess { markRestPreferred() }
     }
 
     suspend fun fetchCloudBookmarksRest(userId: String): Result<List<CloudBookmark>> {
         if (userId.isBlank()) return Result.success(emptyList())
         return withRestAuth(userId) { rest, token ->
             rest.listDocuments(userId, "bookmarks", token).map { docs -> docs.map { it.toCloudBookmark() } }
-        }
+        }.onSuccess { markRestPreferred() }
     }
 
     suspend fun fetchCloudReadingSessionsRest(userId: String): Result<List<CloudReadingSession>> {
@@ -1540,7 +1581,7 @@ class CloudSyncRepository internal constructor(
                     throw e
                 } catch (e: Exception) {
                     handleFirestoreError(e, OperationType.DELETE, "users/$uid/$col")
-                    if (isFirestoreTransportFailure(e)) {
+                    if (shouldTryRestFallback(e)) {
                         cloudReachable = false
                     }
                 }

@@ -50,7 +50,7 @@ import com.example.data.remote.SmartChapterInsight
 import com.example.data.remote.DeleteAccountResult
 import com.example.data.remote.SmartIndexEntry
 import com.example.data.remote.friendlyFirestoreSyncMessage
-import com.example.data.remote.isFirestoreTransportFailure
+import com.example.data.remote.shouldTryRestFallback
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.AudioPlaybackUiState
@@ -1029,7 +1029,7 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud books sync warning", root)
-                            if (isFirestoreTransportFailure(root)) {
+                            if (shouldTryRestFallback(root)) {
                                 val restRes = cloudSync.fetchCloudBooksRest(uid)
                                 if (restRes.isSuccess) {
                                     _cloudSyncError.value = null
@@ -1072,7 +1072,7 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud highlights sync warning", root)
-                            if (isFirestoreTransportFailure(root)) {
+                            if (shouldTryRestFallback(root)) {
                                 val restRes = cloudSync.fetchCloudHighlightsRest(uid)
                                 if (restRes.isSuccess) {
                                     _cloudSyncError.value = null
@@ -1135,7 +1135,7 @@ class LuminaViewModel(
                             if (firestoreError == null && error is CancellationException) throw error
                             val root = firestoreError ?: error
                             Log.w(TAG, "Cloud bookmarks sync warning", root)
-                            if (isFirestoreTransportFailure(root)) {
+                            if (shouldTryRestFallback(root)) {
                                 val restRes = cloudSync.fetchCloudBookmarksRest(uid)
                                 if (restRes.isSuccess) {
                                     _cloudSyncError.value = null
