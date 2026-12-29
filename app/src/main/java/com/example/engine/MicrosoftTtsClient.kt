@@ -128,9 +128,11 @@ class MicrosoftTtsClient(private val context: Context) {
     fun loadCachedOrDefaultVoices(): List<MsNeuralVoice> {
         if (voicesCacheFile.exists()) {
             val cached = runCatching { parseVoicesJson(voicesCacheFile.readText()) }.getOrDefault(emptyList())
-            if (cached.isNotEmpty()) return sortVoicesPtFirst(mergeWithKnownMultilingualVoices(cached))
+            if (cached.isNotEmpty()) {
+                return sortVoicesPtFirst(mergeWithKnownMultilingualVoices(cached, dropRedirected = true))
+            }
         }
-        return sortVoicesPtFirst(mergeWithKnownMultilingualVoices(DEFAULT_NEURAL_VOICES))
+        return sortVoicesPtFirst(mergeWithKnownMultilingualVoices(DEFAULT_NEURAL_VOICES, dropRedirected = true))
     }
 
     suspend fun fetchAllVoices(preferNative: Boolean = false): Result<List<MsNeuralVoice>> = withContext(Dispatchers.IO) {
@@ -836,29 +838,41 @@ class MicrosoftTtsClient(private val context: Context) {
         }
 
         /**
-         * Microsoft's public Edge `voices/list` endpoint omits several active Multilingual Neural
-         * voices (e.g. Remy, Giuseppe, Vivienne, Florian, Seraphina, Thalita). Merging this list
-         * guarantees they remain selectable and deduplicated after every refresh/cache load.
+         * Voices omitted from Microsoft's live Edge Read Aloud `voices/list` that the consumer
+         * endpoint silently redirects to monolingual fallbacks (for example, Remy -> Henri [FR],
+         * Vivienne -> Denise [FR], Giuseppe -> Diego [IT], Florian -> Conrad [DE],
+         * Seraphina -> Katja [DE], Thalita -> Francisca [PT-BR]).
+         */
+        val REDIRECTED_EDGE_MULTILINGUAL_VOICES: Set<String> = setOf(
+            "pt-br-thalitamultilingualneural",
+            "fr-fr-remymultilingualneural",
+            "fr-fr-viviennemultilingualneural",
+            "it-it-giuseppemultilingualneural",
+            "de-de-florianmultilingualneural",
+            "de-de-seraphinamultilingualneural"
+        )
+
+        /**
+         * True Multilingual Neural voices confirmed live in Microsoft Edge Read Aloud's `voices/list`.
          */
         val KNOWN_MULTILINGUAL_VOICES = listOf(
-            MsNeuralVoice("pt-BR-ThalitaMultilingualNeural", "Thalita (Multilíngue)", "pt-BR", "Português (Brasil)", "Feminina"),
             MsNeuralVoice("en-US-AvaMultilingualNeural", "Ava (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
             MsNeuralVoice("en-US-AndrewMultilingualNeural", "Andrew (Multilíngue)", "en-US", "Inglês (EUA)", "Masculina"),
             MsNeuralVoice("en-US-EmmaMultilingualNeural", "Emma (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
             MsNeuralVoice("en-US-BrianMultilingualNeural", "Brian (Multilíngue)", "en-US", "Inglês (EUA)", "Masculina"),
             MsNeuralVoice("en-AU-WilliamMultilingualNeural", "William (Multilíngue)", "en-AU", "Inglês (Austrália)", "Masculina"),
-            MsNeuralVoice("fr-FR-RemyMultilingualNeural", "Remy (Multilíngue)", "fr-FR", "Francês (França)", "Masculina"),
-            MsNeuralVoice("fr-FR-VivienneMultilingualNeural", "Vivienne (Multilíngue)", "fr-FR", "Francês (França)", "Feminina"),
-            MsNeuralVoice("it-IT-GiuseppeMultilingualNeural", "Giuseppe (Multilíngue)", "it-IT", "Italiano (Itália)", "Masculina"),
-            MsNeuralVoice("de-DE-FlorianMultilingualNeural", "Florian (Multilíngue)", "de-DE", "Alemão (Alemanha)", "Masculina"),
-            MsNeuralVoice("de-DE-SeraphinaMultilingualNeural", "Seraphina (Multilíngue)", "de-DE", "Alemão (Alemanha)", "Feminina"),
             MsNeuralVoice("ko-KR-HyunsuMultilingualNeural", "Hyunsu (Multilíngue)", "ko-KR", "Coreano (Coreia)", "Masculina")
         )
 
-        internal fun mergeWithKnownMultilingualVoices(voices: List<MsNeuralVoice>): List<MsNeuralVoice> {
+        internal fun mergeWithKnownMultilingualVoices(
+            voices: List<MsNeuralVoice>,
+            dropRedirected: Boolean = false
+        ): List<MsNeuralVoice> {
             val byKey = LinkedHashMap<String, MsNeuralVoice>(voices.size + KNOWN_MULTILINGUAL_VOICES.size)
             for (v in voices) {
-                byKey[v.shortName.lowercase(Locale.US)] = v
+                val key = v.shortName.lowercase(Locale.US)
+                if (dropRedirected && key in REDIRECTED_EDGE_MULTILINGUAL_VOICES) continue
+                byKey.putIfAbsent(key, v)
             }
             for (mv in KNOWN_MULTILINGUAL_VOICES) {
                 byKey.putIfAbsent(mv.shortName.lowercase(Locale.US), mv)
@@ -869,7 +883,6 @@ class MicrosoftTtsClient(private val context: Context) {
         val DEFAULT_NEURAL_VOICES = listOf(
             MsNeuralVoice("pt-BR-FranciscaNeural", "Francisca", "pt-BR", "Português (Brasil)", "Feminina"),
             MsNeuralVoice("pt-BR-AntonioNeural", "Antonio", "pt-BR", "Português (Brasil)", "Masculina"),
-            MsNeuralVoice("pt-BR-ThalitaMultilingualNeural", "Thalita (Multilíngue)", "pt-BR", "Português (Brasil)", "Feminina"),
             MsNeuralVoice("pt-PT-RaquelNeural", "Raquel", "pt-PT", "Português (Portugal)", "Feminina"),
             MsNeuralVoice("pt-PT-DuarteNeural", "Duarte", "pt-PT", "Português (Portugal)", "Masculina"),
             MsNeuralVoice("en-US-AvaMultilingualNeural", "Ava (Multilíngue)", "en-US", "Inglês (EUA)", "Feminina"),
@@ -888,15 +901,10 @@ class MicrosoftTtsClient(private val context: Context) {
             MsNeuralVoice("es-MX-JorgeNeural", "Jorge", "es-MX", "Espanhol (México)", "Masculina"),
             MsNeuralVoice("es-AR-ElenaNeural", "Elena", "es-AR", "Espanhol (Argentina)", "Feminina"),
             MsNeuralVoice("es-AR-TomasNeural", "Tomas", "es-AR", "Espanhol (Argentina)", "Masculina"),
-            MsNeuralVoice("fr-FR-RemyMultilingualNeural", "Remy (Multilíngue)", "fr-FR", "Francês (França)", "Masculina"),
-            MsNeuralVoice("fr-FR-VivienneMultilingualNeural", "Vivienne (Multilíngue)", "fr-FR", "Francês (França)", "Feminina"),
             MsNeuralVoice("fr-FR-DeniseNeural", "Denise", "fr-FR", "Francês (França)", "Feminina"),
             MsNeuralVoice("fr-FR-HenriNeural", "Henri", "fr-FR", "Francês (França)", "Masculina"),
-            MsNeuralVoice("de-DE-FlorianMultilingualNeural", "Florian (Multilíngue)", "de-DE", "Alemão (Alemanha)", "Masculina"),
-            MsNeuralVoice("de-DE-SeraphinaMultilingualNeural", "Seraphina (Multilíngue)", "de-DE", "Alemão (Alemanha)", "Feminina"),
             MsNeuralVoice("de-DE-KatjaNeural", "Katja", "de-DE", "Alemão (Alemanha)", "Feminina"),
             MsNeuralVoice("de-DE-ConradNeural", "Conrad", "de-DE", "Alemão (Alemanha)", "Masculina"),
-            MsNeuralVoice("it-IT-GiuseppeMultilingualNeural", "Giuseppe (Multilíngue)", "it-IT", "Italiano (Itália)", "Masculina"),
             MsNeuralVoice("it-IT-ElsaNeural", "Elsa", "it-IT", "Italiano (Itália)", "Feminina"),
             MsNeuralVoice("it-IT-DiegoNeural", "Diego", "it-IT", "Italiano (Itália)", "Masculina"),
             MsNeuralVoice("ja-JP-NanamiNeural", "Nanami", "ja-JP", "Japonês (Japão)", "Feminina"),

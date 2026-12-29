@@ -11,37 +11,49 @@ import org.junit.Test
 class MicrosoftVoicesAndResumeTest {
 
     @Test
-    fun mergeWithKnownMultilingualVoices_restoresMissingRemyGiuseppeAndOthers() {
-        val remoteSubset = listOf(
+    fun mergeWithKnownMultilingualVoices_includesOnlyTrueLiveMultilingualVoicesAndDropsRedirectedFromCache() {
+        val staleCache = listOf(
             MsNeuralVoice("pt-BR-FranciscaNeural", "Francisca", "pt-BR", "Português (Brasil)", "Feminina"),
-            MsNeuralVoice("en-US-AndrewMultilingualNeural", "Andrew Remote", "en-US", "Inglês (EUA)", "Masculina")
+            MsNeuralVoice("en-US-AndrewMultilingualNeural", "Andrew Remote", "en-US", "Inglês (EUA)", "Masculina"),
+            MsNeuralVoice("pt-BR-ThalitaMultilingualNeural", "Thalita", "pt-BR", "Português (Brasil)", "Feminina"),
+            MsNeuralVoice("fr-FR-RemyMultilingualNeural", "Remy", "fr-FR", "Francês (França)", "Masculina"),
+            MsNeuralVoice("fr-FR-VivienneMultilingualNeural", "Vivienne", "fr-FR", "Francês (França)", "Feminina"),
+            MsNeuralVoice("it-IT-GiuseppeMultilingualNeural", "Giuseppe", "it-IT", "Italiano (Itália)", "Masculina"),
+            MsNeuralVoice("de-DE-FlorianMultilingualNeural", "Florian", "de-DE", "Alemão (Alemanha)", "Masculina"),
+            MsNeuralVoice("de-DE-SeraphinaMultilingualNeural", "Seraphina", "de-DE", "Alemão (Alemanha)", "Feminina")
         )
 
-        val merged = MicrosoftTtsClient.mergeWithKnownMultilingualVoices(remoteSubset)
+        val merged = MicrosoftTtsClient.mergeWithKnownMultilingualVoices(staleCache, dropRedirected = true)
         val names = merged.map { it.shortName }.toSet()
 
-        val expected = listOf(
+        val expectedPresent = listOf(
             "pt-BR-FranciscaNeural",
-            "pt-BR-ThalitaMultilingualNeural",
             "en-US-AvaMultilingualNeural",
             "en-US-AndrewMultilingualNeural",
             "en-US-EmmaMultilingualNeural",
             "en-US-BrianMultilingualNeural",
             "en-AU-WilliamMultilingualNeural",
+            "ko-KR-HyunsuMultilingualNeural"
+        )
+        for (shortName in expectedPresent) {
+            assertTrue("Expected live voice $shortName to be present", shortName in names)
+        }
+
+        val expectedRemoved = listOf(
+            "pt-BR-ThalitaMultilingualNeural",
             "fr-FR-RemyMultilingualNeural",
             "fr-FR-VivienneMultilingualNeural",
             "it-IT-GiuseppeMultilingualNeural",
             "de-DE-FlorianMultilingualNeural",
-            "de-DE-SeraphinaMultilingualNeural",
-            "ko-KR-HyunsuMultilingualNeural"
+            "de-DE-SeraphinaMultilingualNeural"
         )
-        for (shortName in expected) {
-            assertTrue("Expected voice $shortName to be present", shortName in names)
+        for (shortName in expectedRemoved) {
+            assertFalse("Expected redirected voice $shortName to be removed from cache", shortName in names)
         }
     }
 
     @Test
-    fun mergeWithKnownMultilingualVoices_deduplicatesCaseInsensitivelyKeepingRemote() {
+    fun mergeWithKnownMultilingualVoices_preservesAndDeduplicatesVoicesReturnedByLiveServer() {
         val remote = listOf(
             MsNeuralVoice(
                 "fr-fr-remymultilingualneural",
@@ -49,10 +61,17 @@ class MicrosoftVoicesAndResumeTest {
                 "fr-FR",
                 "Francês (França)",
                 "Masculina"
+            ),
+            MsNeuralVoice(
+                "fr-FR-RemyMultilingualNeural",
+                "Remy Duplicate",
+                "fr-FR",
+                "Francês (França)",
+                "Masculina"
             )
         )
 
-        val merged = MicrosoftTtsClient.mergeWithKnownMultilingualVoices(remote)
+        val merged = MicrosoftTtsClient.mergeWithKnownMultilingualVoices(remote, dropRedirected = false)
         val remyEntries = merged.filter { it.shortName.equals("fr-FR-RemyMultilingualNeural", ignoreCase = true) }
 
         assertEquals(1, remyEntries.size)

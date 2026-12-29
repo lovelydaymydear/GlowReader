@@ -84,12 +84,20 @@ internal fun friendlyFirestoreSyncMessage(error: Throwable?): String {
     val causes = generateSequence(error) { it.cause }.toList()
     val fsErr = causes.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
     val restErr = causes.filterIsInstance<FirestoreRestException>().firstOrNull()
-    val rawMsg = (restErr?.message ?: fsErr?.message ?: error.localizedMessage ?: error.message)
+    val rawDisplayMsg = (restErr?.message ?: fsErr?.message ?: error.localizedMessage ?: error.message)
         .orEmpty()
-        .lowercase()
+        .trim()
+    val rawMsg = rawDisplayMsg.lowercase()
     val isAppCheckIssue = rawMsg.contains("app check") ||
         rawMsg.contains("appcheck") ||
-        rawMsg.contains("attestation")
+        rawMsg.contains("app_check") ||
+        rawMsg.contains("attestation") ||
+        (
+            rawMsg.contains("token is invalid") &&
+                restErr?.httpCode != 401 &&
+                fsErr?.code != FirebaseFirestoreException.Code.UNAUTHENTICATED &&
+                !rawMsg.contains("unauthenticated")
+            )
     return when {
         isAppCheckIssue ->
             "A verificação de segurança da app (App Check) bloqueou a ligação nesta versão de teste."
@@ -103,8 +111,18 @@ internal fun friendlyFirestoreSyncMessage(error: Throwable?): String {
             restErr?.grpcStatus == "PERMISSION_DENIED" ||
             fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
             rawMsg.contains("permission_denied") ||
-            rawMsg.contains("insufficient permissions") ->
-            "Sem permissão para sincronizar esta conta na nuvem. Saia e entre novamente com o Google."
+            rawMsg.contains("insufficient permissions") -> {
+            val isGeneric = rawMsg.isBlank() ||
+                rawMsg == "missing or insufficient permissions." ||
+                rawMsg == "missing or insufficient permissions" ||
+                rawMsg.contains("permission_denied") && rawMsg.length < 40
+            if (isGeneric) {
+                "Sem permissão para sincronizar esta conta na nuvem. Saia e entre novamente com o Google."
+            } else {
+                val hint = rawDisplayMsg.replace(Regex("\\s+"), " ").take(80)
+                "Sem permissão para sincronizar esta conta na nuvem ($hint). Saia e entre novamente com o Google."
+            }
+        }
         restErr?.httpCode == 429 ||
             restErr?.grpcStatus == "RESOURCE_EXHAUSTED" ||
             fsErr?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ||
@@ -241,9 +259,9 @@ class CloudSyncRepository internal constructor(
             )
         val firstRes = restCall(rest, token)
         val err = firstRes.exceptionOrNull()
-        if (firstRes.isFailure && err is FirestoreRestException && err.httpCode == 401) {
+        if (firstRes.isFailure && err is FirestoreRestException && (err.httpCode == 401 || err.httpCode == 403)) {
             val refreshed = getAuthIdToken(userId, forceRefresh = true)
-            if (!refreshed.isNullOrBlank()) {
+            if (!refreshed.isNullOrBlank() && refreshed != token) {
                 return restCall(rest, refreshed)
             }
         }

@@ -57,6 +57,25 @@ class CloudSyncFallbackTest {
         val permErr = FirestoreRestException(403, "PERMISSION_DENIED", "Missing or insufficient permissions.")
         assertTrue(friendlyFirestoreSyncMessage(permErr).contains("Sem permissão"))
 
+        val detailedPermErr = FirestoreRestException(403, "PERMISSION_DENIED", "Caller does not have access to resource.")
+        val detailedMsg = friendlyFirestoreSyncMessage(detailedPermErr)
+        assertTrue(detailedMsg.contains("Sem permissão"))
+        assertTrue(detailedMsg.contains("Caller does not have access"))
+
+        val invalidTokenErr = FirestoreRestException(403, "PERMISSION_DENIED", "Provided token is invalid.")
+        assertTrue(friendlyFirestoreSyncMessage(invalidTokenErr).contains("App Check"))
+
+        assertTrue(
+            FirestoreRestFallback.isFailedPreconditionError(
+                FirestoreRestException(400, "FAILED_PRECONDITION", "Document already exists")
+            )
+        )
+        assertFalse(
+            FirestoreRestFallback.isFailedPreconditionError(
+                FirestoreRestException(403, "PERMISSION_DENIED", "Denied")
+            )
+        )
+
         val quotaErr = FirestoreRestException(429, "RESOURCE_EXHAUSTED", "Quota exceeded.")
         assertTrue(friendlyFirestoreSyncMessage(quotaErr).contains("Limite diário"))
 

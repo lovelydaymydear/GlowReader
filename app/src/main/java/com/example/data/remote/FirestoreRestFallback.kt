@@ -96,6 +96,31 @@ internal class FirestoreRestFallback(
         Result.success(results)
     }
 
+    suspend fun documentExists(
+        userId: String,
+        collection: String,
+        docId: String,
+        idToken: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val url = "$baseDocumentsUrl/users/${enc(userId)}/$collection/${enc(docId)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $idToken")
+            .get()
+            .build()
+        val res = executeJsonRequest(req)
+        if (res.isSuccess) {
+            Result.success(true)
+        } else {
+            val err = res.exceptionOrNull()
+            if (isNotFoundError(err)) {
+                Result.success(false)
+            } else {
+                Result.failure(err ?: IOException("Falha ao verificar documento na nuvem."))
+            }
+        }
+    }
+
     suspend fun upsertDocument(
         userId: String,
         collection: String,
@@ -107,7 +132,15 @@ internal class FirestoreRestFallback(
         updateServerTimestamps: List<String>,
         idToken: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val existsRes = documentExists(userId, collection, docId, idToken)
+        if (existsRes.isFailure) return@withContext Result.failure(existsRes.exceptionOrNull()!!)
+
         val name = docName(userId, collection, docId)
+        val createWrite = buildCreateWrite(
+            name = name,
+            fields = createFields,
+            serverTimestamps = createServerTimestamps
+        )
         val updateWrite = buildUpdateWrite(
             name = name,
             fields = updateFields,
@@ -115,19 +148,24 @@ internal class FirestoreRestFallback(
             serverTimestamps = updateServerTimestamps,
             mustExist = true
         )
-        val updateRes = commitWrites(listOf(updateWrite), idToken)
-        if (updateRes.isSuccess) return@withContext updateRes
 
-        val err = updateRes.exceptionOrNull()
-        if (isNotFoundError(err)) {
-            val createWrite = buildCreateWrite(
-                name = name,
-                fields = createFields,
-                serverTimestamps = createServerTimestamps
-            )
-            return@withContext commitWrites(listOf(createWrite), idToken)
+        if (existsRes.getOrThrow()) {
+            val updateRes = commitWrites(listOf(updateWrite), idToken)
+            if (updateRes.isSuccess) return@withContext updateRes
+            val err = updateRes.exceptionOrNull()
+            if (isNotFoundError(err) || isFailedPreconditionError(err)) {
+                return@withContext commitWrites(listOf(createWrite), idToken)
+            }
+            updateRes
+        } else {
+            val createRes = commitWrites(listOf(createWrite), idToken)
+            if (createRes.isSuccess) return@withContext createRes
+            val err = createRes.exceptionOrNull()
+            if (isAlreadyExistsError(err) || isFailedPreconditionError(err)) {
+                return@withContext commitWrites(listOf(updateWrite), idToken)
+            }
+            createRes
         }
-        updateRes
     }
 
     suspend fun updateDocument(
@@ -167,21 +205,38 @@ internal class FirestoreRestFallback(
             fields = createFields,
             serverTimestamps = createServerTimestamps
         )
-        val createRes = commitWrites(listOf(createWrite), idToken)
-        if (createRes.isSuccess) return@withContext createRes
-
-        val err = createRes.exceptionOrNull()
-        if (fallbackUpdateFields != null && isAlreadyExistsError(err)) {
-            val updateWrite = buildUpdateWrite(
-                name = name,
-                fields = fallbackUpdateFields,
-                maskPaths = fallbackUpdateMaskPaths,
-                serverTimestamps = fallbackUpdateServerTimestamps,
-                mustExist = true
-            )
-            return@withContext commitWrites(listOf(updateWrite), idToken)
+        if (fallbackUpdateFields == null) {
+            return@withContext commitWrites(listOf(createWrite), idToken)
         }
-        createRes
+
+        val existsRes = documentExists(userId, collection, docId, idToken)
+        if (existsRes.isFailure) return@withContext Result.failure(existsRes.exceptionOrNull()!!)
+
+        val updateWrite = buildUpdateWrite(
+            name = name,
+            fields = fallbackUpdateFields,
+            maskPaths = fallbackUpdateMaskPaths,
+            serverTimestamps = fallbackUpdateServerTimestamps,
+            mustExist = true
+        )
+
+        if (existsRes.getOrThrow()) {
+            val updateRes = commitWrites(listOf(updateWrite), idToken)
+            if (updateRes.isSuccess) return@withContext updateRes
+            val err = updateRes.exceptionOrNull()
+            if (isNotFoundError(err) || isFailedPreconditionError(err)) {
+                return@withContext commitWrites(listOf(createWrite), idToken)
+            }
+            updateRes
+        } else {
+            val createRes = commitWrites(listOf(createWrite), idToken)
+            if (createRes.isSuccess) return@withContext createRes
+            val err = createRes.exceptionOrNull()
+            if (isAlreadyExistsError(err) || isFailedPreconditionError(err)) {
+                return@withContext commitWrites(listOf(updateWrite), idToken)
+            }
+            createRes
+        }
     }
 
     suspend fun deleteDocument(
@@ -284,6 +339,11 @@ internal class FirestoreRestFallback(
         private fun isAlreadyExistsError(err: Throwable?): Boolean {
             val rest = err as? FirestoreRestException ?: return false
             return rest.httpCode == 409 || rest.grpcStatus == "ALREADY_EXISTS"
+        }
+
+        internal fun isFailedPreconditionError(err: Throwable?): Boolean {
+            val rest = err as? FirestoreRestException ?: return false
+            return rest.httpCode == 400 || rest.grpcStatus == "FAILED_PRECONDITION"
         }
 
         internal fun encodeFields(fields: Map<String, Any?>): JSONObject {

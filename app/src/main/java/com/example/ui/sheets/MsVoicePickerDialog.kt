@@ -135,7 +135,7 @@ fun MsVoicePickerBottomSheet(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Buscar idioma ou nome (ex.: Remy, Giuseppe, Ava)...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text("Buscar idioma ou nome (ex.: Ava, Andrew, William)...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(scaledIconSize(20.dp))) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -153,6 +153,21 @@ fun MsVoicePickerBottomSheet(
                         selected = selectedLangFilter == lang,
                         onClick = { selectedLangFilter = lang },
                         label = { Text(lang, maxLines = 1) }
+                    )
+                }
+            }
+
+            if (selectedLangFilter == "Multilíngue") {
+                Surface(
+                    color = theme.primary.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "O serviço gratuito da Microsoft expõe atualmente apenas estas vozes multilíngues reais. Remy, Giuseppe, Vivienne, Florian, Seraphina e Thalita foram convertidas pela Microsoft para vozes de idioma único nesse servidor.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
