@@ -11,6 +11,8 @@ import com.example.engine.GenericTocFanficScraper
 import com.example.engine.NyahFanfictionScraper
 import com.example.engine.SpiritFanficsScraper
 import com.example.engine.WattpadScraper
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -256,5 +258,102 @@ class FanficScraperTest {
         assertTrue(webViewInvoked)
         assertEquals(2, wvWork.chapters.size)
         assertEquals("Via WebView", wvWork.title)
+    }
+
+    @Test
+    fun ao3Scraper_doesNotEmit100PercentBeforeNavigateFallback() = runTest {
+        val pages = mapOf(
+            "https://archiveofourown.org/works/999?view_full_work=true&view_adult=true" to """
+                <html><body>
+                  <div id="workskin">
+                    <h2 class="title heading">Viagem</h2>
+                    <div id="chapters">
+                      <div class="userstuff"><p>Conteúdo inicial suficientemente longo para fallback de capítulo único.</p></div>
+                    </div>
+                  </div>
+                </body></html>
+            """.trimIndent(),
+            "https://archiveofourown.org/works/999/navigate" to """
+                <html><body>
+                  <ol class="chapter index">
+                    <li><a href="/works/999/chapters/1">Cap 1</a></li>
+                    <li><a href="/works/999/chapters/2">Cap 2</a></li>
+                  </ol>
+                </body></html>
+            """.trimIndent(),
+            "https://archiveofourown.org/works/999/chapters/1?view_adult=true" to """
+                <html><body><div id="chapters"><div class="userstuff" role="article"><p>Texto completo do primeiro capítulo via navigate.</p></div></div></body></html>
+            """.trimIndent(),
+            "https://archiveofourown.org/works/999/chapters/2?view_adult=true" to """
+                <html><body><div id="chapters"><div class="userstuff" role="article"><p>Texto completo do segundo capítulo via navigate.</p></div></div></body></html>
+            """.trimIndent()
+        )
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val work = Ao3Scraper { url -> pages[url].orEmpty() }
+            .extractAllChapters("https://archiveofourown.org/works/999") { cur, total ->
+                progress.add(cur to total)
+            }
+
+        assertEquals(2, work.chapters.size)
+        assertFalse("Should not emit premature 1/1 before /navigate chapters finish", progress.contains(1 to 1))
+        assertEquals(2 to 2, progress.last())
+    }
+
+    @Test
+    fun roomDao_observeBooksEmitsEachImportedFanficImmediatelyAndUpdatesLocalFilePath() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(ctx, com.example.data.local.LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.readerDao()
+            val emissions = mutableListOf<List<String>>()
+            val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                dao.observeBooks().collect { list ->
+                    emissions.add(list.map { it.id })
+                }
+            }
+
+            val fic1 = com.example.data.local.BookEntity(
+                id = "web_fic_1",
+                title = "Primeira Fanfic",
+                author = "Autor 1",
+                format = "WEB",
+                collectionTag = "Fanfics",
+                totalChapters = 2,
+                lastReadAtMillis = 1000L
+            )
+            dao.upsertChapters(
+                listOf(
+                    com.example.data.local.ChapterEntity("web_fic_1_0", "web_fic_1", 0, "Cap 1", "Conteúdo 1"),
+                    com.example.data.local.ChapterEntity("web_fic_1_1", "web_fic_1", 1, "Cap 2", "Conteúdo 2")
+                )
+            )
+            dao.upsertBook(fic1)
+            val afterFirst = dao.observeBooks().first()
+            assertEquals(listOf("web_fic_1"), afterFirst.map { it.id })
+
+            dao.updateBookLocalFilePath("web_fic_1", "/tmp/web_fic_1.epub")
+            val afterEpub = dao.getBookById("web_fic_1")
+            assertEquals("/tmp/web_fic_1.epub", afterEpub?.localFilePath)
+            assertEquals(2, afterEpub?.totalChapters)
+
+            val fic2 = com.example.data.local.BookEntity(
+                id = "web_fic_2",
+                title = "Segunda Fanfic",
+                author = "Autor 2",
+                format = "WEB",
+                collectionTag = "Fanfics",
+                totalChapters = 1,
+                lastReadAtMillis = 2000L
+            )
+            dao.upsertBook(fic2)
+            val afterSecond = dao.observeBooks().first()
+            assertEquals(listOf("web_fic_2", "web_fic_1"), afterSecond.map { it.id })
+
+            job.cancel()
+        } finally {
+            db.close()
+        }
     }
 }

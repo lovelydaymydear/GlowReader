@@ -203,33 +203,7 @@ class Ao3Scraper(
             }
         }
 
-        // Single-chapter work fallback (#chapters .userstuff)
-        if (chapters.isEmpty()) {
-            val singleBlocks = doc.select("#chapters .userstuff, #workskin .userstuff")
-                .filter { el ->
-                    el.parents().none { parent ->
-                        parent.hasClass("preface") ||
-                            parent.hasClass("notes") ||
-                            parent.hasClass("summary")
-                    }
-                }
-            val singleHtml = singleBlocks.joinToString("\n") {
-                FanficScraperHelper.cleanElementHtml(it)
-            }.trim()
-            if (singleHtml.isNotBlank()) {
-                chapters.add(
-                    FanficChapter(
-                        number = 1,
-                        title = cleanTitle.ifBlank { "Capítulo 1" },
-                        contentHtml = singleHtml,
-                        sourceUrl = fullWorkUrl
-                    )
-                )
-                onProgress(1, 1)
-            }
-        }
-
-        // Navigate page fallback if AO3 work had chapters behind /navigate
+        // Single-chapter or /navigate fallback when chapter divs are missing/single
         if (chapters.size <= 1) {
             val workId = Regex("/works/(\\d+)").find(fullWorkUrl)?.groupValues?.getOrNull(1)
             if (workId != null) {
@@ -274,6 +248,32 @@ class Ao3Scraper(
                         }
                     }
                 }
+            }
+        }
+
+        // Single-chapter work fallback (#chapters .userstuff)
+        if (chapters.isEmpty()) {
+            val singleBlocks = doc.select("#chapters .userstuff, #workskin .userstuff")
+                .filter { el ->
+                    el.parents().none { parent ->
+                        parent.hasClass("preface") ||
+                            parent.hasClass("notes") ||
+                            parent.hasClass("summary")
+                    }
+                }
+            val singleHtml = singleBlocks.joinToString("\n") {
+                FanficScraperHelper.cleanElementHtml(it)
+            }.trim()
+            if (singleHtml.isNotBlank()) {
+                chapters.add(
+                    FanficChapter(
+                        number = 1,
+                        title = cleanTitle.ifBlank { "Capítulo 1" },
+                        contentHtml = singleHtml,
+                        sourceUrl = fullWorkUrl
+                    )
+                )
+                onProgress(1, 1)
             }
         }
 

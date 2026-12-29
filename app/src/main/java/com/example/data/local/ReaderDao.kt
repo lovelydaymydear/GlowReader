@@ -58,6 +58,12 @@ interface ReaderDao {
         coverColorHex: String
     )
 
+    @Query("UPDATE books SET localFilePath = :localFilePath WHERE id = :bookId")
+    suspend fun updateBookLocalFilePath(
+        bookId: String,
+        localFilePath: String
+    )
+
     @Query("UPDATE books SET autoUpdateChapters = :enabled WHERE id = :bookId")
     suspend fun updateAutoUpdateChapters(bookId: String, enabled: Boolean)
 

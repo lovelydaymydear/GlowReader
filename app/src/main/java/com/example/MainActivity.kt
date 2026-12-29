@@ -559,6 +559,8 @@ private fun LuminaMainShell(
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
     val isLoadingChapters by viewModel.isLoadingChapters.collectAsStateWithLifecycle()
     val webImportProgress by viewModel.webImportProgress.collectAsStateWithLifecycle()
+    val webImportStageText by viewModel.webImportStageText.collectAsStateWithLifecycle()
+    val lastAddedBookEvent by viewModel.lastAddedBookEvent.collectAsStateWithLifecycle()
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
     val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
@@ -1158,6 +1160,8 @@ private fun LuminaMainShell(
                                             preferences = preferences,
                                             isImporting = isImporting,
                                             webImportProgress = webImportProgress,
+                                            webImportStageText = webImportStageText,
+                                            lastAddedBookEvent = lastAddedBookEvent,
                                             isCheckingUpdates = isCheckingUpdates,
                                             isSignedIn = isSignedIn,
                                             cloudSyncError = cloudSyncError,
@@ -2304,6 +2308,8 @@ private fun LibraryTabHost(
     preferences: ReaderPreferences,
     isImporting: Boolean,
     webImportProgress: Pair<Int, Int>?,
+    webImportStageText: String? = null,
+    lastAddedBookEvent: Pair<String, Long>? = null,
     isCheckingUpdates: Boolean,
     isSignedIn: Boolean,
     cloudSyncError: String?,
@@ -2319,6 +2325,8 @@ private fun LibraryTabHost(
         preferences = preferences,
         isImporting = isImporting,
         webImportProgress = webImportProgress,
+        webImportStageText = webImportStageText,
+        lastAddedBookEvent = lastAddedBookEvent,
         isCheckingUpdates = isCheckingUpdates,
         isSignedIn = isSignedIn,
         cloudSyncError = cloudSyncError,

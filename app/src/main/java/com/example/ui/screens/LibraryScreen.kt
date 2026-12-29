@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -180,6 +181,8 @@ fun LibraryScreen(
     preferences: ReaderPreferences,
     isImporting: Boolean,
     webImportProgress: Pair<Int, Int>? = null,
+    webImportStageText: String? = null,
+    lastAddedBookEvent: Pair<String, Long>? = null,
     isCheckingUpdates: Boolean = false,
     isSignedIn: Boolean,
     cloudSyncError: String?,
@@ -262,6 +265,25 @@ fun LibraryScreen(
     val recentBook = books.firstOrNull()
     val layoutProfile = LocalLayoutProfile.current
     val outerInsets = LocalOuterChromeInsets.current
+    val gridState = rememberLazyGridState()
+
+    var lastHandledAddedBookNanos by remember { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(lastAddedBookEvent?.second, books) {
+        val event = lastAddedBookEvent ?: return@LaunchedEffect
+        if (event.second == lastHandledAddedBookNanos) return@LaunchedEffect
+        val addedBook = books.firstOrNull { it.id == event.first } ?: return@LaunchedEffect
+        lastHandledAddedBookNanos = event.second
+        if (selectedCollection != "Todos" && !addedBook.collectionTag.equals(selectedCollection, ignoreCase = true)) {
+            selectedCollection = "Todos"
+        }
+        if (searchQuery.isNotBlank() &&
+            !addedBook.title.contains(searchQuery, ignoreCase = true) &&
+            !addedBook.author.contains(searchQuery, ignoreCase = true)
+        ) {
+            searchQuery = ""
+        }
+        runCatching { gridState.animateScrollToItem(0) }
+    }
 
     val allVisibleSelected = filteredBooks.isNotEmpty() && filteredBooks.all { it.id in selectedBookIds }
 
@@ -285,6 +307,7 @@ fun LibraryScreen(
                 val orderedSections = preferences.homeSectionOrder.ifEmpty { HomeSectionType.entries }
 
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(columns),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -523,15 +546,20 @@ fun LibraryScreen(
                                             val cur = prog.first.coerceAtLeast(0)
                                             val total = prog.second.coerceAtLeast(1)
                                             val pct = ((cur * 100f) / total).roundToInt().coerceIn(0, 100)
+                                            val label = webImportStageText?.takeIf { it.isNotBlank() }
+                                                ?: "Extraindo episódio $cur de $total..."
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = "Extraindo episódio $cur de $total...",
+                                                    text = label,
                                                     style = MaterialTheme.typography.labelLarge,
-                                                    color = theme.onPrimaryContainer
+                                                    color = theme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                                                 )
                                                 Text(
                                                     text = "$pct%",
@@ -547,7 +575,8 @@ fun LibraryScreen(
                                             )
                                         } else {
                                             Text(
-                                                text = "Abrindo e preparando para leitura offline...",
+                                                text = webImportStageText?.takeIf { it.isNotBlank() }
+                                                    ?: "Abrindo e preparando para leitura offline...",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = theme.onPrimaryContainer
                                             )

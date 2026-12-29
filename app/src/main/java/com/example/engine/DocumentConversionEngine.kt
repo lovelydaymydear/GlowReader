@@ -23,6 +23,8 @@ import com.example.data.local.parseChapterHeadingsJson
 import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.data.remote.GeminiReaderService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,7 +40,8 @@ import java.util.concurrent.TimeUnit
 
 data class ConvertedBookBundle(
     val book: BookEntity,
-    val chapters: List<ChapterEntity>
+    val chapters: List<ChapterEntity>,
+    val remoteCoverUrl: String? = null
 )
 
 data class BookUpdateCheckResult(
@@ -54,8 +57,15 @@ class DocumentConversionEngine(private val context: Context) {
         get() = context.applicationContext
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val mediaHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -135,21 +145,26 @@ class DocumentConversionEngine(private val context: Context) {
             low.contains("scribblehub.com")
     }
 
-    private fun buildBookBundleFromFanficWork(
+    private suspend fun buildBookBundleFromFanficWork(
         bookId: String,
         normalizedUrl: String,
         work: FanficWork,
-        autoUpdateOverride: Boolean?
+        autoUpdateOverride: Boolean?,
+        deferPostProcessing: Boolean = false,
+        onStage: (String) -> Unit = {}
     ): ConvertedBookBundle? {
+        onStage("Preparando capítulos (${work.chapters.size})...")
         val chapters = mutableListOf<ChapterEntity>()
-        work.chapters.forEachIndexed { idx, fc ->
+        work.chapters.forEachIndexed { _, fc ->
+            currentCoroutineContext().ensureActive()
             val parsed = htmlToReadableTextHeadingsAndMedia(
                 html = fc.contentHtml,
                 bookId = bookId,
                 chapterKey = "fic_${chapters.size}",
                 zipEntryLookup = null,
                 zipHtmlDir = "",
-                baseUrl = fc.sourceUrl.ifBlank { normalizedUrl }
+                baseUrl = fc.sourceUrl.ifBlank { normalizedUrl },
+                downloadRemoteImages = !deferPostProcessing
             )
             val cleanedText = stripTrailingArticleNoise(parsed.text)
             if (cleanedText.length > 20) {
@@ -175,7 +190,8 @@ class DocumentConversionEngine(private val context: Context) {
         val collectionTag = if (isKnownFanficDomain(normalizedUrl) || chapters.size > 1) "Fanfics" else "Artigos Web"
         val autoUpdate = autoUpdateOverride ?: true
 
-        var (coverImagePath, sampledHex) = if (!work.coverUrl.isNullOrBlank()) {
+        var (coverImagePath, sampledHex) = if (!deferPostProcessing && !work.coverUrl.isNullOrBlank()) {
+            onStage("Baixando capa...")
             downloadCoverAndSampleColor(bookId, work.coverUrl)
         } else {
             null to null
@@ -211,15 +227,44 @@ class DocumentConversionEngine(private val context: Context) {
             newChaptersCount = 0,
             lastReadAtMillis = System.currentTimeMillis()
         )
+        if (deferPostProcessing) {
+            return ConvertedBookBundle(
+                book = book,
+                chapters = chapters,
+                remoteCoverUrl = work.coverUrl?.takeIf { it.isNotBlank() }
+            )
+        }
+        onStage("Gerando arquivo offline...")
         val epubFile = File(booksDir, "$bookId.epub")
         BookExportEngine(context).writeEpubToFile(book, chapters, epubFile)
-        return ConvertedBookBundle(book.copy(localFilePath = epubFile.absolutePath), chapters)
+        return ConvertedBookBundle(
+            book = book.copy(localFilePath = epubFile.absolutePath),
+            chapters = chapters,
+            remoteCoverUrl = work.coverUrl?.takeIf { it.isNotBlank() }
+        )
     }
+
+    suspend fun fetchRemoteCoverForBook(bookId: String, coverUrl: String): Pair<String?, String?> =
+        withContext(Dispatchers.IO) {
+            if (coverUrl.isBlank()) return@withContext null to null
+            downloadCoverAndSampleColor(bookId, coverUrl)
+        }
+
+    suspend fun buildOfflineEpubForBook(book: BookEntity, chapters: List<ChapterEntity>): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val epubFile = File(booksDir, "${book.id}.epub")
+                BookExportEngine(context).writeEpubToFile(book, chapters, epubFile)
+                epubFile.absolutePath
+            }.getOrNull()
+        }
 
     suspend fun importFromWebUrl(
         rawUrl: String,
         autoUpdateOverride: Boolean? = null,
-        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+        deferPostProcessing: Boolean = false,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
+        onStage: (String) -> Unit = {}
     ): Result<ConvertedBookBundle> = withContext(Dispatchers.IO) {
         try {
             val normalizedUrl = normalizeInputUrl(rawUrl)
@@ -229,8 +274,16 @@ class DocumentConversionEngine(private val context: Context) {
                 val fanficWork = runCatching {
                     fanficScraperRegistry.extractAllChapters(normalizedUrl, onProgress)
                 }.getOrNull()
+                currentCoroutineContext().ensureActive()
                 if (fanficWork != null && fanficWork.chapters.isNotEmpty()) {
-                    val bundle = buildBookBundleFromFanficWork(bookId, normalizedUrl, fanficWork, autoUpdateOverride)
+                    val bundle = buildBookBundleFromFanficWork(
+                        bookId = bookId,
+                        normalizedUrl = normalizedUrl,
+                        work = fanficWork,
+                        autoUpdateOverride = autoUpdateOverride,
+                        deferPostProcessing = deferPostProcessing,
+                        onStage = onStage
+                    )
                     if (bundle != null) {
                         return@withContext Result.success(bundle)
                     }
@@ -239,6 +292,7 @@ class DocumentConversionEngine(private val context: Context) {
 
             val effectiveUrl = maybeUpgradeAo3FullWorkUrl(normalizedUrl)
             val html = fetchHtml(effectiveUrl)
+            currentCoroutineContext().ensureActive()
             val siteName = extractSiteNameFromHtml(html, normalizedUrl)
             val rawTitle = extractHtmlTitle(html)
             val rawAuthor = extractHtmlAuthor(html)
@@ -261,8 +315,16 @@ class DocumentConversionEngine(private val context: Context) {
                 val genericWork = runCatching {
                     genericScraper.extractAllChapters(effectiveUrl, onProgress)
                 }.getOrNull()
+                currentCoroutineContext().ensureActive()
                 if (genericWork != null && genericWork.chapters.isNotEmpty()) {
-                    val bundle = buildBookBundleFromFanficWork(bookId, normalizedUrl, genericWork, autoUpdateOverride)
+                    val bundle = buildBookBundleFromFanficWork(
+                        bookId = bookId,
+                        normalizedUrl = normalizedUrl,
+                        work = genericWork,
+                        autoUpdateOverride = autoUpdateOverride,
+                        deferPostProcessing = deferPostProcessing,
+                        onStage = onStage
+                    )
                     if (bundle != null) {
                         return@withContext Result.success(bundle)
                     }
@@ -347,7 +409,8 @@ class DocumentConversionEngine(private val context: Context) {
             val collectionTag = if (resolvedIsSerial) "Fanfics" else "Artigos Web"
 
             val coverUrl = extractCoverUrl(html, effectiveUrl)
-            var (coverImagePath, sampledHex) = if (!coverUrl.isNullOrBlank()) {
+            var (coverImagePath, sampledHex) = if (!deferPostProcessing && !coverUrl.isNullOrBlank()) {
+                onStage("Baixando capa...")
                 downloadCoverAndSampleColor(bookId, coverUrl)
             } else {
                 null to null
@@ -384,11 +447,29 @@ class DocumentConversionEngine(private val context: Context) {
                 lastReadAtMillis = System.currentTimeMillis()
             )
 
+            if (deferPostProcessing) {
+                return@withContext Result.success(
+                    ConvertedBookBundle(
+                        book = book,
+                        chapters = chapters,
+                        remoteCoverUrl = coverUrl?.takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            onStage("Gerando arquivo offline...")
             val epubFile = File(booksDir, "$bookId.epub")
             BookExportEngine(context).writeEpubToFile(book, chapters, epubFile)
             val savedBook = book.copy(localFilePath = epubFile.absolutePath)
 
-            Result.success(ConvertedBookBundle(savedBook, chapters))
+            Result.success(
+                ConvertedBookBundle(
+                    book = savedBook,
+                    chapters = chapters,
+                    remoteCoverUrl = coverUrl?.takeIf { it.isNotBlank() }
+                )
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2212,7 +2293,7 @@ class DocumentConversionEngine(private val context: Context) {
                     "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36"
                 )
                 .build()
-            val bytes = httpClient.newCall(request).execute().use { resp ->
+            val bytes = mediaHttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null to null
                 val bodyBytes = resp.body?.bytes() ?: return@runCatching null to null
                 if (bodyBytes.size > 4 * 1024 * 1024) return@runCatching null to null
@@ -2587,7 +2668,8 @@ class DocumentConversionEngine(private val context: Context) {
         zipHtmlDir: String,
         baseUrl: String?,
         maxImagesToExtract: Int = 24,
-        isPdfOrOcr: Boolean = false
+        isPdfOrOcr: Boolean = false,
+        downloadRemoteImages: Boolean = true
     ): HtmlExtractedContent {
         var working = stripBlockLinear(
             stripBlockLinear(
@@ -2679,7 +2761,8 @@ class DocumentConversionEngine(private val context: Context) {
                         index = pendingMedia.size,
                         zipEntryLookup = zipEntryLookup,
                         zipHtmlDir = zipHtmlDir,
-                        baseUrl = baseUrl
+                        baseUrl = baseUrl,
+                        downloadRemoteImages = downloadRemoteImages
                     )
                     if (savedPath != null) extractedImageCount++
                     if (savedPath == null && caption.isBlank() && alt.isBlank()) {
@@ -2724,7 +2807,8 @@ class DocumentConversionEngine(private val context: Context) {
                         index = pendingMedia.size,
                         zipEntryLookup = zipEntryLookup,
                         zipHtmlDir = zipHtmlDir,
-                        baseUrl = baseUrl
+                        baseUrl = baseUrl,
+                        downloadRemoteImages = downloadRemoteImages
                     )
                     if (savedPath != null) extractedImageCount++
                     if (savedPath == null && alt.isBlank()) {
@@ -3008,7 +3092,8 @@ class DocumentConversionEngine(private val context: Context) {
         index: Int,
         zipEntryLookup: ((String) -> ByteArray?)?,
         zipHtmlDir: String,
-        baseUrl: String?
+        baseUrl: String?,
+        downloadRemoteImages: Boolean = true
     ): String? {
         if (src.isNullOrBlank()) return null
         return runCatching {
@@ -3026,13 +3111,13 @@ class DocumentConversionEngine(private val context: Context) {
                     val resolved = normalizeZipPathStatic(zipHtmlDir + cleanSrc)
                     zipEntryLookup(resolved) ?: zipEntryLookup(cleanSrc)
                 }
-                baseUrl != null -> {
+                baseUrl != null && downloadRemoteImages -> {
                     val absUrl = resolveAbsoluteUrl(baseUrl, src) ?: return@runCatching null
                     val req = Request.Builder()
                         .url(absUrl)
                         .header("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
                         .build()
-                    httpClient.newCall(req).execute().use { resp ->
+                    mediaHttpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) null
                         else resp.body?.bytes()?.takeIf { it.size in 128..(4 * 1024 * 1024) }
                     }

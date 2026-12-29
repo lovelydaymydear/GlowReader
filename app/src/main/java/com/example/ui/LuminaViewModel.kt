@@ -506,11 +506,61 @@ class LuminaViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private data class WebImportTaskState(
+        val progress: Pair<Int, Int>? = null,
+        val stageText: String? = null,
+        val updatedAtNanos: Long = System.nanoTime()
+    )
+
+    private val activeBlockingImports = java.util.concurrent.atomic.AtomicInteger(0)
+    private val activeWebImports = MutableStateFlow<Map<String, WebImportTaskState>>(emptyMap())
+
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
     private val _webImportProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     val webImportProgress: StateFlow<Pair<Int, Int>?> = _webImportProgress.asStateFlow()
+
+    private val _webImportStageText = MutableStateFlow<String?>(null)
+    val webImportStageText: StateFlow<String?> = _webImportStageText.asStateFlow()
+
+    private val _lastAddedBookEvent = MutableStateFlow<Pair<String, Long>?>(null)
+    val lastAddedBookEvent: StateFlow<Pair<String, Long>?> = _lastAddedBookEvent.asStateFlow()
+
+    private fun syncImportUiState() {
+        val webMap = activeWebImports.value
+        val latest = webMap.values.maxByOrNull { it.updatedAtNanos }
+        _isImporting.value = activeBlockingImports.get() > 0 || webMap.isNotEmpty()
+        _webImportProgress.value = latest?.progress
+        _webImportStageText.value = latest?.stageText
+    }
+
+    private fun beginBlockingImport() {
+        activeBlockingImports.incrementAndGet()
+        syncImportUiState()
+    }
+
+    private fun endBlockingImport() {
+        activeBlockingImports.updateAndGet { (it - 1).coerceAtLeast(0) }
+        syncImportUiState()
+    }
+
+    private fun updateWebImportTask(taskId: String, progress: Pair<Int, Int>? = null, stageText: String? = null, keepPreviousProgress: Boolean = false) {
+        activeWebImports.update { current ->
+            val prev = current[taskId]
+            current + (taskId to WebImportTaskState(
+                progress = if (keepPreviousProgress) prev?.progress else progress,
+                stageText = stageText,
+                updatedAtNanos = System.nanoTime()
+            ))
+        }
+        syncImportUiState()
+    }
+
+    private fun finishWebImportTask(taskId: String) {
+        activeWebImports.update { it - taskId }
+        syncImportUiState()
+    }
 
     private val _cloudSyncError = MutableStateFlow<String?>(null)
     val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
@@ -1453,11 +1503,15 @@ class LuminaViewModel(
             val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             var chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
             if (chapters.isEmpty() && !book.sourceUrl.isNullOrBlank()) {
-                _isImporting.value = true
+                beginBlockingImport()
                 val res = try {
-                    conversionEngine.importFromWebUrl(book.sourceUrl, autoUpdateOverride = book.autoUpdateChapters)
+                    conversionEngine.importFromWebUrl(
+                        rawUrl = book.sourceUrl,
+                        autoUpdateOverride = book.autoUpdateChapters,
+                        deferPostProcessing = true
+                    )
                 } finally {
-                    _isImporting.value = false
+                    endBlockingImport()
                 }
                 res.onSuccess { bundle ->
                     val updatedChapters = bundle.chapters.mapIndexed { idx, ch ->
@@ -1798,7 +1852,7 @@ class LuminaViewModel(
 
     fun importFile(uri: Uri) {
         viewModelScope.launch {
-            _isImporting.value = true
+            beginBlockingImport()
             try {
                 val result = conversionEngine.importFromUri(uri)
                 result.onSuccess { bundle ->
@@ -1807,14 +1861,12 @@ class LuminaViewModel(
                         isOfflineAvailable = true
                     )
                     withContext(Dispatchers.IO + NonCancellable) {
-                        dao.upsertBook(savedBook)
                         bundle.chapters.chunked(25).forEach { batch ->
                             dao.upsertChapters(batch)
                         }
+                        dao.upsertBook(savedBook)
                     }
-                    if (canSyncBooks) {
-                        syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
-                    }
+                    _lastAddedBookEvent.value = savedBook.id to System.nanoTime()
                     preloadedBookChapters = savedBook.id to bundle.chapters
                     _activeBookId.value = savedBook.id
                     _geminiChatMessages.value = emptyList()
@@ -1822,6 +1874,11 @@ class LuminaViewModel(
                     _events.emit(AppEvent.OpenBookInReader(savedBook.id))
                     if (savedBook.format == "PDF") {
                         _pendingPdfModeChoiceBookId.value = savedBook.id
+                    }
+                    if (canSyncBooks) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
+                        }
                     }
                     if (bundle.chapters.size <= 120) {
                         scheduleAutoBookOrganization(savedBook.id)
@@ -1841,7 +1898,7 @@ class LuminaViewModel(
                 Log.e(TAG, "Unexpected error saving imported file", t)
                 _events.emit(AppEvent.ShowMessage(t.localizedMessage ?: "Erro ao importar documento grande."))
             } finally {
-                _isImporting.value = false
+                endBlockingImport()
             }
         }
     }
@@ -1879,33 +1936,40 @@ class LuminaViewModel(
                 contentText = cleanBody
             )
             withContext(Dispatchers.IO) {
-                dao.upsertBook(book)
                 dao.upsertChapter(chapter)
+                dao.upsertBook(book)
             }
-            if (canSyncBooks) {
-                syncCloudAction("texto colado") { cloudSync.syncNewBook(book) }
-            }
+            _lastAddedBookEvent.value = bookId to System.nanoTime()
             _activeBookId.value = bookId
             _geminiChatMessages.value = emptyList()
             _smartIndexState.value = AiTaskState.Idle
             _events.emit(AppEvent.OpenBookInReader(bookId))
             _events.emit(AppEvent.ShowMessage("'$cleanTitle' adicionado à biblioteca e aberto!"))
+            if (canSyncBooks) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    syncCloudAction("texto colado") { cloudSync.syncNewBook(book) }
+                }
+            }
         }
     }
 
     fun importWebUrl(url: String, autoUpdate: Boolean? = null) {
-        if (url.isBlank()) return
-        val taskId = "web_import:${url.hashCode()}"
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        val taskId = "web_import:${cleanUrl.hashCode()}:${System.nanoTime()}"
         val appCtx = ttsManager.appContext
         var importJob: Job? = null
         importJob = com.example.engine.DownloadNotificationBridge.downloadScope.launch {
-            _isImporting.value = true
-            _webImportProgress.value = null
+            updateWebImportTask(
+                taskId = taskId,
+                progress = null,
+                stageText = "Conectando e analisando link..."
+            )
             com.example.engine.DownloadNotificationBridge.updateTask(
                 context = appCtx,
                 taskId = taskId,
                 title = "Baixando livro da web",
-                detail = url.take(64),
+                detail = cleanUrl.take(64),
                 progress = 0.05f,
                 indeterminate = true,
                 forceNotify = true,
@@ -1913,24 +1977,44 @@ class LuminaViewModel(
             )
             val result = try {
                 conversionEngine.importFromWebUrl(
-                    rawUrl = url,
+                    rawUrl = cleanUrl,
                     autoUpdateOverride = autoUpdate,
+                    deferPostProcessing = true,
                     onProgress = { current, total ->
-                        _webImportProgress.value = current to total
                         val safeTotal = total.coerceAtLeast(1)
                         val frac = (current.toFloat() / safeTotal).coerceIn(0f, 1f)
+                        val stage = if (total > 0 && current >= total) {
+                            "Finalizando e preparando capítulos..."
+                        } else if (total > 0) {
+                            "Extraindo episódio $current de $safeTotal..."
+                        } else {
+                            "Conectando e analisando link..."
+                        }
+                        updateWebImportTask(
+                            taskId = taskId,
+                            progress = if (total > 0) current to total else null,
+                            stageText = stage
+                        )
                         com.example.engine.DownloadNotificationBridge.updateTask(
                             context = appCtx,
                             taskId = taskId,
                             title = "Baixando livro da web",
-                            detail = "Capítulo $current de $safeTotal",
+                            detail = if (total > 0) "Capítulo $current de $safeTotal" else cleanUrl.take(64),
                             progress = frac,
                             indeterminate = total <= 0,
                             onCancel = { importJob?.cancel() }
                         )
+                    },
+                    onStage = { stage ->
+                        updateWebImportTask(
+                            taskId = taskId,
+                            progress = null,
+                            stageText = stage
+                        )
                     }
                 )
             } catch (e: CancellationException) {
+                finishWebImportTask(taskId)
                 com.example.engine.DownloadNotificationBridge.cancelTask(
                     context = appCtx,
                     taskId = taskId,
@@ -1938,27 +2022,30 @@ class LuminaViewModel(
                     cancelledDetail = "O download do livro da web foi cancelado."
                 )
                 _events.tryEmit(AppEvent.ShowMessage("Download do livro da web cancelado."))
-                _isImporting.value = false
-                _webImportProgress.value = null
                 throw e
-            } finally {
-                _isImporting.value = false
-                _webImportProgress.value = null
             }
             result.onSuccess { bundle ->
+                updateWebImportTask(
+                    taskId = taskId,
+                    progress = null,
+                    stageText = "Salvando '${bundle.book.title.take(36)}' na biblioteca..."
+                )
                 withContext(Dispatchers.IO + NonCancellable) {
+                    // Save chapters first so the instant Room emits the book in observeBooks(),
+                    // opening it immediately finds all chapters locally.
+                    bundle.chapters.chunked(20).forEach { dao.upsertChapters(it) }
                     dao.upsertBook(bundle.book)
-                    bundle.chapters.chunked(15).forEach { dao.upsertChapters(it) }
                 }
-                if (canSyncBooks) {
-                    syncCloudAction("link web") { cloudSync.syncNewBook(bundle.book) }
-                }
+                preloadedBookChapters = bundle.book.id to bundle.chapters
+                _lastAddedBookEvent.value = bundle.book.id to System.nanoTime()
+                finishWebImportTask(taskId)
+
                 val isUserListeningElsewhere = ttsManager.state.value.isPlaying ||
                     ttsManager.notesAudioState.value.isPlaying ||
                     (_activeBookId.value != null && _activeBookId.value != bundle.book.id)
 
                 val msg = if (bundle.chapters.size > 1 && bundle.book.collectionTag == "Fanfics") {
-                    "Fanfic '${bundle.book.title}' baixada com ${bundle.chapters.size} capítulos!"
+                    "Fanfic '${bundle.book.title}' adicionada com ${bundle.chapters.size} capítulos!"
                 } else {
                     "Livro '${bundle.book.title}' salvo offline na biblioteca!"
                 }
@@ -1975,8 +2062,36 @@ class LuminaViewModel(
                     _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
                 }
                 _events.emit(AppEvent.ShowMessage(msg))
-                scheduleAutoBookOrganization(bundle.book.id)
+
+                // Run heavy/network post-processing asynchronously so the book stays immediately visible
+                com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+                    var latestBook = bundle.book
+                    val remoteCover = bundle.remoteCoverUrl
+                    if (!remoteCover.isNullOrBlank()) {
+                        val (coverPath, coverHex) = runCatching {
+                            conversionEngine.fetchRemoteCoverForBook(bundle.book.id, remoteCover)
+                        }.getOrDefault(null to null)
+                        if (!coverPath.isNullOrBlank()) {
+                            val resolvedHex = coverHex ?: latestBook.coverColorHex
+                            latestBook = latestBook.copy(
+                                coverImagePath = coverPath,
+                                coverColorHex = resolvedHex
+                            )
+                            runCatching { dao.updateBookCover(latestBook.id, coverPath, resolvedHex) }
+                        }
+                    }
+                    val epubPath = conversionEngine.buildOfflineEpubForBook(latestBook, bundle.chapters)
+                    if (!epubPath.isNullOrBlank()) {
+                        latestBook = latestBook.copy(localFilePath = epubPath)
+                        runCatching { dao.updateBookLocalFilePath(latestBook.id, epubPath) }
+                    }
+                    if (canSyncBooks) {
+                        syncCloudAction("link web") { cloudSync.syncNewBook(latestBook) }
+                    }
+                    scheduleAutoBookOrganization(bundle.book.id)
+                }
             }.onFailure { err ->
+                finishWebImportTask(taskId)
                 val msg = err.localizedMessage ?: "Não foi possível importar o link."
                 com.example.engine.DownloadNotificationBridge.failTask(
                     context = appCtx,
@@ -2636,7 +2751,7 @@ class LuminaViewModel(
     ) {
         val book = activeBook.value ?: return
         viewModelScope.launch {
-            _isImporting.value = true
+            beginBlockingImport()
             val res = try {
                 prefsStore.setOcrLanguage(ocrLanguage)
                 if (useAiVision) {
@@ -2645,7 +2760,7 @@ class LuminaViewModel(
                     com.example.engine.OcrPdfEngine.recognizePdfPage(bitmap, ocrLanguage)
                 }
             } finally {
-                _isImporting.value = false
+                endBlockingImport()
             }
             res.onSuccess { structured ->
                 val clean = structured.cleanText
@@ -3944,7 +4059,7 @@ class LuminaViewModel(
                         }
                     }
                     val ocrLang = preferences.value.ocrLanguage
-                    _isImporting.value = true
+                    beginBlockingImport()
                     _events.emit(AppEvent.ShowMessage("Extraindo texto da pág. ${pageIdx + 1} ($ocrLang) para leitura em voz..."))
                     var bmp: Bitmap? = null
                     val res = try {
@@ -3984,7 +4099,7 @@ class LuminaViewModel(
                         com.example.engine.OcrPdfEngine.recognizePdfPage(bmp, ocrLang)
                     } finally {
                         bmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
-                        _isImporting.value = false
+                        endBlockingImport()
                     }
                     val structured = res.getOrNull()
                     val clean = structured?.cleanText
