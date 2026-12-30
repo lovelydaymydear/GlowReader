@@ -88,7 +88,7 @@ enum class AppTabPosition(
     BOTTOM_BAR("Embaixo", "Barra clássica fixa na parte inferior"),
     BOTTOM_FLOATING_PILL("Cápsula", "Ilha flutuante arredondada com brilho"),
     TOP_BAR("No Topo", "Abas posicionadas no topo da tela"),
-    SIDE_RAIL("Lateral", "Painel vertical compacto na esquerda")
+    SIDE_RAIL("Lateral", "Cápsula flutuante compacta e arrastável na esquerda")
 }
 
 enum class AppIconPack(

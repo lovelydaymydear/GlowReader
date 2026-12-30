@@ -27,6 +27,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1148,18 +1150,20 @@ private fun LuminaMainShell(
 
         val showOuterTopBar = !hideOuterNav && isTopMode
         val showOuterSideRail = !hideOuterNav && !isTopMode && isSideMode
+        val showDockedSideRail = showOuterSideRail && isWideScreen
+        val showFloatingSideCapsule = showOuterSideRail && !isWideScreen
         val showOuterBottomBar = !hideOuterNav && !showOuterTopBar && !showOuterSideRail
         val useFloatingBottomPill = showOuterBottomBar && effectivePos == AppTabPosition.BOTTOM_FLOATING_PILL
 
         val chromeInsetsState = remember(
             showOuterTopBar,
             showOuterBottomBar,
-            showOuterSideRail
+            showDockedSideRail
         ) {
             OuterChromeInsetsState(
                 hasOuterTopBar = showOuterTopBar,
                 hasOuterBottomBar = showOuterBottomBar,
-                hasOuterSideRail = showOuterSideRail
+                hasOuterSideRail = showDockedSideRail
             )
         }
 
@@ -1213,23 +1217,15 @@ private fun LuminaMainShell(
                             .padding(innerPadding)
                     ) {
                         AnimatedVisibility(
-                            visible = showOuterSideRail,
+                            visible = showDockedSideRail,
                             enter = if (allowNavEnterAnimation) expandHorizontally() + fadeIn() else EnterTransition.None,
                             exit = shrinkHorizontally() + fadeOut()
                         ) {
-                            if (isWideScreen) {
-                                WideSideNavigationRail(
-                                    currentTab = currentTab,
-                                    onSelectTab = { currentTab = it },
-                                    onCollapseNav = { setAppNavBarCollapsed(true) }
-                                )
-                            } else {
-                                CompactSideAppRail(
-                                    currentTab = currentTab,
-                                    onSelectTab = { currentTab = it },
-                                    onCollapseNav = { setAppNavBarCollapsed(true) }
-                                )
-                            }
+                            WideSideNavigationRail(
+                                currentTab = currentTab,
+                                onSelectTab = { currentTab = it },
+                                onCollapseNav = { setAppNavBarCollapsed(true) }
+                            )
                         }
 
                         Column(
@@ -1566,6 +1562,20 @@ private fun LuminaMainShell(
                             }
                         }
                     }
+                }
+
+                AnimatedVisibility(
+                    visible = showFloatingSideCapsule,
+                    enter = if (allowNavEnterAnimation) slideInHorizontally { -it } + fadeIn() else EnterTransition.None,
+                    exit = slideOutHorizontally { -it } + fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    CompactSideAppRail(
+                        currentTab = currentTab,
+                        containerHeight = containerMaxHeight,
+                        onSelectTab = { currentTab = it },
+                        onCollapseNav = { setAppNavBarCollapsed(true) }
+                    )
                 }
 
                 if (canShowCollapsedHandle) {
@@ -2121,85 +2131,131 @@ private fun TopAppTabNavigationBar(
 @Composable
 private fun CompactSideAppRail(
     currentTab: AppTab,
+    containerHeight: Dp,
     onSelectTab: (AppTab) -> Unit,
     onCollapseNav: () -> Unit
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
+    val railPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("glowreader_nav_handle", Context.MODE_PRIVATE)
+    }
+    var railOffsetYFraction by remember {
+        mutableStateOf(railPrefs.getFloat("side_rail_y_frac", 0.48f).coerceIn(0.18f, 0.82f))
+    }
 
-    Surface(
-        color = theme.glassSurfaceStrong,
+    val capsuleWidth = 48.dp
+    val estimatedCapsuleHeight = 352.dp
+    val topSafeMargin = 88.dp
+    val bottomSafeMargin = 104.dp
+    val usableRangePx = with(density) {
+        (containerHeight - topSafeMargin - bottomSafeMargin - estimatedCapsuleHeight).coerceAtLeast(0.dp).toPx()
+    }
+    val offsetYPx = (usableRangePx * railOffsetYFraction).roundToInt()
+
+    Box(
         modifier = Modifier
-            .width(56.dp)
-            .fillMaxHeight()
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { _, dragAmount ->
-                    if (dragAmount < -14f) onCollapseNav()
-                }
-            }
-            .testTag("compact_side_app_rail")
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        Row(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = theme.glassSurfaceStrong.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, theme.glassBorder.copy(alpha = 0.75f)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset { IntOffset(x = with(density) { 6.dp.roundToPx() }, y = with(density) { topSafeMargin.roundToPx() } + offsetYPx) }
+                .width(capsuleWidth)
+                .pointerInput(usableRangePx) {
+                    detectHorizontalDragGestures { _, dragAmount ->
+                        if (dragAmount < -14f) onCollapseNav()
+                    }
+                }
+                .pointerInput(usableRangePx) {
+                    detectVerticalDragGestures(
+                        onDragEnd = {
+                            railPrefs.edit().putFloat("side_rail_y_frac", railOffsetYFraction).apply()
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (usableRangePx > 0f) {
+                                change.consume()
+                                railOffsetYFraction = (railOffsetYFraction + dragAmount / usableRangePx)
+                                    .coerceIn(0f, 1f)
+                            }
+                        }
+                    )
+                }
+                .testTag("compact_side_app_rail")
+        ) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(vertical = 8.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .height(10.dp)
                 ) {
-                    AppTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        val iconVec = tab.icon(selected, layoutProfile.appIcons)
+                    Box(
+                        modifier = Modifier
+                            .size(width = 18.dp, height = 3.dp)
+                            .clip(CircleShape)
+                            .background(theme.onSurfaceVariant.copy(alpha = 0.42f))
+                    )
+                }
+
+                AppTab.entries.forEach { tab ->
+                    val selected = currentTab == tab
+                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onSelectTab(tab) }
+                            .testTag(tab.testTag)
+                    ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectTab(tab) }
-                                .testTag(tab.testTag)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(width = 38.dp, height = 32.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (selected) theme.primary
-                                        else Color.Transparent
-                                    )
-                            ) {
-                                Icon(
-                                    imageVector = iconVec,
-                                    contentDescription = tab.label,
-                                    tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
-                                    modifier = Modifier.size(scaledIconSize(20.dp))
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) theme.primary
+                                    else Color.Transparent
                                 )
-                            }
+                        ) {
+                            Icon(
+                                imageVector = iconVec,
+                                contentDescription = tab.label,
+                                tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
+                                modifier = Modifier.size(scaledIconSize(19.dp))
+                            )
                         }
                     }
                 }
+
                 IconButton(
                     onClick = onCollapseNav,
-                    modifier = Modifier.testTag("collapse_app_nav_btn")
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("collapse_app_nav_btn")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Ocultar abas",
-                        tint = theme.onSurfaceVariant,
-                        modifier = Modifier.size(scaledIconSize(20.dp))
+                        tint = theme.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier.size(scaledIconSize(18.dp))
                     )
                 }
             }
-            VerticalDivider(color = theme.glassBorder)
         }
     }
 }

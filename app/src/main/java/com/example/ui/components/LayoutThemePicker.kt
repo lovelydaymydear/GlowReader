@@ -529,35 +529,32 @@ private fun LayoutMiniSchematic(
             }
 
             AppTabPosition.SIDE_RAIL -> {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     Column(
-                        modifier = Modifier
-                            .width(18.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(navColor.copy(alpha = 0.28f))
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(10.dp))
-                        repeat(2) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(navColor.copy(alpha = 0.55f))
-                            )
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.Bottom
                     ) {
                         MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(navColor.copy(alpha = 0.34f))
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(8.dp))
+                        repeat(2) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(navColor.copy(alpha = 0.6f))
+                            )
+                        }
                     }
                 }
             }
