@@ -91,6 +91,7 @@ fun PlayerSpeechSynthesisSheet(
     onTtsOnlineBackendChange: (String) -> Unit = {},
     onTtsNeuralOfflineChange: (Boolean) -> Unit = {},
     neuralVoiceActions: NeuralVoiceActions = NeuralVoiceActions(),
+    translationVoiceActions: TranslationVoiceActions = TranslationVoiceActions(),
     onSwitchTtsEngine: (String) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
     onSelectAndroidDialogueVoice: (String) -> Unit,
@@ -691,6 +692,15 @@ fun PlayerSpeechSynthesisSheet(
                         }
                     }
                 }
+
+                HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+
+                TranslationVoiceSelectorSection(
+                    preferences = preferences,
+                    audioState = audioState,
+                    actions = translationVoiceActions,
+                    tagPrefix = "player_translation_voice"
+                )
 
                 HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
 

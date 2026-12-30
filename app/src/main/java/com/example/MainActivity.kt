@@ -149,6 +149,7 @@ import com.example.ui.sheets.ExportBookSheet
 import com.example.ui.sheets.GoogleAccountSheet
 import com.example.ui.sheets.NeuralVoiceActions
 import com.example.ui.sheets.PlayerSpeechSynthesisSheet
+import com.example.ui.sheets.TranslationVoiceActions
 import com.example.ui.sheets.WebDavSyncDialog
 import com.example.ui.requestGoogleIdToken
 import com.example.ui.signOutUser
@@ -552,6 +553,19 @@ private fun LuminaMainShell(
             onPreviewNeuralVoice = { id, name -> viewModel.previewNeuralVoice(id, name) },
             onPauseActiveDownload = { viewModel.pauseNeuralDownload() },
             onDiscardPartialDownload = { viewModel.discardPartialNeuralDownload(it) }
+        )
+    }
+    val translationActions = remember(neuralEngineState.downloadedVoiceIds) {
+        TranslationVoiceActions(
+            onAutoVoiceChange = viewModel::setBilingualAutoVoice,
+            onSelectMsVoice = viewModel::setTranslatedMsVoice,
+            onSelectAndroidVoice = viewModel::setTranslatedAndroidVoice,
+            onSelectNeuralVoice = viewModel::setTranslatedNeuralVoice,
+            onRefreshMsVoices = viewModel::refreshMicrosoftVoices,
+            onPreviewMsVoice = viewModel::previewMsVoice,
+            onPreviewNeuralVoice = viewModel::previewNeuralVoice,
+            onPreviewTranslationVoice = viewModel::previewTranslationVoice,
+            readyNeuralVoiceIds = neuralEngineState.downloadedVoiceIds
         )
     }
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
@@ -1227,6 +1241,7 @@ private fun LuminaMainShell(
                                             preferences = preferences,
                                             audioState = audioState,
                                             neuralVoiceActions = neuralActions,
+                                            translationVoiceActions = translationActions,
                                             sleepTimerState = sleepTimerState,
                                             notesAudioState = notesAudioState,
                                             batchDownloadState = batchDownloadState,
@@ -1354,6 +1369,7 @@ private fun LuminaMainShell(
                                             preferences = preferences,
                                             audioState = audioState,
                                             neuralVoiceActions = neuralActions,
+                                            translationVoiceActions = translationActions,
                                             activeBookCoverHex = resolvedCoverHex,
                                             sleepTimerState = sleepTimerState,
                                             aiTestState = aiTestState,
@@ -1709,6 +1725,7 @@ private fun LuminaMainShell(
             onTtsOnlineBackendChange = viewModel::setTtsOnlineBackend,
             onTtsNeuralOfflineChange = viewModel::setTtsNeuralOfflineEnabled,
             neuralVoiceActions = neuralActions,
+            translationVoiceActions = translationActions,
             onSwitchTtsEngine = viewModel::switchTtsEngine,
             onSelectTtsVoice = viewModel::selectTtsVoice,
             onSelectAndroidDialogueVoice = viewModel::setAndroidDialogueVoice,
@@ -2401,6 +2418,7 @@ private fun ReaderTabHost(
     preferences: ReaderPreferences,
     audioState: com.example.engine.AudioPlaybackUiState,
     neuralVoiceActions: NeuralVoiceActions,
+    translationVoiceActions: TranslationVoiceActions = TranslationVoiceActions(),
     sleepTimerState: com.example.engine.SleepTimerUiState,
     notesAudioState: com.example.engine.NotesAudioUiState,
     batchDownloadState: com.example.ui.BatchDownloadState,
@@ -2514,6 +2532,7 @@ private fun ReaderTabHost(
         onTtsOnlineBackendChange = bindings.ttsOnlineBackendChange,
         onTtsNeuralOfflineChange = bindings.ttsNeuralOfflineChange,
         neuralVoiceActions = neuralVoiceActions,
+        translationVoiceActions = translationVoiceActions,
         onSelectTtsVoice = bindings.selectTtsVoice,
         onSelectAndroidDialogueVoice = bindings.selectAndroidDialogueVoice,
         onSelectMsNarrationVoice = bindings.selectMsNarrationVoice,
@@ -2867,6 +2886,7 @@ private fun SettingsTabHost(
     preferences: ReaderPreferences,
     audioState: com.example.engine.AudioPlaybackUiState,
     neuralVoiceActions: NeuralVoiceActions,
+    translationVoiceActions: TranslationVoiceActions = TranslationVoiceActions(),
     activeBookCoverHex: String?,
     sleepTimerState: com.example.engine.SleepTimerUiState,
     aiTestState: com.example.ui.AiTaskState<String>,
@@ -2949,6 +2969,7 @@ private fun SettingsTabHost(
         onTtsOnlineBackendChange = { backend -> viewModel.setTtsOnlineBackend(backend) },
         onTtsNeuralOfflineChange = { enabled -> viewModel.setTtsNeuralOfflineEnabled(enabled) },
         neuralVoiceActions = neuralVoiceActions,
+        translationVoiceActions = translationVoiceActions,
         onSelectMsNarrationVoice = { shortName -> viewModel.setMsNarrationVoice(shortName) },
         onSelectMsDialogueVoice = { shortName -> viewModel.setMsDialogueVoice(shortName) },
         onTtsDialogueVoiceEnabledChange = { enabled -> viewModel.setTtsDialogueVoiceEnabled(enabled) },

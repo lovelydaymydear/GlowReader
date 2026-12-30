@@ -8,9 +8,12 @@ import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferencesStore
 import com.example.data.local.TranslationDisplayMode
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.MsNeuralVoice
+import com.example.engine.OfflineNeuralVoiceCatalog
 import com.example.engine.ParagraphRepeatEngine
 import com.example.engine.ParagraphRepeatState
 import com.example.engine.ParagraphRepeatTransition
+import com.example.engine.TranslationVoiceResolver
 import com.example.ui.components.findCorrespondingTranslatedSegment
 import com.example.ui.components.resolveFocusLockTextState
 import kotlinx.coroutines.flow.first
@@ -237,5 +240,103 @@ class ReaderFeaturesEnhancementsTest {
 
         store.setKeepScreenOnWhileReading(false)
         assertFalse(store.preferences.first().keepScreenOnWhileReading)
+    }
+
+    @Test
+    fun translationVoiceResolver_respectsManualChoiceAndAutoLanguageMatchingForMsVoices() {
+        val voices = listOf(
+            MsNeuralVoice("en-US-AndrewMultilingualNeural", "Andrew Multilingual", "en-US", "Inglês (EUA)", "Masculino"),
+            MsNeuralVoice("en-US-JennyNeural", "Jenny", "en-US", "Inglês (EUA)", "Feminino"),
+            MsNeuralVoice("pt-BR-AntonioNeural", "Antonio", "pt-BR", "Português (Brasil)", "Masculino"),
+            MsNeuralVoice("es-ES-AlvaroNeural", "Alvaro", "es-ES", "Espanhol (Espanha)", "Masculino")
+        )
+
+        // Manual mode keeps chosen voice verbatim even if target language differs
+        val manualChosen = TranslationVoiceResolver.resolveMsVoice(
+            autoVoice = false,
+            manualVoiceShortName = "es-ES-AlvaroNeural",
+            fallbackNarrationVoice = "en-US-JennyNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices,
+            textHint = "Este texto está claramente em português para teste."
+        )
+        assertEquals("es-ES-AlvaroNeural", manualChosen)
+
+        // Manual mode with blank selection falls back to main narration voice
+        val manualFallback = TranslationVoiceResolver.resolveMsVoice(
+            autoVoice = false,
+            manualVoiceShortName = "",
+            fallbackNarrationVoice = "en-US-JennyNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices
+        )
+        assertEquals("en-US-JennyNeural", manualFallback)
+
+        // Auto mode keeps multilingual fallback voice
+        val autoMultilingual = TranslationVoiceResolver.resolveMsVoice(
+            autoVoice = true,
+            manualVoiceShortName = "es-ES-AlvaroNeural",
+            fallbackNarrationVoice = "en-US-AndrewMultilingualNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices
+        )
+        assertEquals("en-US-AndrewMultilingualNeural", autoMultilingual)
+
+        // Auto mode picks matching available voice when fallback is single-language and mismatches target
+        val autoMatched = TranslationVoiceResolver.resolveMsVoice(
+            autoVoice = true,
+            manualVoiceShortName = "es-ES-AlvaroNeural",
+            fallbackNarrationVoice = "en-US-JennyNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices
+        )
+        assertEquals("pt-BR-AntonioNeural", autoMatched)
+    }
+
+    @Test
+    fun translationVoiceResolver_respectsManualAndAutoForNeuralVoices() {
+        val manualId = "paradee:em_alex"
+        val fallbackId = "paradee:af_heart"
+
+        val manualResolved = TranslationVoiceResolver.resolveNeuralVoice(
+            autoVoice = false,
+            manualVoiceId = manualId,
+            fallbackNarrationVoiceId = fallbackId,
+            targetLangLabel = "Português",
+            isVoiceReady = { true }
+        )
+        assertEquals(manualId, manualResolved)
+
+        val expectedPtReady = OfflineNeuralVoiceCatalog.ALL_VOICES.first {
+            it.languageCode.substringBefore('-').equals("pt", ignoreCase = true)
+        }.id
+        val autoResolvedPt = TranslationVoiceResolver.resolveNeuralVoice(
+            autoVoice = true,
+            manualVoiceId = manualId,
+            fallbackNarrationVoiceId = fallbackId,
+            targetLangLabel = "Português",
+            isVoiceReady = { id -> id == expectedPtReady }
+        )
+        assertEquals(expectedPtReady, autoResolvedPt)
+    }
+
+    @Test
+    fun readerPreferencesStore_persistsTranslationVoicePreferences() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ReaderPreferencesStore(context)
+
+        store.setBilingualAutoVoice(false)
+        store.setTranslatedMsVoice("pt-BR-AntonioNeural")
+        store.setTranslatedAndroidVoice("pt-br-x-afs-local")
+        store.setTranslatedNeuralVoice("paradee:pf_dora")
+
+        val saved = store.preferences.first()
+        assertFalse(saved.bilingualAutoVoice)
+        assertEquals("pt-BR-AntonioNeural", saved.translatedMsVoiceShortName)
+        assertEquals("pt-br-x-afs-local", saved.translatedAndroidVoiceName)
+        assertEquals("paradee:pf_dora", saved.translatedNeuralVoiceId)
+
+        store.setBilingualAutoVoice(true)
+        assertTrue(store.preferences.first().bilingualAutoVoice)
     }
 }

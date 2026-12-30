@@ -745,6 +745,7 @@ fun ReaderDefinitionsTab(
     onHyphenationChange: (Boolean) -> Unit = {},
     onAudioNarrationModeChange: (AudioNarrationMode) -> Unit,
     onTranslationLangChange: (String) -> Unit,
+    translationVoiceActions: com.example.ui.sheets.TranslationVoiceActions = com.example.ui.sheets.TranslationVoiceActions(),
     onSwitchTtsEngine: (String) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
@@ -1360,6 +1361,13 @@ fun ReaderDefinitionsTab(
                             )
                         }
                     }
+
+                    com.example.ui.sheets.TranslationVoiceSelectorSection(
+                        preferences = preferences,
+                        audioState = audioState,
+                        actions = translationVoiceActions,
+                        tagPrefix = "def_translation_voice"
+                    )
 
                     Button(
                         onClick = onOpenBatchDownloadSheet,

@@ -131,6 +131,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import com.example.ui.sheets.NeuralVoiceActions
+import com.example.ui.sheets.TranslationVoiceActions
 import com.example.ui.sheets.TranslatorSheet
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -541,6 +542,7 @@ fun ReaderScreen(
     onTtsOnlineBackendChange: (String) -> Unit = {},
     onTtsNeuralOfflineChange: (Boolean) -> Unit = {},
     neuralVoiceActions: NeuralVoiceActions = NeuralVoiceActions(),
+    translationVoiceActions: TranslationVoiceActions = TranslationVoiceActions(),
     onSelectTtsVoice: (String) -> Unit = {},
     onSelectAndroidDialogueVoice: (String) -> Unit = {},
     onSelectMsNarrationVoice: (String) -> Unit = {},
@@ -3203,6 +3205,7 @@ fun ReaderScreen(
                                 onHyphenationChange = onHyphenationChange,
                                 onAudioNarrationModeChange = onAudioNarrationModeChange,
                                 onTranslationLangChange = onTranslationLangChange,
+                                translationVoiceActions = translationVoiceActions,
                                 onSwitchTtsEngine = onSwitchTtsEngine,
                                 onSpeechRateChange = onSpeechRateChange,
                                 onPitchChange = onPitchChange,
@@ -4067,6 +4070,7 @@ fun ReaderScreen(
             onTtsOnlineBackendChange = onTtsOnlineBackendChange,
             onTtsNeuralOfflineChange = onTtsNeuralOfflineChange,
             neuralVoiceActions = neuralVoiceActions,
+            translationVoiceActions = translationVoiceActions,
             onSwitchTtsEngine = onSwitchTtsEngine,
             onSelectTtsVoice = onSelectTtsVoice,
             onSelectAndroidDialogueVoice = onSelectAndroidDialogueVoice,
@@ -4116,6 +4120,7 @@ fun ReaderScreen(
             chapter = displayChapter,
             totalChapters = chapters.size,
             preferences = preferences,
+            audioState = audioState,
             translationState = translationState,
             bookTranslationProgress = bookTranslationProgress,
             showTranslated = showTranslatedChapter,
@@ -4123,6 +4128,7 @@ fun ReaderScreen(
             onSelectTextEngine = onPreferredTranslatorEngineChange,
             onSelectWordEngine = onPreferredWordTranslatorEngineChange,
             onBilingualAutoVoiceChange = onBilingualAutoVoiceChange,
+            translationVoiceActions = translationVoiceActions,
             onTranslateChapter = onTranslateChapter,
             onCancelChapterTranslation = onCancelChapterTranslation,
             onTranslateEntireBook = onTranslateEntireBook,

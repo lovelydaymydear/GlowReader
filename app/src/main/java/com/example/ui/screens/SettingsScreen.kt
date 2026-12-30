@@ -224,6 +224,7 @@ fun SettingsScreen(
     onTtsOnlineBackendChange: (String) -> Unit = {},
     onTtsNeuralOfflineChange: (Boolean) -> Unit = {},
     neuralVoiceActions: NeuralVoiceActions = NeuralVoiceActions(),
+    translationVoiceActions: com.example.ui.sheets.TranslationVoiceActions = com.example.ui.sheets.TranslationVoiceActions(),
     onSelectMsNarrationVoice: (String) -> Unit = {},
     onSelectMsDialogueVoice: (String) -> Unit = {},
     onTtsDialogueVoiceEnabledChange: (Boolean) -> Unit = {},
@@ -2075,12 +2076,18 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        SettingsSwitchRow(
-                            title = "Voz automática no modo bilíngue",
-                            subtitle = "Seleciona automaticamente uma voz no idioma da tradução ao ler Original + Tradução",
-                            checked = preferences.bilingualAutoVoice,
-                            onCheckedChange = onBilingualAutoVoiceChange,
-                            tag = "settings_switch_bilingual_auto_voice"
+                        val resolvedSettingsTransActions = remember(translationVoiceActions, onBilingualAutoVoiceChange) {
+                            if (translationVoiceActions == com.example.ui.sheets.TranslationVoiceActions()) {
+                                translationVoiceActions.copy(onAutoVoiceChange = onBilingualAutoVoiceChange)
+                            } else {
+                                translationVoiceActions
+                            }
+                        }
+                        com.example.ui.sheets.TranslationVoiceSelectorSection(
+                            preferences = preferences,
+                            audioState = audioState,
+                            actions = resolvedSettingsTransActions,
+                            tagPrefix = "settings_translation_voice"
                         )
                     }
                 }

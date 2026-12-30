@@ -63,6 +63,8 @@ fun TranslatorSheet(
     chapter: ChapterEntity,
     totalChapters: Int,
     preferences: ReaderPreferences,
+    audioState: com.example.engine.AudioPlaybackUiState = com.example.engine.AudioPlaybackUiState(),
+    translationVoiceActions: TranslationVoiceActions = TranslationVoiceActions(),
     translationState: AiTaskState<String>,
     bookTranslationProgress: Pair<Int, Int>?,
     showTranslated: Boolean,
@@ -426,25 +428,19 @@ fun TranslatorSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Voz automática no modo bilíngue", style = MaterialTheme.typography.bodyMedium, color = theme.onSurface)
-                            Text(
-                                text = "Usa automaticamente uma voz no idioma da tradução se a voz atual não for multilíngue.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = theme.onSurfaceVariant
-                            )
+                    val resolvedTranslationActions = remember(translationVoiceActions, onBilingualAutoVoiceChange) {
+                        if (translationVoiceActions == TranslationVoiceActions()) {
+                            translationVoiceActions.copy(onAutoVoiceChange = onBilingualAutoVoiceChange)
+                        } else {
+                            translationVoiceActions
                         }
-                        Switch(
-                            checked = preferences.bilingualAutoVoice,
-                            onCheckedChange = onBilingualAutoVoiceChange,
-                            modifier = Modifier.testTag("bilingual_auto_voice_switch")
-                        )
                     }
+                    TranslationVoiceSelectorSection(
+                        preferences = preferences,
+                        audioState = audioState,
+                        actions = resolvedTranslationActions,
+                        tagPrefix = "translator_translation_voice"
+                    )
 
                     OutlinedButton(
                         onClick = {

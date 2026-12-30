@@ -45,7 +45,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.platform.testTag
+import com.example.data.local.ReaderPreferences
+import com.example.engine.AudioPlaybackUiState
 import com.example.engine.MsNeuralVoice
+import com.example.engine.OfflineNeuralVoiceCatalog
 import com.example.engine.TtsVoiceOption
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.scaledIconSize
@@ -362,5 +374,371 @@ fun AndroidVoicePickerBottomSheet(
                 item { Spacer(modifier = Modifier.height(14.dp)) }
             }
         }
+    }
+}
+
+data class TranslationVoiceActions(
+    val onAutoVoiceChange: (Boolean) -> Unit = {},
+    val onSelectMsVoice: (String) -> Unit = {},
+    val onSelectAndroidVoice: (String) -> Unit = {},
+    val onSelectNeuralVoice: (String) -> Unit = {},
+    val onRefreshMsVoices: () -> Unit = {},
+    val onPreviewMsVoice: (shortName: String, displayName: String) -> Unit = { _, _ -> },
+    val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
+    val onPreviewTranslationVoice: () -> Unit = {},
+    val readyNeuralVoiceIds: Set<String> = emptySet()
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NeuralTranslationVoicePickerBottomSheet(
+    title: String,
+    selectedVoiceId: String,
+    readyVoiceIds: Set<String>,
+    onPreviewVoice: (voiceId: String, displayName: String) -> Unit,
+    onSelectVoice: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    var search by remember { mutableStateOf("") }
+    var selectedLangFilter by remember { mutableStateOf("ALL") }
+    val langFilters = remember { OfflineNeuralVoiceCatalog.availableLanguageFilters() }
+
+    val filtered = remember(search, selectedLangFilter, readyVoiceIds) {
+        val q = search.trim()
+        OfflineNeuralVoiceCatalog.ALL_VOICES.filter { preset ->
+            val matchesLang = selectedLangFilter == "ALL" ||
+                preset.languageCode.substringBefore('-').equals(selectedLangFilter, ignoreCase = true)
+            val matchesSearch = q.isBlank() ||
+                preset.displayName.contains(q, ignoreCase = true) ||
+                preset.languageLabelPt.contains(q, ignoreCase = true) ||
+                preset.id.contains(q, ignoreCase = true)
+            matchesLang && matchesSearch
+        }.sortedByDescending { it.id in readyVoiceIds }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.84f)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onDismiss) { Text("Fechar") }
+            }
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Buscar voz neural ou idioma...", maxLines = 1) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                langFilters.take(10).forEach { (code, label) ->
+                    FilterChip(
+                        selected = selectedLangFilter == code,
+                        onClick = { selectedLangFilter = code },
+                        label = { Text(label, maxLines = 1) }
+                    )
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered, key = { it.id }) { preset ->
+                    val isSelected = preset.id == selectedVoiceId
+                    val isReady = preset.id in readyVoiceIds
+                    Surface(
+                        color = if (isSelected) theme.primaryContainer.copy(alpha = 0.85f) else theme.glassSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.8.dp else 1.dp,
+                            color = if (isSelected) theme.primary else theme.glassBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onSelectVoice(preset.id)
+                                onDismiss()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${preset.displayName} (${preset.gender})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isSelected) theme.onPrimaryContainer else theme.onSurface
+                                )
+                                Text(
+                                    text = "${preset.languageLabelPt} • ${if (isReady) "Pronta offline" else "Requer download em Neural"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isReady) {
+                                    IconButton(
+                                        onClick = { onPreviewVoice(preset.id, preset.displayName) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.PlayArrow,
+                                            contentDescription = "Testar ${preset.displayName}",
+                                            tint = theme.primary,
+                                            modifier = Modifier.size(scaledIconSize(20.dp))
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selecionada",
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(scaledIconSize(20.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(14.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun TranslationVoiceSelectorSection(
+    preferences: ReaderPreferences,
+    audioState: AudioPlaybackUiState,
+    actions: TranslationVoiceActions,
+    tagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalReaderTheme.current
+    var showMsPicker by remember { mutableStateOf(false) }
+    var showNeuralPicker by remember { mutableStateOf(false) }
+    var showAndroidPicker by remember { mutableStateOf(false) }
+
+    val isNeuralMode = preferences.ttsNeuralOfflineEnabled
+    val isMsOnlineMode = !isNeuralMode && preferences.ttsUseMicrosoftOnline
+
+    val openPickerForCurrentEngine: () -> Unit = {
+        when {
+            isNeuralMode -> showNeuralPicker = true
+            isMsOnlineMode -> showMsPicker = true
+            else -> showAndroidPicker = true
+        }
+    }
+
+    val engineLabel = when {
+        isNeuralMode -> "Neural Offline"
+        isMsOnlineMode -> "Rust / Microsoft"
+        else -> "Sistema Android"
+    }
+
+    val chosenVoiceSummary = when {
+        isNeuralMode -> {
+            val id = preferences.translatedNeuralVoiceId
+            val preset = id.takeIf { it.isNotBlank() }?.let { OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(it) }
+            preset?.let { "${it.displayName} (${it.gender}) • ${it.languageLabelPt}" }
+                ?: id.takeIf { it.isNotBlank() }
+                ?: "Mesma da narração principal — toque para escolher"
+        }
+        isMsOnlineMode -> {
+            val sn = preferences.translatedMsVoiceShortName
+            val voice = sn.takeIf { it.isNotBlank() }?.let { target ->
+                audioState.availableMsVoices.firstOrNull { it.shortName == target }
+            }
+            voice?.let { "${it.displayName} (${it.gender}) • ${it.languageLabelPt}" }
+                ?: sn.takeIf { it.isNotBlank() }
+                ?: "Mesma da narração principal — toque para escolher"
+        }
+        else -> {
+            val vn = preferences.translatedAndroidVoiceName
+            val voice = vn.takeIf { it.isNotBlank() }?.let { target ->
+                audioState.availableVoices.firstOrNull { it.name == target }
+            }
+            voice?.let { "${it.localeLabel} • ${it.name}" }
+                ?: vn.takeIf { it.isNotBlank() }
+                ?: "Mesma da narração principal — toque para escolher"
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = null,
+                tint = theme.primary,
+                modifier = Modifier.size(scaledIconSize(18.dp))
+            )
+            Text(
+                text = "Voz da Tradução",
+                style = MaterialTheme.typography.labelLarge,
+                color = theme.onSurface
+            )
+        }
+
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = preferences.bilingualAutoVoice,
+                onClick = { actions.onAutoVoiceChange(true) },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier.testTag("${tagPrefix}_auto")
+            ) {
+                Text("Automática", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = !preferences.bilingualAutoVoice,
+                onClick = {
+                    actions.onAutoVoiceChange(false)
+                    val hasManualVoice = when {
+                        isNeuralMode -> preferences.translatedNeuralVoiceId.isNotBlank()
+                        isMsOnlineMode -> preferences.translatedMsVoiceShortName.isNotBlank()
+                        else -> preferences.translatedAndroidVoiceName.isNotBlank()
+                    }
+                    if (!hasManualVoice) {
+                        openPickerForCurrentEngine()
+                    }
+                },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier.testTag("${tagPrefix}_manual")
+            ) {
+                Text("Escolher voz", maxLines = 1)
+            }
+        }
+
+        if (preferences.bilingualAutoVoice) {
+            Text(
+                text = "Seleciona automaticamente uma voz em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue). Toque em \"Escolher voz\" para definir outra manualmente.",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.onSurfaceVariant
+            )
+        } else {
+            Surface(
+                color = theme.glassSurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Voz escolhida ($engineLabel)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = theme.primary
+                    )
+                    Text(
+                        text = chosenVoiceSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = openPickerForCurrentEngine,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("${tagPrefix}_pick_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(scaledIconSize(16.dp))
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Escolher Voz...", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = actions.onPreviewTranslationVoice,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("${tagPrefix}_preview_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(scaledIconSize(16.dp))
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Testar")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMsPicker) {
+        MsVoicePickerBottomSheet(
+            title = "Voz da Tradução (Rust Native)",
+            voices = audioState.availableMsVoices,
+            selectedShortName = preferences.translatedMsVoiceShortName.ifBlank { preferences.msNarrationVoiceShortName },
+            isLoading = audioState.isMsVoicesLoading,
+            onRefreshVoices = actions.onRefreshMsVoices,
+            onPreviewVoice = { voice -> actions.onPreviewMsVoice(voice.shortName, voice.displayName) },
+            onSelectVoice = { voice -> actions.onSelectMsVoice(voice.shortName) },
+            onDismiss = { showMsPicker = false }
+        )
+    }
+
+    if (showNeuralPicker) {
+        NeuralTranslationVoicePickerBottomSheet(
+            title = "Voz da Tradução (Neural Offline)",
+            selectedVoiceId = preferences.translatedNeuralVoiceId.ifBlank { preferences.ttsNeuralVoiceId },
+            readyVoiceIds = actions.readyNeuralVoiceIds,
+            onPreviewVoice = actions.onPreviewNeuralVoice,
+            onSelectVoice = actions.onSelectNeuralVoice,
+            onDismiss = { showNeuralPicker = false }
+        )
+    }
+
+    if (showAndroidPicker) {
+        AndroidVoicePickerBottomSheet(
+            title = "Voz da Tradução (Android)",
+            voices = audioState.availableVoices,
+            selectedVoiceName = preferences.translatedAndroidVoiceName.ifBlank {
+                preferences.ttsVoiceName ?: audioState.activeVoiceName.orEmpty()
+            },
+            onSelectVoice = { voice -> actions.onSelectAndroidVoice(voice.name) },
+            onDismiss = { showAndroidPicker = false }
+        )
     }
 }

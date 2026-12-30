@@ -389,6 +389,7 @@ data class ReaderPreferences(
     val bilingualAutoVoice: Boolean = true,
     val translatedMsVoiceShortName: String = "",
     val translatedAndroidVoiceName: String = "",
+    val translatedNeuralVoiceId: String = "",
     val skippedTtsWords: List<String> = emptyList(),
     val cloudSyncBooksEnabled: Boolean = true,
     val cloudSyncProgressEnabled: Boolean = true,
@@ -497,6 +498,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val BILINGUAL_AUTO_VOICE = booleanPreferencesKey("bilingual_auto_voice")
         val TRANSLATED_MS_VOICE = stringPreferencesKey("translated_ms_voice_short_name")
         val TRANSLATED_ANDROID_VOICE = stringPreferencesKey("translated_android_voice_name")
+        val TRANSLATED_NEURAL_VOICE = stringPreferencesKey("translated_neural_voice_id")
         val SKIPPED_TTS_WORDS_JSON = stringPreferencesKey("skipped_tts_words_json")
         val CLOUD_SYNC_BOOKS_ENABLED = booleanPreferencesKey("cloud_sync_books_enabled")
         val CLOUD_SYNC_PROGRESS_ENABLED = booleanPreferencesKey("cloud_sync_progress_enabled")
@@ -818,6 +820,7 @@ class ReaderPreferencesStore(private val context: Context) {
             bilingualAutoVoice = prefs[Keys.BILINGUAL_AUTO_VOICE] ?: true,
             translatedMsVoiceShortName = prefs[Keys.TRANSLATED_MS_VOICE].orEmpty(),
             translatedAndroidVoiceName = prefs[Keys.TRANSLATED_ANDROID_VOICE].orEmpty(),
+            translatedNeuralVoiceId = prefs[Keys.TRANSLATED_NEURAL_VOICE].orEmpty(),
             skippedTtsWords = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]),
             cloudSyncBooksEnabled = prefs[Keys.CLOUD_SYNC_BOOKS_ENABLED] ?: true,
             cloudSyncProgressEnabled = prefs[Keys.CLOUD_SYNC_PROGRESS_ENABLED] ?: true,
@@ -1316,6 +1319,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTranslatedAndroidVoice(voiceName: String) {
         context.readerDataStore.edit { it[Keys.TRANSLATED_ANDROID_VOICE] = voiceName.trim() }
+    }
+
+    suspend fun setTranslatedNeuralVoice(voiceId: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_NEURAL_VOICE] = voiceId.trim() }
     }
 
     suspend fun addSkippedTtsWord(rawWord: String) {

@@ -829,12 +829,14 @@ class LuminaViewModel(
         if (previous == null ||
             previous.bilingualAutoVoice != prefs.bilingualAutoVoice ||
             previous.translatedMsVoiceShortName != prefs.translatedMsVoiceShortName ||
-            previous.translatedAndroidVoiceName != prefs.translatedAndroidVoiceName
+            previous.translatedAndroidVoiceName != prefs.translatedAndroidVoiceName ||
+            previous.translatedNeuralVoiceId != prefs.translatedNeuralVoiceId
         ) {
             ttsManager.updateBilingualVoiceConfig(
                 autoVoice = prefs.bilingualAutoVoice,
                 translatedMsVoiceShortName = prefs.translatedMsVoiceShortName,
-                translatedAndroidVoiceName = prefs.translatedAndroidVoiceName
+                translatedAndroidVoiceName = prefs.translatedAndroidVoiceName,
+                translatedNeuralVoiceId = prefs.translatedNeuralVoiceId
             )
         }
         if (initAndroidIfNeeded) {
@@ -4460,6 +4462,8 @@ class LuminaViewModel(
                     chapter.audioFilePath,
                     respectMismatchPreference = true
                 )
+            val resolvedTransLang = chapter.translatedLanguage?.takeIf { it.isNotBlank() }
+                ?: preferences.value.translationTargetLang
             ttsManager.togglePlayPause(
                 chapterId = chapter.id,
                 chapterText = rawTextToRead,
@@ -4469,6 +4473,8 @@ class LuminaViewModel(
                 mediaRanges = if (useTranslatedOriginalMode) emptyList() else mediaRanges,
                 restrictedCharRanges = activeParagraphRanges,
                 forceStart = forceStart,
+                isTranslation = useTranslatedOriginalMode,
+                translationTargetLang = resolvedTransLang,
                 onChapterCompleted = onChapterDone
             )
             if (activeParagraphRanges.isEmpty()) {
@@ -4628,6 +4634,8 @@ class LuminaViewModel(
                     mediaRanges = emptyList(),
                     restrictedCharRanges = translationRestrictedRanges,
                     forceStart = forceStart,
+                    isTranslation = true,
+                    translationTargetLang = targetLang,
                     onChapterCompleted = onChapterDone
                 )
             } else {
@@ -4661,6 +4669,7 @@ class LuminaViewModel(
                     mediaRanges = mediaRanges,
                     restrictedCharRanges = bilingualRestrictedRanges,
                     forceStart = forceStart,
+                    translationTargetLang = targetLang,
                     onChapterCompleted = onChapterDone
                 )
             }
@@ -5759,11 +5768,72 @@ class LuminaViewModel(
     }
 
     fun setTranslatedMsVoice(shortName: String) {
-        viewModelScope.launch { prefsStore.setTranslatedMsVoice(shortName) }
+        viewModelScope.launch {
+            prefsStore.setTranslatedMsVoice(shortName)
+            if (shortName.isNotBlank()) {
+                prefsStore.setBilingualAutoVoice(false)
+            }
+        }
     }
 
     fun setTranslatedAndroidVoice(voiceName: String) {
-        viewModelScope.launch { prefsStore.setTranslatedAndroidVoice(voiceName) }
+        viewModelScope.launch {
+            prefsStore.setTranslatedAndroidVoice(voiceName)
+            if (voiceName.isNotBlank()) {
+                prefsStore.setBilingualAutoVoice(false)
+            }
+        }
+    }
+
+    fun setTranslatedNeuralVoice(voiceId: String) {
+        viewModelScope.launch {
+            prefsStore.setTranslatedNeuralVoice(voiceId)
+            if (voiceId.isNotBlank()) {
+                prefsStore.setBilingualAutoVoice(false)
+            }
+        }
+    }
+
+    fun previewTranslationVoice() {
+        val prefs = preferences.value
+        val sample = when (com.example.engine.TranslationVoiceResolver.languageCodeFromLabel(prefs.translationTargetLang)) {
+            "en" -> "Hello! This is the voice selected for reading translations."
+            "es" -> "Hola, esta es la voz elegida para leer las traducciones."
+            "fr" -> "Bonjour, voici la voix choisie pour lire les traductions."
+            "de" -> "Hallo, dies ist die ausgewählte Stimme für Übersetzungen."
+            "it" -> "Ciao, questa è la voce scelta per leggere le traduzioni."
+            else -> "Olá! Esta é a voz escolhida para ler as traduções."
+        }
+        when {
+            prefs.ttsNeuralOfflineEnabled -> {
+                val neuralId = com.example.engine.TranslationVoiceResolver.resolveNeuralVoice(
+                    autoVoice = prefs.bilingualAutoVoice,
+                    manualVoiceId = prefs.translatedNeuralVoiceId,
+                    fallbackNarrationVoiceId = prefs.ttsNeuralVoiceId,
+                    targetLangLabel = prefs.translationTargetLang,
+                    isVoiceReady = { it in neuralEngineState.value.downloadedVoiceIds }
+                )
+                ttsManager.speakPreviewText(sample, overrideNeuralVoiceId = neuralId)
+            }
+            prefs.ttsUseMicrosoftOnline -> {
+                val msVoice = com.example.engine.TranslationVoiceResolver.resolveMsVoice(
+                    autoVoice = prefs.bilingualAutoVoice,
+                    manualVoiceShortName = prefs.translatedMsVoiceShortName,
+                    fallbackNarrationVoice = prefs.msNarrationVoiceShortName,
+                    targetLangLabel = prefs.translationTargetLang,
+                    availableVoices = ttsManager.state.value.availableMsVoices
+                )
+                ttsManager.speakPreviewText(sample, overrideMsVoice = msVoice)
+            }
+            else -> {
+                val androidVoice = if (!prefs.bilingualAutoVoice && prefs.translatedAndroidVoiceName.isNotBlank()) {
+                    prefs.translatedAndroidVoiceName
+                } else {
+                    prefs.ttsVoiceName
+                }
+                ttsManager.speakPreviewText(sample, overrideAndroidVoice = androidVoice)
+            }
+        }
     }
 
     fun addSkippedTtsWord(rawWord: String) {
