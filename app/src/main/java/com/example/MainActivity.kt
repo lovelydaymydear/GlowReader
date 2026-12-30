@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -659,10 +660,10 @@ private fun LuminaMainShell(
     }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importFile(uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importFiles(uris)
         }
     }
 
@@ -986,6 +987,26 @@ private fun LuminaMainShell(
     LaunchedEffect(currentTab, activeBook?.id) {
         if (currentTab != AppTab.READER || activeBook == null) {
             isTtsFocusLockActive = false
+        }
+    }
+    val shouldKeepScreenOnForReading = preferences.keepScreenOnWhileReading &&
+        currentTab == AppTab.READER &&
+        activeBook != null
+    DisposableEffect(context, shouldKeepScreenOnForReading, isTtsFocusLockActive) {
+        var ctx: Context = context
+        while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+            ctx = ctx.baseContext
+        }
+        val window = (ctx as? android.app.Activity)?.window
+        if (shouldKeepScreenOnForReading) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else if (!isTtsFocusLockActive) {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (!isTtsFocusLockActive) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
     }
     val areNavPrefsLoaded = persistedNavBarCollapsed != null
@@ -1458,6 +1479,11 @@ private fun LuminaMainShell(
                             totalChapters = activeChapters.size.coerceAtLeast(1),
                             audioState = audioState,
                             dimScreen = preferences.ttsFocusLockDimScreen,
+                            keepScreenOnWhileReading = preferences.keepScreenOnWhileReading,
+                            showTranslatedChapter = showTranslatedChapter,
+                            translationDisplayMode = preferences.translationDisplayMode,
+                            audioNarrationMode = preferences.audioNarrationMode,
+                            translationTargetLang = preferences.translationTargetLang,
                             fallbackCharOffset = focusBook.currentCharOffset,
                             onTogglePlayPause = {
                                 val resumeOffset = if (audioState.isPlaying || audioState.activeChapterId == focusChapter.id) {
@@ -2418,6 +2444,7 @@ private fun ReaderTabHost(
     val lastReaderTextUndoLabel by viewModel.lastReaderTextUndoLabel.collectAsStateWithLifecycle()
     val currentVoiceSig = rememberCurrentVoiceSignature(preferences, audioState, viewModel)
     val chapterRepeatActions = rememberChapterRepeatActions(viewModel)
+    val paragraphRepeatActions = rememberParagraphRepeatActions(viewModel)
     val bindings = remember(viewModel, onRequestNotifPermission) {
         ReaderHostBindings(viewModel, onRequestNotifPermission)
     }
@@ -2430,6 +2457,7 @@ private fun ReaderTabHost(
         audioState = audioState,
         sleepTimerState = sleepTimerState,
         chapterRepeatActions = chapterRepeatActions,
+        paragraphRepeatActions = paragraphRepeatActions,
         notesAudioState = notesAudioState,
         sleepTimerExpiredEvent = viewModel.sleepTimerExpiredEvent,
         batchDownloadState = batchDownloadState,
@@ -2529,6 +2557,7 @@ private fun ReaderTabHost(
         onAutoHideTabsOnReadChange = bindings.autoHideTabsOnReadChange,
         onTapWordQuickMenuChange = bindings.tapWordQuickMenuChange,
         onShowPageFrameChange = bindings.showPageFrameChange,
+        onKeepScreenOnWhileReadingChange = bindings.keepScreenOnWhileReadingChange,
         hasOuterBottomBar = hasOuterBottomBar,
         onSelectTheme = bindings.selectTheme,
         onSelectAccentColor = bindings.selectAccentColor,
@@ -2697,6 +2726,7 @@ private class ReaderHostBindings(
     val autoHideTabsOnReadChange: (Boolean) -> Unit = viewModel::setAutoHideTabsOnRead
     val tapWordQuickMenuChange: (Boolean) -> Unit = viewModel::setTapWordQuickMenuEnabled
     val showPageFrameChange: (Boolean) -> Unit = viewModel::setShowPageFrame
+    val keepScreenOnWhileReadingChange: (Boolean) -> Unit = viewModel::setKeepScreenOnWhileReading
     val selectTheme: (com.example.ui.theme.ReaderThemeMode) -> Unit = viewModel::setThemeMode
     val selectAccentColor: (com.example.ui.theme.AccentColorOption) -> Unit = viewModel::setAccentColor
     val defaultHighlightStyleChange: (com.example.ui.theme.HighlightMarkStyle) -> Unit = viewModel::setDefaultHighlightStyle
@@ -2816,6 +2846,21 @@ private fun rememberChapterRepeatActions(
 }
 
 @Composable
+private fun rememberParagraphRepeatActions(
+    viewModel: LuminaViewModel
+): com.example.engine.ParagraphRepeatActions {
+    val repeatState by viewModel.paragraphRepeatState.collectAsStateWithLifecycle()
+    return remember(repeatState, viewModel) {
+        com.example.engine.ParagraphRepeatActions(
+            state = repeatState,
+            onConfigure = viewModel::configureParagraphRepeat,
+            onRepeatFromSelection = viewModel::repeatParagraphsFromSelection,
+            onClear = viewModel::clearParagraphRepeat
+        )
+    }
+}
+
+@Composable
 private fun SettingsTabHost(
     isSignedIn: Boolean,
     userEmail: String?,
@@ -2858,6 +2903,7 @@ private fun SettingsTabHost(
         onRememberLastLocationChange = { enabled -> viewModel.setRememberLastLocation(enabled) },
         onTapWordQuickMenuChange = { enabled -> viewModel.setTapWordQuickMenuEnabled(enabled) },
         onShowPageFrameChange = { show -> viewModel.setShowPageFrame(show) },
+        onKeepScreenOnWhileReadingChange = { enabled -> viewModel.setKeepScreenOnWhileReading(enabled) },
         onSelectFont = { font -> viewModel.setFontOption(font) },
         onUiFontOptionChange = { font -> viewModel.setUiFontOption(font) },
         onUiFontScaleChange = { scale -> viewModel.setUiFontScale(scale) },

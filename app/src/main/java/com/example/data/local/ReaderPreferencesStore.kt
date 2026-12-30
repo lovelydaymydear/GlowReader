@@ -342,6 +342,7 @@ data class ReaderPreferences(
     val rememberLastLocation: Boolean = false,
     val lastAppTab: String = "LIBRARY",
     val lastBookId: String? = null,
+    val keepScreenOnWhileReading: Boolean = false,
     val showPageFrame: Boolean = false,
     val underlineHighlightIds: Set<String> = emptySet(),
     val highlightMarkStyles: Map<String, HighlightMarkStyle> = emptyMap(),
@@ -448,6 +449,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val REMEMBER_LAST_LOCATION = booleanPreferencesKey("remember_last_location")
         val LAST_APP_TAB = stringPreferencesKey("last_app_tab")
         val LAST_BOOK_ID = stringPreferencesKey("last_book_id")
+        val KEEP_SCREEN_ON_WHILE_READING = booleanPreferencesKey("keep_screen_on_while_reading")
         val SHOW_PAGE_FRAME = booleanPreferencesKey("show_page_frame")
         val UNDERLINE_IDS = stringSetPreferencesKey("underline_highlight_ids")
         val HIGHLIGHT_MARK_STYLES = stringPreferencesKey("highlight_mark_styles_json")
@@ -760,6 +762,7 @@ class ReaderPreferencesStore(private val context: Context) {
             rememberLastLocation = prefs[Keys.REMEMBER_LAST_LOCATION] ?: false,
             lastAppTab = prefs[Keys.LAST_APP_TAB]?.takeIf { it.isNotBlank() } ?: "LIBRARY",
             lastBookId = prefs[Keys.LAST_BOOK_ID]?.takeIf { it.isNotBlank() },
+            keepScreenOnWhileReading = prefs[Keys.KEEP_SCREEN_ON_WHILE_READING] ?: false,
             showPageFrame = prefs[Keys.SHOW_PAGE_FRAME] ?: false,
             underlineHighlightIds = legacyUnderlineIds,
             highlightMarkStyles = parsedStyles,
@@ -1257,6 +1260,10 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTtsFocusLockDimScreen(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.TTS_FOCUS_LOCK_DIM_SCREEN] = enabled }
+    }
+
+    suspend fun setKeepScreenOnWhileReading(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.KEEP_SCREEN_ON_WHILE_READING] = enabled }
     }
 
     suspend fun setTranslationLanguage(language: String) {

@@ -1085,6 +1085,7 @@ fun QuickAppearanceSheet(
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
+    onKeepScreenOnWhileReadingChange: (Boolean) -> Unit = {},
     onSelectTheme: (ReaderThemeMode) -> Unit,
     onSelectAccentColor: (AccentColorOption) -> Unit,
     onSelectFont: (ReaderFontOption) -> Unit,
@@ -1169,6 +1170,22 @@ fun QuickAppearanceSheet(
                 Switch(
                     checked = preferences.showPageFrame,
                     onCheckedChange = onShowPageFrameChange
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Manter tela ligada durante a leitura", style = MaterialTheme.typography.labelLarge)
+                    Text("Impede a tela de apagar enquanto um livro estiver aberto", style = MaterialTheme.typography.bodySmall, color = theme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = preferences.keepScreenOnWhileReading,
+                    onCheckedChange = onKeepScreenOnWhileReadingChange,
+                    modifier = Modifier.testTag("quick_switch_keep_screen_on")
                 )
             }
 

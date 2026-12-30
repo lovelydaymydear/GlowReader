@@ -66,6 +66,9 @@ import com.example.engine.ChapterRepeatState
 import com.example.engine.ChapterRepeatTransition
 import com.example.engine.OfflineAudioMeta
 import com.example.engine.OfflineAudioMetadataStore
+import com.example.engine.ParagraphRepeatEngine
+import com.example.engine.ParagraphRepeatState
+import com.example.engine.ParagraphRepeatTransition
 import com.example.engine.ReadingGoalUnit
 import com.example.engine.ReadingHabitEngine
 import com.example.engine.ReadingReminderScheduler
@@ -123,7 +126,9 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -376,6 +381,12 @@ class LuminaViewModel(
 
     private val _chapterRepeatState = MutableStateFlow(ChapterRepeatState())
     val chapterRepeatState: StateFlow<ChapterRepeatState> = _chapterRepeatState.asStateFlow()
+
+    private val _paragraphRepeatState = MutableStateFlow(ParagraphRepeatState())
+    val paragraphRepeatState: StateFlow<ParagraphRepeatState> = _paragraphRepeatState.asStateFlow()
+
+    private val fileImportMutex = Mutex()
+    private val webImportMutex = Mutex()
 
     private val _sleepTimerExpiredEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val sleepTimerExpiredEvent: SharedFlow<Unit> = _sleepTimerExpiredEvent.asSharedFlow()
@@ -1500,6 +1511,9 @@ class LuminaViewModel(
             if (_chapterRepeatState.value.bookId != null && _chapterRepeatState.value.bookId != bookId) {
                 _chapterRepeatState.value = ChapterRepeatState()
             }
+            if (_paragraphRepeatState.value.bookId != null && _paragraphRepeatState.value.bookId != bookId) {
+                _paragraphRepeatState.value = ParagraphRepeatState()
+            }
             val book = withContext(Dispatchers.IO) { dao.getBookById(bookId) } ?: return@launch
             var chapters = withContext(Dispatchers.IO) { dao.getChaptersForBookSafe(bookId) }
             if (chapters.isEmpty() && !book.sourceUrl.isNullOrBlank()) {
@@ -1851,54 +1865,147 @@ class LuminaViewModel(
     }
 
     fun importFile(uri: Uri) {
-        viewModelScope.launch {
-            beginBlockingImport()
-            try {
-                val result = conversionEngine.importFromUri(uri)
-                result.onSuccess { bundle ->
-                    val savedBook = bundle.book.copy(
-                        totalChapters = bundle.chapters.size.coerceAtLeast(1),
-                        isOfflineAvailable = true
-                    )
-                    withContext(Dispatchers.IO + NonCancellable) {
-                        bundle.chapters.chunked(25).forEach { batch ->
-                            dao.upsertChapters(batch)
-                        }
-                        dao.upsertBook(savedBook)
-                    }
-                    _lastAddedBookEvent.value = savedBook.id to System.nanoTime()
-                    preloadedBookChapters = savedBook.id to bundle.chapters
-                    _activeBookId.value = savedBook.id
-                    _geminiChatMessages.value = emptyList()
-                    _events.emit(AppEvent.ShowMessage("Livro '${savedBook.title}' importado e salvo offline!"))
-                    _events.emit(AppEvent.OpenBookInReader(savedBook.id))
-                    if (savedBook.format == "PDF") {
-                        _pendingPdfModeChoiceBookId.value = savedBook.id
-                    }
-                    if (canSyncBooks) {
-                        viewModelScope.launch(Dispatchers.IO) {
-                            syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
-                        }
-                    }
-                    if (bundle.chapters.size <= 120) {
-                        scheduleAutoBookOrganization(savedBook.id)
-                    }
-                }.onFailure { err ->
-                    _events.emit(AppEvent.ShowMessage(err.localizedMessage ?: "Erro ao importar documento."))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (oom: OutOfMemoryError) {
-                Log.e(TAG, "OutOfMemoryError during file import", oom)
-                runCatching { System.gc() }
-                _events.emit(
-                    AppEvent.ShowMessage("Memória insuficiente para processar este ficheiro grande. Tente um ficheiro menor ou convertido.")
+        importFiles(listOf(uri))
+    }
+
+    fun importFiles(uris: List<Uri>) {
+        val distinctUris = uris.distinct()
+        if (distinctUris.isEmpty()) return
+        val appCtx = ttsManager.appContext
+        distinctUris.forEach { uri ->
+            runCatching {
+                appCtx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-            } catch (t: Throwable) {
-                Log.e(TAG, "Unexpected error saving imported file", t)
-                _events.emit(AppEvent.ShowMessage(t.localizedMessage ?: "Erro ao importar documento grande."))
-            } finally {
-                endBlockingImport()
+            }
+        }
+        viewModelScope.launch {
+            fileImportMutex.withLock {
+                val total = distinctUris.size
+                val taskId = "file_import_${System.nanoTime()}"
+                beginBlockingImport()
+                var successCount = 0
+                var failCount = 0
+                var lastSavedBook: BookEntity? = null
+                var lastChapters: List<ChapterEntity>? = null
+                try {
+                    for ((idx, uri) in distinctUris.withIndex()) {
+                        if (total > 1) {
+                            updateWebImportTask(
+                                taskId = taskId,
+                                progress = (idx + 1) to total,
+                                stageText = "Importando livro ${idx + 1} de $total..."
+                            )
+                            val rt = Runtime.getRuntime()
+                            val freeHeap = (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())).coerceAtLeast(0L)
+                            if (freeHeap < 64L * 1024L * 1024L) {
+                                // Release cached chapters from previously imported books so sequential parsing stays safe.
+                                if (preloadedBookChapters?.first != _activeBookId.value) {
+                                    preloadedBookChapters = null
+                                }
+                                runCatching { System.gc() }
+                            }
+                        }
+                        try {
+                            val result = conversionEngine.importFromUri(uri)
+                            result.onSuccess { bundle ->
+                                val savedBook = bundle.book.copy(
+                                    totalChapters = bundle.chapters.size.coerceAtLeast(1),
+                                    isOfflineAvailable = true
+                                )
+                                withContext(Dispatchers.IO + NonCancellable) {
+                                    bundle.chapters.chunked(25).forEach { batch ->
+                                        dao.upsertChapters(batch)
+                                    }
+                                    dao.upsertBook(savedBook)
+                                }
+                                _lastAddedBookEvent.value = savedBook.id to System.nanoTime()
+                                successCount++
+                                lastSavedBook = savedBook
+                                lastChapters = if (total == 1 || bundle.chapters.size <= 100) {
+                                    bundle.chapters
+                                } else {
+                                    null
+                                }
+                                if (canSyncBooks) {
+                                    viewModelScope.launch(Dispatchers.IO) {
+                                        syncCloudAction("importação") { cloudSync.syncNewBook(savedBook) }
+                                    }
+                                }
+                                if (total == 1 && bundle.chapters.size <= 120) {
+                                    scheduleAutoBookOrganization(savedBook.id)
+                                }
+                            }.onFailure { err ->
+                                failCount++
+                                if (total == 1) {
+                                    _events.emit(
+                                        AppEvent.ShowMessage(
+                                            err.localizedMessage ?: "Erro ao importar documento."
+                                        )
+                                    )
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (oom: OutOfMemoryError) {
+                            failCount++
+                            Log.e(TAG, "OutOfMemoryError during file import ($idx/$total)", oom)
+                            if (preloadedBookChapters?.first != _activeBookId.value) {
+                                preloadedBookChapters = null
+                            }
+                            runCatching { System.gc() }
+                            if (total == 1) {
+                                _events.emit(
+                                    AppEvent.ShowMessage(
+                                        "Memória insuficiente para processar este ficheiro grande. Tente um ficheiro menor ou convertido."
+                                    )
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            failCount++
+                            Log.e(TAG, "Unexpected error saving imported file ($idx/$total)", t)
+                            if (total == 1) {
+                                _events.emit(
+                                    AppEvent.ShowMessage(
+                                        t.localizedMessage ?: "Erro ao importar documento grande."
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val singleBook = lastSavedBook
+                    if (total == 1 && singleBook != null) {
+                        val singleChapters = lastChapters.orEmpty()
+                        if (singleChapters.isNotEmpty()) {
+                            preloadedBookChapters = singleBook.id to singleChapters
+                        }
+                        _activeBookId.value = singleBook.id
+                        _geminiChatMessages.value = emptyList()
+                        _events.emit(AppEvent.ShowMessage("Livro '${singleBook.title}' importado e salvo offline!"))
+                        _events.emit(AppEvent.OpenBookInReader(singleBook.id))
+                        if (singleBook.format == "PDF") {
+                            _pendingPdfModeChoiceBookId.value = singleBook.id
+                        }
+                    } else if (total > 1) {
+                        if (singleBook != null && lastChapters != null) {
+                            preloadedBookChapters = singleBook.id to lastChapters
+                        }
+                        val summary = when {
+                            successCount > 0 && failCount == 0 ->
+                                "$successCount livros importados e salvos offline na biblioteca!"
+                            successCount > 0 ->
+                                "$successCount de $total livros importados ($failCount não puderam ser abertos)."
+                            else ->
+                                "Não foi possível importar os arquivos selecionados."
+                        }
+                        _events.emit(AppEvent.ShowMessage(summary))
+                    }
+                } finally {
+                    finishWebImportTask(taskId)
+                    endBlockingImport()
+                }
             }
         }
     }
@@ -1954,154 +2061,215 @@ class LuminaViewModel(
     }
 
     fun importWebUrl(url: String, autoUpdate: Boolean? = null) {
-        val cleanUrl = url.trim()
-        if (cleanUrl.isBlank()) return
+        val urls = url.split(Regex("[\\r\\n]+"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (urls.isEmpty()) return
+        if (urls.size > 1) {
+            com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+                webImportMutex.withLock {
+                    val total = urls.size
+                    val batchTaskId = "web_batch_${System.nanoTime()}"
+                    var okCount = 0
+                    try {
+                        for ((idx, singleUrl) in urls.withIndex()) {
+                            updateWebImportTask(
+                                taskId = batchTaskId,
+                                progress = (idx + 1) to total,
+                                stageText = "Baixando link ${idx + 1} de $total..."
+                            )
+                            val ok = runSingleWebImport(singleUrl, autoUpdate, autoOpenInReader = false)
+                            if (ok) okCount++
+                        }
+                        _events.emit(
+                            AppEvent.ShowMessage(
+                                if (okCount > 0) "$okCount de $total links salvos na biblioteca!"
+                                else "Não foi possível importar os links informados."
+                            )
+                        )
+                    } finally {
+                        finishWebImportTask(batchTaskId)
+                    }
+                }
+            }
+            return
+        }
+        val cleanUrl = urls.first()
+        com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+            webImportMutex.withLock {
+                runSingleWebImport(cleanUrl, autoUpdate, autoOpenInReader = true)
+            }
+        }
+    }
+
+    private suspend fun runSingleWebImport(
+        cleanUrl: String,
+        autoUpdate: Boolean?,
+        autoOpenInReader: Boolean
+    ): Boolean {
         val taskId = "web_import:${cleanUrl.hashCode()}:${System.nanoTime()}"
         val appCtx = ttsManager.appContext
-        var importJob: Job? = null
-        importJob = com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+        val currentJob = kotlinx.coroutines.currentCoroutineContext()[Job]
+        updateWebImportTask(
+            taskId = taskId,
+            progress = null,
+            stageText = "Conectando e analisando link..."
+        )
+        com.example.engine.DownloadNotificationBridge.updateTask(
+            context = appCtx,
+            taskId = taskId,
+            title = "Baixando livro da web",
+            detail = cleanUrl.take(64),
+            progress = 0.05f,
+            indeterminate = true,
+            forceNotify = true,
+            onCancel = { currentJob?.cancel() }
+        )
+        val result = try {
+            conversionEngine.importFromWebUrl(
+                rawUrl = cleanUrl,
+                autoUpdateOverride = autoUpdate,
+                deferPostProcessing = true,
+                onProgress = { current, total ->
+                    val safeTotal = total.coerceAtLeast(1)
+                    val frac = (current.toFloat() / safeTotal).coerceIn(0f, 1f)
+                    val stage = if (total > 0 && current >= total) {
+                        "Finalizando e preparando capítulos..."
+                    } else if (total > 0) {
+                        "Extraindo episódio $current de $safeTotal..."
+                    } else {
+                        "Conectando e analisando link..."
+                    }
+                    updateWebImportTask(
+                        taskId = taskId,
+                        progress = if (total > 0) current to total else null,
+                        stageText = stage
+                    )
+                    com.example.engine.DownloadNotificationBridge.updateTask(
+                        context = appCtx,
+                        taskId = taskId,
+                        title = "Baixando livro da web",
+                        detail = if (total > 0) "Capítulo $current de $safeTotal" else cleanUrl.take(64),
+                        progress = frac,
+                        indeterminate = total <= 0,
+                        onCancel = { currentJob?.cancel() }
+                    )
+                },
+                onStage = { stage ->
+                    updateWebImportTask(
+                        taskId = taskId,
+                        progress = null,
+                        stageText = stage
+                    )
+                }
+            )
+        } catch (e: CancellationException) {
+            finishWebImportTask(taskId)
+            com.example.engine.DownloadNotificationBridge.cancelTask(
+                context = appCtx,
+                taskId = taskId,
+                cancelledTitle = "Download cancelado",
+                cancelledDetail = "O download do livro da web foi cancelado."
+            )
+            _events.tryEmit(AppEvent.ShowMessage("Download do livro da web cancelado."))
+            throw e
+        } catch (t: Throwable) {
+            finishWebImportTask(taskId)
+            if (t is OutOfMemoryError) runCatching { System.gc() }
+            val msg = t.localizedMessage ?: "Não foi possível importar o link."
+            com.example.engine.DownloadNotificationBridge.failTask(
+                context = appCtx,
+                taskId = taskId,
+                errorTitle = "Erro ao baixar livro",
+                errorDetail = msg
+            )
+            if (autoOpenInReader) _events.emit(AppEvent.ShowMessage(msg))
+            return false
+        }
+        var succeeded = false
+        result.onSuccess { bundle ->
             updateWebImportTask(
                 taskId = taskId,
                 progress = null,
-                stageText = "Conectando e analisando link..."
+                stageText = "Salvando '${bundle.book.title.take(36)}' na biblioteca..."
             )
-            com.example.engine.DownloadNotificationBridge.updateTask(
+            withContext(Dispatchers.IO + NonCancellable) {
+                bundle.chapters.chunked(20).forEach { dao.upsertChapters(it) }
+                dao.upsertBook(bundle.book)
+            }
+            if (autoOpenInReader || bundle.chapters.size <= 100) {
+                preloadedBookChapters = bundle.book.id to bundle.chapters
+            }
+            _lastAddedBookEvent.value = bundle.book.id to System.nanoTime()
+            finishWebImportTask(taskId)
+            succeeded = true
+
+            val isUserListeningElsewhere = ttsManager.state.value.isPlaying ||
+                ttsManager.notesAudioState.value.isPlaying ||
+                (_activeBookId.value != null && _activeBookId.value != bundle.book.id)
+
+            val msg = if (bundle.chapters.size > 1 && bundle.book.collectionTag == "Fanfics") {
+                "Fanfic '${bundle.book.title}' adicionada com ${bundle.chapters.size} capítulos!"
+            } else {
+                "Livro '${bundle.book.title}' salvo offline na biblioteca!"
+            }
+            com.example.engine.DownloadNotificationBridge.completeTask(
                 context = appCtx,
                 taskId = taskId,
-                title = "Baixando livro da web",
-                detail = cleanUrl.take(64),
-                progress = 0.05f,
-                indeterminate = true,
-                forceNotify = true,
-                onCancel = { importJob?.cancel() }
+                completionTitle = bundle.book.title,
+                completionDetail = msg
             )
-            val result = try {
-                conversionEngine.importFromWebUrl(
-                    rawUrl = cleanUrl,
-                    autoUpdateOverride = autoUpdate,
-                    deferPostProcessing = true,
-                    onProgress = { current, total ->
-                        val safeTotal = total.coerceAtLeast(1)
-                        val frac = (current.toFloat() / safeTotal).coerceIn(0f, 1f)
-                        val stage = if (total > 0 && current >= total) {
-                            "Finalizando e preparando capítulos..."
-                        } else if (total > 0) {
-                            "Extraindo episódio $current de $safeTotal..."
-                        } else {
-                            "Conectando e analisando link..."
-                        }
-                        updateWebImportTask(
-                            taskId = taskId,
-                            progress = if (total > 0) current to total else null,
-                            stageText = stage
-                        )
-                        com.example.engine.DownloadNotificationBridge.updateTask(
-                            context = appCtx,
-                            taskId = taskId,
-                            title = "Baixando livro da web",
-                            detail = if (total > 0) "Capítulo $current de $safeTotal" else cleanUrl.take(64),
-                            progress = frac,
-                            indeterminate = total <= 0,
-                            onCancel = { importJob?.cancel() }
-                        )
-                    },
-                    onStage = { stage ->
-                        updateWebImportTask(
-                            taskId = taskId,
-                            progress = null,
-                            stageText = stage
-                        )
-                    }
-                )
-            } catch (e: CancellationException) {
-                finishWebImportTask(taskId)
-                com.example.engine.DownloadNotificationBridge.cancelTask(
-                    context = appCtx,
-                    taskId = taskId,
-                    cancelledTitle = "Download cancelado",
-                    cancelledDetail = "O download do livro da web foi cancelado."
-                )
-                _events.tryEmit(AppEvent.ShowMessage("Download do livro da web cancelado."))
-                throw e
+            if (autoOpenInReader && !isUserListeningElsewhere) {
+                _activeBookId.value = bundle.book.id
+                _geminiChatMessages.value = emptyList()
+                _smartIndexState.value = AiTaskState.Idle
+                _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
             }
-            result.onSuccess { bundle ->
-                updateWebImportTask(
-                    taskId = taskId,
-                    progress = null,
-                    stageText = "Salvando '${bundle.book.title.take(36)}' na biblioteca..."
-                )
-                withContext(Dispatchers.IO + NonCancellable) {
-                    // Save chapters first so the instant Room emits the book in observeBooks(),
-                    // opening it immediately finds all chapters locally.
-                    bundle.chapters.chunked(20).forEach { dao.upsertChapters(it) }
-                    dao.upsertBook(bundle.book)
-                }
-                preloadedBookChapters = bundle.book.id to bundle.chapters
-                _lastAddedBookEvent.value = bundle.book.id to System.nanoTime()
-                finishWebImportTask(taskId)
-
-                val isUserListeningElsewhere = ttsManager.state.value.isPlaying ||
-                    ttsManager.notesAudioState.value.isPlaying ||
-                    (_activeBookId.value != null && _activeBookId.value != bundle.book.id)
-
-                val msg = if (bundle.chapters.size > 1 && bundle.book.collectionTag == "Fanfics") {
-                    "Fanfic '${bundle.book.title}' adicionada com ${bundle.chapters.size} capítulos!"
-                } else {
-                    "Livro '${bundle.book.title}' salvo offline na biblioteca!"
-                }
-                com.example.engine.DownloadNotificationBridge.completeTask(
-                    context = appCtx,
-                    taskId = taskId,
-                    completionTitle = bundle.book.title,
-                    completionDetail = msg
-                )
-                if (!isUserListeningElsewhere) {
-                    _activeBookId.value = bundle.book.id
-                    _geminiChatMessages.value = emptyList()
-                    _smartIndexState.value = AiTaskState.Idle
-                    _events.emit(AppEvent.OpenBookInReader(bundle.book.id))
-                }
+            if (autoOpenInReader) {
                 _events.emit(AppEvent.ShowMessage(msg))
+            }
 
-                // Run heavy/network post-processing asynchronously so the book stays immediately visible
-                com.example.engine.DownloadNotificationBridge.downloadScope.launch {
-                    var latestBook = bundle.book
-                    val remoteCover = bundle.remoteCoverUrl
-                    if (!remoteCover.isNullOrBlank()) {
-                        val (coverPath, coverHex) = runCatching {
-                            conversionEngine.fetchRemoteCoverForBook(bundle.book.id, remoteCover)
-                        }.getOrDefault(null to null)
-                        if (!coverPath.isNullOrBlank()) {
-                            val resolvedHex = coverHex ?: latestBook.coverColorHex
-                            latestBook = latestBook.copy(
-                                coverImagePath = coverPath,
-                                coverColorHex = resolvedHex
-                            )
-                            runCatching { dao.updateBookCover(latestBook.id, coverPath, resolvedHex) }
-                        }
+            com.example.engine.DownloadNotificationBridge.downloadScope.launch {
+                var latestBook = bundle.book
+                val remoteCover = bundle.remoteCoverUrl
+                if (!remoteCover.isNullOrBlank()) {
+                    val (coverPath, coverHex) = runCatching {
+                        conversionEngine.fetchRemoteCoverForBook(bundle.book.id, remoteCover)
+                    }.getOrDefault(null to null)
+                    if (!coverPath.isNullOrBlank()) {
+                        val resolvedHex = coverHex ?: latestBook.coverColorHex
+                        latestBook = latestBook.copy(
+                            coverImagePath = coverPath,
+                            coverColorHex = resolvedHex
+                        )
+                        runCatching { dao.updateBookCover(latestBook.id, coverPath, resolvedHex) }
                     }
-                    val epubPath = conversionEngine.buildOfflineEpubForBook(latestBook, bundle.chapters)
-                    if (!epubPath.isNullOrBlank()) {
-                        latestBook = latestBook.copy(localFilePath = epubPath)
-                        runCatching { dao.updateBookLocalFilePath(latestBook.id, epubPath) }
-                    }
-                    if (canSyncBooks) {
-                        syncCloudAction("link web") { cloudSync.syncNewBook(latestBook) }
-                    }
+                }
+                val epubPath = conversionEngine.buildOfflineEpubForBook(latestBook, bundle.chapters)
+                if (!epubPath.isNullOrBlank()) {
+                    latestBook = latestBook.copy(localFilePath = epubPath)
+                    runCatching { dao.updateBookLocalFilePath(latestBook.id, epubPath) }
+                }
+                if (canSyncBooks) {
+                    syncCloudAction("link web") { cloudSync.syncNewBook(latestBook) }
+                }
+                if (autoOpenInReader) {
                     scheduleAutoBookOrganization(bundle.book.id)
                 }
-            }.onFailure { err ->
-                finishWebImportTask(taskId)
-                val msg = err.localizedMessage ?: "Não foi possível importar o link."
-                com.example.engine.DownloadNotificationBridge.failTask(
-                    context = appCtx,
-                    taskId = taskId,
-                    errorTitle = "Erro ao baixar livro",
-                    errorDetail = msg
-                )
-                _events.emit(AppEvent.ShowMessage(msg))
             }
+        }.onFailure { err ->
+            finishWebImportTask(taskId)
+            val msg = err.localizedMessage ?: "Não foi possível importar o link."
+            com.example.engine.DownloadNotificationBridge.failTask(
+                context = appCtx,
+                taskId = taskId,
+                errorTitle = "Erro ao baixar livro",
+                errorDetail = msg
+            )
+            if (autoOpenInReader) _events.emit(AppEvent.ShowMessage(msg))
         }
+        return succeeded
     }
 
     fun toggleAutoUpdateChapters(bookId: String, enabled: Boolean) {
@@ -2628,6 +2796,9 @@ class LuminaViewModel(
             _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = chapterTranslationStatesById[targetCh.id] ?: AiTaskState.Idle
+            if (_paragraphRepeatState.value.hasValidSelection && _paragraphRepeatState.value.chapterId != targetCh.id) {
+                _paragraphRepeatState.value = ParagraphRepeatState()
+            }
         }
         _pendingScrollRatio.value = scrollRatio
         _pendingScrollTarget.value = PendingScrollTarget(resolvedIdx, safeOffset, scrollRatio)
@@ -3925,6 +4096,97 @@ class LuminaViewModel(
         }
     }
 
+    fun clearParagraphRepeat() {
+        _paragraphRepeatState.value = ParagraphRepeatState()
+        viewModelScope.launch {
+            _events.emit(AppEvent.ShowMessage("Repetição de parágrafos desativada."))
+        }
+    }
+
+    fun configureParagraphRepeat(
+        chapterId: String,
+        chapterIndex: Int,
+        selectedIndices: List<Int>,
+        maxPasses: Int?,
+        isTranslatedText: Boolean = false,
+        startPlaybackNow: Boolean = false
+    ) {
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.firstOrNull { it.id == chapterId }
+            ?: activeChapters.value.firstOrNull { it.chapterIndex == chapterIndex }
+            ?: return
+        val useTranslated = isTranslatedText && !chapter.translatedText.isNullOrBlank()
+        val sourceText = if (useTranslated) chapter.translatedText.orEmpty() else chapter.contentText
+        val built = ParagraphRepeatEngine.buildState(
+            bookId = book.id,
+            chapterId = chapter.id,
+            chapterIndex = chapter.chapterIndex,
+            chapterText = sourceText,
+            selectedIndices = selectedIndices,
+            maxPasses = maxPasses,
+            isTranslatedText = useTranslated
+        )
+        if (built == null) {
+            _paragraphRepeatState.value = ParagraphRepeatState()
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Selecione pelo menos 1 parágrafo para repetir."))
+            }
+            return
+        }
+        // Clear any chapter-wide repeat rule so the paragraph loop has full control.
+        if (_chapterRepeatState.value.isActive) {
+            _chapterRepeatState.value = ChapterRepeatState()
+        }
+        _paragraphRepeatState.value = built
+        if (startPlaybackNow) {
+            togglePlayCurrentChapter(
+                startCharOffset = built.firstStartOffset(),
+                chapterIndexOverride = chapter.chapterIndex,
+                forceStart = true
+            )
+        } else {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Repetição configurada: ${built.readableSummary()}"))
+            }
+        }
+    }
+
+    fun repeatParagraphsFromSelection(
+        chapterIndex: Int,
+        startOffset: Int,
+        endOffset: Int,
+        isTranslatedText: Boolean = false
+    ) {
+        val book = activeBook.value ?: return
+        val chapter = activeChapters.value.firstOrNull { it.chapterIndex == chapterIndex }
+            ?: activeChapters.value.getOrNull(chapterIndex)
+            ?: return
+        val useTranslated = isTranslatedText && !chapter.translatedText.isNullOrBlank()
+        val sourceText = if (useTranslated) chapter.translatedText.orEmpty() else chapter.contentText
+        val spans = ParagraphRepeatEngine.splitChapterParagraphSpans(sourceText)
+        val matched = ParagraphRepeatEngine.findParagraphIndicesInRange(spans, startOffset, endOffset)
+        if (matched.isEmpty()) {
+            viewModelScope.launch {
+                _events.emit(AppEvent.ShowMessage("Nenhum parágrafo encontrado na seleção."))
+            }
+            return
+        }
+        configureParagraphRepeat(
+            chapterId = chapter.id,
+            chapterIndex = chapter.chapterIndex,
+            selectedIndices = matched,
+            maxPasses = null,
+            isTranslatedText = useTranslated,
+            startPlaybackNow = true
+        )
+        viewModelScope.launch {
+            val built = _paragraphRepeatState.value
+            if (built.hasValidSelection) {
+                _events.emit(AppEvent.ShowMessage("Repetindo ${built.formatRangeLabel()} em loop (${book.title})."))
+            }
+        }
+    }
+
     fun togglePlayCurrentChapter(
         startCharOffset: Int = 0,
         chapterIndexOverride: Int? = null,
@@ -3947,36 +4209,72 @@ class LuminaViewModel(
         val onChapterDone: () -> Unit = {
             val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
             if (!stopForTimer) {
-                val allIndices = activeChapters.value.map { it.chapterIndex }
                 when (
-                    val transition = ChapterRepeatEngine.resolveNextOnChapterCompleted(
-                        state = _chapterRepeatState.value,
-                        finishedChapterIndex = chapter.chapterIndex,
-                        allChapterIndices = allIndices
+                    val paraTransition = ParagraphRepeatEngine.resolveNextOnPassCompleted(
+                        state = _paragraphRepeatState.value,
+                        finishedChapterId = chapter.id
                     )
                 ) {
-                    is ChapterRepeatTransition.PlayChapter -> {
-                        _chapterRepeatState.value = transition.updatedState
-                        advanceToNextChapterAndContinueAudio(transition.chapterIndex)
+                    is ParagraphRepeatTransition.ReplayParagraphs -> {
+                        _paragraphRepeatState.value = paraTransition.updatedState
+                        togglePlayCurrentChapter(
+                            startCharOffset = paraTransition.updatedState.firstStartOffset(),
+                            chapterIndexOverride = chapter.chapterIndex,
+                            forceStart = true
+                        )
                     }
-                    is ChapterRepeatTransition.CompletedAllPasses -> {
-                        _chapterRepeatState.value = transition.updatedState
+                    is ParagraphRepeatTransition.CompletedAllPasses -> {
+                        _paragraphRepeatState.value = paraTransition.updatedState
                         viewModelScope.launch {
                             _events.emit(
                                 AppEvent.ShowMessage(
-                                    "Repetição concluída (${transition.completedPasses}x)!"
+                                    "Repetição de parágrafos concluída (${paraTransition.completedPasses}x)!"
                                 )
                             )
                         }
                     }
-                    ChapterRepeatTransition.FallThroughDefault -> {
-                        val nextIdx = chapter.chapterIndex + 1
-                        if (nextIdx < activeChapters.value.size) {
-                            advanceToNextChapterAndContinueAudio(nextIdx)
+                    ParagraphRepeatTransition.FallThroughDefault -> {
+                        val allIndices = activeChapters.value.map { it.chapterIndex }
+                        when (
+                            val transition = ChapterRepeatEngine.resolveNextOnChapterCompleted(
+                                state = _chapterRepeatState.value,
+                                finishedChapterIndex = chapter.chapterIndex,
+                                allChapterIndices = allIndices
+                            )
+                        ) {
+                            is ChapterRepeatTransition.PlayChapter -> {
+                                _chapterRepeatState.value = transition.updatedState
+                                advanceToNextChapterAndContinueAudio(transition.chapterIndex)
+                            }
+                            is ChapterRepeatTransition.CompletedAllPasses -> {
+                                _chapterRepeatState.value = transition.updatedState
+                                viewModelScope.launch {
+                                    _events.emit(
+                                        AppEvent.ShowMessage(
+                                            "Repetição concluída (${transition.completedPasses}x)!"
+                                        )
+                                    )
+                                }
+                            }
+                            ChapterRepeatTransition.FallThroughDefault -> {
+                                val nextIdx = chapter.chapterIndex + 1
+                                if (nextIdx < activeChapters.value.size) {
+                                    advanceToNextChapterAndContinueAudio(nextIdx)
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+
+        val activeParaState = _paragraphRepeatState.value
+            .takeIf { it.hasValidSelection && it.chapterId == chapter.id }
+        val activeParagraphRanges = activeParaState?.charRanges.orEmpty()
+        val effectiveInitialOffset = if (activeParagraphRanges.isNotEmpty() && startCharOffset == 0) {
+            activeParagraphRanges.first().first
+        } else {
+            startCharOffset
         }
 
         val allMediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
@@ -3988,12 +4286,17 @@ class LuminaViewModel(
         }
 
         if (mode == AudioNarrationMode.ORIGINAL) {
-            val rawTextToRead = if (_showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()) {
-                chapter.translatedText
+            val useTranslatedOriginalMode = when {
+                activeParaState != null && activeParaState.isTranslatedText && !chapter.translatedText.isNullOrBlank() -> true
+                activeParaState != null && !activeParaState.isTranslatedText -> false
+                else -> _showTranslatedChapter.value && !chapter.translatedText.isNullOrBlank()
+            }
+            val rawTextToRead = if (useTranslatedOriginalMode) {
+                chapter.translatedText!!
             } else {
                 chapter.contentText
             }
-            val needsPdfOcrForSpeech = !_showTranslatedChapter.value &&
+            val needsPdfOcrForSpeech = !useTranslatedOriginalMode &&
                 book.format == "PDF" &&
                 !book.localFilePath.isNullOrBlank() &&
                 (
@@ -4008,8 +4311,9 @@ class LuminaViewModel(
                     chapterText = rawTextToRead,
                     offlineAudioPath = null,
                     wordTimingsJson = null,
-                    startCharOffset = startCharOffset,
+                    startCharOffset = effectiveInitialOffset,
                     mediaRanges = mediaRanges,
+                    restrictedCharRanges = activeParagraphRanges,
                     forceStart = false,
                     onChapterCompleted = onChapterDone
                 )
@@ -4051,6 +4355,7 @@ class LuminaViewModel(
                                     wordTimingsJson = null,
                                     startCharOffset = 0,
                                     mediaRanges = emptyList(),
+                                    restrictedCharRanges = activeParagraphRanges,
                                     forceStart = true,
                                     onChapterCompleted = onChapterDone
                                 )
@@ -4126,6 +4431,7 @@ class LuminaViewModel(
                         wordTimingsJson = null,
                         startCharOffset = 0,
                         mediaRanges = emptyList(),
+                        restrictedCharRanges = activeParagraphRanges,
                         forceStart = true,
                         onChapterCompleted = onChapterDone
                     )
@@ -4137,16 +4443,18 @@ class LuminaViewModel(
             }
 
             val effectiveStartOffset = if (
-                startCharOffset == 0 &&
-                !_showTranslatedChapter.value &&
+                effectiveInitialOffset == 0 &&
+                !useTranslatedOriginalMode &&
+                activeParagraphRanges.isEmpty() &&
                 ttsManager.state.value.activeChapterId != chapter.id
             ) {
                 com.example.ui.screens.computeLeadingDuplicateTitleEndOffset(chapter.title, rawTextToRead)
             } else {
-                startCharOffset
+                effectiveInitialOffset
             }
             val canUseOfflineForMedia = includeMediaRange == null || preferences.value.ttsReadFiguresAndTables
-            val useOffline = !_showTranslatedChapter.value &&
+            val useOffline = !useTranslatedOriginalMode &&
+                activeParagraphRanges.isEmpty() &&
                 canUseOfflineForMedia &&
                 ttsManager.isOfflineAudioMatchingCurrentVoice(
                     chapter.audioFilePath,
@@ -4158,34 +4466,37 @@ class LuminaViewModel(
                 offlineAudioPath = if (useOffline) chapter.audioFilePath else null,
                 wordTimingsJson = if (useOffline) chapter.wordTimingsJson else null,
                 startCharOffset = effectiveStartOffset,
-                mediaRanges = if (_showTranslatedChapter.value) emptyList() else mediaRanges,
+                mediaRanges = if (useTranslatedOriginalMode) emptyList() else mediaRanges,
+                restrictedCharRanges = activeParagraphRanges,
                 forceStart = forceStart,
                 onChapterCompleted = onChapterDone
             )
-            val preloadTargetIdx = ChapterRepeatEngine.peekNextPreloadChapterIndex(
-                state = _chapterRepeatState.value,
-                currentChapterIndex = chapter.chapterIndex,
-                allChapterIndices = activeChapters.value.map { it.chapterIndex }
-            )
-            val nextChapter = preloadTargetIdx?.let { idx ->
-                activeChapters.value.firstOrNull { it.chapterIndex == idx }
-            }
-            if (
-                ttsManager.state.value.isPlaying &&
-                nextChapter != null &&
-                preferences.value.ttsPreloadChapters &&
-                !_showTranslatedChapter.value &&
-                nextChapter.contentText.isNotBlank() &&
-                !ttsManager.isOfflineAudioMatchingCurrentVoice(nextChapter.audioFilePath)
-            ) {
-                val nextMediaRanges = parseChapterMediaBlocksJson(nextChapter.mediaBlocksJson)
-                    .map { it.anchorCharStart..it.anchorCharEnd }
-                ttsManager.queueNextChapterPreload(
-                    chapterId = nextChapter.id,
-                    chapterText = nextChapter.contentText,
-                    mediaRanges = nextMediaRanges,
-                    chapterTitle = nextChapter.title
+            if (activeParagraphRanges.isEmpty()) {
+                val preloadTargetIdx = ChapterRepeatEngine.peekNextPreloadChapterIndex(
+                    state = _chapterRepeatState.value,
+                    currentChapterIndex = chapter.chapterIndex,
+                    allChapterIndices = activeChapters.value.map { it.chapterIndex }
                 )
+                val nextChapter = preloadTargetIdx?.let { idx ->
+                    activeChapters.value.firstOrNull { it.chapterIndex == idx }
+                }
+                if (
+                    ttsManager.state.value.isPlaying &&
+                    nextChapter != null &&
+                    preferences.value.ttsPreloadChapters &&
+                    !useTranslatedOriginalMode &&
+                    nextChapter.contentText.isNotBlank() &&
+                    !ttsManager.isOfflineAudioMatchingCurrentVoice(nextChapter.audioFilePath)
+                ) {
+                    val nextMediaRanges = parseChapterMediaBlocksJson(nextChapter.mediaBlocksJson)
+                        .map { it.anchorCharStart..it.anchorCharEnd }
+                    ttsManager.queueNextChapterPreload(
+                        chapterId = nextChapter.id,
+                        chapterText = nextChapter.contentText,
+                        mediaRanges = nextMediaRanges,
+                        chapterTitle = nextChapter.title
+                    )
+                }
             }
             return
         }
@@ -4290,13 +4601,32 @@ class LuminaViewModel(
                 if (preferences.value.translationDisplayMode != TranslationDisplayMode.TRANSLATED) {
                     prefsStore.setTranslationDisplayMode(TranslationDisplayMode.TRANSLATED)
                 }
+                val translationRestrictedRanges = when {
+                    activeParaState == null -> emptyList()
+                    activeParaState.isTranslatedText -> activeParagraphRanges
+                    else -> ParagraphRepeatEngine.buildState(
+                        bookId = book.id,
+                        chapterId = chapter.id,
+                        chapterIndex = chapter.chapterIndex,
+                        chapterText = safeTranslated,
+                        selectedIndices = activeParaState.selectedParagraphIndices,
+                        maxPasses = activeParaState.maxPasses,
+                        isTranslatedText = true
+                    )?.charRanges.orEmpty()
+                }
+                val translationStartOffset = if (translationRestrictedRanges.isNotEmpty() && (startCharOffset == 0 || !activeParaState!!.isTranslatedText)) {
+                    translationRestrictedRanges.first().first
+                } else {
+                    startCharOffset
+                }
                 ttsManager.togglePlayPause(
                     chapterId = chapter.id,
                     chapterText = safeTranslated,
                     offlineAudioPath = null,
                     wordTimingsJson = null,
-                    startCharOffset = startCharOffset,
+                    startCharOffset = translationStartOffset,
                     mediaRanges = emptyList(),
+                    restrictedCharRanges = translationRestrictedRanges,
                     forceStart = forceStart,
                     onChapterCompleted = onChapterDone
                 )
@@ -4305,12 +4635,31 @@ class LuminaViewModel(
                 if (preferences.value.translationDisplayMode != TranslationDisplayMode.BILINGUAL) {
                     prefsStore.setTranslationDisplayMode(TranslationDisplayMode.BILINGUAL)
                 }
+                val bilingualRestrictedRanges = when {
+                    activeParaState == null -> emptyList()
+                    !activeParaState.isTranslatedText -> activeParagraphRanges
+                    else -> ParagraphRepeatEngine.buildState(
+                        bookId = book.id,
+                        chapterId = chapter.id,
+                        chapterIndex = chapter.chapterIndex,
+                        chapterText = chapter.contentText,
+                        selectedIndices = activeParaState.selectedParagraphIndices,
+                        maxPasses = activeParaState.maxPasses,
+                        isTranslatedText = false
+                    )?.charRanges.orEmpty()
+                }
+                val bilingualStartOffset = if (bilingualRestrictedRanges.isNotEmpty() && (startCharOffset == 0 || activeParaState!!.isTranslatedText)) {
+                    bilingualRestrictedRanges.first().first
+                } else {
+                    startCharOffset
+                }
                 ttsManager.togglePlayBilingual(
                     chapterId = chapter.id,
                     originalText = chapter.contentText,
                     translatedText = safeTranslated,
-                    startCharOffset = startCharOffset,
+                    startCharOffset = bilingualStartOffset,
                     mediaRanges = mediaRanges,
+                    restrictedCharRanges = bilingualRestrictedRanges,
                     forceStart = forceStart,
                     onChapterCompleted = onChapterDone
                 )
@@ -5021,6 +5370,12 @@ class LuminaViewModel(
     fun setTtsFocusLockDimScreen(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setTtsFocusLockDimScreen(enabled)
+        }
+    }
+
+    fun setKeepScreenOnWhileReading(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setKeepScreenOnWhileReading(enabled)
         }
     }
 

@@ -329,6 +329,7 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var baseSegments: List<SegmentRange> = emptyList()
     @Volatile private var currentSegments: List<SegmentRange> = emptyList()
     @Volatile private var currentExcludedMediaRanges: List<IntRange> = emptyList()
+    @Volatile private var currentRestrictedCharRanges: List<IntRange> = emptyList()
     @Volatile private var currentTranslatedSegments: List<SegmentRange> = emptyList()
     @Volatile private var isBilingualActive: Boolean = false
     @Volatile private var currentWordTimings: List<WordTiming> = emptyList()
@@ -532,13 +533,56 @@ class TtsAudiobookManager(context: Context) {
             ?: currentSegments.lastIndex
     }
 
+    private fun buildSegmentsForChapter(
+        text: String,
+        excludedForSegmentation: List<IntRange>,
+        restrictedCharRanges: List<IntRange>
+    ): List<SegmentRange> {
+        if (restrictedCharRanges.isNotEmpty()) {
+            val out = mutableListOf<SegmentRange>()
+            for (range in restrictedCharRanges) {
+                val startIdx = range.first.coerceIn(0, text.length)
+                val endExclusive = (range.last + 1).coerceIn(startIdx, text.length)
+                if (endExclusive <= startIdx) continue
+                val slice = text.substring(startIdx, endExclusive)
+                if (slice.isBlank()) continue
+                val relativeExcluded = excludedForSegmentation.mapNotNull { mr ->
+                    val s = maxOf(mr.first, startIdx) - startIdx
+                    val e = minOf(mr.last, endExclusive - 1) - startIdx
+                    if (e >= s) s..e else null
+                }
+                val sliceSegs = segmentText(
+                    slice,
+                    relativeExcluded,
+                    detectDialogue = true
+                ).ifEmpty { segmentText(slice, detectDialogue = true) }
+                sliceSegs.forEach { seg ->
+                    out.add(
+                        seg.copy(
+                            startChar = startIdx + seg.startChar,
+                            endChar = startIdx + seg.endChar
+                        )
+                    )
+                }
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return segmentText(
+            text,
+            excludedForSegmentation,
+            detectDialogue = true
+        ).ifEmpty { segmentText(text, detectDialogue = true) }
+    }
+
     private fun resegmentCurrentChapter() {
         if (currentText.isNotBlank()) {
-            currentSegments = segmentText(
-                currentText,
-                if (readFiguresAndTables) emptyList() else currentExcludedMediaRanges,
-                detectDialogue = true
-            ).ifEmpty { segmentText(currentText, detectDialogue = true) }
+            val excludedForSegmentation = if (readFiguresAndTables) emptyList() else currentExcludedMediaRanges
+            currentSegments = buildSegmentsForChapter(
+                text = currentText,
+                excludedForSegmentation = excludedForSegmentation,
+                restrictedCharRanges = currentRestrictedCharRanges
+            )
+            baseSegments = currentSegments
         }
     }
 
@@ -3481,6 +3525,7 @@ class TtsAudiobookManager(context: Context) {
         wordTimingsJson: String?,
         startCharOffset: Int = 0,
         mediaRanges: List<IntRange> = emptyList(),
+        restrictedCharRanges: List<IntRange> = emptyList(),
         forceStart: Boolean = false,
         onChapterCompleted: () -> Unit = {}
     ) {
@@ -3490,14 +3535,19 @@ class TtsAudiobookManager(context: Context) {
         onChapterFinishedCallback = onChapterCompleted
         resetOnlineSessionHealth(resetRustFallback = false)
         val current = _state.value
+        val normalizedRestricted = normalizeRestrictedCharRanges(restrictedCharRanges, chapterText.length)
 
-        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && startCharOffset == 0) {
+        val isDefaultRestrictedOffset = normalizedRestricted.isNotEmpty() &&
+            startCharOffset == normalizedRestricted.first().first
+        val isImplicitResumeOrPauseOffset = startCharOffset == 0 || isDefaultRestrictedOffset
+
+        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && isImplicitResumeOrPauseOffset && normalizedRestricted == currentRestrictedCharRanges) {
             pausePlayback()
             return
         }
 
-        if (!forceStart && !current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && startCharOffset == 0) {
-            if (current.isOfflineAudioMode && mediaPlayer != null && !offlineAudioPath.isNullOrBlank() && File(offlineAudioPath).exists()) {
+        if (!forceStart && !current.isPlaying && current.activeChapterId == chapterId && !isBilingualActive && isImplicitResumeOrPauseOffset && normalizedRestricted == currentRestrictedCharRanges) {
+            if (normalizedRestricted.isEmpty() && current.isOfflineAudioMode && mediaPlayer != null && !offlineAudioPath.isNullOrBlank() && File(offlineAudioPath).exists()) {
                 resumeOfflineMediaPlayer()
                 return
             }
@@ -3527,10 +3577,11 @@ class TtsAudiobookManager(context: Context) {
             mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
             runCatching { tts?.stop() }
         }
-        prepareChapter(chapterId, chapterText, mediaRanges)
+        prepareChapter(chapterId, chapterText, mediaRanges, normalizedRestricted)
 
         val safeStartOffset = startCharOffset.coerceIn(0, chapterText.length.coerceAtLeast(0))
-        val hasValidOfflineWav = !offlineAudioPath.isNullOrBlank() &&
+        val hasValidOfflineWav = normalizedRestricted.isEmpty() &&
+            !offlineAudioPath.isNullOrBlank() &&
             File(offlineAudioPath).exists() &&
             isOfflineAudioMatchingCurrentVoice(offlineAudioPath, respectMismatchPreference = true)
 
@@ -3581,20 +3632,45 @@ class TtsAudiobookManager(context: Context) {
         translatedText: String,
         startCharOffset: Int = 0,
         mediaRanges: List<IntRange> = emptyList(),
+        restrictedCharRanges: List<IntRange> = emptyList(),
         forceStart: Boolean = false,
         onChapterCompleted: () -> Unit = {}
     ) {
         onChapterFinishedCallback = onChapterCompleted
         val current = _state.value
+        val normalizedRestricted = normalizeRestrictedCharRanges(restrictedCharRanges, originalText.length)
 
-        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && isBilingualActive) {
+        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && isBilingualActive && normalizedRestricted == currentRestrictedCharRanges) {
             pausePlayback()
             return
         }
 
         isBilingualActive = true
-        prepareChapter(chapterId, originalText, mediaRanges)
-        currentTranslatedSegments = segmentText(translatedText)
+        prepareChapter(chapterId, originalText, mediaRanges, normalizedRestricted)
+        val fullTransSegs = segmentText(translatedText)
+        currentTranslatedSegments = if (normalizedRestricted.isEmpty()) {
+            fullTransSegs
+        } else {
+            val fullOrigSegs = segmentText(
+                originalText,
+                if (readFiguresAndTables) emptyList() else mediaRanges,
+                detectDialogue = true
+            ).ifEmpty { segmentText(originalText, detectDialogue = true) }
+            if (fullOrigSegs.isEmpty() || fullTransSegs.isEmpty()) {
+                fullTransSegs
+            } else {
+                currentSegments.map { seg ->
+                    val midChar = (seg.startChar + seg.endChar) / 2
+                    val origIdx = fullOrigSegs.indexOfFirst { midChar in it.startChar..it.endChar }
+                        .takeIf { it >= 0 }
+                        ?: ((midChar.toDouble() / originalText.length.coerceAtLeast(1)) * fullOrigSegs.size).toInt()
+                            .coerceIn(0, fullOrigSegs.lastIndex)
+                    val transIdx = ((origIdx.toDouble() / fullOrigSegs.size.coerceAtLeast(1)) * fullTransSegs.size).toInt()
+                        .coerceIn(0, fullTransSegs.lastIndex)
+                    fullTransSegs[transIdx]
+                }
+            }
+        }
 
         val segIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
             .takeIf { it >= 0 }
@@ -4904,30 +4980,50 @@ class TtsAudiobookManager(context: Context) {
         )
     }
 
+    private fun normalizeRestrictedCharRanges(
+        ranges: List<IntRange>,
+        textLength: Int
+    ): List<IntRange> {
+        if (ranges.isEmpty() || textLength <= 0) return emptyList()
+        return ranges.mapNotNull { r ->
+            val s = r.first.coerceIn(0, textLength)
+            val e = r.last.coerceIn(s - 1, textLength - 1)
+            if (e >= s) s..e else null
+        }.sortedBy { it.first }
+    }
+
     private fun prepareChapter(
         chapterId: String,
         text: String,
-        mediaRanges: List<IntRange> = emptyList()
+        mediaRanges: List<IntRange> = emptyList(),
+        restrictedCharRanges: List<IntRange> = emptyList()
     ) {
         resetOnlineSessionHealth(resetRustFallback = false)
-        if (currentText != text || _state.value.activeChapterId != chapterId || currentExcludedMediaRanges != mediaRanges) {
+        if (
+            currentText != text ||
+            _state.value.activeChapterId != chapterId ||
+            currentExcludedMediaRanges != mediaRanges ||
+            currentRestrictedCharRanges != restrictedCharRanges
+        ) {
             if (_state.value.activeChapterId != chapterId) {
                 pendingResumeChapterId = null
                 pendingResumeCharOffset = null
             }
             currentText = text
             currentExcludedMediaRanges = mediaRanges
+            currentRestrictedCharRanges = restrictedCharRanges
             segmentMeasuredDurationsMs.clear()
             preparePrefetchForChapterSwitch(chapterId)
             prefetchedMsSegments.clear()
-            currentSegments = segmentText(
-                text,
-                if (readFiguresAndTables) emptyList() else mediaRanges,
-                detectDialogue = true
-            ).ifEmpty { segmentText(text, detectDialogue = true) }
+            val excludedForSegmentation = if (readFiguresAndTables) emptyList() else mediaRanges
+            currentSegments = buildSegmentsForChapter(
+                text = text,
+                excludedForSegmentation = excludedForSegmentation,
+                restrictedCharRanges = restrictedCharRanges
+            )
             baseSegments = currentSegments
             val totalChars = currentSegments.sumOf { it.text.length }
-            val estSec = estimateSecondsForText(text, _state.value.speechRate, sentencePauseMs)
+            val estSec = estimateSecondsForChars(totalChars, _state.value.speechRate)
             _state.update {
                 it.copy(
                     activeChapterId = chapterId,

@@ -229,6 +229,7 @@ fun AudiobookPlayerScreen(
     onOpenSleepTimer: () -> Unit,
     onOpenChaptersSheet: () -> Unit = {},
     repeatState: ChapterRepeatState = ChapterRepeatState(),
+    paragraphRepeatState: com.example.engine.ParagraphRepeatState = com.example.engine.ParagraphRepeatState(),
     onOpenRepeatSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -441,14 +442,15 @@ fun AudiobookPlayerScreen(
                         .size(48.dp)
                         .testTag("audiobook_repeat_btn")
                 ) {
+                    val repeatActive = paragraphRepeatState.hasValidSelection || repeatState.isActive
                     Icon(
-                        imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                        imageVector = if (repeatActive && (paragraphRepeatState.hasValidSelection || repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER)) {
                             Icons.Rounded.RepeatOne
                         } else {
                             Icons.Rounded.Repeat
                         },
-                        contentDescription = "Repetição de capítulos",
-                        tint = if (repeatState.isActive) theme.primary else theme.onSurfaceVariant
+                        contentDescription = "Repetição de capítulos ou parágrafos",
+                        tint = if (repeatActive) theme.primary else theme.onSurfaceVariant
                     )
                 }
 
@@ -559,12 +561,14 @@ fun AudiobookPlayerScreen(
                 modifier = Modifier.testTag("audiobook_voice_synthesis_chip")
             )
 
+            val anyRepeatActive = paragraphRepeatState.hasValidSelection || repeatState.isActive
+            val anyRepeatBadge = paragraphRepeatState.compactBadgeLabel() ?: repeatState.compactBadgeLabel()
             FilterChip(
-                selected = repeatState.isActive,
+                selected = anyRepeatActive,
                 onClick = onOpenRepeatSheet,
                 leadingIcon = {
                     Icon(
-                        imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                        imageVector = if (anyRepeatActive && (paragraphRepeatState.hasValidSelection || repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER)) {
                             Icons.Rounded.RepeatOne
                         } else {
                             Icons.Rounded.Repeat
@@ -575,7 +579,7 @@ fun AudiobookPlayerScreen(
                 },
                 label = {
                     Text(
-                        text = repeatState.compactBadgeLabel()?.let { "Loop: $it" } ?: "Repetir",
+                        text = anyRepeatBadge?.let { "Loop: $it" } ?: "Repetir",
                         maxLines = 1
                     )
                 },

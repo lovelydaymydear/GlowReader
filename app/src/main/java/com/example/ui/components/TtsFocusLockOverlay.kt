@@ -81,8 +81,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.AudioNarrationMode
 import com.example.data.local.ChapterEntity
+import com.example.data.local.TranslationDisplayMode
 import com.example.engine.AudioPlaybackUiState
+import com.example.engine.ParagraphRepeatEngine
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.safeProgressFraction
@@ -215,6 +218,116 @@ private fun buildHighlightedFocusSentence(
     }
 }
 
+data class FocusLockTextState(
+    val primaryText: String,
+    val secondaryTranslatedText: String?,
+    val isShowingTranslationAsPrimary: Boolean,
+    val resolvedFallbackCharOffset: Int,
+    val modeBadge: String?
+)
+
+internal fun findCorrespondingTranslatedSegment(
+    originalText: String,
+    translatedText: String,
+    activeCharOffset: Int
+): String? {
+    if (translatedText.isBlank()) return null
+    val transSpans = ParagraphRepeatEngine.splitChapterParagraphSpans(translatedText)
+    if (transSpans.isEmpty()) return translatedText.trim().take(280)
+    val origSpans = ParagraphRepeatEngine.splitChapterParagraphSpans(originalText)
+    if (origSpans.isEmpty() || originalText.isBlank()) {
+        return transSpans.first().text.take(280)
+    }
+    val safeOffset = activeCharOffset.coerceIn(0, (originalText.length - 1).coerceAtLeast(0))
+    val origIdx = ParagraphRepeatEngine.findParagraphIndicesInRange(origSpans, safeOffset, safeOffset + 1)
+        .firstOrNull()
+        ?: ((safeOffset.toDouble() / originalText.length.coerceAtLeast(1)) * origSpans.size).toInt()
+            .coerceIn(0, origSpans.lastIndex)
+    val transIdx = if (origSpans.size == transSpans.size) {
+        origIdx.coerceIn(0, transSpans.lastIndex)
+    } else {
+        ((origIdx.toDouble() / origSpans.size.coerceAtLeast(1)) * transSpans.size).toInt()
+            .coerceIn(0, transSpans.lastIndex)
+    }
+    return transSpans[transIdx].text.take(280)
+}
+
+internal fun resolveFocusLockTextState(
+    chapter: ChapterEntity,
+    audioState: AudioPlaybackUiState,
+    isThisChapterAudio: Boolean,
+    showTranslatedChapter: Boolean,
+    translationDisplayMode: TranslationDisplayMode,
+    audioNarrationMode: AudioNarrationMode,
+    translationTargetLang: String,
+    fallbackCharOffset: Int
+): FocusLockTextState {
+    val translated = chapter.translatedText?.trim().orEmpty()
+    val hasTranslation = translated.isNotBlank()
+    val activeOffset = if (isThisChapterAudio) {
+        audioState.activeSegmentRange?.first ?: fallbackCharOffset
+    } else {
+        fallbackCharOffset
+    }
+
+    val isPlayingBilingual = isThisChapterAudio &&
+        (audioState.activeBilingualPhase != null || audioNarrationMode == AudioNarrationMode.BOTH)
+
+    if (isPlayingBilingual && hasTranslation) {
+        val snippet = audioState.activeTranslatedSnippet?.takeIf { it.isNotBlank() }
+            ?: findCorrespondingTranslatedSegment(chapter.contentText, translated, activeOffset)
+        return FocusLockTextState(
+            primaryText = chapter.contentText,
+            secondaryTranslatedText = snippet,
+            isShowingTranslationAsPrimary = false,
+            resolvedFallbackCharOffset = fallbackCharOffset.coerceIn(0, (chapter.contentText.length - 1).coerceAtLeast(0)),
+            modeBadge = "Bilíngue • $translationTargetLang"
+        )
+    }
+
+    val preferTranslationPrimary = hasTranslation && (
+        showTranslatedChapter ||
+            translationDisplayMode == TranslationDisplayMode.TRANSLATED ||
+            audioNarrationMode == AudioNarrationMode.TRANSLATION
+        )
+    if (preferTranslationPrimary) {
+        val origLen = chapter.contentText.length.coerceAtLeast(1)
+        val mappedFallback = if (fallbackCharOffset <= 0) {
+            0
+        } else {
+            ((fallbackCharOffset.toDouble() / origLen.toDouble()) * translated.length).toInt()
+                .coerceIn(0, (translated.length - 1).coerceAtLeast(0))
+        }
+        return FocusLockTextState(
+            primaryText = translated,
+            secondaryTranslatedText = null,
+            isShowingTranslationAsPrimary = true,
+            resolvedFallbackCharOffset = mappedFallback,
+            modeBadge = "Tradução • $translationTargetLang"
+        )
+    }
+
+    if (hasTranslation && (translationDisplayMode == TranslationDisplayMode.BILINGUAL || audioNarrationMode == AudioNarrationMode.BOTH)) {
+        val snippet = audioState.activeTranslatedSnippet?.takeIf { isThisChapterAudio && it.isNotBlank() }
+            ?: findCorrespondingTranslatedSegment(chapter.contentText, translated, activeOffset)
+        return FocusLockTextState(
+            primaryText = chapter.contentText,
+            secondaryTranslatedText = snippet,
+            isShowingTranslationAsPrimary = false,
+            resolvedFallbackCharOffset = fallbackCharOffset.coerceIn(0, (chapter.contentText.length - 1).coerceAtLeast(0)),
+            modeBadge = "Bilíngue • $translationTargetLang"
+        )
+    }
+
+    return FocusLockTextState(
+        primaryText = chapter.contentText,
+        secondaryTranslatedText = audioState.activeTranslatedSnippet?.takeIf { isThisChapterAudio && it.isNotBlank() },
+        isShowingTranslationAsPrimary = false,
+        resolvedFallbackCharOffset = fallbackCharOffset.coerceIn(0, (chapter.contentText.length - 1).coerceAtLeast(0)),
+        modeBadge = null
+    )
+}
+
 @Composable
 fun TtsFocusLockOverlay(
     bookTitle: String,
@@ -223,6 +336,11 @@ fun TtsFocusLockOverlay(
     totalChapters: Int,
     audioState: AudioPlaybackUiState,
     dimScreen: Boolean,
+    keepScreenOnWhileReading: Boolean = false,
+    showTranslatedChapter: Boolean = false,
+    translationDisplayMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL,
+    audioNarrationMode: AudioNarrationMode = AudioNarrationMode.ORIGINAL,
+    translationTargetLang: String = "Português",
     fallbackCharOffset: Int = 0,
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -234,7 +352,7 @@ fun TtsFocusLockOverlay(
     val theme = LocalReaderTheme.current
 
     // Keep screen awake & optionally dim OLED brightness while Focus Lock is open; always restore on exit.
-    DisposableEffect(context, dimScreen) {
+    DisposableEffect(context, dimScreen, keepScreenOnWhileReading) {
         val window = context.findActivity()?.window
         val prevBrightness = window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         val hadKeepScreenOn = ((window?.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
@@ -246,7 +364,7 @@ fun TtsFocusLockOverlay(
         }
         onDispose {
             if (window != null) {
-                if (!hadKeepScreenOn) {
+                if (!hadKeepScreenOn && !keepScreenOnWhileReading) {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
                 if (dimScreen) {
@@ -280,17 +398,42 @@ fun TtsFocusLockOverlay(
 
     val isThisChapterAudio = audioState.activeChapterId == chapter.id
     val isPlaying = audioState.isPlaying && isThisChapterAudio
-    val sentenceWindow = remember(
+    val focusTextState = remember(
         chapter.id,
         chapter.contentText,
+        chapter.translatedText,
         audioState.activeSegmentRange,
+        audioState.activeTranslatedSnippet,
+        audioState.activeBilingualPhase,
         isThisChapterAudio,
+        showTranslatedChapter,
+        translationDisplayMode,
+        audioNarrationMode,
+        translationTargetLang,
         fallbackCharOffset
     ) {
-        extractSentenceWindow(
-            text = chapter.contentText,
-            activeRange = if (isThisChapterAudio) audioState.activeSegmentRange else null,
+        resolveFocusLockTextState(
+            chapter = chapter,
+            audioState = audioState,
+            isThisChapterAudio = isThisChapterAudio,
+            showTranslatedChapter = showTranslatedChapter,
+            translationDisplayMode = translationDisplayMode,
+            audioNarrationMode = audioNarrationMode,
+            translationTargetLang = translationTargetLang,
             fallbackCharOffset = fallbackCharOffset
+        )
+    }
+    val sentenceWindow = remember(
+        chapter.id,
+        focusTextState.primaryText,
+        audioState.activeSegmentRange,
+        isThisChapterAudio,
+        focusTextState.resolvedFallbackCharOffset
+    ) {
+        extractSentenceWindow(
+            text = focusTextState.primaryText,
+            activeRange = if (isThisChapterAudio) audioState.activeSegmentRange else null,
+            fallbackCharOffset = focusTextState.resolvedFallbackCharOffset
         )
     }
 
@@ -402,7 +545,12 @@ fun TtsFocusLockOverlay(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "${chapter.title} • ${chapterIndex + 1}/$totalChapters",
+                    text = buildString {
+                        append("${chapter.title} • ${chapterIndex + 1}/$totalChapters")
+                        focusTextState.modeBadge?.let { badge ->
+                            append(" • $badge")
+                        }
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = mutedInk.copy(alpha = 0.85f),
                     maxLines = 1,
@@ -546,9 +694,7 @@ fun TtsFocusLockOverlay(
                         )
                     }
 
-                    val translated = audioState.activeTranslatedSnippet.takeIf {
-                        isThisChapterAudio && !it.isNullOrBlank()
-                    }
+                    val translated = focusTextState.secondaryTranslatedText?.takeIf { it.isNotBlank() }
                     if (translated != null) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
@@ -561,7 +707,8 @@ fun TtsFocusLockOverlay(
                             color = accentColor.copy(alpha = 0.85f),
                             textAlign = TextAlign.Center,
                             maxLines = 4,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("tts_focus_translated_snippet")
                         )
                     }
 

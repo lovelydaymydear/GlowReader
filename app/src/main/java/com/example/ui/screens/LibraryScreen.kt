@@ -770,9 +770,9 @@ fun LibraryScreen(
                             )
                         }
                         Column {
-                            Text("Importar Arquivo Local", style = MaterialTheme.typography.titleMedium)
+                            Text("Importar Um ou Vários Livros", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "EPUB, PDF, MOBI/AZW, FB2, DOCX, ODT, RTF, HTML, MD, CBZ e TXT",
+                                "Selecione 1 ou vários arquivos (EPUB, PDF, MOBI/AZW, FB2, DOCX, ODT, RTF, HTML, MD, CBZ e TXT)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -943,15 +943,17 @@ fun LibraryScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Cole o link de um artigo, livro online ou fanfic (AO3, Spirit, FanFiction, Wattpad, RoyalRoad). O app extrai a capa, todos os capítulos e gera o índice.",
+                        "Cole 1 ou mais links (um por linha) de artigos, livros online ou fanfics (AO3, Spirit, FanFiction, Wattpad, RoyalRoad).",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        label = { Text("URL do artigo ou fanfic") },
-                        placeholder = { Text("https://archiveofourown.org/works/...") },
-                        singleLine = true,
+                        label = { Text("URL(s) do artigo ou fanfic") },
+                        placeholder = { Text("https://archiveofourown.org/works/...\n(opcional: 1 link por linha)") },
+                        singleLine = false,
+                        minLines = 2,
+                        maxLines = 5,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("web_url_input")

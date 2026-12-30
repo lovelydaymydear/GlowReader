@@ -79,20 +79,22 @@ class DocumentConversionEngine(private val context: Context) {
         File(context.filesDir, "book_media/$bookId").apply { mkdirs() }
 
     suspend fun importFromUri(uri: Uri): Result<ConvertedBookBundle> = withContext(Dispatchers.IO) {
+        var localFile: File? = null
         try {
             val fileName = resolveFileName(uri) ?: "documento_${System.currentTimeMillis()}"
             val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-            val ext = fileName.substringAfterLast('.', "").lowercase()
 
             val format = ExtendedFormatsParser.detectDocumentFormat(fileName, mime)
 
             val bookId = "bk_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            val localFile = File(booksDir, "${bookId}.${format.lowercase()}")
+            val destFile = File(booksDir, "${bookId}.${format.lowercase()}")
+            localFile = destFile
 
             context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(localFile).buffered(32 * 1024).use { output ->
+                FileOutputStream(destFile).buffered(32 * 1024).use { output ->
                     val buffer = ByteArray(32 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read <= 0) break
                         output.write(buffer, 0, read)
@@ -106,17 +108,19 @@ class DocumentConversionEngine(private val context: Context) {
                 .substringBeforeLast('.')
                 .ifBlank { "Livro Importado" }
             val bundle = when (format) {
-                "EPUB" -> parseEpub(bookId, localFile, fallbackTitle)
-                "PDF" -> parsePdf(bookId, localFile, fallbackTitle)
-                "MOBI" -> parseMobi(bookId, localFile, fallbackTitle)
+                "EPUB" -> parseEpub(bookId, destFile, fallbackTitle)
+                "PDF" -> parsePdf(bookId, destFile, fallbackTitle)
+                "MOBI" -> parseMobi(bookId, destFile, fallbackTitle)
                 "FB2", "DOCX", "ODT", "RTF", "HTML", "MD", "CBZ" ->
-                    parseExtendedFormat(bookId, localFile, format, fallbackTitle)
-                else -> parseTxt(bookId, localFile, fallbackTitle)
+                    parseExtendedFormat(bookId, destFile, format, fallbackTitle)
+                else -> parseTxt(bookId, destFile, fallbackTitle)
             }
             Result.success(bundle)
         } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { localFile?.delete() }
             throw e
         } catch (t: Throwable) {
+            runCatching { localFile?.delete() }
             if (t is OutOfMemoryError) {
                 runCatching { System.gc() }
             }

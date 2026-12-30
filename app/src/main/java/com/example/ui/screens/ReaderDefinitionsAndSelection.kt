@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
@@ -183,6 +184,7 @@ fun InReaderSelectionPanel(
     onSearchInBook: () -> Unit,
     onGoogleSearch: () -> Unit = {},
     onListenFromHere: () -> Unit,
+    onRepeatParagraphHere: () -> Unit = {},
     onEditPronunciation: () -> Unit = {},
     onEditSelectedText: () -> Unit = {},
     onSkipWordForTts: () -> Unit = {},
@@ -497,6 +499,15 @@ fun InReaderSelectionPanel(
                     modifier = Modifier.testTag("inline_listen_from_here_button")
                 )
                 AssistChip(
+                    onClick = {
+                        onRepeatParagraphHere()
+                        onDismiss()
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Repetir §") },
+                    modifier = Modifier.testTag("inline_repeat_paragraph_button")
+                )
+                AssistChip(
                     onClick = onSearchInBook,
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("No livro") },
@@ -716,6 +727,7 @@ fun ReaderDefinitionsTab(
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
+    onKeepScreenOnWhileReadingChange: (Boolean) -> Unit = {},
     onTextAlignChange: (ReaderTextAlign) -> Unit,
     onSelectTheme: (ReaderThemeMode) -> Unit,
     onSelectAccentColor: (AccentColorOption) -> Unit,
@@ -880,6 +892,26 @@ fun ReaderDefinitionsTab(
                             checked = preferences.showPageFrame,
                             onCheckedChange = onShowPageFrameChange,
                             modifier = Modifier.testTag("switch_show_page_frame")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Manter tela ligada enquanto lê", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Evita que o ecrã apague automaticamente durante a leitura do livro",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.keepScreenOnWhileReading,
+                            onCheckedChange = onKeepScreenOnWhileReadingChange,
+                            modifier = Modifier.testTag("def_switch_keep_screen_on")
                         )
                     }
                 }

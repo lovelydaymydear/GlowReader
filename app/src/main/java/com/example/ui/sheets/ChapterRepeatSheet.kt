@@ -61,9 +61,16 @@ import com.example.data.local.ChapterEntity
 import com.example.engine.ChapterRepeatEngine
 import com.example.engine.ChapterRepeatScope
 import com.example.engine.ChapterRepeatState
+import com.example.engine.ParagraphRepeatEngine
+import com.example.engine.ParagraphRepeatState
 import com.example.engine.TtsAudiobookManager
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.safeFiniteCoerced
+
+private enum class RepeatTargetMode {
+    CHAPTERS,
+    PARAGRAPHS
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -73,6 +80,8 @@ fun ChapterRepeatSheet(
     repeatState: ChapterRepeatState,
     speechRate: Float = 1.0f,
     sentencePauseMs: Int = 260,
+    isTranslatedChapter: Boolean = false,
+    paragraphRepeatState: ParagraphRepeatState = ParagraphRepeatState(),
     onApplyRepeat: (
         scope: ChapterRepeatScope,
         selectedIndices: List<Int>,
@@ -80,11 +89,30 @@ fun ChapterRepeatSheet(
         startPlaybackNow: Boolean
     ) -> Unit,
     onDisableRepeat: () -> Unit,
+    onApplyParagraphRepeat: (
+        chapterId: String,
+        chapterIndex: Int,
+        selectedIndices: List<Int>,
+        maxPasses: Int?,
+        isTranslatedText: Boolean,
+        startPlaybackNow: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onDisableParagraphRepeat: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
     val validIndices = remember(chapters) { chapters.map { it.chapterIndex } }
     val safeRate = speechRate.safeFiniteCoerced(1.0f, 0.5f, 3.0f)
+
+    var targetMode by remember(paragraphRepeatState.hasValidSelection, repeatState.isActive) {
+        mutableStateOf(
+            if (paragraphRepeatState.hasValidSelection && !repeatState.isActive) {
+                RepeatTargetMode.PARAGRAPHS
+            } else {
+                RepeatTargetMode.CHAPTERS
+            }
+        )
+    }
 
     var draftScope by remember(repeatState) {
         mutableStateOf(
@@ -147,6 +175,48 @@ fun ChapterRepeatSheet(
     }
     val effectiveMaxPasses: Int? = if (draftInfinite) null else draftPassCount.coerceIn(1, 99)
 
+    val activeChapterForParagraphs = remember(chapters, currentChapterIndex) {
+        chapters.firstOrNull { it.chapterIndex == currentChapterIndex } ?: chapters.firstOrNull()
+    }
+    val useTranslatedParagraphSource = isTranslatedChapter &&
+        !activeChapterForParagraphs?.translatedText.isNullOrBlank()
+    val paragraphSourceText = remember(activeChapterForParagraphs, useTranslatedParagraphSource) {
+        if (useTranslatedParagraphSource) {
+            activeChapterForParagraphs.translatedText.orEmpty()
+        } else {
+            activeChapterForParagraphs?.contentText.orEmpty()
+        }
+    }
+    val paragraphSpans = remember(activeChapterForParagraphs?.id, paragraphSourceText) {
+        ParagraphRepeatEngine.splitChapterParagraphSpans(paragraphSourceText)
+    }
+    val paraMatchesActiveChapter = paragraphRepeatState.hasValidSelection &&
+        paragraphRepeatState.chapterId == activeChapterForParagraphs?.id
+    var draftParaInfinite by remember(paragraphRepeatState, activeChapterForParagraphs?.id) {
+        mutableStateOf(!paraMatchesActiveChapter || paragraphRepeatState.maxPasses == null)
+    }
+    var draftParaPassCount by remember(paragraphRepeatState, activeChapterForParagraphs?.id) {
+        mutableStateOf((if (paraMatchesActiveChapter) paragraphRepeatState.maxPasses else 2)?.coerceIn(1, 99) ?: 2)
+    }
+    var draftParaSelected by remember(paragraphRepeatState, activeChapterForParagraphs?.id, paragraphSpans.size) {
+        val initial = if (paraMatchesActiveChapter) {
+            ParagraphRepeatEngine.normalizeSelection(paragraphRepeatState.selectedParagraphIndices, paragraphSpans.size)
+        } else {
+            if (paragraphSpans.isNotEmpty()) listOf(0) else emptyList()
+        }
+        mutableStateOf(initial.toSet())
+    }
+    var paraRangeFrom by remember(activeChapterForParagraphs?.id, paragraphSpans.size) {
+        mutableStateOf(0)
+    }
+    var paraRangeTo by remember(activeChapterForParagraphs?.id, paragraphSpans.size) {
+        mutableStateOf(minOf(2, (paragraphSpans.size - 1).coerceAtLeast(0)))
+    }
+    val normalizedParaSelection = remember(draftParaSelected, paragraphSpans.size) {
+        ParagraphRepeatEngine.normalizeSelection(draftParaSelected, paragraphSpans.size)
+    }
+    val effectiveParaMaxPasses: Int? = if (draftParaInfinite) null else draftParaPassCount.coerceIn(1, 99)
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -165,7 +235,7 @@ fun ChapterRepeatSheet(
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(
-                        imageVector = if (draftScope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                        imageVector = if (targetMode == RepeatTargetMode.CHAPTERS && draftScope == ChapterRepeatScope.CURRENT_CHAPTER) {
                             Icons.Rounded.RepeatOne
                         } else {
                             Icons.Rounded.Repeat
@@ -177,18 +247,45 @@ fun ChapterRepeatSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Repetição de Capítulos",
+                        text = if (targetMode == RepeatTargetMode.PARAGRAPHS) {
+                            "Repetição de Parágrafos"
+                        } else {
+                            "Repetição de Capítulos"
+                        },
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Ouça 1 ou mais capítulos quantas vezes quiser",
+                        text = if (targetMode == RepeatTargetMode.PARAGRAPHS) {
+                            "Ouça 1 ou mais parágrafos do capítulo em loop"
+                        } else {
+                            "Ouça 1 ou mais capítulos quantas vezes quiser"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant
                     )
                 }
             }
 
-            if (repeatState.isActive) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = targetMode == RepeatTargetMode.CHAPTERS,
+                    onClick = { targetMode = RepeatTargetMode.CHAPTERS },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    modifier = Modifier.testTag("repeat_target_chapters_tab")
+                ) {
+                    Text("Capítulos", maxLines = 1)
+                }
+                SegmentedButton(
+                    selected = targetMode == RepeatTargetMode.PARAGRAPHS,
+                    onClick = { targetMode = RepeatTargetMode.PARAGRAPHS },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    modifier = Modifier.testTag("repeat_target_paragraphs_tab")
+                ) {
+                    Text("Parágrafos", maxLines = 1)
+                }
+            }
+
+            if (targetMode == RepeatTargetMode.CHAPTERS && repeatState.isActive) {
                 Surface(
                     color = theme.primaryContainer,
                     shape = RoundedCornerShape(16.dp),
@@ -229,6 +326,375 @@ fun ChapterRepeatSheet(
                     }
                 }
             }
+
+            if (targetMode == RepeatTargetMode.PARAGRAPHS && paragraphRepeatState.hasValidSelection) {
+                Surface(
+                    color = theme.primaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = theme.onPrimaryContainer
+                            )
+                            Text(
+                                text = paragraphRepeatState.readableSummary(),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = theme.onPrimaryContainer
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                onDisableParagraphRepeat()
+                                onDismiss()
+                            },
+                            modifier = Modifier.testTag("disable_paragraph_repeat_btn")
+                        ) {
+                            Text("Desativar")
+                        }
+                    }
+                }
+            }
+
+            if (targetMode == RepeatTargetMode.PARAGRAPHS) {
+                if (activeChapterForParagraphs == null || paragraphSpans.isEmpty()) {
+                    Surface(
+                        color = theme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Este capítulo ainda não possui parágrafos de texto disponíveis para repetir.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = theme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Quantas vezes repetir os parágrafos",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = draftParaInfinite,
+                            onClick = { draftParaInfinite = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AllInclusive,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Contínuo (∞)") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = theme.primaryContainer,
+                                selectedLabelColor = theme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("para_repeat_infinite_chip")
+                        )
+                        listOf(1, 2, 3, 5).forEach { count ->
+                            FilterChip(
+                                selected = !draftParaInfinite && draftParaPassCount == count,
+                                onClick = {
+                                    draftParaInfinite = false
+                                    draftParaPassCount = count
+                                },
+                                label = { Text("${count}x") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = theme.primaryContainer,
+                                    selectedLabelColor = theme.onPrimaryContainer
+                                ),
+                                modifier = Modifier.testTag("para_repeat_${count}x_chip")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = theme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (draftParaInfinite) "Loop contínuo" else "Ouvir ${draftParaPassCount}x no total",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = if (draftParaInfinite) {
+                                        "Repete os parágrafos escolhidos sem parar."
+                                    } else {
+                                        "Reproduz a seleção $draftParaPassCount vez(es) e para."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        draftParaInfinite = false
+                                        draftParaPassCount = (draftParaPassCount - 1).coerceAtLeast(1)
+                                    },
+                                    enabled = draftParaInfinite || draftParaPassCount > 1,
+                                    modifier = Modifier.testTag("para_repeat_minus_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Diminuir repetições")
+                                }
+                                Text(
+                                    text = if (draftParaInfinite) "∞" else "${draftParaPassCount}x",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        if (draftParaInfinite) {
+                                            draftParaInfinite = false
+                                            draftParaPassCount = 2
+                                        } else {
+                                            draftParaPassCount = (draftParaPassCount + 1).coerceAtMost(99)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("para_repeat_plus_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Aumentar repetições")
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Parágrafos de \"${activeChapterForParagraphs.title.ifBlank { "Capítulo ${activeChapterForParagraphs.chapterIndex + 1}" }}\" (${normalizedParaSelection.size}/${paragraphSpans.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = normalizedParaSelection == listOf(0),
+                            onClick = { draftParaSelected = setOf(0) },
+                            label = { Text("§1") }
+                        )
+                        if (paragraphSpans.size >= 2) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val anchor = normalizedParaSelection.firstOrNull() ?: 0
+                                    val end = (anchor + 2).coerceAtMost(paragraphSpans.lastIndex)
+                                    draftParaSelected = (anchor..end).toSet()
+                                },
+                                label = { Text("Próx. 3") }
+                            )
+                        }
+                        FilterChip(
+                            selected = normalizedParaSelection.size == paragraphSpans.size,
+                            onClick = { draftParaSelected = paragraphSpans.map { it.index }.toSet() },
+                            label = { Text("Todos") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { draftParaSelected = emptySet() },
+                            label = { Text("Limpar") }
+                        )
+                    }
+
+                    if (paragraphSpans.size > 2) {
+                        Surface(
+                            color = theme.surfaceVariant.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FilledTonalIconButton(
+                                        onClick = { paraRangeFrom = (paraRangeFrom - 1).coerceAtLeast(0) },
+                                        enabled = paraRangeFrom > 0
+                                    ) {
+                                        Icon(Icons.Rounded.Remove, contentDescription = "Diminuir parágrafo inicial")
+                                    }
+                                    Text(
+                                        text = "De §${paraRangeFrom + 1}",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    FilledTonalIconButton(
+                                        onClick = { paraRangeFrom = (paraRangeFrom + 1).coerceAtMost(paraRangeTo) },
+                                        enabled = paraRangeFrom < paraRangeTo
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Avançar parágrafo inicial")
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FilledTonalIconButton(
+                                        onClick = { paraRangeTo = (paraRangeTo - 1).coerceAtLeast(paraRangeFrom) },
+                                        enabled = paraRangeTo > paraRangeFrom
+                                    ) {
+                                        Icon(Icons.Rounded.Remove, contentDescription = "Diminuir parágrafo final")
+                                    }
+                                    Text(
+                                        text = "até §${paraRangeTo + 1}",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    FilledTonalIconButton(
+                                        onClick = { paraRangeTo = (paraRangeTo + 1).coerceAtMost(paragraphSpans.lastIndex) },
+                                        enabled = paraRangeTo < paragraphSpans.lastIndex
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Avançar parágrafo final")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val s = minOf(paraRangeFrom, paraRangeTo).coerceIn(0, paragraphSpans.lastIndex)
+                                        val e = maxOf(paraRangeFrom, paraRangeTo).coerceIn(s, paragraphSpans.lastIndex)
+                                        draftParaSelected = (s..e).toSet()
+                                    },
+                                    modifier = Modifier.testTag("para_repeat_apply_range_btn")
+                                ) {
+                                    Text("Aplicar")
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = theme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, theme.glassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 240.dp)
+                                .testTag("repeat_paragraphs_checklist")
+                        ) {
+                            items(paragraphSpans, key = { it.index }) { span ->
+                                val checked = span.index in draftParaSelected
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable {
+                                            draftParaSelected = if (checked) {
+                                                draftParaSelected - span.index
+                                            } else {
+                                                draftParaSelected + span.index
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = null
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "§${span.index + 1} • ${span.preview}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                            color = if (checked) theme.primary else theme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onApplyParagraphRepeat(
+                                    activeChapterForParagraphs.id,
+                                    activeChapterForParagraphs.chapterIndex,
+                                    normalizedParaSelection,
+                                    effectiveParaMaxPasses,
+                                    useTranslatedParagraphSource,
+                                    false
+                                )
+                                onDismiss()
+                            },
+                            enabled = normalizedParaSelection.isNotEmpty(),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_paragraph_repeat_btn")
+                        ) {
+                            Text("Salvar regra", maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                onApplyParagraphRepeat(
+                                    activeChapterForParagraphs.id,
+                                    activeChapterForParagraphs.chapterIndex,
+                                    normalizedParaSelection,
+                                    effectiveParaMaxPasses,
+                                    useTranslatedParagraphSource,
+                                    true
+                                )
+                                onDismiss()
+                            },
+                            enabled = normalizedParaSelection.isNotEmpty(),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 48.dp)
+                                .testTag("start_paragraph_repeat_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Ouvir agora", maxLines = 1)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            } else {
 
             // 1. Scope selector
             Text(
@@ -649,6 +1115,7 @@ fun ChapterRepeatSheet(
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
+            }
         }
     }
 }

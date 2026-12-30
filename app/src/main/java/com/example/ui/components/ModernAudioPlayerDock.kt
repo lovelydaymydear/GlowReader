@@ -342,6 +342,7 @@ fun ModernAudiobookDock(
     onOpenDownloadSheet: () -> Unit,
     onCycleRate: () -> Unit,
     repeatState: ChapterRepeatState = ChapterRepeatState(),
+    paragraphRepeatState: com.example.engine.ParagraphRepeatState = com.example.engine.ParagraphRepeatState(),
     onOpenRepeatSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -424,7 +425,8 @@ fun ModernAudiobookDock(
         bg: Color = theme.primary.copy(alpha = 0.16f),
         fg: Color = theme.primary
     ) {
-        val repeatBadgeText = repeatState.compactBadgeLabel()
+        val repeatBadgeText = paragraphRepeatState.compactBadgeLabel() ?: repeatState.compactBadgeLabel()
+        val isSingleUnitRepeat = paragraphRepeatState.hasValidSelection || repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER
         if (repeatBadgeText != null) {
             Surface(
                 color = bg,
@@ -437,12 +439,16 @@ fun ModernAudiobookDock(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Icon(
-                        imageVector = if (repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                        imageVector = if (isSingleUnitRepeat) {
                             Icons.Rounded.RepeatOne
                         } else {
                             Icons.Rounded.Repeat
                         },
-                        contentDescription = repeatState.readableSummary(),
+                        contentDescription = if (paragraphRepeatState.hasValidSelection) {
+                            paragraphRepeatState.readableSummary()
+                        } else {
+                            repeatState.readableSummary()
+                        },
                         tint = fg,
                         modifier = Modifier.size(11.dp)
                     )
@@ -552,14 +558,15 @@ fun ModernAudiobookDock(
                     .size(30.dp)
                     .testTag("dock_repeat_chapters_btn")
             ) {
+                val repeatIconActive = paragraphRepeatState.hasValidSelection || repeatState.isActive
                 Icon(
-                    imageVector = if (repeatState.isActive && repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER) {
+                    imageVector = if (repeatIconActive && (paragraphRepeatState.hasValidSelection || repeatState.scope == ChapterRepeatScope.CURRENT_CHAPTER)) {
                         Icons.Rounded.RepeatOne
                     } else {
                         Icons.Rounded.Repeat
                     },
-                    contentDescription = "Repetição de capítulos",
-                    tint = if (repeatState.isActive) theme.primary else tintColor,
+                    contentDescription = "Repetição de capítulos ou parágrafos",
+                    tint = if (repeatIconActive) theme.primary else tintColor,
                     modifier = Modifier.size(17.dp)
                 )
             }

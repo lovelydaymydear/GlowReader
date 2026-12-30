@@ -80,6 +80,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.SkipNext
@@ -202,6 +203,8 @@ import com.example.engine.ChapterRepeatState
 import com.example.engine.EpisodeExportFormat
 import com.example.engine.NotesAudioUiState
 import com.example.engine.OfflineAudioMeta
+import com.example.engine.ParagraphRepeatActions
+import com.example.engine.ParagraphRepeatState
 import com.example.engine.SleepTimerMode
 import com.example.engine.SleepTimerUiState
 import com.example.ui.AiTaskState
@@ -481,6 +484,7 @@ fun ReaderScreen(
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerUiState = SleepTimerUiState(),
     chapterRepeatActions: ChapterRepeatActions = ChapterRepeatActions(),
+    paragraphRepeatActions: ParagraphRepeatActions = ParagraphRepeatActions(),
     notesAudioState: NotesAudioUiState = NotesAudioUiState(),
     sleepTimerExpiredEvent: Flow<Unit> = emptyFlow(),
     batchDownloadState: BatchDownloadState,
@@ -580,6 +584,7 @@ fun ReaderScreen(
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
+    onKeepScreenOnWhileReadingChange: (Boolean) -> Unit = {},
     hasOuterBottomBar: Boolean = true,
     onSelectTheme: (ReaderThemeMode) -> Unit,
     onSelectAccentColor: (AccentColorOption) -> Unit,
@@ -2142,6 +2147,7 @@ fun ReaderScreen(
                                         onOpenSleepTimer = { showSleepTimerSheet = true },
                                         onOpenChaptersSheet = { showChaptersSheet = true },
                                         repeatState = chapterRepeatActions.state,
+                                        paragraphRepeatState = paragraphRepeatActions.state,
                                         onOpenRepeatSheet = { showChapterRepeatSheet = true },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -3179,6 +3185,7 @@ fun ReaderScreen(
                                 onAutoHideTabsOnReadChange = onAutoHideTabsOnReadChange,
                                 onTapWordQuickMenuChange = onTapWordQuickMenuChange,
                                 onShowPageFrameChange = onShowPageFrameChange,
+                                onKeepScreenOnWhileReadingChange = onKeepScreenOnWhileReadingChange,
                                 onTextAlignChange = onTextAlignChange,
                                 onSelectTheme = onSelectTheme,
                                 onSelectAccentColor = onSelectAccentColor,
@@ -3402,6 +3409,16 @@ fun ReaderScreen(
                                 onListenFromHere = {
                                     onListenFromHereOffset(sel.startOffset, sel.chapterIndex)
                                 },
+                                onRepeatParagraphHere = {
+                                    val ch = chapters.firstOrNull { it.chapterIndex == sel.chapterIndex }
+                                    val isTrans = ch != null && sel.chapterText != ch.contentText && sel.chapterText == ch.translatedText
+                                    paragraphRepeatActions.onRepeatFromSelection(
+                                        sel.chapterIndex,
+                                        sel.startOffset,
+                                        sel.endOffset,
+                                        isTrans
+                                    )
+                                },
                                 onEditPronunciation = {
                                     pronunciationTargetWord = sel.selectedText
                                 },
@@ -3551,6 +3568,7 @@ fun ReaderScreen(
                                 onOpenDownloadSheet = { showBatchDownloadSheet = true },
                                 onCycleRate = onCycleSpeechRate,
                                 repeatState = chapterRepeatActions.state,
+                                paragraphRepeatState = paragraphRepeatActions.state,
                                 onOpenRepeatSheet = { showChapterRepeatSheet = true }
                             )
                         }
@@ -3791,6 +3809,17 @@ fun ReaderScreen(
                                 onListenFromHereOffset(sel.startOffset, sel.chapterIndex)
                             }
                         },
+                        onRepeatParagraph = {
+                            val ch = chapters.firstOrNull { it.chapterIndex == menu.chapterIndex }
+                            val isTrans = ch != null && menu.chapterText != ch.contentText && menu.chapterText == ch.translatedText
+                            paragraphRepeatActions.onRepeatFromSelection(
+                                menu.chapterIndex,
+                                menu.startOffset,
+                                menu.endOffset,
+                                isTrans
+                            )
+                            floatingMenuState = null
+                        },
                         onPronunciation = {
                             val sel = selectionFromFloatingMenu(openDictionary = false)
                             if (sel != null) {
@@ -3864,6 +3893,7 @@ fun ReaderScreen(
             onAutoHideTabsOnReadChange = onAutoHideTabsOnReadChange,
             onTapWordQuickMenuChange = onTapWordQuickMenuChange,
             onShowPageFrameChange = onShowPageFrameChange,
+            onKeepScreenOnWhileReadingChange = onKeepScreenOnWhileReadingChange,
             onSelectTheme = onSelectTheme,
             onSelectAccentColor = onSelectAccentColor,
             onSelectFont = onSelectFont,
@@ -4001,13 +4031,20 @@ fun ReaderScreen(
         )
     }
     if (showChapterRepeatSheet) {
+        val isShowingTransForRepeat = resolvedDisplayMode == TranslationDisplayMode.TRANSLATED &&
+            !displayChapter.translatedText.isNullOrBlank()
         ChapterRepeatSheet(
             chapters = chapters,
             currentChapterIndex = displayChapter.chapterIndex,
             repeatState = chapterRepeatActions.state,
             speechRate = preferences.ttsSpeechRate,
             sentencePauseMs = preferences.ttsSentencePauseMs,
+            isTranslatedChapter = isShowingTransForRepeat,
+            paragraphRepeatState = paragraphRepeatActions.state,
             onApplyRepeat = { scope, selectedIndices, maxPasses, startNow ->
+                if (paragraphRepeatActions.state.hasValidSelection) {
+                    paragraphRepeatActions.onClear()
+                }
                 chapterRepeatActions.onConfigure(
                     scope,
                     selectedIndices,
@@ -4017,6 +4054,8 @@ fun ReaderScreen(
                 )
             },
             onDisableRepeat = chapterRepeatActions.onClear,
+            onApplyParagraphRepeat = paragraphRepeatActions.onConfigure,
+            onDisableParagraphRepeat = paragraphRepeatActions.onClear,
             onDismiss = { showChapterRepeatSheet = false }
         )
     }
@@ -5779,6 +5818,7 @@ private fun FloatingCustomSelectionToolbar(
     onSearch: () -> Unit,
     onGoogleSearch: () -> Unit,
     onListen: () -> Unit,
+    onRepeatParagraph: () -> Unit = {},
     onPronunciation: () -> Unit,
     onEditText: () -> Unit,
     onSkipWord: () -> Unit,
@@ -5937,6 +5977,12 @@ private fun FloatingCustomSelectionToolbar(
                     label = { Text("Ouvir", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     modifier = Modifier.testTag("floating_listen_chip")
+                )
+                AssistChip(
+                    onClick = onRepeatParagraph,
+                    label = { Text("Repetir §", maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("floating_repeat_paragraph_chip")
                 )
                 AssistChip(
                     onClick = onSearch,
@@ -6156,6 +6202,7 @@ private fun AudiobookAndProgressDock(
     onOpenDownloadSheet: () -> Unit,
     onCycleRate: () -> Unit,
     repeatState: ChapterRepeatState = ChapterRepeatState(),
+    paragraphRepeatState: ParagraphRepeatState = ParagraphRepeatState(),
     onOpenRepeatSheet: () -> Unit = {}
 ) {
     ModernAudiobookDock(
@@ -6182,6 +6229,7 @@ private fun AudiobookAndProgressDock(
         onOpenDownloadSheet = onOpenDownloadSheet,
         onCycleRate = onCycleRate,
         repeatState = repeatState,
+        paragraphRepeatState = paragraphRepeatState,
         onOpenRepeatSheet = onOpenRepeatSheet
     )
 }

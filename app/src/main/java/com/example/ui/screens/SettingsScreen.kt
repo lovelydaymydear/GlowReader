@@ -178,6 +178,7 @@ fun SettingsScreen(
     onRememberLastLocationChange: (Boolean) -> Unit = {},
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
+    onKeepScreenOnWhileReadingChange: (Boolean) -> Unit = {},
     onSelectFont: (ReaderFontOption) -> Unit,
     onUiFontOptionChange: (UiFontOption) -> Unit = {},
     onUiFontScaleChange: (Float) -> Unit = {},
@@ -476,6 +477,14 @@ fun SettingsScreen(
                             checked = preferences.showPageFrame,
                             onCheckedChange = onShowPageFrameChange,
                             tag = "settings_switch_show_page_frame"
+                        )
+
+                        SettingsSwitchRow(
+                            title = "Manter tela ligada enquanto lê",
+                            subtitle = "Impede o dispositivo de suspender a tela enquanto o livro estiver aberto no leitor",
+                            checked = preferences.keepScreenOnWhileReading,
+                            onCheckedChange = onKeepScreenOnWhileReadingChange,
+                            tag = "settings_switch_keep_screen_on_reading"
                         )
                     }
                 }

@@ -1,0 +1,241 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.data.local.AudioNarrationMode
+import com.example.data.local.ChapterEntity
+import com.example.data.local.ReaderPreferencesStore
+import com.example.data.local.TranslationDisplayMode
+import com.example.engine.AudioPlaybackUiState
+import com.example.engine.ParagraphRepeatEngine
+import com.example.engine.ParagraphRepeatState
+import com.example.engine.ParagraphRepeatTransition
+import com.example.ui.components.findCorrespondingTranslatedSegment
+import com.example.ui.components.resolveFocusLockTextState
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [36])
+class ReaderFeaturesEnhancementsTest {
+
+    @Test
+    fun paragraphRepeatEngine_splitsMultiAndSingleNewlinesCorrectly() {
+        val multiText = "First paragraph here.\n\nSecond paragraph here.\n\n\nThird paragraph here."
+        val multiSpans = ParagraphRepeatEngine.splitChapterParagraphSpans(multiText)
+        assertEquals(3, multiSpans.size)
+        assertEquals("First paragraph here.", multiSpans[0].text)
+        assertEquals("Second paragraph here.", multiSpans[1].text)
+        assertEquals("Third paragraph here.", multiSpans[2].text)
+
+        val singleLineText = "Line one.\nLine two.\nLine three."
+        val singleSpans = ParagraphRepeatEngine.splitChapterParagraphSpans(singleLineText)
+        assertEquals(3, singleSpans.size)
+        assertEquals(listOf("Line one.", "Line two.", "Line three."), singleSpans.map { it.text })
+    }
+
+    @Test
+    fun paragraphRepeatEngine_findIndicesAndBuildMergedState() {
+        val chapterText = "Alpha one.\n\nBravo two.\n\nCharlie three.\n\nDelta four."
+        val spans = ParagraphRepeatEngine.splitChapterParagraphSpans(chapterText)
+        assertEquals(4, spans.size)
+
+        // Selection spanning end of Bravo into start of Charlie -> indices [1, 2]
+        val startOffset = spans[1].startChar + 3
+        val endOffset = spans[2].startChar + 4
+        val picked = ParagraphRepeatEngine.findParagraphIndicesInRange(spans, startOffset, endOffset)
+        assertEquals(listOf(1, 2), picked)
+
+        // Contiguous indices [1, 2] merge into a single continuous char range
+        val contiguousState = ParagraphRepeatEngine.buildState(
+            bookId = "book1",
+            chapterId = "ch1",
+            chapterIndex = 0,
+            chapterText = chapterText,
+            selectedIndices = listOf(2, 1),
+            maxPasses = 3,
+            isTranslatedText = false
+        )
+        assertNotNull(contiguousState)
+        contiguousState!!
+        assertTrue(contiguousState.hasValidSelection)
+        assertEquals(listOf(1, 2), contiguousState.selectedParagraphIndices)
+        assertEquals(1, contiguousState.charRanges.size)
+        assertEquals(spans[1].startChar until spans[2].endChar, contiguousState.charRanges.first())
+        assertEquals("§2–3·1/3", contiguousState.compactBadgeLabel())
+
+        // Non-contiguous indices [0, 2] produce two distinct ranges
+        val nonContiguous = ParagraphRepeatEngine.buildState(
+            bookId = "book1",
+            chapterId = "ch1",
+            chapterIndex = 0,
+            chapterText = chapterText,
+            selectedIndices = listOf(0, 2),
+            maxPasses = null,
+            isTranslatedText = true
+        )!!
+        assertEquals(2, nonContiguous.charRanges.size)
+        assertEquals("2§·∞", nonContiguous.compactBadgeLabel())
+    }
+
+    @Test
+    fun paragraphRepeatEngine_transitionsRespectFiniteInfiniteAndMismatch() {
+        val chapterText = "Para one.\n\nPara two."
+        var finite = ParagraphRepeatEngine.buildState(
+            bookId = "b1",
+            chapterId = "ch_1",
+            chapterIndex = 0,
+            chapterText = chapterText,
+            selectedIndices = listOf(0),
+            maxPasses = 2,
+            isTranslatedText = false
+        )!!
+
+        // Mismatched chapter falls through
+        val mismatch = ParagraphRepeatEngine.resolveNextOnPassCompleted(finite, "ch_other")
+        assertTrue(mismatch is ParagraphRepeatTransition.FallThroughDefault)
+
+        // Pass 1 finished -> Replay pass 2
+        val t1 = ParagraphRepeatEngine.resolveNextOnPassCompleted(finite, "ch_1")
+        assertTrue(t1 is ParagraphRepeatTransition.ReplayParagraphs)
+        finite = (t1 as ParagraphRepeatTransition.ReplayParagraphs).updatedState
+        assertEquals(2, finite.currentPass)
+
+        // Pass 2 finished -> CompletedAllPasses and deactivated
+        val t2 = ParagraphRepeatEngine.resolveNextOnPassCompleted(finite, "ch_1")
+        assertTrue(t2 is ParagraphRepeatTransition.CompletedAllPasses)
+        t2 as ParagraphRepeatTransition.CompletedAllPasses
+        assertEquals(2, t2.completedPasses)
+        assertFalse(t2.updatedState.isActive)
+
+        // Infinite loop keeps replaying indefinitely
+        var infinite = ParagraphRepeatState(
+            isActive = true,
+            bookId = "b1",
+            chapterId = "ch_1",
+            chapterIndex = 0,
+            selectedParagraphIndices = listOf(1),
+            charRanges = listOf(11..19),
+            maxPasses = null,
+            currentPass = 1
+        )
+        repeat(4) { i ->
+            val next = ParagraphRepeatEngine.resolveNextOnPassCompleted(infinite, "ch_1")
+            assertTrue(next is ParagraphRepeatTransition.ReplayParagraphs)
+            infinite = (next as ParagraphRepeatTransition.ReplayParagraphs).updatedState
+            assertEquals(i + 2, infinite.currentPass)
+        }
+    }
+
+    @Test
+    fun focusLockTextState_resolvesTranslatedBilingualAndFallbackCorrectly() {
+        val original = "First English paragraph.\n\nSecond English paragraph.\n\nThird English paragraph."
+        val translated = "Primeiro parágrafo em português.\n\nSegundo parágrafo em português.\n\nTerceiro parágrafo em português."
+        val chapter = ChapterEntity(
+            id = "b1_0",
+            bookId = "b1",
+            chapterIndex = 0,
+            title = "Chapter 1",
+            contentText = original,
+            translatedText = translated,
+            translatedLanguage = "Português"
+        )
+
+        // 1. Display mode TRANSLATED -> primary text is translated
+        val translatedDisplay = resolveFocusLockTextState(
+            chapter = chapter,
+            audioState = AudioPlaybackUiState(),
+            isThisChapterAudio = false,
+            showTranslatedChapter = false,
+            translationDisplayMode = TranslationDisplayMode.TRANSLATED,
+            audioNarrationMode = AudioNarrationMode.ORIGINAL,
+            translationTargetLang = "Português",
+            fallbackCharOffset = original.indexOf("Second")
+        )
+        assertTrue(translatedDisplay.isShowingTranslationAsPrimary)
+        assertEquals(translated, translatedDisplay.primaryText)
+        assertNull(translatedDisplay.secondaryTranslatedText)
+        assertTrue(translatedDisplay.modeBadge?.contains("Tradução") == true)
+        assertTrue(translatedDisplay.resolvedFallbackCharOffset > 0)
+
+        // 2. AudioNarrationMode.TRANSLATION -> primary text is translated even in ORIGINAL display mode
+        val translatedAudio = resolveFocusLockTextState(
+            chapter = chapter,
+            audioState = AudioPlaybackUiState(activeChapterId = chapter.id, isPlaying = true),
+            isThisChapterAudio = true,
+            showTranslatedChapter = false,
+            translationDisplayMode = TranslationDisplayMode.ORIGINAL,
+            audioNarrationMode = AudioNarrationMode.TRANSLATION,
+            translationTargetLang = "Português",
+            fallbackCharOffset = 0
+        )
+        assertTrue(translatedAudio.isShowingTranslationAsPrimary)
+        assertEquals(translated, translatedAudio.primaryText)
+
+        // 3. Bilingual mode with active snippet -> original primary + secondary snippet
+        val bilingualLive = resolveFocusLockTextState(
+            chapter = chapter,
+            audioState = AudioPlaybackUiState(
+                activeChapterId = chapter.id,
+                isPlaying = true,
+                activeBilingualPhase = "TRANSLATION",
+                activeTranslatedSnippet = "Segundo parágrafo ao vivo"
+            ),
+            isThisChapterAudio = true,
+            showTranslatedChapter = false,
+            translationDisplayMode = TranslationDisplayMode.BILINGUAL,
+            audioNarrationMode = AudioNarrationMode.BOTH,
+            translationTargetLang = "Português",
+            fallbackCharOffset = 0
+        )
+        assertFalse(bilingualLive.isShowingTranslationAsPrimary)
+        assertEquals(original, bilingualLive.primaryText)
+        assertEquals("Segundo parágrafo ao vivo", bilingualLive.secondaryTranslatedText)
+        assertTrue(bilingualLive.modeBadge?.contains("Bilíngue") == true)
+
+        // 4. Bilingual fallback matching corresponding paragraph when activeTranslatedSnippet is null
+        val secondOrigOffset = original.indexOf("Second English")
+        val matchedPara = findCorrespondingTranslatedSegment(original, translated, secondOrigOffset)
+        assertEquals("Segundo parágrafo em português.", matchedPara)
+
+        // 5. Missing translation falls back cleanly to original
+        val noTransChapter = chapter.copy(translatedText = null)
+        val noTransState = resolveFocusLockTextState(
+            chapter = noTransChapter,
+            audioState = AudioPlaybackUiState(),
+            isThisChapterAudio = false,
+            showTranslatedChapter = true,
+            translationDisplayMode = TranslationDisplayMode.TRANSLATED,
+            audioNarrationMode = AudioNarrationMode.TRANSLATION,
+            translationTargetLang = "Português",
+            fallbackCharOffset = 0
+        )
+        assertFalse(noTransState.isShowingTranslationAsPrimary)
+        assertEquals(original, noTransState.primaryText)
+        assertNull(noTransState.modeBadge)
+    }
+
+    @Test
+    fun readerPreferencesStore_persistsKeepScreenOnWhileReading() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ReaderPreferencesStore(context)
+
+        val initial = store.preferences.first()
+        assertFalse(initial.keepScreenOnWhileReading)
+
+        store.setKeepScreenOnWhileReading(true)
+        assertTrue(store.preferences.first().keepScreenOnWhileReading)
+
+        store.setKeepScreenOnWhileReading(false)
+        assertFalse(store.preferences.first().keepScreenOnWhileReading)
+    }
+}
