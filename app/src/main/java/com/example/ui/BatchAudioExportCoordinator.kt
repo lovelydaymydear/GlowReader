@@ -4,12 +4,15 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
+import com.example.data.local.HighlightEntity
+import com.example.data.local.OfflineAudioDownloadMode
 import com.example.data.local.ReaderDao
 import com.example.data.local.parseChapterMediaBlocksJson
 import com.example.engine.AudioExportEngine
 import com.example.engine.AudioExportFormat
 import com.example.engine.DownloadNotificationBridge
 import com.example.engine.OfflineAudioMetadataStore
+import com.example.engine.ParagraphRepeatState
 import com.example.engine.ResumableBatchChapterTask
 import com.example.engine.TtsAudiobookManager
 import kotlinx.coroutines.CancellationException
@@ -26,6 +29,73 @@ import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+
+internal fun buildOfflineAudioStem(
+    chapterId: String,
+    mode: OfflineAudioDownloadMode,
+    translationLanguage: String? = null
+): String {
+    if (mode == OfflineAudioDownloadMode.ORIGINAL) return chapterId
+    val langSlug = translationLanguage.orEmpty()
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+        .take(18)
+    return when (mode) {
+        OfflineAudioDownloadMode.ORIGINAL -> chapterId
+        OfflineAudioDownloadMode.TRANSLATION ->
+            if (langSlug.isNotBlank()) "${chapterId}_trans_$langSlug" else "${chapterId}_trans"
+        OfflineAudioDownloadMode.BILINGUAL ->
+            if (langSlug.isNotBlank()) "${chapterId}_bilingual_$langSlug" else "${chapterId}_bilingual"
+        OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET -> "${chapterId}_highlight"
+    }
+}
+
+internal fun resolveHighlightedDownloadSnippet(
+    chapter: ChapterEntity,
+    paragraphRepeatState: ParagraphRepeatState?,
+    chapterHighlights: List<HighlightEntity>,
+    activeAudioSegmentRange: IntRange?,
+    activeTranslatedSnippet: String?
+): Pair<String, Boolean>? {
+    if (paragraphRepeatState != null &&
+        paragraphRepeatState.hasValidSelection &&
+        paragraphRepeatState.chapterId == chapter.id
+    ) {
+        val baseText = if (paragraphRepeatState.isTranslatedText && !chapter.translatedText.isNullOrBlank()) {
+            chapter.translatedText!!
+        } else {
+            chapter.contentText
+        }
+        val text = paragraphRepeatState.charRanges.mapNotNull { r ->
+            val s = r.first.coerceIn(0, baseText.length)
+            val e = (r.last + 1).coerceIn(s, baseText.length)
+            if (e > s) baseText.substring(s, e).trim() else null
+        }.filter { it.isNotBlank() }.joinToString("\n\n")
+        if (text.isNotBlank()) {
+            return text to paragraphRepeatState.isTranslatedText
+        }
+    }
+    if (!activeTranslatedSnippet.isNullOrBlank()) {
+        return activeTranslatedSnippet.trim() to true
+    }
+    if (activeAudioSegmentRange != null && chapter.contentText.isNotEmpty()) {
+        val s = activeAudioSegmentRange.first.coerceIn(0, chapter.contentText.length)
+        val e = (activeAudioSegmentRange.last + 1).coerceIn(s, chapter.contentText.length)
+        if (e > s) {
+            val slice = chapter.contentText.substring(s, e).trim()
+            if (slice.isNotBlank()) return slice to false
+        }
+    }
+    val joinedHighlights = chapterHighlights
+        .filter { it.chapterIndex == chapter.chapterIndex && it.selectedText.isNotBlank() }
+        .sortedBy { it.startOffset }
+        .joinToString("\n\n") { it.selectedText.trim() }
+    if (joinedHighlights.isNotBlank()) {
+        return joinedHighlights to false
+    }
+    return null
+}
 
 /**
  * Coordinates batch offline audio synthesis, single-file audio export, per-chapter folder export,
@@ -51,21 +121,30 @@ internal class BatchAudioExportCoordinator(
             val skipExisting: Boolean = targets.size > 1,
             val forceOverwrite: Boolean = false,
             val initialCompletedOffset: Int = 0,
-            val overallTotal: Int = targets.size
+            val overallTotal: Int = targets.size,
+            val downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL,
+            val snippetOverridesByChapterId: Map<String, Pair<String, Boolean>> = emptyMap(),
+            val translationLangHint: String? = null
         ) : QueuedAudioTask()
 
         data class ExportToUri(
             val book: BookEntity,
             val targets: List<ChapterEntity>,
             val format: AudioExportFormat,
-            val destinationUri: Uri
+            val destinationUri: Uri,
+            val downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL,
+            val snippetOverridesByChapterId: Map<String, Pair<String, Boolean>> = emptyMap(),
+            val translationLangHint: String? = null
         ) : QueuedAudioTask()
 
         data class ExportToTreeUri(
             val book: BookEntity,
             val targets: List<ChapterEntity>,
             val format: AudioExportFormat,
-            val treeUri: Uri
+            val treeUri: Uri,
+            val downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL,
+            val snippetOverridesByChapterId: Map<String, Pair<String, Boolean>> = emptyMap(),
+            val translationLangHint: String? = null
         ) : QueuedAudioTask()
     }
 
@@ -341,25 +420,32 @@ internal class BatchAudioExportCoordinator(
         bookTitle: String,
         chapters: List<ChapterEntity>,
         chapterIndices: List<Int>,
-        forceOverwrite: Boolean = false
+        forceOverwrite: Boolean = false,
+        downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL,
+        snippetOverridesByChapterId: Map<String, Pair<String, Boolean>> = emptyMap(),
+        translationLangHint: String? = null
     ) {
         val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
             chapters.firstOrNull { it.chapterIndex == idx }
         }
         if (targets.isEmpty()) return
+        val modeSuffix = if (downloadMode == OfflineAudioDownloadMode.ORIGINAL) "" else " (${downloadMode.shortLabel})"
         val label = when {
-            forceOverwrite && targets.size == 1 -> "Rebaixando com voz atual: ${targets.first().title}"
-            forceOverwrite -> "Rebaixando ${targets.size} capítulos/páginas com a voz atual."
-            targets.size == 1 -> "Download iniciado: ${targets.first().title}"
-            else -> "Download iniciado (${targets.size} capítulos/páginas)."
+            forceOverwrite && targets.size == 1 -> "Rebaixando$modeSuffix com voz atual: ${targets.first().title}"
+            forceOverwrite -> "Rebaixando ${targets.size} capítulos/páginas$modeSuffix com a voz atual."
+            targets.size == 1 -> "Download$modeSuffix iniciado: ${targets.first().title}"
+            else -> "Download$modeSuffix iniciado (${targets.size} capítulos/páginas)."
         }
         enqueueOrStart(
             task = QueuedAudioTask.DownloadChapters(
                 bookId = bookId,
                 bookTitle = bookTitle,
                 targets = targets,
-                skipExisting = !forceOverwrite && targets.size > 1,
-                forceOverwrite = forceOverwrite
+                skipExisting = downloadMode == OfflineAudioDownloadMode.ORIGINAL && !forceOverwrite && targets.size > 1,
+                forceOverwrite = forceOverwrite,
+                downloadMode = downloadMode,
+                snippetOverridesByChapterId = snippetOverridesByChapterId,
+                translationLangHint = translationLangHint
             ),
             initialState = BatchDownloadState(
                 isDownloading = true,
@@ -485,24 +571,36 @@ internal class BatchAudioExportCoordinator(
         chapters: List<ChapterEntity>,
         chapterIndices: List<Int>,
         format: AudioExportFormat,
-        destinationUri: Uri
+        destinationUri: Uri,
+        downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL,
+        snippetOverridesByChapterId: Map<String, Pair<String, Boolean>> = emptyMap(),
+        translationLangHint: String? = null
     ) {
         val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
             chapters.firstOrNull { it.chapterIndex == idx }
         }
         if (targets.isEmpty()) return
+        val modeSuffix = if (downloadMode == OfflineAudioDownloadMode.ORIGINAL) "" else " (${downloadMode.shortLabel})"
         enqueueOrStart(
-            task = QueuedAudioTask.ExportToUri(book, targets, format, destinationUri),
+            task = QueuedAudioTask.ExportToUri(
+                book = book,
+                targets = targets,
+                format = format,
+                destinationUri = destinationUri,
+                downloadMode = downloadMode,
+                snippetOverridesByChapterId = snippetOverridesByChapterId,
+                translationLangHint = translationLangHint
+            ),
             initialState = BatchDownloadState(
                 isDownloading = true,
                 completedCount = 0,
                 totalCount = targets.size,
-                currentChapterTitle = "Preparando ${format.extension.uppercase()}: ${targets.first().title}",
+                currentChapterTitle = "Preparando ${format.extension.uppercase()}$modeSuffix: ${targets.first().title}",
                 downloadingBookId = book.id,
                 downloadingBookTitle = book.title,
                 downloadingChapterId = targets.first().id
             ),
-            startedMessage = "Exportação em ${format.extension.uppercase()} iniciada em segundo plano."
+            startedMessage = "Exportação$modeSuffix em ${format.extension.uppercase()} iniciada em segundo plano."
         )
     }
 
@@ -511,24 +609,36 @@ internal class BatchAudioExportCoordinator(
         chapters: List<ChapterEntity>,
         chapterIndices: List<Int>,
         format: AudioExportFormat,
-        treeUri: Uri
+        treeUri: Uri,
+        downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL,
+        snippetOverridesByChapterId: Map<String, Pair<String, Boolean>> = emptyMap(),
+        translationLangHint: String? = null
     ) {
         val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
             chapters.firstOrNull { it.chapterIndex == idx }
         }
         if (targets.isEmpty()) return
+        val modeSuffix = if (downloadMode == OfflineAudioDownloadMode.ORIGINAL) "" else " (${downloadMode.shortLabel})"
         enqueueOrStart(
-            task = QueuedAudioTask.ExportToTreeUri(book, targets, format, treeUri),
+            task = QueuedAudioTask.ExportToTreeUri(
+                book = book,
+                targets = targets,
+                format = format,
+                treeUri = treeUri,
+                downloadMode = downloadMode,
+                snippetOverridesByChapterId = snippetOverridesByChapterId,
+                translationLangHint = translationLangHint
+            ),
             initialState = BatchDownloadState(
                 isDownloading = true,
                 completedCount = 0,
                 totalCount = targets.size,
-                currentChapterTitle = "Preparando ${format.extension.uppercase()}: ${targets.first().title}",
+                currentChapterTitle = "Preparando ${format.extension.uppercase()}$modeSuffix: ${targets.first().title}",
                 downloadingBookId = book.id,
                 downloadingBookTitle = book.title,
                 downloadingChapterId = targets.first().id
             ),
-            startedMessage = "Exportação de ${targets.size} arquivos ${format.extension.uppercase()} iniciada."
+            startedMessage = "Exportação$modeSuffix de ${targets.size} arquivos ${format.extension.uppercase()} iniciada."
         )
     }
 
@@ -612,14 +722,86 @@ internal class BatchAudioExportCoordinator(
         runCatching { onChapterAudioUpdated(chapterId, audioPath, timingsJson) }
     }
 
+    private suspend fun synthesizeChapterForDownloadMode(
+        chapter: ChapterEntity,
+        mode: OfflineAudioDownloadMode,
+        snippetOverridesByChapterId: Map<String, Pair<String, Boolean>>,
+        translationLangHint: String?,
+        onProgress: (Float) -> Unit
+    ): Result<Pair<String, String>> {
+        val mediaRanges = parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+            .map { it.anchorCharStart..it.anchorCharEnd }
+        val resolvedLang = chapter.translatedLanguage?.takeIf { it.isNotBlank() } ?: translationLangHint
+        val stem = buildOfflineAudioStem(chapter.id, mode, resolvedLang)
+        return when (mode) {
+            OfflineAudioDownloadMode.ORIGINAL -> ttsManager.downloadChapterAudiobook(
+                chapterId = chapter.id,
+                chapterText = chapter.contentText,
+                mediaRanges = mediaRanges,
+                onProgress = onProgress
+            )
+            OfflineAudioDownloadMode.TRANSLATION -> {
+                val transText = chapter.translatedText?.trim().orEmpty()
+                if (transText.isBlank()) {
+                    Result.failure(IllegalStateException("Capítulo '${chapter.title}' ainda não foi traduzido."))
+                } else {
+                    ttsManager.downloadChapterAudiobook(
+                        chapterId = chapter.id,
+                        chapterText = transText,
+                        mediaRanges = emptyList(),
+                        onProgress = onProgress,
+                        forTranslation = true,
+                        outputFileStemOverride = stem
+                    )
+                }
+            }
+            OfflineAudioDownloadMode.BILINGUAL -> {
+                val transText = chapter.translatedText?.trim().orEmpty()
+                if (transText.isBlank()) {
+                    Result.failure(IllegalStateException("Capítulo '${chapter.title}' ainda não foi traduzido para áudio bilíngue."))
+                } else {
+                    ttsManager.downloadChapterAudiobook(
+                        chapterId = chapter.id,
+                        chapterText = chapter.contentText,
+                        mediaRanges = mediaRanges,
+                        onProgress = onProgress,
+                        forTranslation = false,
+                        outputFileStemOverride = stem,
+                        bilingualPairedText = transText
+                    )
+                }
+            }
+            OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET -> {
+                val snippetPair = snippetOverridesByChapterId[chapter.id]
+                if (snippetPair == null || snippetPair.first.isBlank()) {
+                    Result.failure(
+                        IllegalStateException("Nenhum trecho em destaque ou repetição encontrado em '${chapter.title}'.")
+                    )
+                } else {
+                    ttsManager.downloadChapterAudiobook(
+                        chapterId = chapter.id,
+                        chapterText = snippetPair.first,
+                        mediaRanges = emptyList(),
+                        onProgress = onProgress,
+                        forTranslation = snippetPair.second,
+                        outputFileStemOverride = stem
+                    )
+                }
+            }
+        }
+    }
+
     private suspend fun runDownloadChapters(token: Long, task: QueuedAudioTask.DownloadChapters) {
         val bookId = task.bookId
         val bookTitle = task.bookTitle
         val targets = task.targets
+        val mode = task.downloadMode
+        val isPrimaryOffline = mode == OfflineAudioDownloadMode.ORIGINAL
         val overallTotal = maxOf(task.overallTotal, task.initialCompletedOffset + targets.size, 1)
         val taskId = "audio_batch:${bookId.ifBlank { "book" }}_$token"
         activeNotifTaskId = taskId
-        val notifTitle = if (bookTitle.isNotBlank()) "Áudio: $bookTitle" else "Baixando audiolivro"
+        val modeTag = if (isPrimaryOffline) "" else " (${mode.shortLabel})"
+        val notifTitle = if (bookTitle.isNotBlank()) "Áudio$modeTag: $bookTitle" else "Baixando audiolivro$modeTag"
 
         val remainingIndices = targets.map { it.chapterIndex }.toMutableList()
         var completedOverall = task.initialCompletedOffset.coerceAtLeast(0)
@@ -629,7 +811,7 @@ internal class BatchAudioExportCoordinator(
         var firstError: String? = null
 
         fun persistProgressCheckpoint() {
-            if (bookId.isBlank()) return
+            if (!isPrimaryOffline || bookId.isBlank()) return
             if (remainingIndices.isEmpty()) {
                 clearPausedTask()
             } else {
@@ -646,14 +828,14 @@ internal class BatchAudioExportCoordinator(
             }
         }
 
-        if (targets.size > 1 || task.initialCompletedOffset > 0) {
+        if (isPrimaryOffline && (targets.size > 1 || task.initialCompletedOffset > 0)) {
             persistProgressCheckpoint()
         }
 
         try {
             for ((idx, ch) in targets.withIndex()) {
                 if (activeToken != token) return
-                if (task.skipExisting && !task.forceOverwrite) {
+                if (isPrimaryOffline && task.skipExisting && !task.forceOverwrite) {
                     val freshPath = withContext(Dispatchers.IO) {
                         dao.getChapterById(ch.id)?.audioFilePath
                     } ?: ch.audioFilePath
@@ -678,7 +860,7 @@ internal class BatchAudioExportCoordinator(
                         isDownloading = true,
                         completedCount = shownCompleted,
                         totalCount = overallTotal,
-                        currentChapterTitle = ch.title,
+                        currentChapterTitle = "${ch.title}$modeTag",
                         downloadingBookId = bookId.takeIf { it.isNotBlank() },
                         downloadingBookTitle = bookTitle,
                         downloadingChapterId = ch.id
@@ -693,12 +875,11 @@ internal class BatchAudioExportCoordinator(
                     forceNotify = idx == 0,
                     onCancel = { cancelAll() }
                 )
-                val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                    .map { it.anchorCharStart..it.anchorCharEnd }
-                val res = ttsManager.downloadChapterAudiobook(
-                    chapterId = ch.id,
-                    chapterText = ch.contentText,
-                    mediaRanges = mediaRanges,
+                val res = synthesizeChapterForDownloadMode(
+                    chapter = ch,
+                    mode = mode,
+                    snippetOverridesByChapterId = task.snippetOverridesByChapterId,
+                    translationLangHint = task.translationLangHint,
                     onProgress = { segFrac ->
                         if (activeToken == token) {
                             val overall = ((shownCompleted + segFrac.coerceIn(0f, 1f)) / overallTotal.toFloat())
@@ -721,11 +902,13 @@ internal class BatchAudioExportCoordinator(
                         failedCount++
                         if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                     } else {
-                        persistChapterAudio(ch.id, audioPath, timingsJson)
+                        if (isPrimaryOffline) {
+                            persistChapterAudio(ch.id, audioPath, timingsJson)
+                        }
                         successCount++
                         completedOverall++
                         remainingIndices.remove(ch.chapterIndex)
-                        if (targets.size > 1 || task.initialCompletedOffset > 0) {
+                        if (isPrimaryOffline && (targets.size > 1 || task.initialCompletedOffset > 0)) {
                             persistProgressCheckpoint()
                         }
                     }
@@ -737,20 +920,24 @@ internal class BatchAudioExportCoordinator(
                 }
             }
             if (activeToken == token) {
-                if (remainingIndices.isEmpty()) {
-                    clearPausedTask()
-                } else {
-                    persistProgressCheckpoint()
+                if (isPrimaryOffline) {
+                    if (remainingIndices.isEmpty()) {
+                        clearPausedTask()
+                    } else {
+                        persistProgressCheckpoint()
+                    }
                 }
                 val doneTotal = successCount + skippedCount
                 if (doneTotal > 0) {
                     val baseMsg = when {
+                        !isPrimaryOffline && overallTotal == 1 -> "Áudio ${mode.shortLabel} salvo com sucesso!"
+                        !isPrimaryOffline -> "$completedOverall de $overallTotal áudios (${mode.shortLabel}) salvos com sucesso!"
                         overallTotal == 1 -> "Áudio offline baixado com destaque sincronizado!"
                         skippedCount > 0 && successCount == 0 -> "Todos os $overallTotal capítulos/páginas já estavam baixados offline!"
                         else -> "$completedOverall de $overallTotal capítulos/páginas prontos para ouvir offline!"
                     }
                     val msg = if (failedCount > 0) {
-                        val resumeHint = if (remainingIndices.isNotEmpty()) " Progresso salvo — toque em Continuar." else ""
+                        val resumeHint = if (isPrimaryOffline && remainingIndices.isNotEmpty()) " Progresso salvo — toque em Continuar." else ""
                         "$baseMsg $failedCount falharam${firstError?.let { ": $it" } ?: "."}$resumeHint"
                     } else baseMsg
                     DownloadNotificationBridge.completeTask(
@@ -831,7 +1018,10 @@ internal class BatchAudioExportCoordinator(
         val destinationUri = task.destinationUri
         val taskId = "audio_export:${book.id}_$token"
         activeNotifTaskId = taskId
-        val notifTitle = "Exportando ${format.extension.uppercase()}: ${book.title}"
+        val mode = task.downloadMode
+        val isPrimaryOffline = mode == OfflineAudioDownloadMode.ORIGINAL
+        val modeTag = if (isPrimaryOffline) "" else " (${mode.shortLabel})"
+        val notifTitle = "Exportando ${format.extension.uppercase()}$modeTag: ${book.title}"
 
         try {
             val wavFiles = mutableListOf<File>()
@@ -839,10 +1029,14 @@ internal class BatchAudioExportCoordinator(
             var firstError: String? = null
             targets.forEachIndexed { idx, ch ->
                 if (activeToken != token) return
-                val freshPath = withContext(Dispatchers.IO) {
-                    dao.getChapterById(ch.id)?.audioFilePath
-                } ?: ch.audioFilePath
-                val existingFile = freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidAudioFile(it) }
+                val existingFile = if (isPrimaryOffline) {
+                    val freshPath = withContext(Dispatchers.IO) {
+                        dao.getChapterById(ch.id)?.audioFilePath
+                    } ?: ch.audioFilePath
+                    freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidAudioFile(it) }
+                } else {
+                    null
+                }
                 if (existingFile != null) {
                     wavFiles.add(existingFile)
                 } else {
@@ -851,7 +1045,7 @@ internal class BatchAudioExportCoordinator(
                             isDownloading = true,
                             completedCount = idx,
                             totalCount = targets.size,
-                            currentChapterTitle = "Sintetizando: ${ch.title}",
+                            currentChapterTitle = "Sintetizando$modeTag: ${ch.title}",
                             downloadingBookId = book.id,
                             downloadingBookTitle = book.title,
                             downloadingChapterId = ch.id
@@ -866,12 +1060,11 @@ internal class BatchAudioExportCoordinator(
                         forceNotify = idx == 0,
                         onCancel = { cancelAll() }
                     )
-                    val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                        .map { it.anchorCharStart..it.anchorCharEnd }
-                    val res = ttsManager.downloadChapterAudiobook(
-                        chapterId = ch.id,
-                        chapterText = ch.contentText,
-                        mediaRanges = mediaRanges,
+                    val res = synthesizeChapterForDownloadMode(
+                        chapter = ch,
+                        mode = mode,
+                        snippetOverridesByChapterId = task.snippetOverridesByChapterId,
+                        translationLangHint = task.translationLangHint,
                         onProgress = { segFrac ->
                             if (activeToken == token) {
                                 val overall = ((idx + segFrac.coerceIn(0f, 1f)) / (targets.size + 1).coerceAtLeast(1))
@@ -894,7 +1087,9 @@ internal class BatchAudioExportCoordinator(
                             failedCount++
                             if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                         } else {
-                            persistChapterAudio(ch.id, audioPath, timingsJson)
+                            if (isPrimaryOffline) {
+                                persistChapterAudio(ch.id, audioPath, timingsJson)
+                            }
                             wavFiles.add(audioFile)
                         }
                     }.onFailure { err ->
@@ -1001,7 +1196,10 @@ internal class BatchAudioExportCoordinator(
         val treeUri = task.treeUri
         val taskId = "audio_folder:${book.id}_$token"
         activeNotifTaskId = taskId
-        val notifTitle = "Salvando ${format.extension.uppercase()}: ${book.title}"
+        val mode = task.downloadMode
+        val isPrimaryOffline = mode == OfflineAudioDownloadMode.ORIGINAL
+        val modeTag = if (isPrimaryOffline) "" else " (${mode.shortLabel})"
+        val notifTitle = "Salvando ${format.extension.uppercase()}$modeTag: ${book.title}"
 
         try {
             val chapterWavPairs = mutableListOf<Triple<Int, String, File>>()
@@ -1009,10 +1207,14 @@ internal class BatchAudioExportCoordinator(
             var firstError: String? = null
             targets.forEachIndexed { idx, ch ->
                 if (activeToken != token) return
-                val freshPath = withContext(Dispatchers.IO) {
-                    dao.getChapterById(ch.id)?.audioFilePath
-                } ?: ch.audioFilePath
-                val existingFile = freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidAudioFile(it) }
+                val existingFile = if (isPrimaryOffline) {
+                    val freshPath = withContext(Dispatchers.IO) {
+                        dao.getChapterById(ch.id)?.audioFilePath
+                    } ?: ch.audioFilePath
+                    freshPath?.let { File(it) }?.takeIf { AudioExportEngine.isValidAudioFile(it) }
+                } else {
+                    null
+                }
                 if (existingFile != null) {
                     chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, existingFile))
                 } else {
@@ -1021,7 +1223,7 @@ internal class BatchAudioExportCoordinator(
                             isDownloading = true,
                             completedCount = idx,
                             totalCount = targets.size,
-                            currentChapterTitle = "Sintetizando: ${ch.title}",
+                            currentChapterTitle = "Sintetizando$modeTag: ${ch.title}",
                             downloadingBookId = book.id,
                             downloadingBookTitle = book.title,
                             downloadingChapterId = ch.id
@@ -1036,12 +1238,11 @@ internal class BatchAudioExportCoordinator(
                         forceNotify = idx == 0,
                         onCancel = { cancelAll() }
                     )
-                    val mediaRanges = parseChapterMediaBlocksJson(ch.mediaBlocksJson)
-                        .map { it.anchorCharStart..it.anchorCharEnd }
-                    val res = ttsManager.downloadChapterAudiobook(
-                        chapterId = ch.id,
-                        chapterText = ch.contentText,
-                        mediaRanges = mediaRanges,
+                    val res = synthesizeChapterForDownloadMode(
+                        chapter = ch,
+                        mode = mode,
+                        snippetOverridesByChapterId = task.snippetOverridesByChapterId,
+                        translationLangHint = task.translationLangHint,
                         onProgress = { segFrac ->
                             if (activeToken == token) {
                                 val overall = ((idx + segFrac.coerceIn(0f, 1f)) / (targets.size * 2).coerceAtLeast(1))
@@ -1064,8 +1265,11 @@ internal class BatchAudioExportCoordinator(
                             failedCount++
                             if (firstError == null) firstError = "Arquivo de áudio inválido para '${ch.title}'."
                         } else {
-                            persistChapterAudio(ch.id, audioPath, timingsJson)
-                            chapterWavPairs.add(Triple(ch.chapterIndex, ch.title, audioFile))
+                            if (isPrimaryOffline) {
+                                persistChapterAudio(ch.id, audioPath, timingsJson)
+                            }
+                            val titleWithMode = if (isPrimaryOffline) ch.title else "${ch.title} (${mode.shortLabel})"
+                            chapterWavPairs.add(Triple(ch.chapterIndex, titleWithMode, audioFile))
                         }
                     }.onFailure { err ->
                         failedCount++

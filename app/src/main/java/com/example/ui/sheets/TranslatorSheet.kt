@@ -35,6 +35,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AudioNarrationMode
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.TranslationDisplayMode
@@ -424,6 +426,22 @@ fun TranslatorSheet(
                                 ) {
                                     Text(mode.shortLabel, maxLines = 1)
                                 }
+                            }
+                        }
+                        if (preferences.translationDisplayMode != TranslationDisplayMode.ORIGINAL ||
+                            preferences.audioNarrationMode != AudioNarrationMode.ORIGINAL ||
+                            showTranslated
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSelectTranslationDisplayMode(TranslationDisplayMode.ORIGINAL) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("disable_translation_button")
+                            ) {
+                                Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Desativar tradução e voltar ao Original", maxLines = 1)
                             }
                         }
                     }

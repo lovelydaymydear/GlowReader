@@ -1556,6 +1556,13 @@ fun BatchAudioDownloadSheet(
     onDownloadSelectedChapters: (List<Int>) -> Unit,
     onRedownloadSelectedWithCurrentVoice: (List<Int>) -> Unit = onDownloadSelectedChapters,
     onDownloadEntireBook: () -> Unit,
+    hasHighlightedSnippetInCurrentChapter: Boolean = false,
+    defaultDownloadMode: com.example.data.local.OfflineAudioDownloadMode = com.example.data.local.OfflineAudioDownloadMode.ORIGINAL,
+    onDownloadChaptersWithMode: ((List<Int>, com.example.data.local.OfflineAudioDownloadMode, Boolean) -> Unit)? = null,
+    onExportM4aWithMode: ((List<Int>, com.example.data.local.OfflineAudioDownloadMode) -> Unit)? = null,
+    onExportMp3WithMode: ((List<Int>, com.example.data.local.OfflineAudioDownloadMode) -> Unit)? = null,
+    onExportM4aPerChapterFolderWithMode: ((List<Int>, com.example.data.local.OfflineAudioDownloadMode) -> Unit)? = null,
+    onExportMp3PerChapterFolderWithMode: ((List<Int>, com.example.data.local.OfflineAudioDownloadMode) -> Unit)? = null,
     onDeleteSelectedChaptersAudio: (List<Int>) -> Unit = {},
     onDeleteBookOfflineAudio: () -> Unit = {},
     onExportM4a: (List<Int>) -> Unit = {},
@@ -1572,6 +1579,13 @@ fun BatchAudioDownloadSheet(
     var selectedIndices by remember(bookTitle, chapters.size) {
         mutableStateOf(setOf(currentChapterIndex))
     }
+    var selectedDownloadMode by remember(bookTitle, defaultDownloadMode) {
+        mutableStateOf(defaultDownloadMode)
+    }
+    val hasAnyTranslation = remember(chapters) {
+        chapters.any { !it.translatedText.isNullOrBlank() }
+    }
+    val isOriginalMode = selectedDownloadMode == com.example.data.local.OfflineAudioDownloadMode.ORIGINAL
     var showRetentionCard by remember { mutableStateOf(false) }
     var confirmDeleteAllBook by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -2040,12 +2054,63 @@ fun BatchAudioDownloadSheet(
                 else -> ""
             }
 
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    com.example.data.local.OfflineAudioDownloadMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = selectedDownloadMode == mode,
+                            onClick = { selectedDownloadMode = mode },
+                            label = { Text(mode.shortLabel, maxLines = 1) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("batch_download_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+                val modeHint = when (selectedDownloadMode) {
+                    com.example.data.local.OfflineAudioDownloadMode.ORIGINAL -> null
+                    com.example.data.local.OfflineAudioDownloadMode.TRANSLATION ->
+                        if (hasAnyTranslation) "Usa a voz de tradução escolhida em arquivo separado (não substitui o original)."
+                        else "Traduza os capítulos primeiro para baixar a narração traduzida."
+                    com.example.data.local.OfflineAudioDownloadMode.BILINGUAL ->
+                        if (hasAnyTranslation) "Intercala Original + Tradução com as respectivas vozes em arquivo separado."
+                        else "Traduza os capítulos primeiro para baixar o áudio bilíngue."
+                    com.example.data.local.OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET ->
+                        if (hasHighlightedSnippetInCurrentChapter) "Baixa apenas os parágrafos em repetição, o trecho narrado ou os destaques salvos."
+                        else "Destaque um texto, selecione parágrafos para repetir ou inicie a narração para usar este modo."
+                }
+                if (modeHint != null) {
+                    Text(
+                        text = modeHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = onDownloadCurrentChapter,
+                    onClick = {
+                        if (onDownloadChaptersWithMode != null && !isOriginalMode) {
+                            onDownloadChaptersWithMode(listOf(currentChapterIndex), selectedDownloadMode, false)
+                        } else {
+                            onDownloadCurrentChapter()
+                        }
+                    },
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
@@ -2060,7 +2125,7 @@ fun BatchAudioDownloadSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (currentChSubLabel.isNotBlank()) {
+                        if (currentChSubLabel.isNotBlank() && isOriginalMode) {
                             Text(
                                 text = currentChSubLabel,
                                 style = MaterialTheme.typography.labelSmall,
@@ -2072,7 +2137,14 @@ fun BatchAudioDownloadSheet(
                     }
                 }
                 Button(
-                    onClick = onDownloadEntireBook,
+                    onClick = {
+                        if (onDownloadChaptersWithMode != null && !isOriginalMode) {
+                            onDownloadChaptersWithMode(chapters.map { it.chapterIndex }, selectedDownloadMode, false)
+                        } else {
+                            onDownloadEntireBook()
+                        }
+                    },
+                    enabled = selectedDownloadMode != com.example.data.local.OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET || hasHighlightedSnippetInCurrentChapter,
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
                         .weight(1f)
@@ -2301,7 +2373,9 @@ fun BatchAudioDownloadSheet(
                 Button(
                     onClick = {
                         val targets = selectedIndices.toList()
-                        if (selectedRedownloadAll) {
+                        if (onDownloadChaptersWithMode != null && !isOriginalMode) {
+                            onDownloadChaptersWithMode(targets, selectedDownloadMode, false)
+                        } else if (selectedRedownloadAll) {
                             onRedownloadSelectedWithCurrentVoice(targets)
                         } else {
                             onDownloadSelectedChapters(targets)
@@ -2318,13 +2392,14 @@ fun BatchAudioDownloadSheet(
                         Text(
                             text = when {
                                 isBusy -> "Enfileirar Offline (${selectedIndices.size})"
+                                !isOriginalMode -> "Baixar ${selectedDownloadMode.shortLabel} (${selectedIndices.size})"
                                 selectedRedownloadAll -> "Rebaixar c/ voz atual (${selectedIndices.size})"
                                 else -> "Baixar Offline c/ Destaque (${selectedIndices.size})"
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (selectedBtnSubLabel.isNotBlank()) {
+                        if (selectedBtnSubLabel.isNotBlank() && isOriginalMode) {
                             Text(
                                 text = selectedBtnSubLabel,
                                 style = MaterialTheme.typography.labelSmall,
@@ -2360,7 +2435,11 @@ fun BatchAudioDownloadSheet(
                     Button(
                         onClick = {
                             onDismiss()
-                            onExportMp3PerChapterFolder(exportTargets)
+                            if (onExportMp3PerChapterFolderWithMode != null) {
+                                onExportMp3PerChapterFolderWithMode(exportTargets, selectedDownloadMode)
+                            } else {
+                                onExportMp3PerChapterFolder(exportTargets)
+                            }
                         },
                         contentPadding = compactBtnPadding,
                         modifier = Modifier
@@ -2381,7 +2460,11 @@ fun BatchAudioDownloadSheet(
                     Button(
                         onClick = {
                             onDismiss()
-                            onExportM4aPerChapterFolder(exportTargets)
+                            if (onExportM4aPerChapterFolderWithMode != null) {
+                                onExportM4aPerChapterFolderWithMode(exportTargets, selectedDownloadMode)
+                            } else {
+                                onExportM4aPerChapterFolder(exportTargets)
+                            }
                         },
                         contentPadding = compactBtnPadding,
                         modifier = Modifier
@@ -2409,7 +2492,11 @@ fun BatchAudioDownloadSheet(
                 OutlinedButton(
                     onClick = {
                         onDismiss()
-                        onExportM4a(exportTargets)
+                        if (onExportM4aWithMode != null) {
+                            onExportM4aWithMode(exportTargets, selectedDownloadMode)
+                        } else {
+                            onExportM4a(exportTargets)
+                        }
                     },
                     contentPadding = compactBtnPadding,
                     modifier = Modifier
@@ -2430,7 +2517,11 @@ fun BatchAudioDownloadSheet(
                 OutlinedButton(
                     onClick = {
                         onDismiss()
-                        onExportMp3(exportTargets)
+                        if (onExportMp3WithMode != null) {
+                            onExportMp3WithMode(exportTargets, selectedDownloadMode)
+                        } else {
+                            onExportMp3(exportTargets)
+                        }
                     },
                     contentPadding = compactBtnPadding,
                     modifier = Modifier

@@ -189,10 +189,12 @@ import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderReadingMode
 import com.example.data.local.TranslationDisplayMode
+import com.example.data.local.OfflineAudioDownloadMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.data.local.parseChapterHeadingsJson
 import com.example.data.local.parseChapterMediaBlocksJson
+import com.example.data.local.resolveEffectiveTranslationDisplayMode
 import com.example.data.remote.DictionaryLookupResult
 import com.example.data.remote.SmartBookmarkSuggestion
 import com.example.data.remote.SmartChapterInsight
@@ -520,6 +522,9 @@ fun ReaderScreen(
     onSkipSegment: (Int) -> Unit,
     onDownloadCurrentChapterAudio: () -> Unit,
     onDownloadChaptersAudio: (List<Int>) -> Unit,
+    onDownloadChaptersAudioWithMode: (List<Int>, OfflineAudioDownloadMode, Boolean) -> Unit = { indices, _, _ ->
+        onDownloadChaptersAudio(indices)
+    },
     onRedownloadChaptersWithCurrentVoice: (List<Int>) -> Unit = onDownloadChaptersAudio,
     onDownloadEntireBookAudio: () -> Unit,
     currentVoiceKey: String = "",
@@ -530,7 +535,13 @@ fun ReaderScreen(
     onDeleteChaptersOfflineAudio: (List<Int>) -> Unit = {},
     onDeleteBookOfflineAudio: () -> Unit = {},
     onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
+    onExportChaptersAudioWithMode: (List<Int>, AudioExportFormat, OfflineAudioDownloadMode) -> Unit = { indices, fmt, _ ->
+        onExportChaptersAudio(indices, fmt)
+    },
     onExportChaptersAudioToFolder: (List<Int>, AudioExportFormat) -> Unit = { _, _ -> },
+    onExportChaptersAudioToFolderWithMode: (List<Int>, AudioExportFormat, OfflineAudioDownloadMode) -> Unit = { indices, fmt, _ ->
+        onExportChaptersAudioToFolder(indices, fmt)
+    },
     onCancelBatchDownload: () -> Unit,
     onCancelAndDiscardBatchDownload: () -> Unit = onCancelBatchDownload,
     onResumePausedBatchDownload: () -> Unit = {},
@@ -783,11 +794,10 @@ fun ReaderScreen(
         }
     }
     val resolvedDisplayMode = remember(preferences.translationDisplayMode, showTranslatedChapter) {
-        when {
-            preferences.translationDisplayMode == TranslationDisplayMode.BILINGUAL -> TranslationDisplayMode.BILINGUAL
-            showTranslatedChapter || preferences.translationDisplayMode == TranslationDisplayMode.TRANSLATED -> TranslationDisplayMode.TRANSLATED
-            else -> TranslationDisplayMode.ORIGINAL
-        }
+        resolveEffectiveTranslationDisplayMode(
+            prefDisplayMode = preferences.translationDisplayMode,
+            showTranslatedChapter = showTranslatedChapter
+        )
     }
     val currentTranslatedText = remember(currentChapter, resolvedDisplayMode, translationState) {
         when {
@@ -2989,6 +2999,12 @@ fun ReaderScreen(
                                                             activeBilingualPhase = if (audioState.activeChapterId == currentChapter.id) {
                                                                 audioState.activeBilingualPhase
                                                             } else null,
+                                                            activeTranslatedSnippet = if (audioState.activeChapterId == currentChapter.id) {
+                                                                audioState.activeTranslatedSnippet
+                                                            } else null,
+                                                            activeTranslatedWordRange = if (audioState.activeChapterId == currentChapter.id) {
+                                                                audioState.activeTranslatedWordRange
+                                                            } else null,
                                                             preferences = preferences,
                                                             hasOpenSelection = floatingMenuState != null || activeSelection != null,
                                                             isReaderChromeHidden = isReaderChromeHidden,
@@ -3912,6 +3928,19 @@ fun ReaderScreen(
         } else {
             displayChapter.chapterIndex
         }
+        val activeDownloadChapter = chapters.firstOrNull { it.chapterIndex == activeDownloadChapterIdx } ?: displayChapter
+        val hasHighlightedSnippetForDownload =
+            (paragraphRepeatActions.state.hasValidSelection && paragraphRepeatActions.state.chapterId == activeDownloadChapter.id) ||
+                highlightsByChapter[activeDownloadChapterIdx].orEmpty().isNotEmpty() ||
+                (audioState.activeChapterId == activeDownloadChapter.id &&
+                    (audioState.activeSegmentRange != null || !audioState.activeTranslatedSnippet.isNullOrBlank()))
+        val defaultAudioDownloadMode = when {
+            resolvedDisplayMode == TranslationDisplayMode.TRANSLATED && !activeDownloadChapter.translatedText.isNullOrBlank() ->
+                OfflineAudioDownloadMode.TRANSLATION
+            resolvedDisplayMode == TranslationDisplayMode.BILINGUAL && !activeDownloadChapter.translatedText.isNullOrBlank() ->
+                OfflineAudioDownloadMode.BILINGUAL
+            else -> OfflineAudioDownloadMode.ORIGINAL
+        }
         BatchAudioDownloadSheet(
             bookTitle = book.title,
             chapters = chapters,
@@ -3931,6 +3960,13 @@ fun ReaderScreen(
             onDownloadSelectedChapters = onDownloadChaptersAudio,
             onRedownloadSelectedWithCurrentVoice = onRedownloadChaptersWithCurrentVoice,
             onDownloadEntireBook = onDownloadEntireBookAudio,
+            hasHighlightedSnippetInCurrentChapter = hasHighlightedSnippetForDownload,
+            defaultDownloadMode = defaultAudioDownloadMode,
+            onDownloadChaptersWithMode = onDownloadChaptersAudioWithMode,
+            onExportM4aWithMode = { indices, mode -> onExportChaptersAudioWithMode(indices, AudioExportFormat.M4A, mode) },
+            onExportMp3WithMode = { indices, mode -> onExportChaptersAudioWithMode(indices, AudioExportFormat.MP3, mode) },
+            onExportM4aPerChapterFolderWithMode = { indices, mode -> onExportChaptersAudioToFolderWithMode(indices, AudioExportFormat.M4A, mode) },
+            onExportMp3PerChapterFolderWithMode = { indices, mode -> onExportChaptersAudioToFolderWithMode(indices, AudioExportFormat.MP3, mode) },
             onDeleteSelectedChaptersAudio = onDeleteChaptersOfflineAudio,
             onDeleteBookOfflineAudio = onDeleteBookOfflineAudio,
             onExportM4a = { indices -> onExportChaptersAudio(indices, AudioExportFormat.M4A) },
@@ -4148,7 +4184,6 @@ fun ReaderScreen(
             },
             onListenBilingual = {
                 onTranslationDisplayModeChange(TranslationDisplayMode.BILINGUAL)
-                onAudioNarrationModeChange(AudioNarrationMode.BOTH)
                 showTranslatorSheet = false
                 activeInnerTab = ReaderInnerTab.READ
                 onListenFromHereOffset(0, displayChapter.chapterIndex)
@@ -4670,6 +4705,8 @@ private fun BilingualChapterBody(
     activeSegmentRange: IntRange?,
     activeWordRange: IntRange?,
     activeBilingualPhase: String?,
+    activeTranslatedSnippet: String? = null,
+    activeTranslatedWordRange: IntRange? = null,
     preferences: ReaderPreferences,
     hasOpenSelection: Boolean,
     isReaderChromeHidden: Boolean = false,
@@ -4764,7 +4801,9 @@ private fun BilingualChapterBody(
                     targetLang = targetLang,
                     isSpeakingTranslation = isSpeakingTranslation,
                     showLanguageLabel = idx == 0,
-                    preferences = preferences
+                    preferences = preferences,
+                    activeTranslatedSnippet = if (isSpeakingTranslation) activeTranslatedSnippet else null,
+                    activeTranslatedWordRange = if (isSpeakingTranslation) activeTranslatedWordRange else null
                 )
             }
         }

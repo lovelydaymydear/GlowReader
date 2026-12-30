@@ -122,6 +122,7 @@ import com.example.data.local.BookEntity
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.HighlightEntity
 import com.example.data.local.LuminaDatabase
+import com.example.data.local.OfflineAudioDownloadMode
 import com.example.data.local.ReaderLayoutStyle
 import com.example.data.local.ReaderPreferences
 import com.example.data.local.ReaderPreferencesStore
@@ -764,6 +765,7 @@ private fun LuminaMainShell(
     }
 
     var pendingAudioExportIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var pendingAudioExportMode by remember { mutableStateOf(OfflineAudioDownloadMode.ORIGINAL) }
 
     val exportM4aLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("audio/mp4")
@@ -772,10 +774,12 @@ private fun LuminaMainShell(
             viewModel.exportAudioChaptersToUri(
                 chapterIndices = pendingAudioExportIndices,
                 format = AudioExportFormat.M4A,
-                destinationUri = uri
+                destinationUri = uri,
+                downloadMode = pendingAudioExportMode
             )
         }
         pendingAudioExportIndices = emptyList()
+        pendingAudioExportMode = OfflineAudioDownloadMode.ORIGINAL
     }
 
     val exportMp3Launcher = rememberLauncherForActivityResult(
@@ -785,10 +789,12 @@ private fun LuminaMainShell(
             viewModel.exportAudioChaptersToUri(
                 chapterIndices = pendingAudioExportIndices,
                 format = AudioExportFormat.MP3,
-                destinationUri = uri
+                destinationUri = uri,
+                downloadMode = pendingAudioExportMode
             )
         }
         pendingAudioExportIndices = emptyList()
+        pendingAudioExportMode = OfflineAudioDownloadMode.ORIGINAL
     }
 
     val exportM4aTreeLauncher = rememberLauncherForActivityResult(
@@ -798,10 +804,12 @@ private fun LuminaMainShell(
             viewModel.exportAudioChaptersToTreeUri(
                 chapterIndices = pendingAudioExportIndices,
                 format = AudioExportFormat.M4A,
-                treeUri = treeUri
+                treeUri = treeUri,
+                downloadMode = pendingAudioExportMode
             )
         }
         pendingAudioExportIndices = emptyList()
+        pendingAudioExportMode = OfflineAudioDownloadMode.ORIGINAL
     }
 
     val exportMp3TreeLauncher = rememberLauncherForActivityResult(
@@ -811,10 +819,12 @@ private fun LuminaMainShell(
             viewModel.exportAudioChaptersToTreeUri(
                 chapterIndices = pendingAudioExportIndices,
                 format = AudioExportFormat.MP3,
-                treeUri = treeUri
+                treeUri = treeUri,
+                downloadMode = pendingAudioExportMode
             )
         }
         pendingAudioExportIndices = emptyList()
+        pendingAudioExportMode = OfflineAudioDownloadMode.ORIGINAL
     }
 
     var pendingNotesExport by remember {
@@ -877,16 +887,18 @@ private fun LuminaMainShell(
             }
         }
 
-    val triggerAudioExport: (List<Int>, AudioExportFormat, String?) -> Unit = { indices, format, bookTitle ->
+    val triggerAudioExportWithMode: (List<Int>, AudioExportFormat, String?, OfflineAudioDownloadMode) -> Unit = { indices, format, bookTitle, mode ->
         val safeIndices = indices.ifEmpty { activeChapters.map { it.chapterIndex } }
         if (safeIndices.isNotEmpty()) {
             pendingAudioExportIndices = safeIndices
+            pendingAudioExportMode = mode
             val cleanBook = (bookTitle ?: "livro")
                 .replace(Regex("[\\\\/:*?\"<>|]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
                 .take(45)
                 .ifBlank { "livro" }
+            val modeTag = if (mode == OfflineAudioDownloadMode.ORIGINAL) "" else mode.fileSuffix
             val filename = if (safeIndices.size == 1) {
                 val chTitle = activeChapters.firstOrNull { it.chapterIndex == safeIndices.first() }?.title
                     ?.replace(Regex("[\\\\/:*?\"<>|]"), " ")
@@ -894,9 +906,9 @@ private fun LuminaMainShell(
                     ?.trim()
                     ?.take(60)
                     ?: "Capítulo ${safeIndices.first() + 1}"
-                "$cleanBook - $chTitle.${format.extension}"
+                "$cleanBook - $chTitle$modeTag.${format.extension}"
             } else {
-                "${cleanBook}_audio.${format.extension}"
+                "${cleanBook}_audio$modeTag.${format.extension}"
             }
             when (format) {
                 AudioExportFormat.M4A -> exportM4aLauncher.launch(filename)
@@ -905,15 +917,24 @@ private fun LuminaMainShell(
         }
     }
 
-    val triggerAudioExportToFolder: (List<Int>, AudioExportFormat) -> Unit = { indices, format ->
+    val triggerAudioExport: (List<Int>, AudioExportFormat, String?) -> Unit = { indices, format, bookTitle ->
+        triggerAudioExportWithMode(indices, format, bookTitle, OfflineAudioDownloadMode.ORIGINAL)
+    }
+
+    val triggerAudioExportToFolderWithMode: (List<Int>, AudioExportFormat, OfflineAudioDownloadMode) -> Unit = { indices, format, mode ->
         val safeIndices = indices.ifEmpty { activeChapters.map { it.chapterIndex } }
         if (safeIndices.isNotEmpty()) {
             pendingAudioExportIndices = safeIndices
+            pendingAudioExportMode = mode
             when (format) {
                 AudioExportFormat.M4A -> exportM4aTreeLauncher.launch(null)
                 AudioExportFormat.MP3 -> exportMp3TreeLauncher.launch(null)
             }
         }
+    }
+
+    val triggerAudioExportToFolder: (List<Int>, AudioExportFormat) -> Unit = { indices, format ->
+        triggerAudioExportToFolderWithMode(indices, format, OfflineAudioDownloadMode.ORIGINAL)
     }
 
     LaunchedEffect(pendingExternalUri, pendingSharedUrl, pendingReminderAction) {
@@ -1275,8 +1296,14 @@ private fun LuminaMainShell(
                                             onExportChaptersAudio = { indices, format ->
                                                 triggerAudioExport(indices, format, activeBook?.title)
                                             },
+                                            onExportChaptersAudioWithMode = { indices, format, mode ->
+                                                triggerAudioExportWithMode(indices, format, activeBook?.title, mode)
+                                            },
                                             onExportChaptersAudioToFolder = { indices, format ->
                                                 triggerAudioExportToFolder(indices, format)
+                                            },
+                                            onExportChaptersAudioToFolderWithMode = { indices, format, mode ->
+                                                triggerAudioExportToFolderWithMode(indices, format, mode)
                                             },
                                             onOpenAiSettings = { currentTab = AppTab.SETTINGS },
                                             onExportEpub = {
@@ -2450,7 +2477,9 @@ private fun ReaderTabHost(
     onAudiobookFullscreenChange: (Boolean) -> Unit,
     onEnterTtsFocusLock: () -> Unit,
     onExportChaptersAudio: (List<Int>, AudioExportFormat) -> Unit,
+    onExportChaptersAudioWithMode: (List<Int>, AudioExportFormat, OfflineAudioDownloadMode) -> Unit,
     onExportChaptersAudioToFolder: (List<Int>, AudioExportFormat) -> Unit,
+    onExportChaptersAudioToFolderWithMode: (List<Int>, AudioExportFormat, OfflineAudioDownloadMode) -> Unit,
     onOpenAiSettings: () -> Unit,
     onExportEpub: () -> Unit,
     onExportPdf: () -> Unit,
@@ -2515,6 +2544,7 @@ private fun ReaderTabHost(
         onSkipSegment = bindings.skipSegment,
         onDownloadCurrentChapterAudio = bindings.downloadCurrentChapterAudio,
         onDownloadChaptersAudio = bindings.downloadChaptersAudio,
+        onDownloadChaptersAudioWithMode = bindings.downloadChaptersAudioWithMode,
         onRedownloadChaptersWithCurrentVoice = bindings.redownloadChaptersWithCurrentVoice,
         onDownloadEntireBookAudio = bindings.downloadEntireBookAudio,
         currentVoiceKey = currentVoiceSig.voiceKey,
@@ -2525,7 +2555,9 @@ private fun ReaderTabHost(
         onDeleteChaptersOfflineAudio = bindings.deleteChaptersOfflineAudio,
         onDeleteBookOfflineAudio = bindings.deleteBookOfflineAudio,
         onExportChaptersAudio = onExportChaptersAudio,
+        onExportChaptersAudioWithMode = onExportChaptersAudioWithMode,
         onExportChaptersAudioToFolder = onExportChaptersAudioToFolder,
+        onExportChaptersAudioToFolderWithMode = onExportChaptersAudioToFolderWithMode,
         onCancelBatchDownload = bindings.cancelBatchDownload,
         onCancelAndDiscardBatchDownload = bindings.cancelAndDiscardBatchDownload,
         onResumePausedBatchDownload = bindings.resumePausedBatchDownload,
@@ -2679,6 +2711,9 @@ private class ReaderHostBindings(
     val skipSegment: (Int) -> Unit = viewModel::skipAudioSegment
     val downloadCurrentChapterAudio: () -> Unit = { viewModel.downloadCurrentChapterAudio() }
     val downloadChaptersAudio: (List<Int>) -> Unit = { indices -> viewModel.downloadChaptersAudio(indices) }
+    val downloadChaptersAudioWithMode: (List<Int>, OfflineAudioDownloadMode, Boolean) -> Unit = { indices, mode, forceOverwrite ->
+        viewModel.downloadChaptersAudio(indices, forceOverwrite = forceOverwrite, downloadMode = mode)
+    }
     val redownloadChaptersWithCurrentVoice: (List<Int>) -> Unit = { indices ->
         viewModel.downloadChaptersAudio(indices, forceOverwrite = true)
     }

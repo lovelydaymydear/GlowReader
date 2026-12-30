@@ -42,13 +42,46 @@ enum class ReaderTextAlign(val labelPt: String, val composeAlign: TextAlign) {
 enum class AudioNarrationMode(val labelPt: String, val shortLabel: String) {
     ORIGINAL("Apenas Original", "Original"),
     TRANSLATION("Apenas Tradução", "Tradução"),
-    BOTH("Ambos (Original + Tradução)", "Ambos")
+    BOTH("Ambos (Original + Tradução)", "Ambos");
+
+    fun toDisplayMode(): TranslationDisplayMode = when (this) {
+        ORIGINAL -> TranslationDisplayMode.ORIGINAL
+        TRANSLATION -> TranslationDisplayMode.TRANSLATED
+        BOTH -> TranslationDisplayMode.BILINGUAL
+    }
 }
 
 enum class TranslationDisplayMode(val labelPt: String, val shortLabel: String) {
     ORIGINAL("Apenas Original", "Original"),
     BILINGUAL("Original + Tradução", "Bilíngue"),
-    TRANSLATED("Apenas Tradução", "Tradução")
+    TRANSLATED("Apenas Tradução", "Tradução");
+
+    fun toNarrationMode(): AudioNarrationMode = when (this) {
+        ORIGINAL -> AudioNarrationMode.ORIGINAL
+        BILINGUAL -> AudioNarrationMode.BOTH
+        TRANSLATED -> AudioNarrationMode.TRANSLATION
+    }
+}
+
+fun resolveEffectiveTranslationDisplayMode(
+    prefDisplayMode: TranslationDisplayMode,
+    showTranslatedChapter: Boolean = false
+): TranslationDisplayMode = when (prefDisplayMode) {
+    TranslationDisplayMode.BILINGUAL -> TranslationDisplayMode.BILINGUAL
+    TranslationDisplayMode.TRANSLATED -> TranslationDisplayMode.TRANSLATED
+    // Explicit ORIGINAL disables translation view even if a stale flag was still true during async emission.
+    TranslationDisplayMode.ORIGINAL -> TranslationDisplayMode.ORIGINAL
+}
+
+enum class OfflineAudioDownloadMode(
+    val labelPt: String,
+    val shortLabel: String,
+    val fileSuffix: String
+) {
+    ORIGINAL("Original", "Original", ""),
+    TRANSLATION("Tradução", "Tradução", "_trans"),
+    BILINGUAL("Bilíngue", "Bilíngue", "_bilingual"),
+    HIGHLIGHTED_SNIPPET("Destaque", "Destaque", "_highlight")
 }
 
 enum class ReaderReadingMode(val labelPt: String, val descriptionPt: String) {
@@ -909,6 +942,16 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTranslationDisplayMode(mode: TranslationDisplayMode) {
         context.readerDataStore.edit { it[Keys.TRANSLATION_DISPLAY_MODE] = mode.name }
+    }
+
+    suspend fun setTranslationAndNarrationModes(
+        displayMode: TranslationDisplayMode,
+        narrationMode: AudioNarrationMode
+    ) {
+        context.readerDataStore.edit {
+            it[Keys.TRANSLATION_DISPLAY_MODE] = displayMode.name
+            it[Keys.NARRATION_MODE] = narrationMode.name
+        }
     }
 
     suspend fun setReadingMode(mode: ReaderReadingMode) {

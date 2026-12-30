@@ -41,6 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -145,6 +148,27 @@ internal fun BilingualTranslationModeBanner(
     }
 }
 
+internal fun resolveTranslatedBlockWordRange(
+    blockText: String,
+    activeSnippet: String?,
+    activeSnippetWordRange: IntRange?
+): IntRange? {
+    if (blockText.isBlank() || activeSnippetWordRange == null) return null
+    val snippet = activeSnippet?.takeIf { it.isNotBlank() } ?: return null
+    val anchor = blockText.indexOf(snippet)
+    if (anchor >= 0) {
+        val s = (anchor + activeSnippetWordRange.first).coerceIn(0, blockText.length)
+        val e = (anchor + activeSnippetWordRange.last + 1).coerceIn(s, blockText.length)
+        return if (e > s) s until e else null
+    }
+    if (activeSnippetWordRange.first in blockText.indices) {
+        val s = activeSnippetWordRange.first.coerceIn(0, blockText.length)
+        val e = (activeSnippetWordRange.last + 1).coerceIn(s, blockText.length)
+        return if (e > s) s until e else null
+    }
+    return null
+}
+
 @Composable
 internal fun BilingualTranslatedBlockCard(
     translatedText: String,
@@ -152,6 +176,8 @@ internal fun BilingualTranslatedBlockCard(
     isSpeakingTranslation: Boolean,
     showLanguageLabel: Boolean,
     preferences: ReaderPreferences,
+    activeTranslatedSnippet: String? = null,
+    activeTranslatedWordRange: IntRange? = null,
     modifier: Modifier = Modifier
 ) {
     if (translatedText.isBlank()) return
@@ -207,8 +233,40 @@ internal fun BilingualTranslatedBlockCard(
                     )
                 }
                 SelectionContainer {
+                    val resolvedRange = remember(
+                        isSpeakingTranslation,
+                        translatedText,
+                        activeTranslatedSnippet,
+                        activeTranslatedWordRange
+                    ) {
+                        if (isSpeakingTranslation) {
+                            resolveTranslatedBlockWordRange(
+                                blockText = translatedText,
+                                activeSnippet = activeTranslatedSnippet,
+                                activeSnippetWordRange = activeTranslatedWordRange
+                            )
+                        } else null
+                    }
+                    val renderedText = remember(translatedText, resolvedRange, theme.primary, theme.onPrimary) {
+                        if (resolvedRange == null) {
+                            AnnotatedString(translatedText)
+                        } else {
+                            buildAnnotatedString {
+                                append(translatedText)
+                                addStyle(
+                                    style = SpanStyle(
+                                        background = theme.primary.copy(alpha = 0.28f),
+                                        color = theme.onSurface,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    start = resolvedRange.first,
+                                    end = (resolvedRange.last + 1).coerceAtMost(translatedText.length)
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = translatedText,
+                        text = renderedText,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontFamily = preferences.fontOption.fontFamily,
                             fontSize = scaledSize.sp,

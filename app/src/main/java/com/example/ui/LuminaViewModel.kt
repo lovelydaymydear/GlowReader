@@ -28,6 +28,7 @@ import com.example.data.local.ReaderReadingMode
 import com.example.data.local.ReaderTextAlign
 import com.example.data.local.ReadingReminderEntity
 import com.example.data.local.ReadingSessionEntity
+import com.example.data.local.OfflineAudioDownloadMode
 import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
@@ -309,17 +310,30 @@ class LuminaViewModel(
         )
     }
 
-    val preferences: StateFlow<ReaderPreferences> = prefsStore.preferences
-        .catch { err ->
+    private val _liveTranslationModeOverride =
+        MutableStateFlow<Pair<TranslationDisplayMode, AudioNarrationMode>?>(null)
+
+    val preferences: StateFlow<ReaderPreferences> = combine(
+        prefsStore.preferences.catch { err ->
             if (err is CancellationException) throw err
             Log.e(TAG, "Preferences flow error", err)
             emit(prefsStore.readBootPreferences())
+        },
+        _liveTranslationModeOverride
+    ) { prefs, override ->
+        if (override == null) {
+            prefs
+        } else {
+            prefs.copy(
+                translationDisplayMode = override.first,
+                audioNarrationMode = override.second
+            )
         }
-        .stateIn(
-            viewModelScope,
-            SharingStarted.Eagerly,
-            runCatching { prefsStore.readBootPreferences() }.getOrDefault(ReaderPreferences())
-        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        runCatching { prefsStore.readBootPreferences() }.getOrDefault(ReaderPreferences())
+    )
 
     private val _isBooksLoaded = MutableStateFlow(false)
     val isBooksLoaded: StateFlow<Boolean> = _isBooksLoaded.asStateFlow()
@@ -3530,7 +3544,12 @@ class LuminaViewModel(
                 currentDisplayMode
             }
             if (targetDisplayMode != currentDisplayMode) {
-                prefsStore.setTranslationDisplayMode(targetDisplayMode)
+                val targetNarrationMode = targetDisplayMode.toNarrationMode()
+                _liveTranslationModeOverride.value = targetDisplayMode to targetNarrationMode
+                prefsStore.setTranslationAndNarrationModes(targetDisplayMode, targetNarrationMode)
+                if (_liveTranslationModeOverride.value == (targetDisplayMode to targetNarrationMode)) {
+                    _liveTranslationModeOverride.value = null
+                }
             }
             _showTranslatedChapter.value = (targetDisplayMode == TranslationDisplayMode.TRANSLATED)
             updateChapterTranslationState(chapterId, bookId, AiTaskState.Loading)
@@ -3861,9 +3880,83 @@ class LuminaViewModel(
         )
     }
 
+    private fun applySyncedTranslationModes(
+        displayMode: TranslationDisplayMode,
+        narrationMode: AudioNarrationMode,
+        restartPlaybackIfMismatched: Boolean = true
+    ) {
+        val targetPair = displayMode to narrationMode
+        _liveTranslationModeOverride.value = targetPair
+        _showTranslatedChapter.value = (displayMode == TranslationDisplayMode.TRANSLATED)
+
+        if (displayMode == TranslationDisplayMode.ORIGINAL) {
+            val currentRepeat = _paragraphRepeatState.value
+            if (currentRepeat.hasValidSelection && currentRepeat.isTranslatedText) {
+                _paragraphRepeatState.value = ParagraphRepeatState()
+            }
+        }
+
+        viewModelScope.launch {
+            prefsStore.setTranslationAndNarrationModes(displayMode, narrationMode)
+            if (_liveTranslationModeOverride.value == targetPair) {
+                _liveTranslationModeOverride.value = null
+            }
+        }
+
+        if (!restartPlaybackIfMismatched) return
+
+        val audioSt = ttsManager.state.value
+        val activeChId = audioSt.activeChapterId ?: return
+        val chapter = activeChapters.value.firstOrNull { it.id == activeChId } ?: return
+        val isPlayingNow = audioSt.isPlaying
+        val currentlyBilingual = audioSt.activeBilingualPhase != null || ttsManager.isBilingualPlaybackActive
+        val currentlyTranslationOnly = !currentlyBilingual && ttsManager.isTranslationTrackPlaybackActive
+        val modeMismatch = when (narrationMode) {
+            AudioNarrationMode.ORIGINAL -> currentlyBilingual || currentlyTranslationOnly
+            AudioNarrationMode.BOTH -> !currentlyBilingual
+            AudioNarrationMode.TRANSLATION -> !currentlyTranslationOnly
+        }
+        if (!modeMismatch) return
+
+        val activePos = audioSt.activeSegmentRange?.first ?: 0
+        val mappedOffset = when {
+            narrationMode == AudioNarrationMode.ORIGINAL && currentlyTranslationOnly -> {
+                val transLen = chapter.translatedText?.length?.coerceAtLeast(1) ?: 1
+                ((activePos.toDouble() / transLen) * chapter.contentText.length).toInt()
+                    .coerceIn(0, (chapter.contentText.length - 1).coerceAtLeast(0))
+            }
+            narrationMode == AudioNarrationMode.TRANSLATION && !currentlyTranslationOnly -> {
+                val origLen = chapter.contentText.length.coerceAtLeast(1)
+                val transLen = chapter.translatedText?.length ?: 0
+                if (transLen > 0) {
+                    ((activePos.toDouble() / origLen) * transLen).toInt().coerceIn(0, transLen - 1)
+                } else 0
+            }
+            else -> activePos
+        }
+
+        if (isPlayingNow) {
+            if (narrationMode != AudioNarrationMode.ORIGINAL && chapter.translatedText.isNullOrBlank()) {
+                ttsManager.pausePlayback()
+            } else {
+                togglePlayCurrentChapter(
+                    startCharOffset = mappedOffset,
+                    chapterIndexOverride = chapter.chapterIndex,
+                    forceStart = true
+                )
+            }
+        } else {
+            // Stop stale paused track so next Play starts fresh in the newly selected mode.
+            ttsManager.stopPlaybackAndClearTrack()
+        }
+    }
+
     fun setTranslationDisplayMode(mode: TranslationDisplayMode) {
-        _showTranslatedChapter.value = (mode == TranslationDisplayMode.TRANSLATED)
-        viewModelScope.launch { prefsStore.setTranslationDisplayMode(mode) }
+        applySyncedTranslationModes(
+            displayMode = mode,
+            narrationMode = mode.toNarrationMode(),
+            restartPlaybackIfMismatched = true
+        )
     }
 
     fun translateQuickSelection(text: String, targetLang: String = preferences.value.translationTargetLang) {
@@ -4611,10 +4704,6 @@ class LuminaViewModel(
 
             val safeTranslated = translated ?: return@launch
             if (mode == AudioNarrationMode.TRANSLATION) {
-                _showTranslatedChapter.value = true
-                if (preferences.value.translationDisplayMode != TranslationDisplayMode.TRANSLATED) {
-                    prefsStore.setTranslationDisplayMode(TranslationDisplayMode.TRANSLATED)
-                }
                 val translationRestrictedRanges = when {
                     activeParaState == null -> emptyList()
                     activeParaState.isTranslatedText -> activeParagraphRanges
@@ -4647,10 +4736,6 @@ class LuminaViewModel(
                     onChapterCompleted = onChapterDone
                 )
             } else {
-                _showTranslatedChapter.value = false
-                if (preferences.value.translationDisplayMode != TranslationDisplayMode.BILINGUAL) {
-                    prefsStore.setTranslationDisplayMode(TranslationDisplayMode.BILINGUAL)
-                }
                 val bilingualRestrictedRanges = when {
                     activeParaState == null -> emptyList()
                     !activeParaState.isTranslatedText -> activeParagraphRanges
@@ -4840,14 +4925,85 @@ class LuminaViewModel(
         downloadChaptersAudio(chapters.map { it.chapterIndex })
     }
 
-    fun downloadChaptersAudio(chapterIndices: List<Int>, forceOverwrite: Boolean = false) {
+    private fun prepareDownloadModeInputs(
+        chapters: List<ChapterEntity>,
+        chapterIndices: List<Int>,
+        downloadMode: OfflineAudioDownloadMode
+    ): Map<String, Pair<String, Boolean>>? {
+        val targets = chapterIndices.distinct().sorted().mapNotNull { idx ->
+            chapters.firstOrNull { it.chapterIndex == idx }
+        }
+        if (targets.isEmpty()) return null
+        if (downloadMode == OfflineAudioDownloadMode.TRANSLATION || downloadMode == OfflineAudioDownloadMode.BILINGUAL) {
+            val hasAnyTranslation = targets.any { !it.translatedText.isNullOrBlank() }
+            if (!hasAnyTranslation) {
+                viewModelScope.launch {
+                    _events.emit(
+                        AppEvent.ShowMessage(
+                            "Traduza primeiro o capítulo antes de baixar o áudio em modo ${downloadMode.shortLabel}."
+                        )
+                    )
+                }
+                return null
+            }
+            return emptyMap()
+        }
+        if (downloadMode == OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET) {
+            val audioState = ttsManager.state.value
+            val repeatState = _paragraphRepeatState.value
+            val highlights = activeBookHighlights.value
+            val snippetMap = buildMap<String, Pair<String, Boolean>> {
+                targets.forEach { ch ->
+                    val chHighlights = highlights.filter { it.chapterIndex == ch.chapterIndex }
+                    val snippet = resolveHighlightedDownloadSnippet(
+                        chapter = ch,
+                        paragraphRepeatState = repeatState,
+                        chapterHighlights = chHighlights,
+                        activeAudioSegmentRange = if (audioState.activeChapterId == ch.id) audioState.activeSegmentRange else null,
+                        activeTranslatedSnippet = if (audioState.activeChapterId == ch.id) audioState.activeTranslatedSnippet else null
+                    )
+                    if (snippet != null && snippet.first.isNotBlank()) {
+                        put(ch.id, snippet)
+                    }
+                }
+            }
+            if (snippetMap.isEmpty()) {
+                viewModelScope.launch {
+                    _events.emit(
+                        AppEvent.ShowMessage(
+                            "Selecione parágrafos para repetir, destaque um trecho ou inicie a narração para baixar em modo Destaque."
+                        )
+                    )
+                }
+                return null
+            }
+            return snippetMap
+        }
+        return emptyMap()
+    }
+
+    fun downloadChaptersAudio(
+        chapterIndices: List<Int>,
+        forceOverwrite: Boolean = false,
+        downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL
+    ) {
         val book = activeBook.value
+        val chapters = activeChapters.value
+        val snippetOverrides = prepareDownloadModeInputs(chapters, chapterIndices, downloadMode) ?: return
+        val filteredIndices = if (downloadMode == OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET) {
+            chapters.filter { it.id in snippetOverrides && it.chapterIndex in chapterIndices }.map { it.chapterIndex }
+        } else {
+            chapterIndices
+        }
         batchAudioCoordinator.downloadChaptersAudio(
             bookId = book?.id.orEmpty(),
             bookTitle = book?.title.orEmpty(),
-            chapters = activeChapters.value,
-            chapterIndices = chapterIndices,
-            forceOverwrite = forceOverwrite
+            chapters = chapters,
+            chapterIndices = filteredIndices,
+            forceOverwrite = forceOverwrite,
+            downloadMode = downloadMode,
+            snippetOverridesByChapterId = snippetOverrides,
+            translationLangHint = preferences.value.translationTargetLang
         )
     }
 
@@ -4990,30 +5146,52 @@ class LuminaViewModel(
     fun exportAudioChaptersToUri(
         chapterIndices: List<Int>,
         format: AudioExportFormat,
-        destinationUri: Uri
+        destinationUri: Uri,
+        downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL
     ) {
         val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val snippetOverrides = prepareDownloadModeInputs(chapters, chapterIndices, downloadMode) ?: return
+        val filteredIndices = if (downloadMode == OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET) {
+            chapters.filter { it.id in snippetOverrides && it.chapterIndex in chapterIndices }.map { it.chapterIndex }
+        } else {
+            chapterIndices
+        }
         batchAudioCoordinator.exportAudioChaptersToUri(
             book = book,
-            chapters = activeChapters.value,
-            chapterIndices = chapterIndices,
+            chapters = chapters,
+            chapterIndices = filteredIndices,
             format = format,
-            destinationUri = destinationUri
+            destinationUri = destinationUri,
+            downloadMode = downloadMode,
+            snippetOverridesByChapterId = snippetOverrides,
+            translationLangHint = preferences.value.translationTargetLang
         )
     }
 
     fun exportAudioChaptersToTreeUri(
         chapterIndices: List<Int>,
         format: AudioExportFormat,
-        treeUri: Uri
+        treeUri: Uri,
+        downloadMode: OfflineAudioDownloadMode = OfflineAudioDownloadMode.ORIGINAL
     ) {
         val book = activeBook.value ?: return
+        val chapters = activeChapters.value
+        val snippetOverrides = prepareDownloadModeInputs(chapters, chapterIndices, downloadMode) ?: return
+        val filteredIndices = if (downloadMode == OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET) {
+            chapters.filter { it.id in snippetOverrides && it.chapterIndex in chapterIndices }.map { it.chapterIndex }
+        } else {
+            chapterIndices
+        }
         batchAudioCoordinator.exportAudioChaptersToTreeUri(
             book = book,
-            chapters = activeChapters.value,
-            chapterIndices = chapterIndices,
+            chapters = chapters,
+            chapterIndices = filteredIndices,
             format = format,
-            treeUri = treeUri
+            treeUri = treeUri,
+            downloadMode = downloadMode,
+            snippetOverridesByChapterId = snippetOverrides,
+            translationLangHint = preferences.value.translationTargetLang
         )
     }
 
@@ -5739,16 +5917,11 @@ class LuminaViewModel(
     }
 
     fun setAudioNarrationMode(mode: AudioNarrationMode) {
-        viewModelScope.launch {
-            prefsStore.setAudioNarrationMode(mode)
-            if (mode == AudioNarrationMode.BOTH) {
-                _showTranslatedChapter.value = false
-                prefsStore.setTranslationDisplayMode(TranslationDisplayMode.BILINGUAL)
-            } else if (mode == AudioNarrationMode.TRANSLATION) {
-                _showTranslatedChapter.value = true
-                prefsStore.setTranslationDisplayMode(TranslationDisplayMode.TRANSLATED)
-            }
-        }
+        applySyncedTranslationModes(
+            displayMode = mode.toDisplayMode(),
+            narrationMode = mode,
+            restartPlaybackIfMismatched = true
+        )
     }
 
     fun setTranslationLanguage(lang: String) {

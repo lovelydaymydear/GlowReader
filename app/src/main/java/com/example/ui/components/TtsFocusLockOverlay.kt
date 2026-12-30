@@ -194,6 +194,9 @@ private fun buildHighlightedFocusSentence(
     if (sentence.isEmpty() || activeWordRange == null || sentenceRange.isEmpty()) {
         return AnnotatedString(sentence)
     }
+    if (activeWordRange.last < sentenceRange.first || activeWordRange.first > sentenceRange.last) {
+        return AnnotatedString(sentence)
+    }
     val localStart = (activeWordRange.first - sentenceRange.first).coerceIn(0, sentence.length)
     val localEnd = ((activeWordRange.last + 1) - sentenceRange.first).coerceIn(localStart, sentence.length)
     if (localEnd <= localStart) {
@@ -214,6 +217,35 @@ private fun buildHighlightedFocusSentence(
             ),
             start = localStart,
             end = localEnd
+        )
+    }
+}
+
+internal data class FocusLockWordRanges(
+    val primaryWordRange: IntRange?,
+    val translatedWordRange: IntRange?,
+    val isSpeakingTranslatedSnippet: Boolean
+)
+
+internal fun resolveFocusLockWordRanges(
+    audioState: AudioPlaybackUiState,
+    isThisChapterAudio: Boolean
+): FocusLockWordRanges {
+    if (!isThisChapterAudio) {
+        return FocusLockWordRanges(null, null, false)
+    }
+    val speakingTransSnippet = audioState.activeBilingualPhase == "TRANSLATION"
+    return if (speakingTransSnippet) {
+        FocusLockWordRanges(
+            primaryWordRange = null,
+            translatedWordRange = audioState.activeTranslatedWordRange,
+            isSpeakingTranslatedSnippet = true
+        )
+    } else {
+        FocusLockWordRanges(
+            primaryWordRange = audioState.activeWordRange,
+            translatedWordRange = null,
+            isSpeakingTranslatedSnippet = false
         )
     }
 }
@@ -423,6 +455,14 @@ fun TtsFocusLockOverlay(
             fallbackCharOffset = fallbackCharOffset
         )
     }
+    val focusWordRanges = remember(
+        audioState.activeBilingualPhase,
+        audioState.activeWordRange,
+        audioState.activeTranslatedWordRange,
+        isThisChapterAudio
+    ) {
+        resolveFocusLockWordRanges(audioState, isThisChapterAudio)
+    }
     val sentenceWindow = remember(
         chapter.id,
         focusTextState.primaryText,
@@ -587,8 +627,14 @@ fun TtsFocusLockOverlay(
                     return@LaunchedEffect
                 }
                 val textLen = layout.layoutInput.text.length
-                val activeWord = if (isThisChapterAudio) audioState.activeWordRange else null
-                val targetScroll = if (activeWord != null && !sentenceWindow.currentRange.isEmpty() && textLen > 0) {
+                val activeWord = focusWordRanges.primaryWordRange
+                val targetScroll = if (
+                    activeWord != null &&
+                    !sentenceWindow.currentRange.isEmpty() &&
+                    activeWord.last >= sentenceWindow.currentRange.first &&
+                    activeWord.first <= sentenceWindow.currentRange.last &&
+                    textLen > 0
+                ) {
                     val localStart = (activeWord.first - sentenceWindow.currentRange.first)
                         .coerceIn(0, textLen - 1)
                     val line = layout.getLineForOffset(localStart)
@@ -656,22 +702,26 @@ fun TtsFocusLockOverlay(
                         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
                         label = "focusSentenceTransition"
                     ) { displaySentence ->
+                        val activePrimaryInk = if (focusWordRanges.isSpeakingTranslatedSnippet) {
+                            primaryInk.copy(alpha = 0.56f)
+                        } else {
+                            primaryInk
+                        }
                         val styledText = remember(
                             displaySentence,
                             sentenceWindow.currentRange,
-                            audioState.activeWordRange,
-                            isThisChapterAudio,
+                            focusWordRanges.primaryWordRange,
                             wordHighlightBg,
                             wordHighlightFg,
-                            primaryInk
+                            activePrimaryInk
                         ) {
                             buildHighlightedFocusSentence(
                                 sentence = displaySentence.ifBlank { chapter.title },
                                 sentenceRange = sentenceWindow.currentRange,
-                                activeWordRange = if (isThisChapterAudio) audioState.activeWordRange else null,
+                                activeWordRange = focusWordRanges.primaryWordRange,
                                 highlightBg = wordHighlightBg,
                                 highlightFg = wordHighlightFg,
-                                baseColor = primaryInk
+                                baseColor = activePrimaryInk
                             )
                         }
                         Text(
@@ -681,7 +731,7 @@ fun TtsFocusLockOverlay(
                                 lineHeight = 40.sp,
                                 fontWeight = FontWeight.Medium
                             ),
-                            color = primaryInk,
+                            color = activePrimaryInk,
                             textAlign = TextAlign.Center,
                             onTextLayout = { layoutResult ->
                                 if (displaySentence == sentenceWindow.current) {
@@ -697,16 +747,37 @@ fun TtsFocusLockOverlay(
                     val translated = focusTextState.secondaryTranslatedText?.takeIf { it.isNotBlank() }
                     if (translated != null) {
                         Spacer(modifier = Modifier.height(14.dp))
+                        val transBaseColor = if (focusWordRanges.isSpeakingTranslatedSnippet) {
+                            accentColor
+                        } else {
+                            accentColor.copy(alpha = 0.72f)
+                        }
+                        val styledTranslated = remember(
+                            translated,
+                            focusWordRanges.translatedWordRange,
+                            wordHighlightBg,
+                            wordHighlightFg,
+                            transBaseColor
+                        ) {
+                            buildHighlightedFocusSentence(
+                                sentence = translated,
+                                sentenceRange = 0 until translated.length,
+                                activeWordRange = focusWordRanges.translatedWordRange,
+                                highlightBg = wordHighlightBg,
+                                highlightFg = wordHighlightFg,
+                                baseColor = transBaseColor
+                            )
+                        }
                         Text(
-                            text = translated,
+                            text = styledTranslated,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 16.sp,
-                                lineHeight = 24.sp,
-                                fontWeight = FontWeight.Medium
+                                fontSize = if (focusWordRanges.isSpeakingTranslatedSnippet) 20.sp else 16.sp,
+                                lineHeight = if (focusWordRanges.isSpeakingTranslatedSnippet) 30.sp else 24.sp,
+                                fontWeight = if (focusWordRanges.isSpeakingTranslatedSnippet) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = accentColor.copy(alpha = 0.85f),
+                            color = transBaseColor,
                             textAlign = TextAlign.Center,
-                            maxLines = 4,
+                            maxLines = 5,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("tts_focus_translated_snippet")
                         )
