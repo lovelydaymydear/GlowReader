@@ -1172,6 +1172,7 @@ private fun LuminaMainShell(
             Box(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
                     containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
                     snackbarHost = {
                         SnackbarHost(
                             hostState = snackbarHostState,

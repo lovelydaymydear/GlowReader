@@ -1664,6 +1664,7 @@ fun ReaderScreen(
                 ) {
                     Surface(
                         color = topBarColor,
+                        contentColor = theme.onSurface,
                         border = if (isGlassStyle || layoutStyle == ReaderLayoutStyle.TOP_COMMAND) {
                             BorderStroke(0.8.dp, theme.glassBorder)
                         } else null,
@@ -1787,6 +1788,7 @@ fun ReaderScreen(
                                         Icon(
                                             Icons.AutoMirrored.Rounded.FormatListBulleted,
                                             contentDescription = "Índice e capítulos",
+                                            tint = theme.onSurface,
                                             modifier = Modifier.size(scaledIconSize(22.dp))
                                         )
                                     }
@@ -1820,6 +1822,7 @@ fun ReaderScreen(
                                             Icon(
                                                 Icons.Rounded.Palette,
                                                 contentDescription = "Fontes, temas e player",
+                                                tint = theme.onSurface,
                                                 modifier = Modifier.size(scaledIconSize(22.dp))
                                             )
                                         }
@@ -1835,6 +1838,7 @@ fun ReaderScreen(
                                                 Icon(
                                                     Icons.Rounded.MoreVert,
                                                     contentDescription = "Mais opções do leitor",
+                                                    tint = theme.onSurface,
                                                     modifier = Modifier.size(scaledIconSize(22.dp))
                                                 )
                                             }

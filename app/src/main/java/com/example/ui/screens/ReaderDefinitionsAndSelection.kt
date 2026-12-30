@@ -816,7 +816,7 @@ fun ReaderDefinitionsTab(
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                colors = CardDefaults.cardColors(containerColor = theme.glassSurface, contentColor = theme.onSurface),
                 border = BorderStroke(1.dp, theme.glassBorder)
             ) {
                 Column(
@@ -960,7 +960,7 @@ fun ReaderDefinitionsTab(
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                colors = CardDefaults.cardColors(containerColor = theme.glassSurface, contentColor = theme.onSurface),
                 border = BorderStroke(1.dp, theme.glassBorder)
             ) {
                 Column(
@@ -1009,13 +1009,13 @@ fun ReaderDefinitionsTab(
                                 onClick = { onFontSizeChange((preferences.fontSizeSp - 1f).coerceAtLeast(13f)) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Icon(Icons.Rounded.Remove, contentDescription = "Diminuir fonte", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Remove, contentDescription = "Diminuir fonte", tint = theme.primary, modifier = Modifier.size(16.dp))
                             }
                             OutlinedButton(
                                 onClick = { onFontSizeChange((preferences.fontSizeSp + 1f).coerceAtMost(30f)) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Aumentar fonte", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = "Aumentar fonte", tint = theme.primary, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -1141,7 +1141,7 @@ fun ReaderDefinitionsTab(
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                colors = CardDefaults.cardColors(containerColor = theme.glassSurface, contentColor = theme.onSurface),
                 border = BorderStroke(1.dp, theme.glassBorder)
             ) {
                 Column(
@@ -1191,7 +1191,7 @@ fun ReaderDefinitionsTab(
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                colors = CardDefaults.cardColors(containerColor = theme.glassSurface, contentColor = theme.onSurface),
                 border = BorderStroke(1.dp, theme.glassBorder)
             ) {
                 Column(
@@ -1345,7 +1345,7 @@ fun ReaderDefinitionsTab(
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = theme.glassSurface),
+                colors = CardDefaults.cardColors(containerColor = theme.glassSurface, contentColor = theme.onSurface),
                 border = BorderStroke(1.dp, theme.glassBorder)
             ) {
                 Column(

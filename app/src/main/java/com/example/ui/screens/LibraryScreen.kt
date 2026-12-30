@@ -298,6 +298,7 @@ fun LibraryScreen(
     AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = theme.onBackground,
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
             BoxWithConstraints(
