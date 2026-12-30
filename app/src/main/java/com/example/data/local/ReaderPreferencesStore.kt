@@ -390,6 +390,10 @@ data class ReaderPreferences(
     val translatedMsVoiceShortName: String = "",
     val translatedAndroidVoiceName: String = "",
     val translatedNeuralVoiceId: String = "",
+    val translatedDialogueVoiceEnabled: Boolean = false,
+    val translatedMsDialogueVoiceShortName: String = "",
+    val translatedAndroidDialogueVoiceName: String = "",
+    val translatedNeuralDialogueVoiceId: String = "",
     val skippedTtsWords: List<String> = emptyList(),
     val cloudSyncBooksEnabled: Boolean = true,
     val cloudSyncProgressEnabled: Boolean = true,
@@ -499,6 +503,10 @@ class ReaderPreferencesStore(private val context: Context) {
         val TRANSLATED_MS_VOICE = stringPreferencesKey("translated_ms_voice_short_name")
         val TRANSLATED_ANDROID_VOICE = stringPreferencesKey("translated_android_voice_name")
         val TRANSLATED_NEURAL_VOICE = stringPreferencesKey("translated_neural_voice_id")
+        val TRANSLATED_DIALOGUE_VOICE_ENABLED = booleanPreferencesKey("translated_dialogue_voice_enabled")
+        val TRANSLATED_MS_DIALOGUE_VOICE = stringPreferencesKey("translated_ms_dialogue_voice_short_name")
+        val TRANSLATED_ANDROID_DIALOGUE_VOICE = stringPreferencesKey("translated_android_dialogue_voice_name")
+        val TRANSLATED_NEURAL_DIALOGUE_VOICE = stringPreferencesKey("translated_neural_dialogue_voice_id")
         val SKIPPED_TTS_WORDS_JSON = stringPreferencesKey("skipped_tts_words_json")
         val CLOUD_SYNC_BOOKS_ENABLED = booleanPreferencesKey("cloud_sync_books_enabled")
         val CLOUD_SYNC_PROGRESS_ENABLED = booleanPreferencesKey("cloud_sync_progress_enabled")
@@ -821,6 +829,11 @@ class ReaderPreferencesStore(private val context: Context) {
             translatedMsVoiceShortName = prefs[Keys.TRANSLATED_MS_VOICE].orEmpty(),
             translatedAndroidVoiceName = prefs[Keys.TRANSLATED_ANDROID_VOICE].orEmpty(),
             translatedNeuralVoiceId = prefs[Keys.TRANSLATED_NEURAL_VOICE].orEmpty(),
+            translatedDialogueVoiceEnabled = prefs[Keys.TRANSLATED_DIALOGUE_VOICE_ENABLED]
+                ?: (prefs[Keys.TTS_DIALOGUE_VOICE_ENABLED] ?: false),
+            translatedMsDialogueVoiceShortName = prefs[Keys.TRANSLATED_MS_DIALOGUE_VOICE].orEmpty(),
+            translatedAndroidDialogueVoiceName = prefs[Keys.TRANSLATED_ANDROID_DIALOGUE_VOICE].orEmpty(),
+            translatedNeuralDialogueVoiceId = prefs[Keys.TRANSLATED_NEURAL_DIALOGUE_VOICE].orEmpty(),
             skippedTtsWords = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]),
             cloudSyncBooksEnabled = prefs[Keys.CLOUD_SYNC_BOOKS_ENABLED] ?: true,
             cloudSyncProgressEnabled = prefs[Keys.CLOUD_SYNC_PROGRESS_ENABLED] ?: true,
@@ -1323,6 +1336,22 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTranslatedNeuralVoice(voiceId: String) {
         context.readerDataStore.edit { it[Keys.TRANSLATED_NEURAL_VOICE] = voiceId.trim() }
+    }
+
+    suspend fun setTranslatedDialogueVoiceEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_DIALOGUE_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setTranslatedMsDialogueVoice(shortName: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_MS_DIALOGUE_VOICE] = shortName.trim() }
+    }
+
+    suspend fun setTranslatedAndroidDialogueVoice(voiceName: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_ANDROID_DIALOGUE_VOICE] = voiceName.trim() }
+    }
+
+    suspend fun setTranslatedNeuralDialogueVoice(voiceId: String) {
+        context.readerDataStore.edit { it[Keys.TRANSLATED_NEURAL_DIALOGUE_VOICE] = voiceId.trim() }
     }
 
     suspend fun addSkippedTtsWord(rawWord: String) {

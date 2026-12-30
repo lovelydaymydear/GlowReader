@@ -830,13 +830,21 @@ class LuminaViewModel(
             previous.bilingualAutoVoice != prefs.bilingualAutoVoice ||
             previous.translatedMsVoiceShortName != prefs.translatedMsVoiceShortName ||
             previous.translatedAndroidVoiceName != prefs.translatedAndroidVoiceName ||
-            previous.translatedNeuralVoiceId != prefs.translatedNeuralVoiceId
+            previous.translatedNeuralVoiceId != prefs.translatedNeuralVoiceId ||
+            previous.translatedDialogueVoiceEnabled != prefs.translatedDialogueVoiceEnabled ||
+            previous.translatedMsDialogueVoiceShortName != prefs.translatedMsDialogueVoiceShortName ||
+            previous.translatedAndroidDialogueVoiceName != prefs.translatedAndroidDialogueVoiceName ||
+            previous.translatedNeuralDialogueVoiceId != prefs.translatedNeuralDialogueVoiceId
         ) {
             ttsManager.updateBilingualVoiceConfig(
                 autoVoice = prefs.bilingualAutoVoice,
                 translatedMsVoiceShortName = prefs.translatedMsVoiceShortName,
                 translatedAndroidVoiceName = prefs.translatedAndroidVoiceName,
-                translatedNeuralVoiceId = prefs.translatedNeuralVoiceId
+                translatedNeuralVoiceId = prefs.translatedNeuralVoiceId,
+                translatedDialogueEnabled = prefs.translatedDialogueVoiceEnabled,
+                translatedMsDialogueVoiceShortName = prefs.translatedMsDialogueVoiceShortName,
+                translatedAndroidDialogueVoiceName = prefs.translatedAndroidDialogueVoiceName,
+                translatedNeuralDialogueVoiceId = prefs.translatedNeuralDialogueVoiceId
             )
         }
         if (initAndroidIfNeeded) {
@@ -5794,42 +5802,121 @@ class LuminaViewModel(
         }
     }
 
-    fun previewTranslationVoice() {
+    fun setTranslatedDialogueVoiceEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setTranslatedDialogueVoiceEnabled(enabled) }
+    }
+
+    fun setTranslatedMsDialogueVoice(shortName: String) {
+        viewModelScope.launch {
+            prefsStore.setTranslatedMsDialogueVoice(shortName)
+            if (shortName.isNotBlank()) {
+                prefsStore.setTranslatedDialogueVoiceEnabled(true)
+                prefsStore.setBilingualAutoVoice(false)
+            }
+        }
+    }
+
+    fun setTranslatedAndroidDialogueVoice(voiceName: String) {
+        viewModelScope.launch {
+            prefsStore.setTranslatedAndroidDialogueVoice(voiceName)
+            if (voiceName.isNotBlank()) {
+                prefsStore.setTranslatedDialogueVoiceEnabled(true)
+                prefsStore.setBilingualAutoVoice(false)
+            }
+        }
+    }
+
+    fun setTranslatedNeuralDialogueVoice(voiceId: String) {
+        viewModelScope.launch {
+            prefsStore.setTranslatedNeuralDialogueVoice(voiceId)
+            if (voiceId.isNotBlank()) {
+                prefsStore.setTranslatedDialogueVoiceEnabled(true)
+                prefsStore.setBilingualAutoVoice(false)
+            }
+        }
+    }
+
+    fun previewTranslationVoice(isDialogue: Boolean = false) {
         val prefs = preferences.value
-        val sample = when (com.example.engine.TranslationVoiceResolver.languageCodeFromLabel(prefs.translationTargetLang)) {
-            "en" -> "Hello! This is the voice selected for reading translations."
-            "es" -> "Hola, esta es la voz elegida para leer las traducciones."
-            "fr" -> "Bonjour, voici la voix choisie pour lire les traductions."
-            "de" -> "Hallo, dies ist die ausgewählte Stimme für Übersetzungen."
-            "it" -> "Ciao, questa è la voce scelta per leggere le traduzioni."
-            else -> "Olá! Esta é a voz escolhida para ler as traduções."
+        val sample = if (isDialogue) {
+            when (com.example.engine.TranslationVoiceResolver.languageCodeFromLabel(prefs.translationTargetLang)) {
+                "en" -> "\"Hello! This is the voice chosen for dialogue in translations.\""
+                "es" -> "\"¡Hola! Esta es la voz elegida para los diálogos de la traducción.\""
+                "fr" -> "« Bonjour ! Voici la voix choisie pour les dialogues des traductions. »"
+                "de" -> "„Hallo! Das ist die ausgewählte Stimme für Dialoge in Übersetzungen.“"
+                "it" -> "«Ciao! Questa è la voce scelta per i dialoghi delle traduzioni.»"
+                else -> "— Olá! Esta é a voz escolhida para os diálogos da tradução."
+            }
+        } else {
+            when (com.example.engine.TranslationVoiceResolver.languageCodeFromLabel(prefs.translationTargetLang)) {
+                "en" -> "Hello! This is the voice selected for reading translations."
+                "es" -> "Hola, esta es la voz elegida para leer las traducciones."
+                "fr" -> "Bonjour, voici la voix choisie pour lire les traductions."
+                "de" -> "Hallo, dies ist die ausgewählte Stimme für Übersetzungen."
+                "it" -> "Ciao, questa è la voce scelta per leggere le traduzioni."
+                else -> "Olá! Esta é a voz escolhida para ler as traduções."
+            }
         }
         when {
             prefs.ttsNeuralOfflineEnabled -> {
-                val neuralId = com.example.engine.TranslationVoiceResolver.resolveNeuralVoice(
+                val narNeuralId = com.example.engine.TranslationVoiceResolver.resolveNeuralVoice(
                     autoVoice = prefs.bilingualAutoVoice,
                     manualVoiceId = prefs.translatedNeuralVoiceId,
                     fallbackNarrationVoiceId = prefs.ttsNeuralVoiceId,
                     targetLangLabel = prefs.translationTargetLang,
                     isVoiceReady = { it in neuralEngineState.value.downloadedVoiceIds }
                 )
-                ttsManager.speakPreviewText(sample, overrideNeuralVoiceId = neuralId)
+                val targetNeuralId = if (isDialogue) {
+                    com.example.engine.TranslationVoiceResolver.resolveNeuralDialogueVoice(
+                        autoVoice = prefs.bilingualAutoVoice,
+                        dialogueEnabled = true,
+                        manualDialogueVoiceId = prefs.translatedNeuralDialogueVoiceId,
+                        fallbackDialogueVoiceId = prefs.ttsNeuralDialogueVoiceId,
+                        effectiveNarrationVoiceId = narNeuralId,
+                        targetLangLabel = prefs.translationTargetLang,
+                        isVoiceReady = { it in neuralEngineState.value.downloadedVoiceIds }
+                    )
+                } else {
+                    narNeuralId
+                }
+                ttsManager.speakPreviewText(sample, overrideNeuralVoiceId = targetNeuralId)
             }
             prefs.ttsUseMicrosoftOnline -> {
-                val msVoice = com.example.engine.TranslationVoiceResolver.resolveMsVoice(
+                val narMsVoice = com.example.engine.TranslationVoiceResolver.resolveMsVoice(
                     autoVoice = prefs.bilingualAutoVoice,
                     manualVoiceShortName = prefs.translatedMsVoiceShortName,
                     fallbackNarrationVoice = prefs.msNarrationVoiceShortName,
                     targetLangLabel = prefs.translationTargetLang,
                     availableVoices = ttsManager.state.value.availableMsVoices
                 )
-                ttsManager.speakPreviewText(sample, overrideMsVoice = msVoice)
+                val targetMsVoice = if (isDialogue) {
+                    com.example.engine.TranslationVoiceResolver.resolveMsDialogueVoice(
+                        autoVoice = prefs.bilingualAutoVoice,
+                        dialogueEnabled = true,
+                        manualDialogueShortName = prefs.translatedMsDialogueVoiceShortName,
+                        fallbackDialogueVoice = prefs.msDialogueVoiceShortName,
+                        effectiveNarrationVoice = narMsVoice,
+                        targetLangLabel = prefs.translationTargetLang,
+                        availableVoices = ttsManager.state.value.availableMsVoices
+                    )
+                } else {
+                    narMsVoice
+                }
+                ttsManager.speakPreviewText(sample, overrideMsVoice = targetMsVoice)
             }
             else -> {
-                val androidVoice = if (!prefs.bilingualAutoVoice && prefs.translatedAndroidVoiceName.isNotBlank()) {
-                    prefs.translatedAndroidVoiceName
+                val androidVoice = if (isDialogue) {
+                    if (!prefs.bilingualAutoVoice && prefs.translatedAndroidDialogueVoiceName.isNotBlank()) {
+                        prefs.translatedAndroidDialogueVoiceName
+                    } else {
+                        prefs.androidDialogueVoiceName ?: prefs.translatedAndroidVoiceName.ifBlank { prefs.ttsVoiceName }
+                    }
                 } else {
-                    prefs.ttsVoiceName
+                    if (!prefs.bilingualAutoVoice && prefs.translatedAndroidVoiceName.isNotBlank()) {
+                        prefs.translatedAndroidVoiceName
+                    } else {
+                        prefs.ttsVoiceName
+                    }
                 }
                 ttsManager.speakPreviewText(sample, overrideAndroidVoice = androidVoice)
             }

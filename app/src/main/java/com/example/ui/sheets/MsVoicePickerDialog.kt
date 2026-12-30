@@ -49,10 +49,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.ui.platform.testTag
 import com.example.data.local.ReaderPreferences
 import com.example.engine.AudioPlaybackUiState
@@ -379,13 +381,18 @@ fun AndroidVoicePickerBottomSheet(
 
 data class TranslationVoiceActions(
     val onAutoVoiceChange: (Boolean) -> Unit = {},
+    val onDialogueVoiceEnabledChange: (Boolean) -> Unit = {},
     val onSelectMsVoice: (String) -> Unit = {},
     val onSelectAndroidVoice: (String) -> Unit = {},
     val onSelectNeuralVoice: (String) -> Unit = {},
+    val onSelectMsDialogueVoice: (String) -> Unit = {},
+    val onSelectAndroidDialogueVoice: (String) -> Unit = {},
+    val onSelectNeuralDialogueVoice: (String) -> Unit = {},
     val onRefreshMsVoices: () -> Unit = {},
     val onPreviewMsVoice: (shortName: String, displayName: String) -> Unit = { _, _ -> },
     val onPreviewNeuralVoice: (voiceId: String, displayName: String) -> Unit = { _, _ -> },
     val onPreviewTranslationVoice: () -> Unit = {},
+    val onPreviewTranslationDialogueVoice: () -> Unit = {},
     val readyNeuralVoiceIds: Set<String> = emptySet()
 )
 
@@ -543,6 +550,9 @@ fun TranslationVoiceSelectorSection(
     var showMsPicker by remember { mutableStateOf(false) }
     var showNeuralPicker by remember { mutableStateOf(false) }
     var showAndroidPicker by remember { mutableStateOf(false) }
+    var showMsDialoguePicker by remember { mutableStateOf(false) }
+    var showNeuralDialoguePicker by remember { mutableStateOf(false) }
+    var showAndroidDialoguePicker by remember { mutableStateOf(false) }
 
     val isNeuralMode = preferences.ttsNeuralOfflineEnabled
     val isMsOnlineMode = !isNeuralMode && preferences.ttsUseMicrosoftOnline
@@ -552,6 +562,14 @@ fun TranslationVoiceSelectorSection(
             isNeuralMode -> showNeuralPicker = true
             isMsOnlineMode -> showMsPicker = true
             else -> showAndroidPicker = true
+        }
+    }
+
+    val openDialoguePickerForCurrentEngine: () -> Unit = {
+        when {
+            isNeuralMode -> showNeuralDialoguePicker = true
+            isMsOnlineMode -> showMsDialoguePicker = true
+            else -> showAndroidDialoguePicker = true
         }
     }
 
@@ -586,6 +604,34 @@ fun TranslationVoiceSelectorSection(
             voice?.let { "${it.localeLabel} • ${it.name}" }
                 ?: vn.takeIf { it.isNotBlank() }
                 ?: "Mesma da narração principal — toque para escolher"
+        }
+    }
+
+    val chosenDialogueVoiceSummary = when {
+        isNeuralMode -> {
+            val id = preferences.translatedNeuralDialogueVoiceId
+            val preset = id.takeIf { it.isNotBlank() }?.let { OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(it) }
+            preset?.let { "${it.displayName} (${it.gender}) • ${it.languageLabelPt}" }
+                ?: id.takeIf { it.isNotBlank() }
+                ?: "Automática em ${preferences.translationTargetLang} — toque para escolher"
+        }
+        isMsOnlineMode -> {
+            val sn = preferences.translatedMsDialogueVoiceShortName
+            val voice = sn.takeIf { it.isNotBlank() }?.let { target ->
+                audioState.availableMsVoices.firstOrNull { it.shortName == target }
+            }
+            voice?.let { "${it.displayName} (${it.gender}) • ${it.languageLabelPt}" }
+                ?: sn.takeIf { it.isNotBlank() }
+                ?: "Automática em ${preferences.translationTargetLang} — toque para escolher"
+        }
+        else -> {
+            val vn = preferences.translatedAndroidDialogueVoiceName
+            val voice = vn.takeIf { it.isNotBlank() }?.let { target ->
+                audioState.availableVoices.firstOrNull { it.name == target }
+            }
+            voice?.let { "${it.localeLabel} • ${it.name}" }
+                ?: vn.takeIf { it.isNotBlank() }
+                ?: "Automática / Diálogo padrão — toque para escolher"
         }
     }
 
@@ -641,10 +687,50 @@ fun TranslationVoiceSelectorSection(
 
         if (preferences.bilingualAutoVoice) {
             Text(
-                text = "Seleciona automaticamente uma voz em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue). Toque em \"Escolher voz\" para definir outra manualmente.",
+                text = if (preferences.translatedDialogueVoiceEnabled) {
+                    "Seleciona automaticamente vozes de narração e diálogo em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue)."
+                } else {
+                    "Seleciona automaticamente uma voz em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue). Toque em \"Escolher voz\" para definir manualmente."
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.onSurfaceVariant
             )
+            Surface(
+                color = theme.glassSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, theme.glassBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { actions.onDialogueVoiceEnabledChange(!preferences.translatedDialogueVoiceEnabled) }
+                    .testTag("${tagPrefix}_dialogue_switch_auto")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Voz separada para Diálogos",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = theme.onSurface
+                        )
+                        Text(
+                            text = "Usa 2ª voz nas falas traduzidas entre aspas ou travessão",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.translatedDialogueVoiceEnabled,
+                        onCheckedChange = actions.onDialogueVoiceEnabledChange
+                    )
+                }
+            }
         } else {
             Surface(
                 color = theme.glassSurface,
@@ -657,7 +743,7 @@ fun TranslationVoiceSelectorSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Voz escolhida ($engineLabel)",
+                        text = "Narração da Tradução ($engineLabel)",
                         style = MaterialTheme.typography.labelMedium,
                         color = theme.primary
                     )
@@ -701,6 +787,85 @@ fun TranslationVoiceSelectorSection(
                             Text("Testar")
                         }
                     }
+
+                    HorizontalDivider(color = theme.outline.copy(alpha = 0.2f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { actions.onDialogueVoiceEnabledChange(!preferences.translatedDialogueVoiceEnabled) }
+                            .padding(vertical = 2.dp)
+                            .testTag("${tagPrefix}_dialogue_switch"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Voz separada para Diálogos",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = theme.onSurface
+                            )
+                            Text(
+                                text = "2ª voz para falas entre aspas ou travessão na tradução",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.translatedDialogueVoiceEnabled,
+                            onCheckedChange = actions.onDialogueVoiceEnabledChange
+                        )
+                    }
+
+                    if (preferences.translatedDialogueVoiceEnabled) {
+                        Text(
+                            text = "Diálogos da Tradução ($engineLabel)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.primary
+                        )
+                        Text(
+                            text = chosenDialogueVoiceSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = theme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = openDialoguePickerForCurrentEngine,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("${tagPrefix}_pick_dialogue_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(scaledIconSize(16.dp))
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Voz Diálogos...", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = actions.onPreviewTranslationDialogueVoice,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("${tagPrefix}_preview_dialogue_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(scaledIconSize(16.dp))
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Testar")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -708,7 +873,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showMsPicker) {
         MsVoicePickerBottomSheet(
-            title = "Voz da Tradução (Rust Native)",
+            title = "Narração da Tradução (Rust Native)",
             voices = audioState.availableMsVoices,
             selectedShortName = preferences.translatedMsVoiceShortName.ifBlank { preferences.msNarrationVoiceShortName },
             isLoading = audioState.isMsVoicesLoading,
@@ -721,7 +886,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showNeuralPicker) {
         NeuralTranslationVoicePickerBottomSheet(
-            title = "Voz da Tradução (Neural Offline)",
+            title = "Narração da Tradução (Neural Offline)",
             selectedVoiceId = preferences.translatedNeuralVoiceId.ifBlank { preferences.ttsNeuralVoiceId },
             readyVoiceIds = actions.readyNeuralVoiceIds,
             onPreviewVoice = actions.onPreviewNeuralVoice,
@@ -732,13 +897,51 @@ fun TranslationVoiceSelectorSection(
 
     if (showAndroidPicker) {
         AndroidVoicePickerBottomSheet(
-            title = "Voz da Tradução (Android)",
+            title = "Narração da Tradução (Android)",
             voices = audioState.availableVoices,
             selectedVoiceName = preferences.translatedAndroidVoiceName.ifBlank {
                 preferences.ttsVoiceName ?: audioState.activeVoiceName.orEmpty()
             },
             onSelectVoice = { voice -> actions.onSelectAndroidVoice(voice.name) },
             onDismiss = { showAndroidPicker = false }
+        )
+    }
+
+    if (showMsDialoguePicker) {
+        MsVoicePickerBottomSheet(
+            title = "Diálogos da Tradução (Rust Native)",
+            voices = audioState.availableMsVoices,
+            selectedShortName = preferences.translatedMsDialogueVoiceShortName.ifBlank { preferences.msDialogueVoiceShortName },
+            isLoading = audioState.isMsVoicesLoading,
+            onRefreshVoices = actions.onRefreshMsVoices,
+            onPreviewVoice = { voice -> actions.onPreviewMsVoice(voice.shortName, voice.displayName) },
+            onSelectVoice = { voice -> actions.onSelectMsDialogueVoice(voice.shortName) },
+            onDismiss = { showMsDialoguePicker = false }
+        )
+    }
+
+    if (showNeuralDialoguePicker) {
+        NeuralTranslationVoicePickerBottomSheet(
+            title = "Diálogos da Tradução (Neural Offline)",
+            selectedVoiceId = preferences.translatedNeuralDialogueVoiceId.ifBlank {
+                preferences.ttsNeuralDialogueVoiceId ?: preferences.ttsNeuralVoiceId
+            },
+            readyVoiceIds = actions.readyNeuralVoiceIds,
+            onPreviewVoice = actions.onPreviewNeuralVoice,
+            onSelectVoice = actions.onSelectNeuralDialogueVoice,
+            onDismiss = { showNeuralDialoguePicker = false }
+        )
+    }
+
+    if (showAndroidDialoguePicker) {
+        AndroidVoicePickerBottomSheet(
+            title = "Diálogos da Tradução (Android)",
+            voices = audioState.availableVoices,
+            selectedVoiceName = preferences.translatedAndroidDialogueVoiceName.ifBlank {
+                preferences.androidDialogueVoiceName ?: preferences.ttsVoiceName ?: audioState.activeVoiceName.orEmpty()
+            },
+            onSelectVoice = { voice -> actions.onSelectAndroidDialogueVoice(voice.name) },
+            onDismiss = { showAndroidDialoguePicker = false }
         )
     }
 }

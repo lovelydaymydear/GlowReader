@@ -558,13 +558,18 @@ private fun LuminaMainShell(
     val translationActions = remember(neuralEngineState.downloadedVoiceIds) {
         TranslationVoiceActions(
             onAutoVoiceChange = viewModel::setBilingualAutoVoice,
+            onDialogueVoiceEnabledChange = viewModel::setTranslatedDialogueVoiceEnabled,
             onSelectMsVoice = viewModel::setTranslatedMsVoice,
             onSelectAndroidVoice = viewModel::setTranslatedAndroidVoice,
             onSelectNeuralVoice = viewModel::setTranslatedNeuralVoice,
+            onSelectMsDialogueVoice = viewModel::setTranslatedMsDialogueVoice,
+            onSelectAndroidDialogueVoice = viewModel::setTranslatedAndroidDialogueVoice,
+            onSelectNeuralDialogueVoice = viewModel::setTranslatedNeuralDialogueVoice,
             onRefreshMsVoices = viewModel::refreshMicrosoftVoices,
             onPreviewMsVoice = viewModel::previewMsVoice,
             onPreviewNeuralVoice = viewModel::previewNeuralVoice,
-            onPreviewTranslationVoice = viewModel::previewTranslationVoice,
+            onPreviewTranslationVoice = { viewModel.previewTranslationVoice(false) },
+            onPreviewTranslationDialogueVoice = { viewModel.previewTranslationVoice(true) },
             readyNeuralVoiceIds = neuralEngineState.downloadedVoiceIds
         )
     }

@@ -200,6 +200,108 @@ internal object TranslationVoiceResolver {
         }?.id
         return readyMatch ?: cleanFallback
     }
+
+    fun defaultMsDialogueVoiceForLanguage(langCode: String): String = when (langCode.lowercase()) {
+        "pt" -> "pt-BR-AntonioNeural"
+        "en" -> "en-US-GuyNeural"
+        "es" -> "es-ES-AlvaroNeural"
+        "fr" -> "fr-FR-HenriNeural"
+        "de" -> "de-DE-ConradNeural"
+        "it" -> "it-IT-DiegoNeural"
+        "ja" -> "ja-JP-KeitaNeural"
+        "zh" -> "zh-CN-YunxiNeural"
+        "ko" -> "ko-KR-InJoonNeural"
+        "ru" -> "ru-RU-DmitryNeural"
+        else -> "pt-BR-AntonioNeural"
+    }
+
+    fun resolveMsDialogueVoice(
+        autoVoice: Boolean,
+        dialogueEnabled: Boolean,
+        manualDialogueShortName: String?,
+        fallbackDialogueVoice: String,
+        effectiveNarrationVoice: String,
+        targetLangLabel: String,
+        availableVoices: List<MsNeuralVoice> = emptyList(),
+        textHint: String? = null
+    ): String {
+        val cleanNarration = effectiveNarrationVoice.ifBlank { "pt-BR-FranciscaNeural" }
+        if (!dialogueEnabled) return cleanNarration
+        val cleanManual = manualDialogueShortName?.trim()?.takeIf { it.isNotEmpty() }
+        if (!autoVoice && cleanManual != null) {
+            return cleanManual
+        }
+        val langCode = detectLanguageFromTextOrFallback(textHint, targetLangLabel)
+        val cleanFallback = fallbackDialogueVoice.trim()
+        val fallbackMatchesLang = cleanFallback.isNotEmpty() && (
+            cleanFallback.contains("Multilingual", ignoreCase = true) ||
+                cleanFallback.substringBefore('-').equals(langCode, ignoreCase = true)
+            )
+        if (fallbackMatchesLang && !cleanFallback.equals(cleanNarration, ignoreCase = true)) {
+            return cleanFallback
+        }
+        val narGender = availableVoices.firstOrNull {
+            it.shortName.equals(cleanNarration, ignoreCase = true)
+        }?.gender
+        val langCandidates = availableVoices.filter { v ->
+            v.shortName.substringBefore('-').equals(langCode, ignoreCase = true) &&
+                !v.shortName.equals(cleanNarration, ignoreCase = true)
+        }
+        val pickedCandidate = if (!narGender.isNullOrBlank()) {
+            langCandidates.firstOrNull { !it.gender.equals(narGender, ignoreCase = true) }
+                ?: langCandidates.firstOrNull()
+        } else {
+            langCandidates.firstOrNull()
+        }
+        if (pickedCandidate != null) return pickedCandidate.shortName
+
+        val defaultDia = defaultMsDialogueVoiceForLanguage(langCode)
+        if (!defaultDia.equals(cleanNarration, ignoreCase = true)) return defaultDia
+        val defaultNar = defaultMsVoiceForLanguage(langCode)
+        if (!defaultNar.equals(cleanNarration, ignoreCase = true)) return defaultNar
+        return cleanFallback.ifBlank { cleanNarration }
+    }
+
+    fun resolveNeuralDialogueVoice(
+        autoVoice: Boolean,
+        dialogueEnabled: Boolean,
+        manualDialogueVoiceId: String?,
+        fallbackDialogueVoiceId: String?,
+        effectiveNarrationVoiceId: String,
+        targetLangLabel: String,
+        isVoiceReady: (String) -> Boolean,
+        textHint: String? = null
+    ): String {
+        val cleanNarration = effectiveNarrationVoiceId.ifBlank { "paradee:pf_dora" }
+        if (!dialogueEnabled) return cleanNarration
+        val cleanManual = manualDialogueVoiceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (!autoVoice && cleanManual != null) {
+            return cleanManual
+        }
+        val langCode = detectLanguageFromTextOrFallback(textHint, targetLangLabel)
+        val cleanFallback = fallbackDialogueVoiceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanFallback != null && !cleanFallback.equals(cleanNarration, ignoreCase = true)) {
+            val preset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(cleanFallback)
+            if (preset?.languageCode?.substringBefore('-').equals(langCode, ignoreCase = true) &&
+                isVoiceReady(cleanFallback)
+            ) {
+                return cleanFallback
+            }
+        }
+        val narPreset = OfflineNeuralVoiceCatalog.resolveVoiceOrLegacy(cleanNarration)
+        val candidates = OfflineNeuralVoiceCatalog.ALL_VOICES.filter { preset ->
+            preset.languageCode.substringBefore('-').equals(langCode, ignoreCase = true) &&
+                !preset.id.equals(cleanNarration, ignoreCase = true) &&
+                isVoiceReady(preset.id)
+        }
+        val picked = if (narPreset != null) {
+            candidates.firstOrNull { !it.gender.equals(narPreset.gender, ignoreCase = true) }
+                ?: candidates.firstOrNull()
+        } else {
+            candidates.firstOrNull()
+        }
+        return picked?.id ?: cleanNarration
+    }
 }
 
 data class AudioPlaybackUiState(
@@ -443,6 +545,10 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var translatedMsVoice: String? = null
     @Volatile private var translatedAndroidVoice: String? = null
     @Volatile private var translatedNeuralVoice: String? = null
+    @Volatile private var translatedDialogueVoiceEnabled: Boolean = false
+    @Volatile private var translatedMsDialogueVoice: String? = null
+    @Volatile private var translatedAndroidDialogueVoice: String? = null
+    @Volatile private var translatedNeuralDialogueVoice: String? = null
     @Volatile private var isTranslationTrackActive: Boolean = false
     @Volatile private var currentTranslationTargetLang: String = "Português"
 
@@ -884,32 +990,55 @@ class TtsAudiobookManager(context: Context) {
         return tuned
     }
 
-    private fun androidPrefetchSessionTag(): String =
-        "android_${_state.value.activeEnginePackage.orEmpty()}_${_state.value.speechRate}_${_state.value.pitch}_${androidNarrationVoiceName.orEmpty()}_${if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"}"
+    private fun androidPrefetchSessionTag(): String {
+        val effNar = if (isTranslationTrackActive) {
+            val base = androidNarrationVoiceName ?: _state.value.activeVoiceName
+            if (!bilingualAutoVoice && !translatedAndroidVoice.isNullOrBlank()) translatedAndroidVoice.orEmpty() else base.orEmpty()
+        } else {
+            androidNarrationVoiceName.orEmpty()
+        }
+        val effDia = if (isTranslationTrackActive) {
+            if (!translatedDialogueVoiceEnabled) "OFF"
+            else if (!bilingualAutoVoice && !translatedAndroidDialogueVoice.isNullOrBlank()) translatedAndroidDialogueVoice.orEmpty()
+            else androidDialogueVoiceName.orEmpty()
+        } else {
+            if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"
+        }
+        val trackPrefix = if (isTranslationTrackActive) "trans_${currentTranslationTargetLang}_" else ""
+        return "android_${trackPrefix}${_state.value.activeEnginePackage.orEmpty()}_${_state.value.speechRate}_${_state.value.pitch}_${effNar}_${effDia}"
+    }
 
     private fun neuralPrefetchSessionTag(): String {
         val effNarration = resolveEffectiveNeuralNarrationVoice(isTranslationTrackActive)
-        val effDialogue = if (isTranslationTrackActive && !bilingualAutoVoice && !translatedNeuralVoice.isNullOrBlank()) {
-            "OFF"
+        val effDialogue = if (isTranslationTrackActive) {
+            if (translatedDialogueVoiceEnabled) {
+                resolveEffectiveNeuralDialogueVoice(isTranslation = true, narrationVoice = effNarration).orEmpty()
+            } else {
+                "OFF"
+            }
         } else if (dialogueVoiceEnabled) {
             neuralDialogueVoiceId.orEmpty()
         } else {
             "OFF"
         }
-        val trackPrefix = if (isTranslationTrackActive) "trans_" else ""
+        val trackPrefix = if (isTranslationTrackActive) "trans_${currentTranslationTargetLang}_" else ""
         return "neural_v2_${trackPrefix}${_state.value.speechRate}_${_state.value.pitch}_${effNarration}_${effDialogue}_${voiceQuality.name}_${expressiveness.name}_${sentencePauseMs}"
     }
 
     private fun nativePrefetchSessionTag(): String {
         val effNarration = resolveEffectiveMsNarrationVoice(isTranslationTrackActive)
-        val effDialogue = if (isTranslationTrackActive && !bilingualAutoVoice && !translatedMsVoice.isNullOrBlank()) {
-            "OFF"
+        val effDialogue = if (isTranslationTrackActive) {
+            if (translatedDialogueVoiceEnabled) {
+                resolveEffectiveMsDialogueVoice(isTranslation = true, narrationVoice = effNarration)
+            } else {
+                "OFF"
+            }
         } else if (dialogueVoiceEnabled) {
             msDialogueVoice
         } else {
             "OFF"
         }
-        val trackPrefix = if (isTranslationTrackActive) "trans_" else ""
+        val trackPrefix = if (isTranslationTrackActive) "trans_${currentTranslationTargetLang}_" else ""
         return "online_${trackPrefix}${ttsOnlineBackend}_${_state.value.speechRate}_${_state.value.pitch}_${effNarration}_${effDialogue}"
     }
 
@@ -1132,9 +1261,12 @@ class TtsAudiobookManager(context: Context) {
         val rulesSnapshot = pronunciationRules
         val epochSnapshot = voiceConfigEpoch.get()
         val msNarrationSnapshot = resolveEffectiveMsNarrationVoice(isTranslationTrackActive)
-        val msDialogueSnapshot = msDialogueVoice
-        val dialogueEnabledSnapshot = dialogueVoiceEnabled &&
-            !(isTranslationTrackActive && !bilingualAutoVoice && !translatedMsVoice.isNullOrBlank())
+        val dialogueEnabledSnapshot = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled
+        val msDialogueSnapshot = if (isTranslationTrackActive) {
+            resolveEffectiveMsDialogueVoice(isTranslation = true, narrationVoice = msNarrationSnapshot)
+        } else {
+            msDialogueVoice
+        }
 
         chapterPrefetchCoordinator.startOrAdvance(
             chapterId = chapterId,
@@ -1564,34 +1696,62 @@ class TtsAudiobookManager(context: Context) {
         autoVoice: Boolean,
         translatedMsVoiceShortName: String,
         translatedAndroidVoiceName: String,
-        translatedNeuralVoiceId: String = ""
+        translatedNeuralVoiceId: String = "",
+        translatedDialogueEnabled: Boolean = dialogueVoiceEnabled,
+        translatedMsDialogueVoiceShortName: String = "",
+        translatedAndroidDialogueVoiceName: String = "",
+        translatedNeuralDialogueVoiceId: String = ""
     ) {
         val cleanMs = translatedMsVoiceShortName.trim().takeIf { it.isNotEmpty() }
         val cleanAndroid = translatedAndroidVoiceName.trim().takeIf { it.isNotEmpty() }
         val cleanNeural = translatedNeuralVoiceId.trim().takeIf { it.isNotEmpty() }
+        val cleanMsDia = translatedMsDialogueVoiceShortName.trim().takeIf { it.isNotEmpty() }
+        val cleanAndroidDia = translatedAndroidDialogueVoiceName.trim().takeIf { it.isNotEmpty() }
+        val cleanNeuralDia = translatedNeuralDialogueVoiceId.trim().takeIf { it.isNotEmpty() }
         val changed = bilingualAutoVoice != autoVoice ||
             translatedMsVoice != cleanMs ||
             translatedAndroidVoice != cleanAndroid ||
-            translatedNeuralVoice != cleanNeural
+            translatedNeuralVoice != cleanNeural ||
+            translatedDialogueVoiceEnabled != translatedDialogueEnabled ||
+            translatedMsDialogueVoice != cleanMsDia ||
+            translatedAndroidDialogueVoice != cleanAndroidDia ||
+            translatedNeuralDialogueVoice != cleanNeuralDia
+        val dialogueChanged = translatedDialogueVoiceEnabled != translatedDialogueEnabled ||
+            translatedMsDialogueVoice != cleanMsDia ||
+            translatedAndroidDialogueVoice != cleanAndroidDia ||
+            translatedNeuralDialogueVoice != cleanNeuralDia
         bilingualAutoVoice = autoVoice
         translatedMsVoice = cleanMs
         translatedAndroidVoice = cleanAndroid
         translatedNeuralVoice = cleanNeural
+        translatedDialogueVoiceEnabled = translatedDialogueEnabled
+        translatedMsDialogueVoice = cleanMsDia
+        translatedAndroidDialogueVoice = cleanAndroidDia
+        translatedNeuralDialogueVoice = cleanNeuralDia
         if (changed) {
             voiceConfigEpoch.incrementAndGet()
             clearNativePrefetchCache()
             prefetchedMsSegments.clear()
             if (_state.value.isPlaying && (isTranslationTrackActive || isBilingualActive)) {
                 val curChId = _state.value.activeChapterId
+                val curOffset = resolveActiveCharOffset()
                 val segIdx = _state.value.currentSegmentIndex
                 if (!curChId.isNullOrBlank()) {
                     if (isBilingualActive) {
                         val curPhase = _state.value.activeBilingualPhase ?: "ORIGINAL"
                         playBilingualSegment(curChId, segIdx, curPhase)
                     } else {
-                        playLiveTtsFromSegment(curChId, segIdx)
+                        if (dialogueChanged && currentText.isNotBlank()) {
+                            resegmentCurrentChapter()
+                            val newSegIdx = findSegmentIndexForCharOffset(curOffset)
+                            playLiveTtsFromSegment(curChId, newSegIdx)
+                        } else {
+                            playLiveTtsFromSegment(curChId, segIdx)
+                        }
                     }
                 }
+            } else if (isTranslationTrackActive && dialogueChanged && currentText.isNotBlank()) {
+                resegmentCurrentChapter()
             }
         }
     }
@@ -2145,11 +2305,30 @@ class TtsAudiobookManager(context: Context) {
         )
     }
 
+    private fun resolveEffectiveNeuralDialogueVoice(
+        isTranslation: Boolean = isTranslationTrackActive,
+        narrationVoice: String = resolveEffectiveNeuralNarrationVoice(isTranslation),
+        textHint: String? = null
+    ): String? = if (!isTranslation) {
+        neuralDialogueVoiceId
+    } else {
+        TranslationVoiceResolver.resolveNeuralDialogueVoice(
+            autoVoice = bilingualAutoVoice,
+            dialogueEnabled = translatedDialogueVoiceEnabled,
+            manualDialogueVoiceId = translatedNeuralDialogueVoice,
+            fallbackDialogueVoiceId = neuralDialogueVoiceId,
+            effectiveNarrationVoiceId = narrationVoice,
+            targetLangLabel = currentTranslationTargetLang,
+            isVoiceReady = { id -> neuralEngine.isVoiceReadyForSynthesis(id) },
+            textHint = textHint
+        )
+    }
+
     private fun resolveNeuralVoiceForSegment(
         segment: SegmentRange,
-        dialogueEnabled: Boolean = dialogueVoiceEnabled && !(isTranslationTrackActive && !bilingualAutoVoice && !translatedNeuralVoice.isNullOrBlank()),
+        dialogueEnabled: Boolean = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled,
         narrationVoice: String = resolveEffectiveNeuralNarrationVoice(isTranslationTrackActive),
-        dialogueVoice: String? = neuralDialogueVoiceId
+        dialogueVoice: String? = resolveEffectiveNeuralDialogueVoice(isTranslationTrackActive, narrationVoice)
     ): String =
         if (dialogueEnabled && segment.isDialogue && !dialogueVoice.isNullOrBlank()) {
             dialogueVoice
@@ -2279,11 +2458,30 @@ class TtsAudiobookManager(context: Context) {
         )
     }
 
+    private fun resolveEffectiveMsDialogueVoice(
+        isTranslation: Boolean = isTranslationTrackActive,
+        narrationVoice: String = resolveEffectiveMsNarrationVoice(isTranslation),
+        textHint: String? = null
+    ): String = if (!isTranslation) {
+        msDialogueVoice
+    } else {
+        TranslationVoiceResolver.resolveMsDialogueVoice(
+            autoVoice = bilingualAutoVoice,
+            dialogueEnabled = translatedDialogueVoiceEnabled,
+            manualDialogueShortName = translatedMsDialogueVoice,
+            fallbackDialogueVoice = msDialogueVoice,
+            effectiveNarrationVoice = narrationVoice,
+            targetLangLabel = currentTranslationTargetLang,
+            availableVoices = _state.value.availableMsVoices,
+            textHint = textHint
+        )
+    }
+
     private fun resolveMsVoiceForSegment(
         segment: SegmentRange,
-        dialogueEnabled: Boolean = dialogueVoiceEnabled && !(isTranslationTrackActive && !bilingualAutoVoice && !translatedMsVoice.isNullOrBlank()),
+        dialogueEnabled: Boolean = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled,
         narrationVoice: String = resolveEffectiveMsNarrationVoice(isTranslationTrackActive),
-        dialogueVoice: String = msDialogueVoice
+        dialogueVoice: String = resolveEffectiveMsDialogueVoice(isTranslationTrackActive, narrationVoice)
     ): String =
         if (dialogueEnabled && segment.isDialogue && dialogueVoice.isNotBlank()) {
             dialogueVoice
@@ -2361,6 +2559,35 @@ class TtsAudiobookManager(context: Context) {
         return altVoice?.name ?: baseVoice
     }
 
+    private fun resolveEffectiveAndroidDialogueVoice(
+        engine: TextToSpeech,
+        isTranslation: Boolean = isTranslationTrackActive,
+        narrationVoice: String? = resolveEffectiveAndroidNarrationVoice(engine, isTranslation),
+        textHint: String? = null
+    ): String? {
+        if (!isTranslation) return androidDialogueVoiceName
+        if (!translatedDialogueVoiceEnabled) return null
+        val cleanManual = translatedAndroidDialogueVoice?.trim()?.takeIf { it.isNotEmpty() }
+        if (!bilingualAutoVoice && cleanManual != null) {
+            return cleanManual
+        }
+        val langCode = TranslationVoiceResolver.detectLanguageFromTextOrFallback(textHint, currentTranslationTargetLang)
+        val fallbackDia = androidDialogueVoiceName
+        val fallbackVoiceObj = fallbackDia?.let { findMatchingAndroidVoice(engine, it) }
+        if (fallbackVoiceObj != null &&
+            fallbackVoiceObj.locale?.language.equals(langCode, ignoreCase = true) &&
+            !fallbackVoiceObj.name.equals(narrationVoice, ignoreCase = true)
+        ) {
+            return fallbackVoiceObj.name
+        }
+        val voices = runCatching { engine.voices.orEmpty().filterNotNull() }.getOrDefault(emptyList())
+        val langMatch = voices.firstOrNull {
+            it.locale?.language.equals(langCode, ignoreCase = true) &&
+                !it.name.equals(narrationVoice, ignoreCase = true)
+        }
+        return langMatch?.name ?: fallbackDia
+    }
+
     private fun applyAndroidVoiceForRole(
         engine: TextToSpeech,
         isDialogue: Boolean,
@@ -2369,10 +2596,17 @@ class TtsAudiobookManager(context: Context) {
         dialogueVoiceOverride: String? = null,
         dialogueEnabledOverride: Boolean? = null
     ) {
-        val isManualTransOverride = isTranslationTrackActive && !bilingualAutoVoice && !translatedAndroidVoice.isNullOrBlank()
         val narrationVoice = narrationVoiceOverride ?: resolveEffectiveAndroidNarrationVoice(engine, isTranslationTrackActive)
-        val effDialogueEnabled = dialogueEnabledOverride ?: (dialogueVoiceEnabled && !isManualTransOverride)
-        val effDialogueVoice = dialogueVoiceOverride ?: androidDialogueVoiceName
+        val effDialogueEnabled = dialogueEnabledOverride ?: if (isTranslationTrackActive) {
+            translatedDialogueVoiceEnabled
+        } else {
+            dialogueVoiceEnabled
+        }
+        val effDialogueVoice = dialogueVoiceOverride ?: resolveEffectiveAndroidDialogueVoice(
+            engine = engine,
+            isTranslation = isTranslationTrackActive,
+            narrationVoice = narrationVoice
+        )
         val targetName = if (effDialogueEnabled && isDialogue && !effDialogueVoice.isNullOrBlank()) {
             effDialogueVoice
         } else {
@@ -3861,7 +4095,7 @@ class TtsAudiobookManager(context: Context) {
         isTranslationTrackActive = false
         currentTranslationTargetLang = translationTargetLang
         prepareChapter(chapterId, originalText, mediaRanges, normalizedRestricted)
-        val fullTransSegs = segmentText(translatedText)
+        val fullTransSegs = segmentText(translatedText, forTranslation = true)
         currentTranslatedSegments = if (normalizedRestricted.isEmpty()) {
             fullTransSegs
         } else {
@@ -5125,9 +5359,21 @@ class TtsAudiobookManager(context: Context) {
         val epochSnapshot = voiceConfigEpoch.get()
         val rateSnapshot = _state.value.speechRate
         val pitchSnapshot = _state.value.pitch
-        val narrationVoiceSnapshot = androidNarrationVoiceName ?: _state.value.activeVoiceName
-        val dialogueVoiceSnapshot = androidDialogueVoiceName
-        val dialogueEnabledSnapshot = dialogueVoiceEnabled
+        val narrationVoiceSnapshot = if (isTranslationTrackActive) {
+            resolveEffectiveAndroidNarrationVoice(engine, true)
+        } else {
+            androidNarrationVoiceName ?: _state.value.activeVoiceName
+        }
+        val dialogueEnabledSnapshot = if (isTranslationTrackActive) {
+            translatedDialogueVoiceEnabled
+        } else {
+            dialogueVoiceEnabled
+        }
+        val dialogueVoiceSnapshot = if (isTranslationTrackActive) {
+            resolveEffectiveAndroidDialogueVoice(engine, true, narrationVoiceSnapshot)
+        } else {
+            androidDialogueVoiceName
+        }
 
         chapterPrefetchCoordinator.startOrAdvance(
             chapterId = chapterId,
@@ -5792,9 +6038,15 @@ class TtsAudiobookManager(context: Context) {
         val rulesSnapshot = pronunciationRules
         val epochSnapshot = voiceConfigEpoch.get()
         val narrationVoiceSnapshot = resolveEffectiveNeuralNarrationVoice(isTranslationTrackActive)
-        val dialogueVoiceSnapshot = neuralDialogueVoiceId
-        val dialogueEnabledSnapshot = dialogueVoiceEnabled &&
-            !(isTranslationTrackActive && !bilingualAutoVoice && !translatedNeuralVoice.isNullOrBlank())
+        val dialogueEnabledSnapshot = if (isTranslationTrackActive) {
+            translatedDialogueVoiceEnabled
+        } else {
+            dialogueVoiceEnabled
+        }
+        val dialogueVoiceSnapshot = resolveEffectiveNeuralDialogueVoice(
+            isTranslation = isTranslationTrackActive,
+            narrationVoice = narrationVoiceSnapshot
+        )
 
         chapterPrefetchCoordinator.startOrAdvance(
             chapterId = chapterId,
@@ -6503,9 +6755,13 @@ class TtsAudiobookManager(context: Context) {
         val engine = tts ?: return false
         val currentSeg = currentSegments.getOrNull(nextSegIdx - 1)
         val nextSeg = currentSegments.getOrNull(nextSegIdx) ?: return false
-        if (dialogueVoiceEnabled && !androidDialogueVoiceName.isNullOrBlank() &&
-            currentSeg != null && currentSeg.isDialogue != nextSeg.isDialogue
-        ) {
+        val effDialogueEnabled = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled
+        val hasEffDiaVoice = if (isTranslationTrackActive) {
+            effDialogueEnabled && (bilingualAutoVoice || !translatedAndroidDialogueVoice.isNullOrBlank() || !androidDialogueVoiceName.isNullOrBlank())
+        } else {
+            effDialogueEnabled && !androidDialogueVoiceName.isNullOrBlank()
+        }
+        if (hasEffDiaVoice && currentSeg != null && currentSeg.isDialogue != nextSeg.isDialogue) {
             return false
         }
         val nextId = "live_${gen}_${chapterId}_$nextSegIdx"
@@ -7438,6 +7694,7 @@ class TtsAudiobookManager(context: Context) {
             activeSpokenMapping = spokenMapping
         }
 
+        val isTransDialogue = (transSeg?.isDialogue == true) || origSeg.isDialogue
         _state.update {
             it.copy(
                 isPlaying = true,
@@ -7453,6 +7710,7 @@ class TtsAudiobookManager(context: Context) {
                 remainingDurationSec = calcRemSec,
                 activeSegmentRange = origSeg.startChar until origSeg.endChar,
                 activeWordRange = if (effectivePhase == "ORIGINAL") findFirstWordInSegment(origSeg) else null,
+                activeSegmentIsDialogue = if (effectivePhase == "TRANSLATION") isTransDialogue else origSeg.isDialogue,
                 statusMessage = null
             )
         }
@@ -7490,7 +7748,16 @@ class TtsAudiobookManager(context: Context) {
             msPlaybackJob = scope.launch {
                 val pcmBytes: ByteArray? = if (canUseNeuralPcm) {
                     val targetNeuralId = if (effectivePhase == "TRANSLATION") {
-                        resolveEffectiveNeuralNarrationVoice(isTranslation = true, textHint = transSeg?.text)
+                        val narId = resolveEffectiveNeuralNarrationVoice(isTranslation = true, textHint = transSeg?.text)
+                        if (translatedDialogueVoiceEnabled && isTransDialogue) {
+                            resolveEffectiveNeuralDialogueVoice(
+                                isTranslation = true,
+                                narrationVoice = narId,
+                                textHint = transSeg?.text
+                            ) ?: narId
+                        } else {
+                            narId
+                        }
                     } else {
                         resolveNeuralVoiceForSegment(origSeg)
                     }
@@ -7513,7 +7780,16 @@ class TtsAudiobookManager(context: Context) {
                     ).getOrNull()?.first
                 } else {
                     val targetMsVoice = if (effectivePhase == "TRANSLATION") {
-                        resolveEffectiveMsNarrationVoice(isTranslation = true, textHint = transSeg?.text)
+                        val narVoice = resolveEffectiveMsNarrationVoice(isTranslation = true, textHint = transSeg?.text)
+                        if (translatedDialogueVoiceEnabled && isTransDialogue) {
+                            resolveEffectiveMsDialogueVoice(
+                                isTranslation = true,
+                                narrationVoice = narVoice,
+                                textHint = transSeg?.text
+                            )
+                        } else {
+                            narVoice
+                        }
                     } else {
                         resolveMsVoiceForSegment(origSeg)
                     }
@@ -7603,16 +7879,26 @@ class TtsAudiobookManager(context: Context) {
         }
 
         if (effectivePhase == "TRANSLATION" && transSeg != null) {
-            val resolvedVoiceName = resolveEffectiveAndroidNarrationVoice(
+            val narVoiceName = resolveEffectiveAndroidNarrationVoice(
                 engine = engine,
                 isTranslation = true,
                 textHint = transSeg.text
             )
+            val resolvedVoiceName = if (translatedDialogueVoiceEnabled && isTransDialogue) {
+                resolveEffectiveAndroidDialogueVoice(
+                    engine = engine,
+                    isTranslation = true,
+                    narrationVoice = narVoiceName,
+                    textHint = transSeg.text
+                ) ?: narVoiceName
+            } else {
+                narVoiceName
+            }
             val chosenVoice = resolvedVoiceName?.let { findMatchingAndroidVoice(engine, it) }
             if (chosenVoice != null) {
                 runCatching { engine.voice = chosenVoice }
             } else {
-                applyAndroidVoiceForRole(engine, isDialogue = false)
+                applyAndroidVoiceForRole(engine, isDialogue = isTransDialogue)
             }
         } else {
             applyAndroidVoiceForRole(engine, isDialogue = origSeg.isDialogue)
@@ -8495,7 +8781,8 @@ class TtsAudiobookManager(context: Context) {
     fun segmentText(
         text: String,
         excludedRanges: List<IntRange> = emptyList(),
-        detectDialogue: Boolean = true
+        detectDialogue: Boolean = true,
+        forTranslation: Boolean = isTranslationTrackActive
     ): List<SegmentRange> {
         val rawSegments = buildCoalescedParagraphSegments(
             text = text,
@@ -8503,16 +8790,51 @@ class TtsAudiobookManager(context: Context) {
             softChunkChars = 320,
             hardChunkChars = 440
         )
-        val hasDistinctDialogueVoice = when {
-            useNeuralOffline ->
-                !neuralDialogueVoiceId.isNullOrBlank() && neuralDialogueVoiceId != neuralNarrationVoiceId
-            useMicrosoftOnline ->
-                msDialogueVoice.isNotBlank() && msDialogueVoice != msNarrationVoice
-            else ->
-                !androidDialogueVoiceName.isNullOrBlank() &&
-                    androidDialogueVoiceName != (androidNarrationVoiceName ?: _state.value.activeVoiceName)
+        val effDialogueEnabled = if (forTranslation) translatedDialogueVoiceEnabled else dialogueVoiceEnabled
+        val hasDistinctDialogueVoice = if (forTranslation) {
+            when {
+                useNeuralOffline -> {
+                    val nar = resolveEffectiveNeuralNarrationVoice(isTranslation = true)
+                    val dia = resolveEffectiveNeuralDialogueVoice(isTranslation = true, narrationVoice = nar)
+                    !dia.isNullOrBlank() && dia != nar
+                }
+                useMicrosoftOnline -> {
+                    val nar = resolveEffectiveMsNarrationVoice(isTranslation = true)
+                    val dia = resolveEffectiveMsDialogueVoice(isTranslation = true, narrationVoice = nar)
+                    dia.isNotBlank() && dia != nar
+                }
+                else -> {
+                    if (!bilingualAutoVoice) {
+                        val nar = translatedAndroidVoice?.takeIf { it.isNotBlank() }
+                            ?: androidNarrationVoiceName
+                            ?: _state.value.activeVoiceName
+                        val dia = translatedAndroidDialogueVoice?.takeIf { it.isNotBlank() }
+                            ?: androidDialogueVoiceName
+                        !dia.isNullOrBlank() && dia != nar
+                    } else {
+                        val engineRef = tts
+                        if (engineRef != null) {
+                            val nar = resolveEffectiveAndroidNarrationVoice(engineRef, isTranslation = true)
+                            val dia = resolveEffectiveAndroidDialogueVoice(engineRef, isTranslation = true, narrationVoice = nar)
+                            !dia.isNullOrBlank() && dia != nar
+                        } else {
+                            !androidDialogueVoiceName.isNullOrBlank()
+                        }
+                    }
+                }
+            }
+        } else {
+            when {
+                useNeuralOffline ->
+                    !neuralDialogueVoiceId.isNullOrBlank() && neuralDialogueVoiceId != neuralNarrationVoiceId
+                useMicrosoftOnline ->
+                    msDialogueVoice.isNotBlank() && msDialogueVoice != msNarrationVoice
+                else ->
+                    !androidDialogueVoiceName.isNullOrBlank() &&
+                        androidDialogueVoiceName != (androidNarrationVoiceName ?: _state.value.activeVoiceName)
+            }
         }
-        val shouldSplitDialogue = detectDialogue && dialogueVoiceEnabled && hasDistinctDialogueVoice
+        val shouldSplitDialogue = detectDialogue && effDialogueEnabled && hasDistinctDialogueVoice
         return if (shouldSplitDialogue) splitSegmentsWithDialogue(rawSegments, text) else rawSegments
     }
 

@@ -339,4 +339,103 @@ class ReaderFeaturesEnhancementsTest {
         store.setBilingualAutoVoice(true)
         assertTrue(store.preferences.first().bilingualAutoVoice)
     }
+
+    @Test
+    fun translationVoiceResolver_resolvesMsDialogueVoicesAutoAndManual() {
+        val voices = listOf(
+            MsNeuralVoice("pt-BR-FranciscaNeural", "Francisca", "pt-BR", "Português (Brasil)", "Feminino"),
+            MsNeuralVoice("pt-BR-AntonioNeural", "Antonio", "pt-BR", "Português (Brasil)", "Masculino"),
+            MsNeuralVoice("en-US-GuyNeural", "Guy", "en-US", "Inglês (EUA)", "Masculino"),
+            MsNeuralVoice("es-ES-ElviraNeural", "Elvira", "es-ES", "Espanhol (Espanha)", "Feminino")
+        )
+
+        // When dialogue voice disabled, returns narration voice
+        val disabled = TranslationVoiceResolver.resolveMsDialogueVoice(
+            autoVoice = true,
+            dialogueEnabled = false,
+            manualDialogueShortName = "pt-BR-AntonioNeural",
+            fallbackDialogueVoice = "en-US-GuyNeural",
+            effectiveNarrationVoice = "pt-BR-FranciscaNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices
+        )
+        assertEquals("pt-BR-FranciscaNeural", disabled)
+
+        // Manual mode honors chosen dialogue voice verbatim
+        val manual = TranslationVoiceResolver.resolveMsDialogueVoice(
+            autoVoice = false,
+            dialogueEnabled = true,
+            manualDialogueShortName = "es-ES-ElviraNeural",
+            fallbackDialogueVoice = "en-US-GuyNeural",
+            effectiveNarrationVoice = "pt-BR-FranciscaNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices
+        )
+        assertEquals("es-ES-ElviraNeural", manual)
+
+        // Auto mode avoids foreign-language fallback and chooses opposite-gender target-language voice
+        val autoMatched = TranslationVoiceResolver.resolveMsDialogueVoice(
+            autoVoice = true,
+            dialogueEnabled = true,
+            manualDialogueShortName = "es-ES-ElviraNeural",
+            fallbackDialogueVoice = "en-US-GuyNeural",
+            effectiveNarrationVoice = "pt-BR-FranciscaNeural",
+            targetLangLabel = "Português",
+            availableVoices = voices
+        )
+        assertEquals("pt-BR-AntonioNeural", autoMatched)
+    }
+
+    @Test
+    fun translationVoiceResolver_resolvesNeuralDialogueVoicesAutoAndManual() {
+        val manualDia = "paradee:pm_santa"
+        val manualResult = TranslationVoiceResolver.resolveNeuralDialogueVoice(
+            autoVoice = false,
+            dialogueEnabled = true,
+            manualDialogueVoiceId = manualDia,
+            fallbackDialogueVoiceId = "paradee:am_adam",
+            effectiveNarrationVoiceId = "paradee:pf_dora",
+            targetLangLabel = "Português",
+            isVoiceReady = { true }
+        )
+        assertEquals(manualDia, manualResult)
+
+        // Auto mode picks ready Portuguese opposite-gender voice when fallback is English
+        val readySet = setOf("paradee:pf_dora", "paradee:pm_alex")
+        val autoResult = TranslationVoiceResolver.resolveNeuralDialogueVoice(
+            autoVoice = true,
+            dialogueEnabled = true,
+            manualDialogueVoiceId = manualDia,
+            fallbackDialogueVoiceId = "paradee:am_adam",
+            effectiveNarrationVoiceId = "paradee:pf_dora",
+            targetLangLabel = "Português",
+            isVoiceReady = { it in readySet }
+        )
+        assertEquals("paradee:pm_alex", autoResult)
+    }
+
+    @Test
+    fun readerPreferencesStore_persistsAndInheritsTranslationDialogueVoicePreferences() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ReaderPreferencesStore(context)
+
+        // Unset translated dialogue enabled inherits global dialogue voice toggle
+        store.setTtsDialogueVoiceEnabled(true)
+        assertTrue(store.preferences.first().translatedDialogueVoiceEnabled)
+
+        // Explicit translation dialogue preferences persist independently
+        store.setTranslatedDialogueVoiceEnabled(false)
+        assertFalse(store.preferences.first().translatedDialogueVoiceEnabled)
+
+        store.setTranslatedDialogueVoiceEnabled(true)
+        store.setTranslatedMsDialogueVoice("pt-BR-AntonioNeural")
+        store.setTranslatedAndroidDialogueVoice("pt-br-x-dia-local")
+        store.setTranslatedNeuralDialogueVoice("paradee:pm_alex")
+
+        val saved = store.preferences.first()
+        assertTrue(saved.translatedDialogueVoiceEnabled)
+        assertEquals("pt-BR-AntonioNeural", saved.translatedMsDialogueVoiceShortName)
+        assertEquals("pt-br-x-dia-local", saved.translatedAndroidDialogueVoiceName)
+        assertEquals("paradee:pm_alex", saved.translatedNeuralDialogueVoiceId)
+    }
 }
