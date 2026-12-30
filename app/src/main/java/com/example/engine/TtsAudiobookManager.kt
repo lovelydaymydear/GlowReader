@@ -1037,32 +1037,15 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun androidPrefetchSessionTag(): String {
-        val effNar = if (isTranslationTrackActive) {
-            val base = androidNarrationVoiceName ?: _state.value.activeVoiceName
-            if (!bilingualAutoVoice && !translatedAndroidVoice.isNullOrBlank()) translatedAndroidVoice.orEmpty() else base.orEmpty()
-        } else {
-            androidNarrationVoiceName.orEmpty()
-        }
-        val effDia = if (isTranslationTrackActive) {
-            if (!translatedDialogueVoiceEnabled) "OFF"
-            else if (!bilingualAutoVoice && !translatedAndroidDialogueVoice.isNullOrBlank()) translatedAndroidDialogueVoice.orEmpty()
-            else androidDialogueVoiceName.orEmpty()
-        } else {
-            if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"
-        }
+        val effNar = androidNarrationVoiceName.orEmpty()
+        val effDia = if (dialogueVoiceEnabled) androidDialogueVoiceName.orEmpty() else "OFF"
         val trackPrefix = if (isTranslationTrackActive) "trans_${currentTranslationTargetLang}_" else ""
         return "android_${trackPrefix}${_state.value.activeEnginePackage.orEmpty()}_${_state.value.speechRate}_${_state.value.pitch}_${effNar}_${effDia}"
     }
 
     private fun neuralPrefetchSessionTag(): String {
-        val effNarration = resolveEffectiveNeuralNarrationVoice(isTranslationTrackActive)
-        val effDialogue = if (isTranslationTrackActive) {
-            if (translatedDialogueVoiceEnabled) {
-                resolveEffectiveNeuralDialogueVoice(isTranslation = true, narrationVoice = effNarration).orEmpty()
-            } else {
-                "OFF"
-            }
-        } else if (dialogueVoiceEnabled) {
+        val effNarration = resolveEffectiveNeuralNarrationVoice(isTranslation = false)
+        val effDialogue = if (dialogueVoiceEnabled) {
             neuralDialogueVoiceId.orEmpty()
         } else {
             "OFF"
@@ -1072,14 +1055,8 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun nativePrefetchSessionTag(): String {
-        val effNarration = resolveEffectiveMsNarrationVoice(isTranslationTrackActive)
-        val effDialogue = if (isTranslationTrackActive) {
-            if (translatedDialogueVoiceEnabled) {
-                resolveEffectiveMsDialogueVoice(isTranslation = true, narrationVoice = effNarration)
-            } else {
-                "OFF"
-            }
-        } else if (dialogueVoiceEnabled) {
+        val effNarration = resolveEffectiveMsNarrationVoice(isTranslation = false)
+        val effDialogue = if (dialogueVoiceEnabled) {
             msDialogueVoice
         } else {
             "OFF"
@@ -1306,13 +1283,9 @@ class TtsAudiobookManager(context: Context) {
         val backendSnapshot = ttsOnlineBackend
         val rulesSnapshot = pronunciationRules
         val epochSnapshot = voiceConfigEpoch.get()
-        val msNarrationSnapshot = resolveEffectiveMsNarrationVoice(isTranslationTrackActive)
-        val dialogueEnabledSnapshot = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled
-        val msDialogueSnapshot = if (isTranslationTrackActive) {
-            resolveEffectiveMsDialogueVoice(isTranslation = true, narrationVoice = msNarrationSnapshot)
-        } else {
-            msDialogueVoice
-        }
+        val msNarrationSnapshot = resolveEffectiveMsNarrationVoice(isTranslation = false)
+        val dialogueEnabledSnapshot = dialogueVoiceEnabled
+        val msDialogueSnapshot = msDialogueVoice
 
         chapterPrefetchCoordinator.startOrAdvance(
             chapterId = chapterId,
@@ -1778,26 +1751,13 @@ class TtsAudiobookManager(context: Context) {
             voiceConfigEpoch.incrementAndGet()
             clearNativePrefetchCache()
             prefetchedMsSegments.clear()
-            if (_state.value.isPlaying && (isTranslationTrackActive || isBilingualActive)) {
+            if (_state.value.isPlaying && isBilingualActive) {
                 val curChId = _state.value.activeChapterId
-                val curOffset = resolveActiveCharOffset()
                 val segIdx = _state.value.currentSegmentIndex
                 if (!curChId.isNullOrBlank()) {
-                    if (isBilingualActive) {
-                        val curPhase = _state.value.activeBilingualPhase ?: "ORIGINAL"
-                        playBilingualSegment(curChId, segIdx, curPhase)
-                    } else {
-                        if (dialogueChanged && currentText.isNotBlank()) {
-                            resegmentCurrentChapter()
-                            val newSegIdx = findSegmentIndexForCharOffset(curOffset)
-                            playLiveTtsFromSegment(curChId, newSegIdx)
-                        } else {
-                            playLiveTtsFromSegment(curChId, segIdx)
-                        }
-                    }
+                    val curPhase = _state.value.activeBilingualPhase ?: "ORIGINAL"
+                    playBilingualSegment(curChId, segIdx, curPhase)
                 }
-            } else if (isTranslationTrackActive && dialogueChanged && currentText.isNotBlank()) {
-                resegmentCurrentChapter()
             }
         }
     }
@@ -2409,7 +2369,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun resolveEffectiveNeuralNarrationVoice(
-        isTranslation: Boolean = isTranslationTrackActive,
+        isTranslation: Boolean = false,
         textHint: String? = null
     ): String = if (!isTranslation) {
         neuralNarrationVoiceId.ifBlank { "paradee:pf_dora" }
@@ -2425,7 +2385,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun resolveEffectiveNeuralDialogueVoice(
-        isTranslation: Boolean = isTranslationTrackActive,
+        isTranslation: Boolean = false,
         narrationVoice: String = resolveEffectiveNeuralNarrationVoice(isTranslation),
         textHint: String? = null
     ): String? = if (!isTranslation) {
@@ -2445,9 +2405,9 @@ class TtsAudiobookManager(context: Context) {
 
     private fun resolveNeuralVoiceForSegment(
         segment: SegmentRange,
-        dialogueEnabled: Boolean = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled,
-        narrationVoice: String = resolveEffectiveNeuralNarrationVoice(isTranslationTrackActive),
-        dialogueVoice: String? = resolveEffectiveNeuralDialogueVoice(isTranslationTrackActive, narrationVoice)
+        dialogueEnabled: Boolean = dialogueVoiceEnabled,
+        narrationVoice: String = resolveEffectiveNeuralNarrationVoice(isTranslation = false),
+        dialogueVoice: String? = resolveEffectiveNeuralDialogueVoice(isTranslation = false, narrationVoice = narrationVoice)
     ): String =
         if (dialogueEnabled && segment.isDialogue && !dialogueVoice.isNullOrBlank()) {
             dialogueVoice
@@ -2562,7 +2522,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun resolveEffectiveMsNarrationVoice(
-        isTranslation: Boolean = isTranslationTrackActive,
+        isTranslation: Boolean = false,
         textHint: String? = null
     ): String = if (!isTranslation) {
         msNarrationVoice.ifBlank { "pt-BR-FranciscaNeural" }
@@ -2578,7 +2538,7 @@ class TtsAudiobookManager(context: Context) {
     }
 
     private fun resolveEffectiveMsDialogueVoice(
-        isTranslation: Boolean = isTranslationTrackActive,
+        isTranslation: Boolean = false,
         narrationVoice: String = resolveEffectiveMsNarrationVoice(isTranslation),
         textHint: String? = null
     ): String = if (!isTranslation) {
@@ -2598,9 +2558,9 @@ class TtsAudiobookManager(context: Context) {
 
     private fun resolveMsVoiceForSegment(
         segment: SegmentRange,
-        dialogueEnabled: Boolean = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled,
-        narrationVoice: String = resolveEffectiveMsNarrationVoice(isTranslationTrackActive),
-        dialogueVoice: String = resolveEffectiveMsDialogueVoice(isTranslationTrackActive, narrationVoice)
+        dialogueEnabled: Boolean = dialogueVoiceEnabled,
+        narrationVoice: String = resolveEffectiveMsNarrationVoice(isTranslation = false),
+        dialogueVoice: String = resolveEffectiveMsDialogueVoice(isTranslation = false, narrationVoice = narrationVoice)
     ): String =
         if (dialogueEnabled && segment.isDialogue && dialogueVoice.isNotBlank()) {
             dialogueVoice
@@ -2659,7 +2619,7 @@ class TtsAudiobookManager(context: Context) {
 
     private fun resolveEffectiveAndroidNarrationVoice(
         engine: TextToSpeech,
-        isTranslation: Boolean = isTranslationTrackActive,
+        isTranslation: Boolean = false,
         textHint: String? = null
     ): String? {
         val baseVoice = androidNarrationVoiceName ?: _state.value.activeVoiceName
@@ -2680,7 +2640,7 @@ class TtsAudiobookManager(context: Context) {
 
     private fun resolveEffectiveAndroidDialogueVoice(
         engine: TextToSpeech,
-        isTranslation: Boolean = isTranslationTrackActive,
+        isTranslation: Boolean = false,
         narrationVoice: String? = resolveEffectiveAndroidNarrationVoice(engine, isTranslation),
         textHint: String? = null
     ): String? {
@@ -2715,15 +2675,11 @@ class TtsAudiobookManager(context: Context) {
         dialogueVoiceOverride: String? = null,
         dialogueEnabledOverride: Boolean? = null
     ) {
-        val narrationVoice = narrationVoiceOverride ?: resolveEffectiveAndroidNarrationVoice(engine, isTranslationTrackActive)
-        val effDialogueEnabled = dialogueEnabledOverride ?: if (isTranslationTrackActive) {
-            translatedDialogueVoiceEnabled
-        } else {
-            dialogueVoiceEnabled
-        }
+        val narrationVoice = narrationVoiceOverride ?: resolveEffectiveAndroidNarrationVoice(engine, isTranslation = false)
+        val effDialogueEnabled = dialogueEnabledOverride ?: dialogueVoiceEnabled
         val effDialogueVoice = dialogueVoiceOverride ?: resolveEffectiveAndroidDialogueVoice(
             engine = engine,
-            isTranslation = isTranslationTrackActive,
+            isTranslation = false,
             narrationVoice = narrationVoice
         )
         val targetName = if (effDialogueEnabled && isDialogue && !effDialogueVoice.isNullOrBlank()) {
@@ -4888,11 +4844,7 @@ class TtsAudiobookManager(context: Context) {
         if (!usingNeuralOffline && !usingRustNative && engine == null) {
             return@withContext Result.failure(IllegalStateException("Motor TTS não inicializado."))
         }
-        val requiredNeuralCheckVoice = if (forTranslation) {
-            resolveEffectiveNeuralNarrationVoice(isTranslation = true, textHint = chapterText)
-        } else {
-            neuralNarrationVoiceId
-        }
+        val requiredNeuralCheckVoice = neuralNarrationVoiceId
         if (usingNeuralOffline && !neuralEngine.isVoiceReadyForSynthesis(requiredNeuralCheckVoice)) {
             return@withContext Result.failure(
                 IllegalStateException("Baixe o pacote da voz neural selecionada antes de gerar áudio offline.")
@@ -4965,9 +4917,9 @@ class TtsAudiobookManager(context: Context) {
                     chapterText,
                     if (forTranslation || readFiguresAndTables) emptyList() else mediaRanges,
                     detectDialogue = true,
-                    forTranslation = forTranslation
-                ).ifEmpty { segmentText(chapterText, detectDialogue = true, forTranslation = forTranslation) }
-                segs.map { BilingualDownloadEntry(it, isTranslation = forTranslation) }
+                    forTranslation = false
+                ).ifEmpty { segmentText(chapterText, detectDialogue = true, forTranslation = false) }
+                segs.map { BilingualDownloadEntry(it, isTranslation = false) }
             }
             if (synthEntries.isEmpty()) {
                 error("Nenhum texto encontrado neste capítulo/página. Se for PDF digitalizado, execute o OCR primeiro.")
@@ -5642,21 +5594,9 @@ class TtsAudiobookManager(context: Context) {
         val epochSnapshot = voiceConfigEpoch.get()
         val rateSnapshot = _state.value.speechRate
         val pitchSnapshot = _state.value.pitch
-        val narrationVoiceSnapshot = if (isTranslationTrackActive) {
-            resolveEffectiveAndroidNarrationVoice(engine, true)
-        } else {
-            androidNarrationVoiceName ?: _state.value.activeVoiceName
-        }
-        val dialogueEnabledSnapshot = if (isTranslationTrackActive) {
-            translatedDialogueVoiceEnabled
-        } else {
-            dialogueVoiceEnabled
-        }
-        val dialogueVoiceSnapshot = if (isTranslationTrackActive) {
-            resolveEffectiveAndroidDialogueVoice(engine, true, narrationVoiceSnapshot)
-        } else {
-            androidDialogueVoiceName
-        }
+        val narrationVoiceSnapshot = androidNarrationVoiceName ?: _state.value.activeVoiceName
+        val dialogueEnabledSnapshot = dialogueVoiceEnabled
+        val dialogueVoiceSnapshot = androidDialogueVoiceName
 
         chapterPrefetchCoordinator.startOrAdvance(
             chapterId = chapterId,
@@ -6321,14 +6261,10 @@ class TtsAudiobookManager(context: Context) {
         val pauseSnapshot = sentencePauseMs
         val rulesSnapshot = pronunciationRules
         val epochSnapshot = voiceConfigEpoch.get()
-        val narrationVoiceSnapshot = resolveEffectiveNeuralNarrationVoice(isTranslationTrackActive)
-        val dialogueEnabledSnapshot = if (isTranslationTrackActive) {
-            translatedDialogueVoiceEnabled
-        } else {
-            dialogueVoiceEnabled
-        }
+        val narrationVoiceSnapshot = resolveEffectiveNeuralNarrationVoice(isTranslation = false)
+        val dialogueEnabledSnapshot = dialogueVoiceEnabled
         val dialogueVoiceSnapshot = resolveEffectiveNeuralDialogueVoice(
-            isTranslation = isTranslationTrackActive,
+            isTranslation = false,
             narrationVoice = narrationVoiceSnapshot
         )
 
@@ -7040,12 +6976,8 @@ class TtsAudiobookManager(context: Context) {
         val engine = tts ?: return false
         val currentSeg = currentSegments.getOrNull(nextSegIdx - 1)
         val nextSeg = currentSegments.getOrNull(nextSegIdx) ?: return false
-        val effDialogueEnabled = if (isTranslationTrackActive) translatedDialogueVoiceEnabled else dialogueVoiceEnabled
-        val hasEffDiaVoice = if (isTranslationTrackActive) {
-            effDialogueEnabled && (bilingualAutoVoice || !translatedAndroidDialogueVoice.isNullOrBlank() || !androidDialogueVoiceName.isNullOrBlank())
-        } else {
-            effDialogueEnabled && !androidDialogueVoiceName.isNullOrBlank()
-        }
+        val effDialogueEnabled = dialogueVoiceEnabled
+        val hasEffDiaVoice = effDialogueEnabled && !androidDialogueVoiceName.isNullOrBlank()
         if (hasEffDiaVoice && currentSeg != null && currentSeg.isDialogue != nextSeg.isDialogue) {
             return false
         }
@@ -9265,7 +9197,7 @@ class TtsAudiobookManager(context: Context) {
         text: String,
         excludedRanges: List<IntRange> = emptyList(),
         detectDialogue: Boolean = true,
-        forTranslation: Boolean = isTranslationTrackActive
+        forTranslation: Boolean = false
     ): List<SegmentRange> {
         val rawSegments = buildCoalescedParagraphSegments(
             text = text,

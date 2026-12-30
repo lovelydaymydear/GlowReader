@@ -11,10 +11,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -476,7 +478,7 @@ private enum class ReaderInnerTab(val label: String, val tag: String) {
     DEFINITIONS("Definições", "reader_tab_definitions")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReaderScreen(
     book: BookEntity?,
@@ -726,6 +728,7 @@ fun ReaderScreen(
     var showChapterRepeatSheet by remember { mutableStateOf(false) }
     var showVoiceSynthesisSheet by remember { mutableStateOf(false) }
     var showTranslatorSheet by remember { mutableStateOf(false) }
+    var showTranslationModeBar by remember(book.id) { mutableStateOf(false) }
     var editTextTarget by remember { mutableStateOf<ChapterTextEditTarget?>(null) }
     var removeTextTarget by remember { mutableStateOf<ChapterTextEditTarget?>(null) }
     var pronunciationTargetWord by remember { mutableStateOf<String?>(null) }
@@ -1783,14 +1786,25 @@ fun ReaderScreen(
                                             modifier = Modifier.size(scaledIconSize(22.dp))
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { showTranslatorSheet = true },
-                                        modifier = Modifier.testTag("reader_top_translator_button")
+                                    val translatorHaptics = LocalHapticFeedback.current
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .combinedClickable(
+                                                onClick = { showTranslationModeBar = !showTranslationModeBar },
+                                                onLongClick = {
+                                                    translatorHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    showTranslatorSheet = true
+                                                }
+                                            )
+                                            .testTag("reader_top_translator_button")
                                     ) {
                                         Icon(
                                             Icons.Rounded.Translate,
-                                            contentDescription = "Tradutor do capítulo e livro",
-                                            tint = if (resolvedDisplayMode != TranslationDisplayMode.ORIGINAL) theme.primary else theme.onSurface,
+                                            contentDescription = "Alternar barra de tradução. Pressione e segure para abrir os ajustes de tradução.",
+                                            tint = if (showTranslationModeBar || resolvedDisplayMode != TranslationDisplayMode.ORIGINAL) theme.primary else theme.onSurface,
                                             modifier = Modifier.size(scaledIconSize(21.dp))
                                         )
                                     }
@@ -1941,13 +1955,18 @@ fun ReaderScreen(
                                                 modifier = Modifier.testTag("quick_reading_mode_toggle")
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Tradutor (Capítulo e Livro)") },
+                                                text = {
+                                                    Text(
+                                                        if (showTranslationModeBar) "Ocultar barra de tradução"
+                                                        else "Mostrar barra de tradução"
+                                                    )
+                                                },
                                                 leadingIcon = {
                                                     Icon(Icons.Rounded.Translate, contentDescription = null, tint = theme.primary)
                                                 },
                                                 onClick = {
                                                     showTopOverflowMenu = false
-                                                    showTranslatorSheet = true
+                                                    showTranslationModeBar = !showTranslationModeBar
                                                 },
                                                 modifier = Modifier.testTag("reader_overflow_translator_button")
                                             )
@@ -2096,12 +2115,7 @@ fun ReaderScreen(
                                 val bannerHasTranslation = !activeBannerChapter.translatedText.isNullOrBlank() ||
                                     (isContinuousMode && chapters.any { !it.translatedText.isNullOrBlank() })
                                 val isStreamingNow = translationState is AiTaskState.Streaming
-                                if (!preferences.audiobookPlayerMode &&
-                                    (resolvedDisplayMode != TranslationDisplayMode.ORIGINAL ||
-                                        bannerHasTranslation ||
-                                        isStreamingNow ||
-                                        preferences.audioNarrationMode == AudioNarrationMode.BOTH)
-                                ) {
+                                if (!preferences.audiobookPlayerMode && showTranslationModeBar) {
                                     BilingualTranslationModeBanner(
                                         displayMode = resolvedDisplayMode,
                                         hasTranslatedText = bannerHasTranslation,
@@ -2109,7 +2123,11 @@ fun ReaderScreen(
                                         targetLang = activeBannerChapter.translatedLanguage?.takeIf { it.isNotBlank() }
                                             ?: preferences.translationTargetLang,
                                         onSelectDisplayMode = onTranslationDisplayModeChange,
-                                        onOpenTranslatorSheet = { showTranslatorSheet = true }
+                                        onOpenTranslatorSheet = {
+                                            showTranslationModeBar = false
+                                            showTranslatorSheet = true
+                                        },
+                                        onClose = { showTranslationModeBar = false }
                                     )
                                 }
 

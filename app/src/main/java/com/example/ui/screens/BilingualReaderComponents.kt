@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Translate
@@ -64,6 +65,7 @@ internal fun BilingualTranslationModeBanner(
     targetLang: String,
     onSelectDisplayMode: (TranslationDisplayMode) -> Unit,
     onOpenTranslatorSheet: () -> Unit,
+    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalReaderTheme.current
@@ -123,6 +125,19 @@ internal fun BilingualTranslationModeBanner(
                         label = { Text("Traduzir", maxLines = 1) },
                         modifier = Modifier.testTag("banner_open_translator_chip")
                     )
+                }
+                if (onClose != null) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("translation_mode_banner_close")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Ocultar barra de modos de tradução",
+                            tint = theme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
             if (hasTranslatedText || isStreaming) {

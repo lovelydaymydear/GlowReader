@@ -2104,10 +2104,10 @@ fun BatchAudioDownloadSheet(
                 val modeHint = when (selectedDownloadMode) {
                     com.example.data.local.OfflineAudioDownloadMode.ORIGINAL -> null
                     com.example.data.local.OfflineAudioDownloadMode.TRANSLATION ->
-                        if (hasAnyTranslation) "Usa a voz de tradução escolhida em arquivo separado (não substitui o original)."
+                        if (hasAnyTranslation) "Usa suas vozes normais em arquivo separado (não substitui o original)."
                         else "Traduza os capítulos primeiro para baixar a narração traduzida."
                     com.example.data.local.OfflineAudioDownloadMode.BILINGUAL ->
-                        if (hasAnyTranslation) "Intercala Original + Tradução com as respectivas vozes em arquivo separado."
+                        if (hasAnyTranslation) "Intercala Original (voz normal) + Tradução (voz do Bilíngue) em arquivo separado."
                         else "Traduza os capítulos primeiro para baixar o áudio bilíngue."
                     com.example.data.local.OfflineAudioDownloadMode.HIGHLIGHTED_SNIPPET ->
                         if (hasHighlightedSnippetInCurrentChapter) "Baixa apenas os parágrafos em repetição, o trecho narrado ou os destaques salvos."

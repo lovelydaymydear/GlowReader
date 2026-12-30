@@ -650,7 +650,7 @@ fun TranslationVoiceSelectorSection(
                 modifier = Modifier.size(scaledIconSize(18.dp))
             )
             Text(
-                text = "Voz da Tradução",
+                text = "Voz da tradução no Bilíngue",
                 style = MaterialTheme.typography.labelLarge,
                 color = theme.onSurface
             )
@@ -688,9 +688,9 @@ fun TranslationVoiceSelectorSection(
         if (preferences.bilingualAutoVoice) {
             Text(
                 text = if (preferences.translatedDialogueVoiceEnabled) {
-                    "Seleciona automaticamente vozes de narração e diálogo em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue)."
+                    "No modo Bilíngue, escolhe automaticamente vozes de narração e diálogo em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue). No modo Apenas Tradução, o app usa suas vozes normais."
                 } else {
-                    "Seleciona automaticamente uma voz em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue). Toque em \"Escolher voz\" para definir manualmente."
+                    "No modo Bilíngue, escolhe automaticamente uma voz em ${preferences.translationTargetLang} (ou usa a voz atual se for multilíngue). No modo Apenas Tradução, o app usa suas vozes normais."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.onSurfaceVariant
@@ -720,7 +720,7 @@ fun TranslationVoiceSelectorSection(
                             color = theme.onSurface
                         )
                         Text(
-                            text = "Usa 2ª voz nas falas traduzidas entre aspas ou travessão",
+                            text = "Usa 2ª voz nas falas traduzidas do modo Bilíngue",
                             style = MaterialTheme.typography.labelSmall,
                             color = theme.onSurfaceVariant
                         )
@@ -743,7 +743,7 @@ fun TranslationVoiceSelectorSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Narração da Tradução ($engineLabel)",
+                        text = "Narração traduzida no Bilíngue ($engineLabel)",
                         style = MaterialTheme.typography.labelMedium,
                         color = theme.primary
                     )
@@ -808,7 +808,7 @@ fun TranslationVoiceSelectorSection(
                                 color = theme.onSurface
                             )
                             Text(
-                                text = "2ª voz para falas entre aspas ou travessão na tradução",
+                                text = "2ª voz para falas traduzidas no modo Bilíngue",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = theme.onSurfaceVariant
                             )
@@ -821,7 +821,7 @@ fun TranslationVoiceSelectorSection(
 
                     if (preferences.translatedDialogueVoiceEnabled) {
                         Text(
-                            text = "Diálogos da Tradução ($engineLabel)",
+                            text = "Diálogos no Bilíngue ($engineLabel)",
                             style = MaterialTheme.typography.labelMedium,
                             color = theme.primary
                         )
@@ -873,7 +873,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showMsPicker) {
         MsVoicePickerBottomSheet(
-            title = "Narração da Tradução (Rust Native)",
+            title = "Narração no Bilíngue (Rust Native)",
             voices = audioState.availableMsVoices,
             selectedShortName = preferences.translatedMsVoiceShortName.ifBlank { preferences.msNarrationVoiceShortName },
             isLoading = audioState.isMsVoicesLoading,
@@ -886,7 +886,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showNeuralPicker) {
         NeuralTranslationVoicePickerBottomSheet(
-            title = "Narração da Tradução (Neural Offline)",
+            title = "Narração no Bilíngue (Neural Offline)",
             selectedVoiceId = preferences.translatedNeuralVoiceId.ifBlank { preferences.ttsNeuralVoiceId },
             readyVoiceIds = actions.readyNeuralVoiceIds,
             onPreviewVoice = actions.onPreviewNeuralVoice,
@@ -897,7 +897,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showAndroidPicker) {
         AndroidVoicePickerBottomSheet(
-            title = "Narração da Tradução (Android)",
+            title = "Narração no Bilíngue (Android)",
             voices = audioState.availableVoices,
             selectedVoiceName = preferences.translatedAndroidVoiceName.ifBlank {
                 preferences.ttsVoiceName ?: audioState.activeVoiceName.orEmpty()
@@ -909,7 +909,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showMsDialoguePicker) {
         MsVoicePickerBottomSheet(
-            title = "Diálogos da Tradução (Rust Native)",
+            title = "Diálogos no Bilíngue (Rust Native)",
             voices = audioState.availableMsVoices,
             selectedShortName = preferences.translatedMsDialogueVoiceShortName.ifBlank { preferences.msDialogueVoiceShortName },
             isLoading = audioState.isMsVoicesLoading,
@@ -922,7 +922,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showNeuralDialoguePicker) {
         NeuralTranslationVoicePickerBottomSheet(
-            title = "Diálogos da Tradução (Neural Offline)",
+            title = "Diálogos no Bilíngue (Neural Offline)",
             selectedVoiceId = preferences.translatedNeuralDialogueVoiceId.ifBlank {
                 preferences.ttsNeuralDialogueVoiceId ?: preferences.ttsNeuralVoiceId
             },
@@ -935,7 +935,7 @@ fun TranslationVoiceSelectorSection(
 
     if (showAndroidDialoguePicker) {
         AndroidVoicePickerBottomSheet(
-            title = "Diálogos da Tradução (Android)",
+            title = "Diálogos no Bilíngue (Android)",
             voices = audioState.availableVoices,
             selectedVoiceName = preferences.translatedAndroidDialogueVoiceName.ifBlank {
                 preferences.androidDialogueVoiceName ?: preferences.ttsVoiceName ?: audioState.activeVoiceName.orEmpty()

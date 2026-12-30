@@ -750,7 +750,7 @@ internal class BatchAudioExportCoordinator(
                         chapterText = transText,
                         mediaRanges = emptyList(),
                         onProgress = onProgress,
-                        forTranslation = true,
+                        forTranslation = false,
                         outputFileStemOverride = stem
                     )
                 }
