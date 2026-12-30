@@ -75,7 +75,6 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
@@ -677,8 +676,7 @@ fun ReaderScreen(
     onExportTxt: () -> Unit = {},
     onExportAllEpisodesToFolder: (EpisodeExportFormat) -> Unit = {},
     onOpenExternalReader: (Boolean) -> Unit,
-    onGoToLibrary: () -> Unit,
-    onOpenAppMenu: () -> Unit = {}
+    onGoToLibrary: () -> Unit
 ) {
     if (book == null || chapters.isEmpty()) {
         AmbientGlowBackdrop {
@@ -690,19 +688,6 @@ fun ReaderScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                IconButton(
-                    onClick = onOpenAppMenu,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .testTag("open_app_menu_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Abrir menu de navegação",
-                        tint = LocalReaderTheme.current.onSurface,
-                        modifier = Modifier.size(scaledIconSize(24.dp))
-                    )
-                }
                 if (book != null && (isLoadingChapters || (isImporting && !book.sourceUrl.isNullOrBlank() && chapters.isEmpty()))) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1839,17 +1824,6 @@ fun ReaderScreen(
                                             )
                                         }
                                     }
-                                    IconButton(
-                                        onClick = onOpenAppMenu,
-                                        modifier = Modifier.testTag("open_app_menu_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Menu,
-                                            contentDescription = "Abrir menu de navegação",
-                                            tint = theme.onSurface,
-                                            modifier = Modifier.size(scaledIconSize(21.dp))
-                                        )
-                                    }
                                     Box {
                                         IconButton(
                                             onClick = { showTopOverflowMenu = true },
@@ -2098,17 +2072,6 @@ fun ReaderScreen(
                                                     showTopOverflowMenu = false
                                                     onGoToLibrary()
                                                 }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Menu principal (≡)") },
-                                                leadingIcon = {
-                                                    Icon(Icons.Rounded.Menu, contentDescription = null, tint = theme.primary)
-                                                },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    onOpenAppMenu()
-                                                },
-                                                modifier = Modifier.testTag("reader_overflow_open_app_menu_btn")
                                             )
                                         }
                                     }
@@ -3822,14 +3785,6 @@ fun ReaderScreen(
                             onClick = {
                                 showFloatingReaderMenu = false
                                 onGoToLibrary()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Menu principal (≡)") },
-                            leadingIcon = { Icon(Icons.Rounded.Menu, contentDescription = null, tint = theme.primary) },
-                            onClick = {
-                                showFloatingReaderMenu = false
-                                onOpenAppMenu()
                             }
                         )
                     }

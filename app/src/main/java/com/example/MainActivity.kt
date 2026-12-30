@@ -1312,8 +1312,7 @@ private fun LuminaMainShell(
                                         },
                                         onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
                                         onGoToLibrary = { currentTab = AppTab.LIBRARY },
-                                        onOpenLanguagesTab = { currentTab = AppTab.LANGUAGES },
-                                        onOpenAppMenu = openAppMenu
+                                        onOpenLanguagesTab = { currentTab = AppTab.LANGUAGES }
                                     )
                                 }
 
@@ -2602,8 +2601,7 @@ private fun ReaderTabHost(
     onExportAllEpisodesToFolder: (com.example.engine.EpisodeExportFormat) -> Unit,
     onRequestNotifPermission: () -> Unit,
     onGoToLibrary: () -> Unit,
-    onOpenLanguagesTab: () -> Unit = {},
-    onOpenAppMenu: () -> Unit = {}
+    onOpenLanguagesTab: () -> Unit = {}
 ) {
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
@@ -2815,8 +2813,7 @@ private fun ReaderTabHost(
         onExportTxt = onExportTxt,
         onExportAllEpisodesToFolder = onExportAllEpisodesToFolder,
         onOpenExternalReader = bindings.openExternalReader,
-        onGoToLibrary = onGoToLibrary,
-        onOpenAppMenu = onOpenAppMenu
+        onGoToLibrary = onGoToLibrary
     )
 }
 
