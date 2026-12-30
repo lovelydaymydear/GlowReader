@@ -4127,7 +4127,7 @@ fun ReaderScreen(
             isTranslatedChapter = isShowingTransForRepeat,
             paragraphRepeatState = paragraphRepeatActions.state,
             onApplyRepeat = { scope, selectedIndices, maxPasses, startNow ->
-                if (paragraphRepeatActions.state.hasValidSelection) {
+                if (!startNow && paragraphRepeatActions.state.hasValidSelection) {
                     paragraphRepeatActions.onClear()
                 }
                 chapterRepeatActions.onConfigure(

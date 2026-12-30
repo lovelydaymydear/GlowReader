@@ -573,8 +573,11 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var currentSegments: List<SegmentRange> = emptyList()
     @Volatile private var currentExcludedMediaRanges: List<IntRange> = emptyList()
     @Volatile private var currentRestrictedCharRanges: List<IntRange> = emptyList()
+    @Volatile private var currentTranslatedText: String = ""
     @Volatile private var currentTranslatedSegments: List<SegmentRange> = emptyList()
     @Volatile private var isBilingualActive: Boolean = false
+    @Volatile private var activeLiveUtteranceId: String? = null
+    @Volatile private var lastLiveRangeAtMs: Long = 0L
     @Volatile private var currentWordTimings: List<WordTiming> = emptyList()
     @Volatile private var pronunciationRules: List<PronunciationRule> = emptyList()
     @Volatile private var skippedTtsWords: List<String> = emptyList()
@@ -815,6 +818,7 @@ class TtsAudiobookManager(context: Context) {
                 sliceSegs.forEach { seg ->
                     out.add(
                         seg.copy(
+                            index = out.size,
                             startChar = startIdx + seg.startChar,
                             endChar = startIdx + seg.endChar
                         )
@@ -4112,6 +4116,7 @@ class TtsAudiobookManager(context: Context) {
             }
             playOfflineAudio(chapterId, offlineAudioPath!!, timings, safeStartOffset)
         } else {
+            releaseOfflineMediaPlayerIfActive()
             // Match exact segment using unsliced baseSegments first.
             val sourceSegs = if (baseSegments.isNotEmpty()) baseSegments else currentSegments
             val segIdx = sourceSegs.indexOfFirst { safeStartOffset in it.startChar until it.endChar }
@@ -4158,49 +4163,283 @@ class TtsAudiobookManager(context: Context) {
         translationTargetLang: String = "Português",
         onChapterCompleted: () -> Unit = {}
     ) {
+        if (_notesAudioState.value.isActive) {
+            stopNotesAudio()
+        }
         onChapterFinishedCallback = onChapterCompleted
         val current = _state.value
         val normalizedRestricted = normalizeRestrictedCharRanges(restrictedCharRanges, originalText.length)
+        val isDefaultRestrictedOffset = normalizedRestricted.isNotEmpty() &&
+            startCharOffset == normalizedRestricted.first().first
+        val isImplicitResumeOrPauseOffset = startCharOffset == 0 || isDefaultRestrictedOffset
+        val sameTargetLang = currentTranslationTargetLang == translationTargetLang
 
-        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && isBilingualActive && normalizedRestricted == currentRestrictedCharRanges) {
+        if (!forceStart && current.isPlaying && current.activeChapterId == chapterId && isBilingualActive &&
+            isImplicitResumeOrPauseOffset && normalizedRestricted == currentRestrictedCharRanges && sameTargetLang
+        ) {
             pausePlayback()
             return
         }
 
+        if (!forceStart && !current.isPlaying && current.activeChapterId == chapterId && isBilingualActive &&
+            isImplicitResumeOrPauseOffset && normalizedRestricted == currentRestrictedCharRanges && sameTargetLang &&
+            currentTranslatedText == translatedText &&
+            shouldResumeAtCurrentSegment(
+                segmentCount = currentSegments.size,
+                currentSegmentIndex = current.currentSegmentIndex,
+                hasActiveSegmentRange = current.activeSegmentRange != null
+            )
+        ) {
+            val resumePhase = current.activeBilingualPhase ?: "ORIGINAL"
+            playBilingualSegment(
+                chapterId = chapterId,
+                segmentIndex = current.currentSegmentIndex,
+                phase = resumePhase,
+                cycleStepIndex = bilingualCycleStepIndex
+            )
+            return
+        }
+
+        releaseOfflineMediaPlayerIfActive()
         isBilingualActive = true
         isTranslationTrackActive = false
         currentTranslationTargetLang = translationTargetLang
+        currentTranslatedText = translatedText
         prepareChapter(chapterId, originalText, mediaRanges, normalizedRestricted)
         val fullTransSegs = segmentText(translatedText, forTranslation = true)
         currentTranslatedSegments = if (normalizedRestricted.isEmpty()) {
-            fullTransSegs
+            alignTranslatedSegmentsToOriginal(currentSegments, fullTransSegs)
         } else {
             val fullOrigSegs = segmentText(
                 originalText,
                 if (readFiguresAndTables) emptyList() else mediaRanges,
                 detectDialogue = true
             ).ifEmpty { segmentText(originalText, detectDialogue = true) }
-            if (fullOrigSegs.isEmpty() || fullTransSegs.isEmpty()) {
+            val alignedFullTrans = alignTranslatedSegmentsToOriginal(fullOrigSegs, fullTransSegs)
+            if (fullOrigSegs.isEmpty() || alignedFullTrans.isEmpty()) {
                 fullTransSegs
             } else {
-                currentSegments.map { seg ->
+                currentSegments.mapIndexed { idx, seg ->
                     val midChar = (seg.startChar + seg.endChar) / 2
                     val origIdx = fullOrigSegs.indexOfFirst { midChar in it.startChar..it.endChar }
                         .takeIf { it >= 0 }
                         ?: ((midChar.toDouble() / originalText.length.coerceAtLeast(1)) * fullOrigSegs.size).toInt()
                             .coerceIn(0, fullOrigSegs.lastIndex)
-                    val transIdx = ((origIdx.toDouble() / fullOrigSegs.size.coerceAtLeast(1)) * fullTransSegs.size).toInt()
-                        .coerceIn(0, fullTransSegs.lastIndex)
-                    fullTransSegs[transIdx]
+                    alignedFullTrans[origIdx.coerceIn(0, alignedFullTrans.lastIndex)].copy(index = idx)
                 }
             }
         }
 
-        val segIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }
+        val segIdx = currentSegments.indexOfFirst { startCharOffset in it.startChar until it.endChar }
             .takeIf { it >= 0 }
+            ?: currentSegments.indexOfFirst { startCharOffset in it.startChar..it.endChar }.takeIf { it >= 0 }
             ?: currentSegments.indexOfFirst { it.startChar >= startCharOffset }.takeIf { it >= 0 }
             ?: 0
         playBilingualSegment(chapterId, segIdx, phase = "ORIGINAL")
+    }
+
+    /**
+     * Clears any active excerpt/paragraph restriction without jumping to the next chapter.
+     * Expands segments back to the full chapter and seamlessly continues (or positions paused state)
+     * from the current word offset or immediately after the completed repeated slice.
+     */
+    fun expandRestrictedRangesToFullChapter(
+        expectedChapterId: String? = null,
+        completedEndOffset: Int? = null,
+        offlineAudioPath: String? = null,
+        wordTimingsJson: String? = null
+    ): Boolean {
+        val st = _state.value
+        val activeId = st.activeChapterId ?: return false
+        if (expectedChapterId != null && activeId != expectedChapterId) return false
+        if (currentRestrictedCharRanges.isEmpty() || currentText.isBlank()) return false
+
+        val wasPlaying = st.isPlaying
+        val wasBilingual = isBilingualActive
+        val previousPhase = st.activeBilingualPhase ?: "ORIGINAL"
+        val previousStepIdx = bilingualCycleStepIndex
+        val anchorOffset = if (completedEndOffset != null && !wasPlaying) {
+            completedEndOffset.coerceIn(0, currentText.length)
+        } else {
+            resolveActiveCharOffset().coerceIn(0, currentText.length)
+        }
+
+        playbackGeneration++
+        cancelLiveStallWatchdog()
+        activeLiveUtteranceId = null
+        lastLiveRangeAtMs = 0L
+        msPlaybackJob?.cancel()
+        stopPreviewAudio()
+        cancelRangeSyncJobs()
+        fallbackWordJob?.cancel()
+        tickerJob?.cancel()
+        stopNativeAudioTrackAndSession()
+        queuedLiveUtterances.clear()
+        utteranceStartTimes.clear()
+        utteranceSegments.clear()
+        utteranceMappings.clear()
+        utteranceSpeakLeadShifts.clear()
+        utteranceErrorRetries.clear()
+        prefetchedMsSegments.clear()
+        if (wasPlaying) {
+            runCatching { tts?.stop() }
+        }
+        voiceConfigEpoch.incrementAndGet()
+        val keepOther = pendingNextChapter?.chapterId?.takeIf { it != activeId }?.let { setOf(it) } ?: emptySet()
+        chapterPrefetchCoordinator.pruneExceptChapters(keepOther, pauseIfNotInKeep = true)
+
+        currentRestrictedCharRanges = emptyList()
+        val excludedForSegmentation = if (readFiguresAndTables) emptyList() else currentExcludedMediaRanges
+        val fullOrigSegs = buildSegmentsForChapter(
+            text = currentText,
+            excludedForSegmentation = excludedForSegmentation,
+            restrictedCharRanges = emptyList()
+        )
+        if (fullOrigSegs.isEmpty()) return false
+
+        baseSegments = fullOrigSegs
+        currentSegments = fullOrigSegs
+        segmentMeasuredDurationsMs.clear()
+
+        if (wasBilingual && currentTranslatedText.isNotBlank()) {
+            val fullTransSegs = segmentText(currentTranslatedText, forTranslation = true)
+            currentTranslatedSegments = alignTranslatedSegmentsToOriginal(fullOrigSegs, fullTransSegs)
+        }
+
+        val isPostCompletedAdvance = completedEndOffset != null && !wasPlaying
+        val hasRemainingAfterOffset = fullOrigSegs.any { it.endChar > anchorOffset }
+        if (isPostCompletedAdvance && !hasRemainingAfterOffset) {
+            val (_, finTot, _) = computePlaybackClockSec(
+                segmentIndex = fullOrigSegs.lastIndex,
+                segPlayedMs = 0L,
+                segTotalMs = 0L,
+                rate = st.speechRate,
+                multiplier = if (wasBilingual) 2 else 1
+            )
+            _state.update {
+                it.copy(
+                    currentSegmentIndex = fullOrigSegs.lastIndex,
+                    totalSegments = fullOrigSegs.size,
+                    currentProgressFraction = 1f,
+                    elapsedDurationSec = finTot,
+                    totalDurationSec = finTot,
+                    remainingDurationSec = 0,
+                    activeSegmentRange = null,
+                    activeWordRange = null,
+                    activeTranslatedWordRange = null
+                )
+            }
+            syncNotificationState()
+            return true
+        }
+
+        var targetIdx = if (isPostCompletedAdvance) {
+            fullOrigSegs.indexOfFirst { it.endChar > anchorOffset }.takeIf { it >= 0 } ?: 0
+        } else {
+            fullOrigSegs.indexOfFirst { anchorOffset in it.startChar until it.endChar }
+                .takeIf { it >= 0 }
+                ?: fullOrigSegs.indexOfFirst { it.endChar > anchorOffset }.takeIf { it >= 0 }
+                ?: 0
+        }
+
+        val canUseOfflineWav = !wasBilingual && !isTranslationTrackActive &&
+            !offlineAudioPath.isNullOrBlank() && File(offlineAudioPath).exists() &&
+            isOfflineAudioMatchingCurrentVoice(offlineAudioPath, respectMismatchPreference = true)
+
+        var targetSeg = fullOrigSegs[targetIdx]
+        if (!canUseOfflineWav && !wasBilingual && anchorOffset > targetSeg.startChar && anchorOffset < targetSeg.endChar) {
+            val sliced = sliceSegmentFromCharOffset(targetSeg, anchorOffset)
+            if (hasSpeakableContent(sliced.text)) {
+                currentSegments = fullOrigSegs.mapIndexed { idx, s -> if (idx == targetIdx) sliced else s }
+                targetSeg = sliced
+            } else if (targetIdx + 1 < fullOrigSegs.size) {
+                targetIdx += 1
+                targetSeg = fullOrigSegs[targetIdx]
+            } else if (!wasPlaying) {
+                val (_, finTot, _) = computePlaybackClockSec(
+                    segmentIndex = fullOrigSegs.lastIndex,
+                    segPlayedMs = 0L,
+                    segTotalMs = 0L,
+                    rate = st.speechRate
+                )
+                _state.update {
+                    it.copy(
+                        currentSegmentIndex = fullOrigSegs.lastIndex,
+                        totalSegments = fullOrigSegs.size,
+                        currentProgressFraction = 1f,
+                        elapsedDurationSec = finTot,
+                        totalDurationSec = finTot,
+                        remainingDurationSec = 0,
+                        activeSegmentRange = null,
+                        activeWordRange = null
+                    )
+                }
+                syncNotificationState()
+                return true
+            }
+        }
+
+        val initWord = if (!wasBilingual) {
+            if (anchorOffset > targetSeg.startChar && anchorOffset < targetSeg.endChar) {
+                findWordAtOrAfterOffset(targetSeg, anchorOffset) ?: findFirstWordInSegment(targetSeg)
+            } else {
+                findFirstWordInSegment(targetSeg)
+            }
+        } else if (previousPhase == "ORIGINAL") {
+            findFirstWordInSegment(targetSeg)
+        } else {
+            null
+        }
+
+        if (!wasPlaying) {
+            val (elSec, totSec, remSec) = computePlaybackClockSec(
+                segmentIndex = targetIdx,
+                segPlayedMs = 0L,
+                segTotalMs = 0L,
+                rate = st.speechRate,
+                multiplier = if (wasBilingual) 2 else 1
+            )
+            val progress = if (currentSegments.size <= 1) 0f
+            else (targetIdx.toFloat() / currentSegments.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+            _state.update {
+                it.copy(
+                    currentSegmentIndex = targetIdx,
+                    totalSegments = currentSegments.size,
+                    currentProgressFraction = progress,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = remSec,
+                    activeSegmentRange = targetSeg.startChar until targetSeg.endChar,
+                    activeWordRange = initWord,
+                    activeTranslatedWordRange = if (wasBilingual && previousPhase == "TRANSLATION") it.activeTranslatedWordRange else null,
+                    activeSegmentIsDialogue = targetSeg.isDialogue
+                )
+            }
+            syncNotificationState()
+            return true
+        }
+
+        if (canUseOfflineWav) {
+            val wavFile = File(offlineAudioPath!!)
+            val timings = decodeWordTimings(wordTimingsJson).ifEmpty {
+                buildEstimatedWordTimings(currentText, estimateWavDurationMs(wavFile))
+            }
+            playOfflineAudio(activeId, wavFile.absolutePath, timings, anchorOffset)
+        } else if (wasBilingual) {
+            playBilingualSegment(
+                chapterId = activeId,
+                segmentIndex = targetIdx,
+                phase = previousPhase,
+                cycleStepIndex = previousStepIdx
+            )
+        } else {
+            playLiveTtsFromSegment(
+                chapterId = activeId,
+                segmentIndex = targetIdx,
+                initialWordOverride = initWord
+            )
+        }
+        return true
     }
 
     fun seekToFraction(fraction: Float) {
@@ -4254,26 +4493,28 @@ class TtsAudiobookManager(context: Context) {
             val targetIdx = (st.currentSegmentIndex + delta).coerceIn(0, (currentSegments.size - 1).coerceAtLeast(0))
             val targetSeg = currentSegments.getOrNull(targetIdx) ?: return
             val timing = currentWordTimings.firstOrNull { it.startChar >= targetSeg.startChar }
-            if (timing != null) {
-                runCatching { mediaPlayer?.seekTo(timing.startMs.toInt()) }
-                val dur = runCatching { mediaPlayer?.duration }.getOrNull()?.coerceAtLeast(1) ?: 1
-                val rate = _state.value.speechRate.coerceAtLeast(0.5f)
-                val totalSec = ((dur / 1000f) / rate).roundToInt().coerceAtLeast(1)
-                val elapsedSec = ((timing.startMs / 1000f) / rate).roundToInt().coerceIn(0, totalSec)
-                val remSec = (totalSec - elapsedSec).coerceAtLeast(0)
-                _state.update {
-                    it.copy(
-                        currentSegmentIndex = targetIdx,
-                        currentProgressFraction = (timing.startMs.toFloat() / dur).coerceIn(0f, 1f),
-                        elapsedDurationSec = elapsedSec,
-                        totalDurationSec = totalSec,
-                        remainingDurationSec = remSec,
-                        activeSegmentRange = targetSeg.startChar until targetSeg.endChar,
-                        activeWordRange = timing.startChar until timing.endChar
-                    )
-                }
-                syncNotificationState()
+                ?: currentWordTimings.lastOrNull { it.startChar <= targetSeg.endChar }
+                ?: currentWordTimings.lastOrNull()
+            val dur = runCatching { mediaPlayer?.duration }.getOrNull()?.coerceAtLeast(1) ?: 1
+            val fallbackFrac = (targetIdx.toFloat() / currentSegments.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+            val targetMs = timing?.startMs ?: (dur * fallbackFrac).toLong()
+            runCatching { mediaPlayer?.seekTo(targetMs.toInt()) }
+            val rate = _state.value.speechRate.coerceAtLeast(0.5f)
+            val totalSec = ((dur / 1000f) / rate).roundToInt().coerceAtLeast(1)
+            val elapsedSec = ((targetMs / 1000f) / rate).roundToInt().coerceIn(0, totalSec)
+            val remSec = (totalSec - elapsedSec).coerceAtLeast(0)
+            _state.update {
+                it.copy(
+                    currentSegmentIndex = targetIdx,
+                    currentProgressFraction = (targetMs.toFloat() / dur).coerceIn(0f, 1f),
+                    elapsedDurationSec = elapsedSec,
+                    totalDurationSec = totalSec,
+                    remainingDurationSec = remSec,
+                    activeSegmentRange = targetSeg.startChar until targetSeg.endChar,
+                    activeWordRange = timing?.let { t -> t.startChar until t.endChar }
+                )
             }
+            syncNotificationState()
         } else if (st.isPlaying || currentSegments.isNotEmpty()) {
             val targetIdx = (st.currentSegmentIndex + delta).coerceIn(0, (currentSegments.size - 1).coerceAtLeast(0))
             if (isBilingualActive) {
@@ -4426,6 +4667,9 @@ class TtsAudiobookManager(context: Context) {
         mediaPlayer = null
         isBilingualActive = false
         isTranslationTrackActive = false
+        currentTranslatedText = ""
+        currentTranslatedSegments = emptyList()
+        currentRestrictedCharRanges = emptyList()
         _state.update {
             it.copy(
                 isPlaying = false,
@@ -5688,6 +5932,8 @@ class TtsAudiobookManager(context: Context) {
             currentExcludedMediaRanges != mediaRanges ||
             currentRestrictedCharRanges != restrictedCharRanges
         ) {
+            val restrictedChangedOnSameChapter = _state.value.activeChapterId == chapterId &&
+                currentRestrictedCharRanges != restrictedCharRanges
             if (_state.value.activeChapterId != chapterId) {
                 pendingResumeChapterId = null
                 pendingResumeCharOffset = null
@@ -5696,7 +5942,13 @@ class TtsAudiobookManager(context: Context) {
             currentExcludedMediaRanges = mediaRanges
             currentRestrictedCharRanges = restrictedCharRanges
             segmentMeasuredDurationsMs.clear()
-            preparePrefetchForChapterSwitch(chapterId)
+            if (restrictedChangedOnSameChapter) {
+                voiceConfigEpoch.incrementAndGet()
+                val keepOther = pendingNextChapter?.chapterId?.takeIf { it != chapterId }?.let { setOf(it) } ?: emptySet()
+                chapterPrefetchCoordinator.pruneExceptChapters(keepOther, pauseIfNotInKeep = true)
+            } else {
+                preparePrefetchForChapterSwitch(chapterId)
+            }
             prefetchedMsSegments.clear()
             val excludedForSegmentation = if (readFiguresAndTables) emptyList() else mediaRanges
             currentSegments = buildSegmentsForChapter(
@@ -5867,17 +6119,28 @@ class TtsAudiobookManager(context: Context) {
                 }
             }
         }
+        val segment = currentSegments.getOrNull(segmentIndex) ?: run {
+            _state.update { it.copy(isPlaying = false) }
+            return
+        }
         val engine = tts ?: run {
+            val totalSegs = currentSegments.size.coerceAtLeast(1)
+            val progress = if (totalSegs <= 1) 0f else (segmentIndex.toFloat() / totalSegs).coerceIn(0f, 1f)
+            val (elSec, totSec, calcRemSec) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
             _state.update {
                 it.copy(
                     isPlaying = false,
+                    currentSegmentIndex = segmentIndex,
+                    totalSegments = currentSegments.size,
+                    currentProgressFraction = progress,
+                    elapsedDurationSec = elSec,
+                    totalDurationSec = totSec,
+                    remainingDurationSec = calcRemSec,
+                    activeSegmentRange = segment.startChar until segment.endChar,
+                    activeWordRange = initialWordOverride ?: findFirstWordInSegment(segment),
                     statusMessage = "Motor de voz TTS indisponível neste dispositivo."
                 )
             }
-            return
-        }
-        val segment = currentSegments.getOrNull(segmentIndex) ?: run {
-            _state.update { it.copy(isPlaying = false) }
             return
         }
 
@@ -6910,18 +7173,49 @@ class TtsAudiobookManager(context: Context) {
         segment: SegmentRange,
         chapterId: String,
         segmentIndex: Int,
-        gen: Long
+        gen: Long,
+        utteranceId: String,
+        fromOnStart: Boolean = false
     ) {
         cancelLiveStallWatchdog()
         val expectedMs = (estimateSecondsForChars(segment.text.length, _state.value.speechRate) * 1000L)
             .coerceAtLeast(3_500L)
+        val initialDelayMs = if (fromOnStart) {
+            maxOf((expectedMs * 1.65f).toLong() + 10_000L, 16_000L)
+        } else {
+            maxOf((expectedMs * 1.65f).toLong() + 12_000L, 18_000L)
+        }
         liveStallWatchdogJob = scope.launch {
-            delay(expectedMs + 9_500L)
-            if (!isActive || gen != playbackGeneration || !_state.value.isPlaying) return@launch
-            val nextIdx = segmentIndex + 1
-            attachUtteranceListener(engine)
-            if (nextIdx < currentSegments.size) {
-                playLiveTtsFromSegment(chapterId, nextIdx)
+            delay(initialDelayMs)
+            while (isActive && gen == playbackGeneration && _state.value.isPlaying && !isBilingualActive) {
+                if (activeLiveUtteranceId != utteranceId) return@launch
+                val lastRange = lastLiveRangeAtMs
+                val now = SystemClock.elapsedRealtime()
+                if (utteranceRangeReceived[utteranceId] == true && lastRange > 0L && (now - lastRange) < 12_000L) {
+                    delay(8_000L)
+                    continue
+                }
+                val nextIdx = segmentIndex + 1
+                attachUtteranceListener(engine)
+                if (nextIdx < currentSegments.size) {
+                    playLiveTtsFromSegment(chapterId, nextIdx)
+                } else {
+                    cancelRangeSyncJobs()
+                    val (_, finTot, _) = computePlaybackClockSec(segmentIndex, 0L, 0L, _state.value.speechRate)
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            currentProgressFraction = 1f,
+                            elapsedDurationSec = finTot,
+                            totalDurationSec = finTot,
+                            remainingDurationSec = 0,
+                            activeSegmentRange = null,
+                            activeWordRange = null
+                        )
+                    }
+                    notifyChapterCompletedAndSync()
+                }
+                return@launch
             }
         }
     }
@@ -6937,11 +7231,14 @@ class TtsAudiobookManager(context: Context) {
         if (gen != playbackGeneration || !_state.value.isPlaying) return
         attachUtteranceListener(engine)
         val utteranceId = "live_${gen}_${chapterId}_$segmentIndex"
+        activeLiveUtteranceId = utteranceId
+        lastLiveRangeAtMs = 0L
         utteranceSegments[utteranceId] = segment
         utteranceMappings[utteranceId] = mapping
         queuedLiveUtterances.add(utteranceId)
         val spokeOk = safeTtsSpeak(engine, mapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)
         if (!spokeOk) {
+            if (activeLiveUtteranceId == utteranceId) activeLiveUtteranceId = null
             queuedLiveUtterances.remove(utteranceId)
             utteranceSegments.remove(utteranceId)
             utteranceMappings.remove(utteranceId)
@@ -6957,7 +7254,7 @@ class TtsAudiobookManager(context: Context) {
                 )
             }
         } else {
-            scheduleLiveStallWatchdog(engine, segment, chapterId, segmentIndex, gen)
+            scheduleLiveStallWatchdog(engine, segment, chapterId, segmentIndex, gen, utteranceId, fromOnStart = false)
             preQueueLiveFallbackWindow(gen, chapterId, segmentIndex + 1)
         }
         syncNotificationState()
@@ -7896,6 +8193,8 @@ class TtsAudiobookManager(context: Context) {
         fallbackWordJob?.cancel()
         cancelRangeSyncJobs()
         runCatching { tts?.stop() }
+        playbackGeneration++
+        val gen = playbackGeneration
 
         val effectivePhase = if (activeStep.phase == BilingualPhaseKind.TRANSLATION && transSeg != null) {
             "TRANSLATION"
@@ -7969,8 +8268,6 @@ class TtsAudiobookManager(context: Context) {
         val canUseNeuralPcm = !bypassPcmEngines && useNeuralOffline
 
         if (canUseNeuralPcm || canUseOnlinePcm) {
-            playbackGeneration++
-            val gen = playbackGeneration
             val speechRate = effectiveSpeechRate
             val pitch = _state.value.pitch
             val spokenText = if (canUseOnlinePcm) {
@@ -8227,15 +8524,16 @@ class TtsAudiobookManager(context: Context) {
         }
 
         runCatching { engine.setSpeechRate(effectiveSpeechRate) }
+        attachUtteranceListener(engine)
         if (effectivePhase == "ORIGINAL") {
-            val utteranceId = "bil_orig_${playbackGeneration}_${chapterId}_$segmentIndex"
+            val utteranceId = "bil_orig_${gen}_${chapterId}_$segmentIndex"
             utteranceSegments[utteranceId] = origSeg
             utteranceMappings[utteranceId] = spokenMapping
             if (!safeTtsSpeak(engine, spokenMapping.spokenText, TextToSpeech.QUEUE_FLUSH, createTtsBundle(), utteranceId)) {
                 _state.update { it.copy(isPlaying = false) }
             }
         } else {
-            val utteranceId = "bil_trans_${playbackGeneration}_${chapterId}_$segmentIndex"
+            val utteranceId = "bil_trans_${gen}_${chapterId}_$segmentIndex"
             if (localTransSeg != null) {
                 utteranceSegments[utteranceId] = localTransSeg
                 utteranceMappings[utteranceId] = spokenMapping
@@ -8486,8 +8784,19 @@ class TtsAudiobookManager(context: Context) {
                         syncNotificationState(forceNotify = true)
 
                         if (isLive) {
+                            activeLiveUtteranceId = utteranceId
+                            lastLiveRangeAtMs = 0L
                             val chId = _state.value.activeChapterId
                             if (chId != null) {
+                                scheduleLiveStallWatchdog(
+                                    engine = engine,
+                                    segment = seg,
+                                    chapterId = chId,
+                                    segmentIndex = seg.index,
+                                    gen = uttGen,
+                                    utteranceId = utteranceId,
+                                    fromOnStart = true
+                                )
                                 preQueueLiveFallbackWindow(uttGen, chId, seg.index + 1)
                             }
                         }
@@ -8517,6 +8826,9 @@ class TtsAudiobookManager(context: Context) {
                     val uttGen = parts.getOrNull(if (isBilOrig || isBilTrans) 2 else 1)?.toLongOrNull() ?: playbackGeneration
                     if (uttGen != playbackGeneration) return
 
+                    if (isLive) {
+                        lastLiveRangeAtMs = SystemClock.elapsedRealtime()
+                    }
                     utteranceRangeReceived[utteranceId] = true
                     engineSupportsRangeStart = true
                     fallbackWordJob?.cancel()
@@ -8934,9 +9246,33 @@ class TtsAudiobookManager(context: Context) {
                     if (utteranceId?.startsWith("preview_") == true) return@launch
 
                     val isLive = utteranceId?.startsWith("live_") == true
+                    val isBilOrig = utteranceId?.startsWith("bil_orig_") == true
+                    val isBilTrans = utteranceId?.startsWith("bil_trans_") == true
                     val segIdx = utteranceId?.substringAfterLast('_')?.toIntOrNull()
                     val chId = _state.value.activeChapterId
+                    val parts = utteranceId?.split('_').orEmpty()
+                    val uttGen = parts.getOrNull(if (isBilOrig || isBilTrans) 2 else 1)?.toLongOrNull() ?: playbackGeneration
                     val activeGen = playbackGeneration
+                    if (uttGen != activeGen) return@launch
+
+                    if ((isBilOrig || isBilTrans) && segIdx != null && chId != null && _state.value.isPlaying) {
+                        val retries = utteranceErrorRetries[segIdx] ?: 0
+                        if (retries < 2) {
+                            utteranceErrorRetries[segIdx] = retries + 1
+                            delay(240L)
+                            if (activeGen == playbackGeneration && _state.value.isPlaying && isBilingualActive) {
+                                val phaseStr = if (isBilTrans) "TRANSLATION" else "ORIGINAL"
+                                if (retries == 0) {
+                                    playBilingualSegment(chId, segIdx, phase = phaseStr, cycleStepIndex = bilingualCycleStepIndex)
+                                    return@launch
+                                } else if (segIdx + 1 < currentSegments.size) {
+                                    playBilingualSegment(chId, segIdx + 1, phase = "ORIGINAL", cycleStepIndex = 0)
+                                    return@launch
+                                }
+                            }
+                        }
+                    }
+
                     if (isLive && segIdx != null && chId != null && _state.value.isPlaying) {
                         val retries = utteranceErrorRetries[segIdx] ?: 0
                         if (retries < 2) {
@@ -9722,6 +10058,39 @@ class TtsAudiobookManager(context: Context) {
         private const val NATIVE_PCM_SAMPLE_RATE = 48000
         private const val NATIVE_PCM_CHUNK_BYTES = 16384
         private const val NATIVE_LIBRARY_UNAVAILABLE_MSG = "Biblioteca nativa Rust indisponível."
+
+        internal fun alignTranslatedSegmentsToOriginal(
+            originalSegments: List<SegmentRange>,
+            translatedSegments: List<SegmentRange>
+        ): List<SegmentRange> {
+            val oCount = originalSegments.size
+            val tCount = translatedSegments.size
+            if (oCount == 0 || tCount == 0) return emptyList()
+            if (oCount == tCount) {
+                return translatedSegments.mapIndexed { idx, seg -> seg.copy(index = idx) }
+            }
+            return List(oCount) { i ->
+                val startT = (i * tCount) / oCount
+                val endT = ((i + 1) * tCount) / oCount
+                if (endT > startT) {
+                    val slice = translatedSegments.subList(startT, endT)
+                    if (slice.size == 1) {
+                        slice[0].copy(index = i)
+                    } else {
+                        SegmentRange(
+                            index = i,
+                            startChar = slice.first().startChar,
+                            endChar = slice.last().endChar,
+                            text = slice.joinToString(" ") { it.text },
+                            isDialogue = slice.any { it.isDialogue }
+                        )
+                    }
+                } else {
+                    val fallbackIdx = (((i + 0.5) / oCount) * tCount).toInt().coerceIn(0, tCount - 1)
+                    translatedSegments[fallbackIdx].copy(index = i)
+                }
+            }
+        }
 
         internal fun shouldResumeAtCurrentSegment(
             segmentCount: Int,

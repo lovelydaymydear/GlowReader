@@ -4151,6 +4151,13 @@ class LuminaViewModel(
             val currentRepeat = _paragraphRepeatState.value
             if (currentRepeat.hasValidSelection && currentRepeat.isTranslatedText) {
                 _paragraphRepeatState.value = ParagraphRepeatState()
+                val audioNow = ttsManager.state.value
+                val willRestartRightBelow = restartPlaybackIfMismatched &&
+                    audioNow.activeChapterId == currentRepeat.chapterId &&
+                    audioNow.isPlaying
+                if (!willRestartRightBelow && audioNow.activeChapterId == currentRepeat.chapterId) {
+                    expandTtsManagerAfterParagraphRepeatCleared(currentRepeat.chapterId)
+                }
             }
         }
 
@@ -4432,6 +4439,15 @@ class LuminaViewModel(
             maxPasses = normalizedMax,
             currentPass = 1
         )
+        if (_paragraphRepeatState.value.hasValidSelection) {
+            val prevCh = _paragraphRepeatState.value.chapterId
+            _paragraphRepeatState.value = ParagraphRepeatState()
+            if (!startPlaybackNow) {
+                expandTtsManagerAfterParagraphRepeatCleared(
+                    chapterId = ttsManager.state.value.activeChapterId ?: prevCh
+                )
+            }
+        }
         _chapterRepeatState.value = newState
 
         if (startPlaybackNow) {
@@ -4457,8 +4473,63 @@ class LuminaViewModel(
         }
     }
 
+    private fun expandTtsManagerAfterParagraphRepeatCleared(
+        chapterId: String?,
+        completedEndOffset: Int? = null
+    ) {
+        val targetChapterId = chapterId ?: ttsManager.state.value.activeChapterId ?: return
+        val chapters = activeChapters.value
+        val chapter = chapters.firstOrNull { it.id == targetChapterId }
+        val isBilingualOrTranslated = ttsManager.isBilingualPlaybackActive || ttsManager.isTranslationTrackPlaybackActive
+        val canUseOffline = !isBilingualOrTranslated &&
+            chapter != null &&
+            ttsManager.isOfflineAudioMatchingCurrentVoice(
+                chapter.audioFilePath,
+                respectMismatchPreference = true
+            )
+        val expanded = ttsManager.expandRestrictedRangesToFullChapter(
+            expectedChapterId = targetChapterId,
+            completedEndOffset = completedEndOffset,
+            offlineAudioPath = if (canUseOffline) chapter?.audioFilePath else null,
+            wordTimingsJson = if (canUseOffline) chapter?.wordTimingsJson else null
+        )
+        if (expanded &&
+            ttsManager.state.value.isPlaying &&
+            chapter != null &&
+            !ttsManager.isBilingualPlaybackActive &&
+            !ttsManager.isTranslationTrackPlaybackActive &&
+            preferences.value.ttsPreloadChapters
+        ) {
+            val preloadTargetIdx = ChapterRepeatEngine.peekNextPreloadChapterIndex(
+                state = _chapterRepeatState.value,
+                currentChapterIndex = chapter.chapterIndex,
+                allChapterIndices = chapters.map { it.chapterIndex }
+            )
+            val nextChapter = preloadTargetIdx?.let { idx ->
+                chapters.firstOrNull { it.chapterIndex == idx }
+            }
+            if (nextChapter != null &&
+                nextChapter.contentText.isNotBlank() &&
+                !ttsManager.isOfflineAudioMatchingCurrentVoice(nextChapter.audioFilePath)
+            ) {
+                val nextMediaRanges = parseChapterMediaBlocksJson(nextChapter.mediaBlocksJson)
+                    .map { it.anchorCharStart..it.anchorCharEnd }
+                ttsManager.queueNextChapterPreload(
+                    chapterId = nextChapter.id,
+                    chapterText = nextChapter.contentText,
+                    mediaRanges = nextMediaRanges,
+                    chapterTitle = nextChapter.title
+                )
+            }
+        }
+    }
+
     fun clearParagraphRepeat() {
+        val prev = _paragraphRepeatState.value
         _paragraphRepeatState.value = ParagraphRepeatState()
+        expandTtsManagerAfterParagraphRepeatCleared(
+            chapterId = ttsManager.state.value.activeChapterId ?: prev.chapterId
+        )
         viewModelScope.launch {
             _events.emit(AppEvent.ShowMessage("Repetição de parágrafos desativada."))
         }
@@ -4585,7 +4656,13 @@ class LuminaViewModel(
                         )
                     }
                     is ParagraphRepeatTransition.CompletedAllPasses -> {
+                        val finishedEndOffset = _paragraphRepeatState.value.charRanges
+                            .maxOfOrNull { it.last + 1 }
                         _paragraphRepeatState.value = paraTransition.updatedState
+                        expandTtsManagerAfterParagraphRepeatCleared(
+                            chapterId = chapter.id,
+                            completedEndOffset = finishedEndOffset
+                        )
                         viewModelScope.launch {
                             _events.emit(
                                 AppEvent.ShowMessage(
@@ -4629,8 +4706,21 @@ class LuminaViewModel(
             }
         }
 
-        val activeParaState = _paragraphRepeatState.value
+        val rawParaState = _paragraphRepeatState.value
             .takeIf { it.hasValidSelection && it.chapterId == chapter.id }
+        val isExplicitJumpOutsideRepeatedSlice = rawParaState != null &&
+            forceStart &&
+            startCharOffset > 0 &&
+            (
+                (mode == AudioNarrationMode.ORIGINAL && !rawParaState.isTranslatedText) ||
+                    (mode == AudioNarrationMode.TRANSLATION && rawParaState.isTranslatedText) ||
+                    (mode == AudioNarrationMode.BOTH && !rawParaState.isTranslatedText)
+                ) &&
+            rawParaState.charRanges.none { startCharOffset in it }
+        if (isExplicitJumpOutsideRepeatedSlice) {
+            _paragraphRepeatState.value = ParagraphRepeatState()
+        }
+        val activeParaState = if (isExplicitJumpOutsideRepeatedSlice) null else rawParaState
         val activeParagraphRanges = activeParaState?.charRanges.orEmpty()
         val effectiveInitialOffset = if (activeParagraphRanges.isNotEmpty() && startCharOffset == 0) {
             activeParagraphRanges.first().first
