@@ -166,6 +166,143 @@ object SettingsBackupCodec {
         return runCatching { JSONObject(trimmed) }.getOrNull()
     }
 
+    /**
+     * Explicit security contract of keys that must NEVER appear in exported or synced settings JSON.
+     */
+    val FORBIDDEN_SECRET_KEYS: Set<String> = setOf(
+        "aiSettings",
+        "geminiApiKey",
+        "geminiApiKeys",
+        "openAiApiKey",
+        "anthropicApiKey",
+        "customApiKey",
+        "customBaseUrl",
+        "apiKey",
+        "apiKeys",
+        "password",
+        "webDavPassword",
+        "webDavUsername",
+        "webDavServerUrl",
+        "authToken",
+        "accessToken",
+        "refreshToken",
+        "idToken",
+        "token",
+        "secret",
+        "cloudSyncBooksEnabled",
+        "cloudSyncProgressEnabled",
+        "cloudSyncHighlightsEnabled",
+        "cloudSyncHistoryEnabled",
+        "cloudSyncSettingsEnabled",
+        "lastListenedPositions",
+        "bookVoiceProfiles",
+        "underlineHighlightIds"
+    )
+
+    data class SettingsSyncDiffSummary(
+        val changedCount: Int,
+        val previewLabels: List<String>
+    )
+
+    data class LastBackupInfo(
+        val timestampMillis: Long,
+        val sizeBytes: Long,
+        val channel: String
+    )
+
+    data class PendingSettingsConflict(
+        val localJson: String,
+        val remoteJson: String,
+        val remoteUpdatedAtMillis: Long,
+        val localSizeBytes: Long,
+        val remoteSizeBytes: Long,
+        val diffSummary: SettingsSyncDiffSummary
+    )
+
+    enum class ConflictChoice {
+        KEEP_LOCAL,
+        USE_CLOUD
+    }
+
+    enum class SettingsSyncDecision {
+        NO_CHANGE,
+        APPLY_REMOTE,
+        PROMPT_CONFLICT
+    }
+
+    fun areEquivalent(jsonA: String, jsonB: String): Boolean {
+        val a = parse(jsonA) ?: return jsonA.trim() == jsonB.trim()
+        val b = parse(jsonB) ?: return jsonA.trim() == jsonB.trim()
+        val keys = linkedSetOf<String>()
+        a.keys().forEach { if (it != "schemaVersion") keys.add(it) }
+        b.keys().forEach { if (it != "schemaVersion") keys.add(it) }
+        return keys.all { key ->
+            val va = if (a.has(key)) a.opt(key)?.toString() else null
+            val vb = if (b.has(key)) b.opt(key)?.toString() else null
+            va == vb
+        }
+    }
+
+    fun computeDiffSummary(localJson: String, remoteJson: String): SettingsSyncDiffSummary {
+        val local = parse(localJson) ?: return SettingsSyncDiffSummary(0, emptyList())
+        val remote = parse(remoteJson) ?: return SettingsSyncDiffSummary(0, emptyList())
+        val keys = linkedSetOf<String>()
+        local.keys().forEach { if (it != "schemaVersion") keys.add(it) }
+        remote.keys().forEach { if (it != "schemaVersion") keys.add(it) }
+
+        var changedCount = 0
+        val categoryLabels = linkedSetOf<String>()
+        for (key in keys) {
+            val va = if (local.has(key)) local.opt(key)?.toString() else null
+            val vb = if (remote.has(key)) remote.opt(key)?.toString() else null
+            if (va != vb) {
+                changedCount++
+                categoryLabels.add(friendlyCategoryForKey(key))
+            }
+        }
+        return SettingsSyncDiffSummary(
+            changedCount = changedCount,
+            previewLabels = categoryLabels.take(4)
+        )
+    }
+
+    fun decideSyncAction(
+        localJson: String,
+        remoteJson: String,
+        lastSyncedBaselineJson: String?,
+        initialRemoteChecked: Boolean
+    ): SettingsSyncDecision {
+        if (remoteJson.isBlank()) return SettingsSyncDecision.NO_CHANGE
+        if (areEquivalent(localJson, remoteJson)) return SettingsSyncDecision.NO_CHANGE
+        if (!initialRemoteChecked && lastSyncedBaselineJson == null) {
+            return SettingsSyncDecision.PROMPT_CONFLICT
+        }
+        if (lastSyncedBaselineJson != null && !areEquivalent(localJson, lastSyncedBaselineJson)) {
+            return SettingsSyncDecision.PROMPT_CONFLICT
+        }
+        return SettingsSyncDecision.APPLY_REMOTE
+    }
+
+    fun formatByteSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format("%.1f KB", safe / 1024.0)
+            else -> String.format("%.1f MB", safe / (1024.0 * 1024.0))
+        }
+    }
+
+    private fun friendlyCategoryForKey(key: String): String = when {
+        key.startsWith("theme") || key.startsWith("accent") || key.startsWith("appIcon") || key == "showPageFrame" -> "Tema"
+        key.startsWith("appTab") || key == "appNavBarCollapsed" || key == "autoHideTabsOnRead" || key.startsWith("library") || key.startsWith("home") || key.startsWith("showHome") || key == "showHeroOnHome" || key == "showProgressOnCovers" -> "Layout"
+        key.startsWith("font") || key.startsWith("uiFont") || key.startsWith("uiIcon") || key in setOf("lineHeightMultiplier", "letterSpacingSp", "paragraphSpacingDp", "horizontalPaddingDp", "textAlign", "isBoldText", "hyphenationEnabled") -> "Fontes"
+        key.startsWith("tts") || key.startsWith("ms") || key.startsWith("androidDialogue") || key.startsWith("audio") || key == "pronunciationRules" || key == "skippedTtsWords" || key == "offlineAudioRetentionDays" || key == "preferLiveVoiceOnMismatch" || key == "showMiniPlayerOutsideReader" -> "Voz e áudio"
+        key.startsWith("translation") || key.startsWith("translated") || key.startsWith("bilingual") || key.startsWith("language") || key.startsWith("preferredTranslator") || key.startsWith("preferredWord") || key == "preferredDictionarySource" -> "Tradução e idiomas"
+        key.startsWith("reading") || key == "annualReadingGoalBooks" -> "Metas"
+        key.contains("Highlight") || key == "customHighlightColors" -> "Destaques"
+        else -> "Leitura"
+    }
+
     fun safeEnumName(obj: JSONObject, key: String, validNames: Set<String>): String? {
         if (!obj.has(key)) return null
         val value = obj.optString(key).trim()

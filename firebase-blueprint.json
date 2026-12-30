@@ -209,6 +209,52 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CloudAppSettings": {
+      "title": "CloudAppSettings",
+      "description": "Definições não sensíveis do utilizador sincronizadas entre dispositivos (tema, fontes, layout, vozes, tradução, aprendizagem de idiomas e metas). Exclui estritamente chaves de API, palavras-passe WebDAV, tokens de autenticação, substituições locais por livro e interruptores de sincronização.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado"
+        },
+        "payloadJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 65536,
+          "description": "JSON codificado por SettingsBackupCodec contendo apenas preferências não sensíveis"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Versão do esquema de definições"
+        },
+        "clientUpdatedAtMillis": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Carimbo temporal do cliente em milissegundos para deteção de conflito e exibição da data"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de criação (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de atualização (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "payloadJson",
+        "schemaVersion",
+        "clientUpdatedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -229,6 +275,12 @@
         "$ref": "#/entities/CloudBookmark"
       },
       "description": "Marcações de página manuais e inteligentes por usuário."
+    },
+    "/users/{userId}/app_settings/{docId}": {
+      "schema": {
+        "$ref": "#/entities/CloudAppSettings"
+      },
+      "description": "Definições não sensíveis sincronizadas por usuário (sem chaves de API, palavras-passe ou tokens). Documento padrão: default."
     }
   }
 }

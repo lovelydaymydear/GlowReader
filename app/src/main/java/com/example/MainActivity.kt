@@ -601,6 +601,8 @@ private fun LuminaMainShell(
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
     val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    val pendingSettingsConflict by viewModel.pendingSettingsConflict.collectAsStateWithLifecycle()
+    var dismissedConflictTs by remember { mutableStateOf<Long?>(null) }
     val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
     val smartInsightState by viewModel.smartInsightState.collectAsStateWithLifecycle()
     val smartIndexState by viewModel.smartIndexState.collectAsStateWithLifecycle()
@@ -1753,6 +1755,57 @@ private fun LuminaMainShell(
             },
             onClearConfig = { viewModel.clearWebDavConfig() },
             onDismiss = { showWebDavDialog = false }
+        )
+    }
+
+    pendingSettingsConflict?.takeIf { dismissedConflictTs != it.remoteUpdatedAtMillis }?.let { conflict ->
+        val remoteDateLabel = remember(conflict.remoteUpdatedAtMillis) {
+            java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(conflict.remoteUpdatedAtMillis))
+        }
+        val diffCategories = conflict.diffSummary.previewLabels.joinToString(", ")
+        AlertDialog(
+            onDismissRequest = { dismissedConflictTs = conflict.remoteUpdatedAtMillis },
+            title = { Text("Definições diferentes na nuvem") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = buildString {
+                            append("Foram detetadas ${conflict.diffSummary.changedCount} diferença(s)")
+                            if (diffCategories.isNotBlank()) append(" em: $diffCategories")
+                            append(".")
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Nuvem: $remoteDateLabel · ${com.example.data.local.SettingsBackupCodec.formatByteSize(conflict.remoteSizeBytes)}\nEste telemóvel: ${com.example.data.local.SettingsBackupCodec.formatByteSize(conflict.localSizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dismissedConflictTs = null
+                        viewModel.useCloudSettingsConflict()
+                    },
+                    modifier = Modifier.testTag("dialog_conflict_use_cloud")
+                ) {
+                    Text("Usar da nuvem")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        dismissedConflictTs = null
+                        viewModel.keepLocalSettingsConflict()
+                    },
+                    modifier = Modifier.testTag("dialog_conflict_keep_local")
+                ) {
+                    Text("Manter deste telemóvel")
+                }
+            }
         )
     }
 
@@ -3049,6 +3102,8 @@ private fun SettingsTabHost(
     onImportJsonBackup: () -> Unit = {}
 ) {
     val totalOfflineAudioBytes by viewModel.totalOfflineAudioBytes.collectAsStateWithLifecycle()
+    val lastBackupInfo by viewModel.lastBackupInfo.collectAsStateWithLifecycle()
+    val pendingSettingsConflict by viewModel.pendingSettingsConflict.collectAsStateWithLifecycle()
     SettingsScreen(
         isSignedIn = isSignedIn,
         userEmail = userEmail,
@@ -3164,6 +3219,10 @@ private fun SettingsTabHost(
         onCloudSyncHighlightsChange = { enabled -> viewModel.setCloudSyncHighlightsEnabled(enabled) },
         onCloudSyncHistoryChange = { enabled -> viewModel.setCloudSyncHistoryEnabled(enabled) },
         onCloudSyncSettingsChange = { enabled -> viewModel.setCloudSyncSettingsEnabled(enabled) },
+        lastBackupInfo = lastBackupInfo,
+        pendingSettingsConflict = pendingSettingsConflict,
+        onKeepLocalSettingsConflict = { viewModel.keepLocalSettingsConflict() },
+        onUseCloudSettingsConflict = { viewModel.useCloudSettingsConflict() },
         onSignInClick = onRequestSignIn,
         onSignOut = onSignOut,
         onDeleteAccount = onDeleteAccount,

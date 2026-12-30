@@ -277,6 +277,13 @@ class LuminaViewModel(
     private var appSettingsPushJob: Job? = null
     @Volatile private var lastSyncedSettingsJson: String? = null
     @Volatile private var initialRemoteSettingsChecked: Boolean = false
+    private val backupMetaPrefs by lazy {
+        ttsManager.appContext.getSharedPreferences("glowreader_backup_meta", android.content.Context.MODE_PRIVATE)
+    }
+    private val _lastBackupInfo = MutableStateFlow<com.example.data.local.SettingsBackupCodec.LastBackupInfo?>(null)
+    val lastBackupInfo: StateFlow<com.example.data.local.SettingsBackupCodec.LastBackupInfo?> = _lastBackupInfo.asStateFlow()
+    private val _pendingSettingsConflict = MutableStateFlow<com.example.data.local.SettingsBackupCodec.PendingSettingsConflict?>(null)
+    val pendingSettingsConflict: StateFlow<com.example.data.local.SettingsBackupCodec.PendingSettingsConflict?> = _pendingSettingsConflict.asStateFlow()
     private val _readerForegroundActive = MutableStateFlow(false)
     private var habitTrackerJob: Job? = null
     private var habitCloudPushCounter: Int = 0
@@ -626,6 +633,7 @@ class LuminaViewModel(
     private fun loadInitialWebDavState(): WebDavUiState {
         val saved = runCatching { webDavConfigStore.load() }.getOrNull()
         val lastSync = runCatching { webDavConfigStore.loadLastSyncAt() }.getOrNull()
+        loadInitialLastBackupInfo(lastSync)
         return WebDavUiState(
             configured = saved != null,
             serverUrl = saved?.serverUrl.orEmpty(),
@@ -633,6 +641,43 @@ class LuminaViewModel(
             remoteFileName = saved?.remoteFileName ?: WebDavConfig.DEFAULT_FILE_NAME,
             lastSyncAtMillis = lastSync
         )
+    }
+
+    private fun loadInitialLastBackupInfo(webDavFallbackAt: Long?) {
+        runCatching {
+            val ts = backupMetaPrefs.getLong("last_ts", 0L)
+            val bytes = backupMetaPrefs.getLong("last_bytes", 0L)
+            val channel = backupMetaPrefs.getString("last_channel", "").orEmpty()
+            if (ts > 0L && channel.isNotBlank()) {
+                _lastBackupInfo.value = com.example.data.local.SettingsBackupCodec.LastBackupInfo(
+                    timestampMillis = ts,
+                    sizeBytes = bytes.coerceAtLeast(0L),
+                    channel = channel
+                )
+            } else if (webDavFallbackAt != null && webDavFallbackAt > 0L) {
+                _lastBackupInfo.value = com.example.data.local.SettingsBackupCodec.LastBackupInfo(
+                    timestampMillis = webDavFallbackAt,
+                    sizeBytes = 0L,
+                    channel = "WebDAV"
+                )
+            }
+        }
+    }
+
+    private fun recordLastBackupInfo(channel: String, sizeBytes: Long, timestampMillis: Long = System.currentTimeMillis()) {
+        val info = com.example.data.local.SettingsBackupCodec.LastBackupInfo(
+            timestampMillis = timestampMillis,
+            sizeBytes = sizeBytes.coerceAtLeast(0L),
+            channel = channel
+        )
+        _lastBackupInfo.value = info
+        runCatching {
+            backupMetaPrefs.edit()
+                .putLong("last_ts", info.timestampMillis)
+                .putLong("last_bytes", info.sizeBytes)
+                .putString("last_channel", info.channel)
+                .apply()
+        }
     }
 
     private val _readerTextUndoStack = MutableStateFlow<List<ReaderTextUndoEntry>>(emptyList())
@@ -965,9 +1010,10 @@ class LuminaViewModel(
                         prev.cloudSyncSettingsEnabled != prefs.cloudSyncSettingsEnabled
                     ) {
                         applyCloudSyncListenerStates(prefs, prev)
-                    } else if (isCloudSyncEnabled && prefs.cloudSyncSettingsEnabled && initialRemoteSettingsChecked) {
+                    } else if (isCloudSyncEnabled && prefs.cloudSyncSettingsEnabled && initialRemoteSettingsChecked && _pendingSettingsConflict.value == null) {
                         val currentJson = prefsStore.exportSettingsJson(prefs)
-                        if (currentJson != lastSyncedSettingsJson) {
+                        val baseline = lastSyncedSettingsJson
+                        if (baseline == null || !com.example.data.local.SettingsBackupCodec.areEquivalent(currentJson, baseline)) {
                             scheduleCloudSettingsPush(currentJson)
                         }
                     }
@@ -1212,6 +1258,8 @@ class LuminaViewModel(
             appSettingsSyncJob?.cancel()
             appSettingsPushJob?.cancel()
             initialRemoteSettingsChecked = false
+            lastSyncedSettingsJson = null
+            _pendingSettingsConflict.value = null
             return
         }
 
@@ -1499,14 +1547,18 @@ class LuminaViewModel(
                             Log.w(TAG, "Cloud app settings sync warning", firestoreError ?: error)
                         }
                         .collect { remote ->
-                            initialRemoteSettingsChecked = true
                             val remoteJson = remote?.payloadJson?.trim().orEmpty()
                             if (remoteJson.length >= 2) {
-                                if (remoteJson != lastSyncedSettingsJson) {
-                                    lastSyncedSettingsJson = remoteJson
-                                    runCatching { prefsStore.importSettingsJson(remoteJson) }
-                                }
+                                val remoteUpdatedAt = remote?.clientUpdatedAtMillis?.takeIf { it > 0L }
+                                    ?: remote?.updatedAt?.toDate()?.time
+                                    ?: System.currentTimeMillis()
+                                handleIncomingRemoteSettings(
+                                    remoteJson = remoteJson,
+                                    remoteUpdatedAtMillis = remoteUpdatedAt
+                                )
+                                initialRemoteSettingsChecked = true
                             } else {
+                                initialRemoteSettingsChecked = true
                                 // First sign-in with no remote settings yet: push local settings.
                                 val localJson = prefsStore.exportSettingsJson(preferences.value)
                                 scheduleCloudSettingsPush(localJson)
@@ -1515,7 +1567,7 @@ class LuminaViewModel(
                 }
             } else if (previous == null || !previous.cloudSyncSettingsEnabled) {
                 val localJson = prefsStore.exportSettingsJson(prefs)
-                if (localJson != lastSyncedSettingsJson) {
+                if (localJson != lastSyncedSettingsJson && _pendingSettingsConflict.value == null) {
                     scheduleCloudSettingsPush(localJson)
                 }
             }
@@ -1524,22 +1576,125 @@ class LuminaViewModel(
             appSettingsSyncJob = null
             appSettingsPushJob?.cancel()
             appSettingsPushJob = null
+            _pendingSettingsConflict.value = null
+        }
+    }
+
+    private suspend fun handleIncomingRemoteSettings(
+        remoteJson: String,
+        remoteUpdatedAtMillis: Long
+    ) {
+        val codec = com.example.data.local.SettingsBackupCodec
+        val localJson = prefsStore.exportSettingsJson(preferences.value)
+        val decision = codec.decideSyncAction(
+            localJson = localJson,
+            remoteJson = remoteJson,
+            lastSyncedBaselineJson = lastSyncedSettingsJson,
+            initialRemoteChecked = initialRemoteSettingsChecked
+        )
+        when (decision) {
+            com.example.data.local.SettingsBackupCodec.SettingsSyncDecision.NO_CHANGE -> {
+                lastSyncedSettingsJson = remoteJson
+                _pendingSettingsConflict.value = null
+            }
+            com.example.data.local.SettingsBackupCodec.SettingsSyncDecision.APPLY_REMOTE -> {
+                lastSyncedSettingsJson = remoteJson
+                _pendingSettingsConflict.value = null
+                runCatching { prefsStore.importSettingsJson(remoteJson) }
+                recordLastBackupInfo(
+                    channel = "Nuvem",
+                    sizeBytes = remoteJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                    timestampMillis = remoteUpdatedAtMillis
+                )
+            }
+            com.example.data.local.SettingsBackupCodec.SettingsSyncDecision.PROMPT_CONFLICT -> {
+                val diff = codec.computeDiffSummary(localJson, remoteJson)
+                if (diff.changedCount == 0) {
+                    lastSyncedSettingsJson = remoteJson
+                    _pendingSettingsConflict.value = null
+                } else {
+                    _pendingSettingsConflict.value = com.example.data.local.SettingsBackupCodec.PendingSettingsConflict(
+                        localJson = localJson,
+                        remoteJson = remoteJson,
+                        remoteUpdatedAtMillis = remoteUpdatedAtMillis,
+                        localSizeBytes = localJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                        remoteSizeBytes = remoteJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                        diffSummary = diff
+                    )
+                }
+            }
+        }
+    }
+
+    fun keepLocalSettingsConflict() {
+        val conflict = _pendingSettingsConflict.value ?: return
+        _pendingSettingsConflict.value = null
+        initialRemoteSettingsChecked = true
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val payloadJson = prefsStore.exportSettingsJson(preferences.value).ifBlank { conflict.localJson }
+            val res = cloudSync.saveAppSettings(
+                payloadJson = payloadJson,
+                schemaVersion = com.example.data.local.SettingsBackupCodec.SCHEMA_VERSION,
+                clientUpdatedAtMillis = now
+            )
+            if (res.isSuccess) {
+                lastSyncedSettingsJson = payloadJson
+                recordLastBackupInfo(
+                    channel = "Nuvem",
+                    sizeBytes = payloadJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                    timestampMillis = now
+                )
+                _events.emit(AppEvent.ShowMessage("Definições deste telemóvel mantidas e enviadas para a nuvem."))
+            } else {
+                _pendingSettingsConflict.value = conflict
+                _events.emit(AppEvent.ShowMessage("Não foi possível enviar as definições locais para a nuvem."))
+            }
+        }
+    }
+
+    fun useCloudSettingsConflict() {
+        val conflict = _pendingSettingsConflict.value ?: return
+        _pendingSettingsConflict.value = null
+        initialRemoteSettingsChecked = true
+        viewModelScope.launch {
+            val applied = runCatching {
+                lastSyncedSettingsJson = conflict.remoteJson
+                prefsStore.importSettingsJson(conflict.remoteJson)
+            }.isSuccess
+            if (applied) {
+                recordLastBackupInfo(
+                    channel = "Nuvem",
+                    sizeBytes = conflict.remoteSizeBytes,
+                    timestampMillis = conflict.remoteUpdatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+                _events.emit(AppEvent.ShowMessage("Definições da nuvem aplicadas neste telemóvel."))
+            } else {
+                _pendingSettingsConflict.value = conflict
+                _events.emit(AppEvent.ShowMessage("Falha ao aplicar as definições da nuvem."))
+            }
         }
     }
 
     private fun scheduleCloudSettingsPush(payloadJson: String) {
-        if (!canSyncSettings) return
+        if (!canSyncSettings || _pendingSettingsConflict.value != null) return
         appSettingsPushJob?.cancel()
         appSettingsPushJob = viewModelScope.launch {
             delay(1_500L)
-            if (!canSyncSettings) return@launch
+            if (!canSyncSettings || _pendingSettingsConflict.value != null) return@launch
+            val now = System.currentTimeMillis()
             val res = cloudSync.saveAppSettings(
                 payloadJson = payloadJson,
                 schemaVersion = com.example.data.local.SettingsBackupCodec.SCHEMA_VERSION,
-                clientUpdatedAtMillis = System.currentTimeMillis()
+                clientUpdatedAtMillis = now
             )
             if (res.isSuccess) {
                 lastSyncedSettingsJson = payloadJson
+                recordLastBackupInfo(
+                    channel = "Nuvem",
+                    sizeBytes = payloadJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                    timestampMillis = now
+                )
             }
         }
     }
@@ -6503,17 +6658,23 @@ class LuminaViewModel(
                         if (syncCloudAction("lembrete") { cloudSync.saveReadingReminder(r) }) syncedCount++ else hadFailure = true
                     }
                 }
-                if (canSyncSettings) {
+                if (canSyncSettings && _pendingSettingsConflict.value == null) {
                     val localJson = prefsStore.exportSettingsJson(preferences.value)
+                    val now = System.currentTimeMillis()
                     if (syncCloudAction("definições") {
                             cloudSync.saveAppSettings(
                                 payloadJson = localJson,
                                 schemaVersion = com.example.data.local.SettingsBackupCodec.SCHEMA_VERSION,
-                                clientUpdatedAtMillis = System.currentTimeMillis()
+                                clientUpdatedAtMillis = now
                             )
                         }
                     ) {
                         lastSyncedSettingsJson = localJson
+                        recordLastBackupInfo(
+                            channel = "Nuvem",
+                            sizeBytes = localJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                            timestampMillis = now
+                        )
                         syncedCount++
                     } else {
                         hadFailure = true
@@ -6658,9 +6819,15 @@ class LuminaViewModel(
         if (canSyncSettings) {
             cloudSync.fetchCloudAppSettingsRest(uid).getOrNull()?.let { remote ->
                 val remoteJson = remote.payloadJson.trim()
-                if (remoteJson.length >= 2 && remoteJson != lastSyncedSettingsJson) {
-                    lastSyncedSettingsJson = remoteJson
-                    runCatching { prefsStore.importSettingsJson(remoteJson) }
+                if (remoteJson.length >= 2) {
+                    val remoteUpdatedAt = remote.clientUpdatedAtMillis.takeIf { it > 0L }
+                        ?: remote.updatedAt?.toDate()?.time
+                        ?: System.currentTimeMillis()
+                    handleIncomingRemoteSettings(
+                        remoteJson = remoteJson,
+                        remoteUpdatedAtMillis = remoteUpdatedAt
+                    )
+                    initialRemoteSettingsChecked = true
                 }
             }
         }
@@ -6922,14 +7089,15 @@ class LuminaViewModel(
                     ttsManager.appContext.contentResolver.openOutputStream(destinationUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
                         writer.write(json)
                     } ?: error("Não foi possível gravar o arquivo selecionado.")
-                    payload
+                    payload to json.toByteArray(Charsets.UTF_8).size.toLong()
                 }
             }
-            result.onSuccess { p ->
+            result.onSuccess { (p, sizeBytes) ->
+                recordLastBackupInfo(channel = "Ficheiro JSON", sizeBytes = sizeBytes)
                 val settingsSuffix = if (!p.appSettingsJson.isNullOrBlank()) " e definições" else ""
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Backup exportado: ${p.books.size} livros, ${p.highlights.size} destaques, ${p.sessions.size} sessões$settingsSuffix."
+                        "Backup exportado (${com.example.data.local.SettingsBackupCodec.formatByteSize(sizeBytes)}): ${p.books.size} livros, ${p.highlights.size} destaques, ${p.sessions.size} sessões$settingsSuffix."
                     )
                 )
             }.onFailure { err ->
@@ -6948,14 +7116,16 @@ class LuminaViewModel(
                         ?: error("Não foi possível ler o arquivo selecionado.")
                     val payload = com.example.engine.LocalBackupEngine.decodeFromJson(rawJson).getOrThrow()
                     val updatedBooks = applyLocalBackupPayload(payload)
-                    payload to updatedBooks
+                    Triple(payload, updatedBooks, rawJson.toByteArray(Charsets.UTF_8).size.toLong())
                 }
             }
-            result.onSuccess { (p, updatedBooks) ->
+            result.onSuccess { (p, updatedBooks, sizeBytes) ->
+                _pendingSettingsConflict.value = null
+                recordLastBackupInfo(channel = "Ficheiro JSON", sizeBytes = sizeBytes)
                 val settingsSuffix = if (!p.appSettingsJson.isNullOrBlank()) " e definições" else ""
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Backup restaurado: $updatedBooks livros atualizados, ${p.highlights.size} destaques, ${p.sessions.size} sessões$settingsSuffix."
+                        "Backup restaurado (${com.example.data.local.SettingsBackupCodec.formatByteSize(sizeBytes)}): $updatedBooks livros atualizados, ${p.highlights.size} destaques, ${p.sessions.size} sessões$settingsSuffix."
                     )
                 )
             }.onFailure { err ->
@@ -7083,14 +7253,20 @@ class LuminaViewModel(
                         localPayload
                     }
                     val updatedBooks = if (remotePayload != null) applyLocalBackupPayload(merged) else 0
+                    val mergedJsonBytes = com.example.engine.LocalBackupEngine.encodeToJson(merged)
+                        .toByteArray(Charsets.UTF_8).size.toLong()
                     webDavClient.uploadBackup(config, merged).getOrThrow()
                     val now = System.currentTimeMillis()
                     webDavConfigStore.saveLastSyncAt(now)
-                    Triple(merged, updatedBooks, now)
+                    Pair(merged to updatedBooks, now to mergedJsonBytes)
                 }
             }
-            res.onSuccess { (merged, updatedBooks, now) ->
-                val msg = "Sincronizado via WebDAV: ${merged.books.size} livros ($updatedBooks atualizados), ${merged.highlights.size} destaques e ${merged.sessions.size} sessões."
+            res.onSuccess { (payloadInfo, metaInfo) ->
+                val (merged, updatedBooks) = payloadInfo
+                val (now, sizeBytes) = metaInfo
+                recordLastBackupInfo(channel = "WebDAV", sizeBytes = sizeBytes, timestampMillis = now)
+                val sizeLabel = com.example.data.local.SettingsBackupCodec.formatByteSize(sizeBytes)
+                val msg = "Sincronizado via WebDAV ($sizeLabel): ${merged.books.size} livros ($updatedBooks atualizados), ${merged.highlights.size} destaques, ${merged.sessions.size} sessões e definições."
                 _webDavState.value = _webDavState.value.copy(
                     configured = true,
                     isSyncing = false,
@@ -7098,7 +7274,7 @@ class LuminaViewModel(
                     lastError = null,
                     lastSuccessMessage = msg
                 )
-                _events.emit(AppEvent.ShowMessage("Sincronização WebDAV concluída."))
+                _events.emit(AppEvent.ShowMessage("Sincronização WebDAV concluída ($sizeLabel)."))
             }.onFailure { err ->
                 _webDavState.value = _webDavState.value.copy(
                     isSyncing = false,

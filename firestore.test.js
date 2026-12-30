@@ -205,3 +205,76 @@ test("Owner can create and delete smart bookmarks; invalid timestamps fail", asy
     aliceDb.collection(`users/${ALICE_UID}/bookmarks`).doc("bm_smart_1").delete()
   );
 });
+
+test("Owner can sync valid app_settings and unauthorized or extra secret fields are rejected", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const validPayload = JSON.stringify({ schemaVersion: 1, themeMode: "MIDNIGHT" });
+
+  // Unauthenticated access denied
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/app_settings`).get());
+
+  // Owner create succeeds
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/app_settings`).doc("default").set({
+      userId: ALICE_UID,
+      payloadJson: validPayload,
+      schemaVersion: 1,
+      clientUpdatedAtMillis: Date.now() - 2000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Other user read/write denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/app_settings`).doc("default").get());
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/app_settings`).doc("default").update({
+      payloadJson: JSON.stringify({ schemaVersion: 1, themeMode: "PAPER" }),
+      schemaVersion: 1,
+      clientUpdatedAtMillis: Date.now() - 1000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Extra top-level secret fields must be rejected
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/app_settings`).doc("bad_secret").set({
+      userId: ALICE_UID,
+      payloadJson: validPayload,
+      schemaVersion: 1,
+      clientUpdatedAtMillis: Date.now() - 1000,
+      apiKey: "AIzaSHOULD_BE_REJECTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Owner update succeeds
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/app_settings`).doc("default").update({
+      payloadJson: JSON.stringify({ schemaVersion: 1, themeMode: "SEPIA" }),
+      schemaVersion: 1,
+      clientUpdatedAtMillis: Date.now() - 1000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid schemaVersion rejected
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/app_settings`).doc("bad_schema").set({
+      userId: ALICE_UID,
+      payloadJson: validPayload,
+      schemaVersion: 99,
+      clientUpdatedAtMillis: Date.now() - 1000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/app_settings`).doc("default").delete()
+  );
+});

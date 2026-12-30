@@ -265,6 +265,10 @@ fun SettingsScreen(
     onCloudSyncHighlightsChange: (Boolean) -> Unit = {},
     onCloudSyncHistoryChange: (Boolean) -> Unit = {},
     onCloudSyncSettingsChange: (Boolean) -> Unit = {},
+    lastBackupInfo: com.example.data.local.SettingsBackupCodec.LastBackupInfo? = null,
+    pendingSettingsConflict: com.example.data.local.SettingsBackupCodec.PendingSettingsConflict? = null,
+    onKeepLocalSettingsConflict: () -> Unit = {},
+    onUseCloudSettingsConflict: () -> Unit = {},
     onSignInClick: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit = {},
@@ -2725,6 +2729,115 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = theme.onSurfaceVariant
                                 )
+                            }
+                        }
+
+                        if (pendingSettingsConflict != null) {
+                            val remoteDateLabel = remember(pendingSettingsConflict.remoteUpdatedAtMillis) {
+                                java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault())
+                                    .format(java.util.Date(pendingSettingsConflict.remoteUpdatedAtMillis))
+                            }
+                            val diffCategories = pendingSettingsConflict.diffSummary.previewLabels.joinToString(", ")
+                            Surface(
+                                color = theme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_conflict_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Definições diferentes na nuvem",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.onSurface
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("${pendingSettingsConflict.diffSummary.changedCount} diferença(s)")
+                                            if (diffCategories.isNotBlank()) append(" ($diffCategories)")
+                                            append(". Nuvem: $remoteDateLabel · ${com.example.data.local.SettingsBackupCodec.formatByteSize(pendingSettingsConflict.remoteSizeBytes)} | Este telemóvel: ${com.example.data.local.SettingsBackupCodec.formatByteSize(pendingSettingsConflict.localSizeBytes)}.")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = theme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = onKeepLocalSettingsConflict,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("settings_conflict_keep_local")
+                                        ) {
+                                            Text(
+                                                text = "Manter deste telemóvel",
+                                                maxLines = 2,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                        Button(
+                                            onClick = onUseCloudSettingsConflict,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("settings_conflict_use_cloud")
+                                        ) {
+                                            Text(
+                                                text = "Usar da nuvem",
+                                                maxLines = 2,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (lastBackupInfo != null) {
+                            val backupDateLabel = remember(lastBackupInfo.timestampMillis) {
+                                java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault())
+                                    .format(java.util.Date(lastBackupInfo.timestampMillis))
+                            }
+                            Surface(
+                                color = theme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_last_backup_info")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDone,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("Último backup (${lastBackupInfo.channel}): $backupDateLabel")
+                                            if (lastBackupInfo.sizeBytes > 0L) {
+                                                append(" · ${com.example.data.local.SettingsBackupCodec.formatByteSize(lastBackupInfo.sizeBytes)}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = theme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
 
