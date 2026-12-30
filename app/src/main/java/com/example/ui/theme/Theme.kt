@@ -59,7 +59,7 @@ fun resolveReaderTheme(
     bookCoverColorHex: String? = null
 ): ResolvedReaderTheme {
     val coverPalette = if (themeMode.isBookCoverDynamic) {
-        deriveBookCoverPalette(bookCoverColorHex, themeMode.isDark)
+        deriveBookCoverPalette(themeMode, bookCoverColorHex)
     } else null
 
     val baseBackground = coverPalette?.background ?: themeMode.background

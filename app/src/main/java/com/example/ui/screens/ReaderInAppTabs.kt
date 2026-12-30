@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -107,8 +111,10 @@ import com.example.ui.ChapterSearchMatch
 import com.example.ui.GeminiChatMessage
 import com.example.ui.components.LayoutThemePickerSection
 import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
+import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.PlayerVisualStyle
 import com.example.ui.theme.ReaderFontOption
@@ -308,10 +314,13 @@ fun ReaderSearchTab(
                 color = theme.onSurfaceVariant
             )
 
+            val navBottomPad = if (!LocalOuterChromeInsets.current.hasOuterBottomBar) {
+                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            } else 0.dp
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                contentPadding = PaddingValues(bottom = 16.dp + navBottomPad)
             ) {
                 items(searchResults, key = { it.id }) { match ->
                     val highlightedSnippet = remember(match) {
@@ -1030,6 +1039,7 @@ fun ReaderGeminiTab(
         }
 
         // Message Composer
+        val hasOuterBottomBar = LocalOuterChromeInsets.current.hasOuterBottomBar
         Surface(
             color = theme.surface,
             tonalElevation = 3.dp,
@@ -1038,6 +1048,7 @@ fun ReaderGeminiTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (!hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1081,6 +1092,7 @@ fun QuickAppearanceSheet(
     onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onAppBrandIconStyleChange: (AppBrandIconStyle) -> Unit = {},
     onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
@@ -1121,10 +1133,12 @@ fun QuickAppearanceSheet(
                 selectedLayoutStyle = preferences.readerLayoutStyle,
                 selectedTabPosition = preferences.appTabPosition,
                 selectedIconPack = preferences.appIconPack,
+                selectedBrandIconStyle = preferences.appBrandIconStyle,
                 selectedPlayerStyle = preferences.playerVisualStyle,
                 onSelectLayoutStyle = onReaderLayoutStyleChange,
                 onSelectTabPosition = onAppTabPositionChange,
                 onSelectIconPack = onAppIconPackChange,
+                onSelectBrandIconStyle = onAppBrandIconStyleChange,
                 onSelectPlayerStyle = onPlayerVisualStyleChange
             )
 
@@ -1134,8 +1148,8 @@ fun QuickAppearanceSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Ocultar abas ao ler", style = MaterialTheme.typography.labelLarge)
-                    Text("Toque no texto para exibir ou esconder", style = MaterialTheme.typography.bodySmall, color = theme.onSurfaceVariant)
+                    Text("Modo imersivo ao ler", style = MaterialTheme.typography.labelLarge)
+                    Text("Toque no texto para exibir ou esconder as barras", style = MaterialTheme.typography.bodySmall, color = theme.onSurfaceVariant)
                 }
                 Switch(
                     checked = preferences.autoHideTabsOnRead,
@@ -1199,7 +1213,7 @@ fun QuickAppearanceSheet(
                 ReaderThemeMode.entries.forEach { mode ->
                     val isSelected = preferences.themeMode == mode
                     val dyn = if (mode.isBookCoverDynamic) {
-                        deriveBookCoverPalette(activeBookCoverHex, mode.isDark)
+                        deriveBookCoverPalette(mode, activeBookCoverHex)
                     } else null
                     val cardBg = dyn?.background ?: mode.background
                     val cardGlow = dyn?.glowPrimary ?: mode.glowPrimary

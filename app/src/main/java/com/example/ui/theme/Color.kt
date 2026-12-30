@@ -288,6 +288,72 @@ enum class ReaderThemeMode(
         glowPrimary = Color(0xFF3B82F6),
         glowSecondary = Color(0xFFEC4899)
     ),
+    BOOK_COVER_EDITORIAL_SLATE(
+        displayName = "Capa Editorial Fosco",
+        description = "Fundo escuro orgânico e suave tingido pela capa",
+        isDark = true,
+        background = Color(0xFF121614),
+        surface = Color(0xFF1B211E),
+        surfaceVariant = Color(0xFF252D29),
+        onBackground = Color(0xFFF4F1EA),
+        onSurface = Color(0xFFF4F1EA),
+        onSurfaceVariant = Color(0xFFB5BEB8),
+        primary = Color(0xFF14B8A6),
+        onPrimary = Color(0xFF04211E),
+        primaryContainer = Color(0xFF113834),
+        onPrimaryContainer = Color(0xFFCFFAF4),
+        secondary = Color(0xFF60A5FA),
+        outline = Color(0xFF313B36),
+        segmentHighlight = Color(0xFF1D2C28),
+        wordHighlightBg = Color(0xFF14B8A6),
+        wordHighlightText = Color(0xFF041D1A),
+        glowPrimary = Color(0xFF14B8A6),
+        glowSecondary = Color(0xFF38BDF8)
+    ),
+    BOOK_COVER_AMOLED(
+        displayName = "Capa do Livro (AMOLED)",
+        description = "Preto OLED puro com brilho e cartões da capa",
+        isDark = true,
+        background = Color(0xFF000000),
+        surface = Color(0xFF0E1117),
+        surfaceVariant = Color(0xFF181D27),
+        onBackground = Color(0xFFF8FAFF),
+        onSurface = Color(0xFFF8FAFF),
+        onSurfaceVariant = Color(0xFFA6B4CC),
+        primary = Color(0xFF38BDF8),
+        onPrimary = Color(0xFF021621),
+        primaryContainer = Color(0xFF0F2D42),
+        onPrimaryContainer = Color(0xFFD6F2FF),
+        secondary = Color(0xFFF472B6),
+        outline = Color(0xFF293449),
+        segmentHighlight = Color(0xFF14243A),
+        wordHighlightBg = Color(0xFF38BDF8),
+        wordHighlightText = Color(0xFF00141F),
+        glowPrimary = Color(0xFF38BDF8),
+        glowSecondary = Color(0xFFF472B6)
+    ),
+    BOOK_COVER_CHROMATIC_DUSK(
+        displayName = "Capa Cromática (Duo)",
+        description = "Névoa intensa unindo a cor da capa e tom complementar",
+        isDark = true,
+        background = Color(0xFF090D16),
+        surface = Color(0xFF121928),
+        surfaceVariant = Color(0xFF1C273D),
+        onBackground = Color(0xFFF3F6FF),
+        onSurface = Color(0xFFF3F6FF),
+        onSurfaceVariant = Color(0xFFAAB8D9),
+        primary = Color(0xFF22D3EE),
+        onPrimary = Color(0xFF031F26),
+        primaryContainer = Color(0xFF11394F),
+        onPrimaryContainer = Color(0xFFD4F9FF),
+        secondary = Color(0xFFF59E0B),
+        outline = Color(0xFF2D3E5E),
+        segmentHighlight = Color(0xFF192B45),
+        wordHighlightBg = Color(0xFF22D3EE),
+        wordHighlightText = Color(0xFF041820),
+        glowPrimary = Color(0xFF22D3EE),
+        glowSecondary = Color(0xFFF59E0B)
+    ),
     MIDNIGHT_SYNTH(
         displayName = "Synthwave Roxo",
         description = "Névoa roxa retrô com magenta neon e ciano",
@@ -620,7 +686,11 @@ enum class ReaderThemeMode(
     );
 
     val isBookCoverDynamic: Boolean
-        get() = this == BOOK_COVER_DARK || this == BOOK_COVER_LIGHT
+        get() = this == BOOK_COVER_DARK ||
+            this == BOOK_COVER_LIGHT ||
+            this == BOOK_COVER_EDITORIAL_SLATE ||
+            this == BOOK_COVER_AMOLED ||
+            this == BOOK_COVER_CHROMATIC_DUSK
 }
 
 enum class AccentColorOption(
@@ -868,54 +938,136 @@ fun deriveBookCoverAccents(coverHex: String?, isDark: Boolean): Pair<Color, Colo
 }
 
 fun deriveBookCoverPalette(coverHex: String?, isDark: Boolean): DynamicBookCoverPalette {
+    return deriveBookCoverPalette(
+        themeMode = if (isDark) ReaderThemeMode.BOOK_COVER_DARK else ReaderThemeMode.BOOK_COVER_LIGHT,
+        coverHex = coverHex
+    )
+}
+
+fun deriveBookCoverPalette(themeMode: ReaderThemeMode, coverHex: String?): DynamicBookCoverPalette {
     val (hue, sat) = extractCoverHueAndSaturation(coverHex)
-    val (primary, secondary) = deriveBookCoverAccents(coverHex, isDark)
-    return if (isDark) {
-        val bg = hsvColor(hue, (sat * 0.56f).coerceIn(0.24f, 0.58f), 0.09f)
-        val surface = hsvColor(hue, (sat * 0.52f).coerceIn(0.22f, 0.54f), 0.15f)
-        val surfaceVar = hsvColor(hue, (sat * 0.48f).coerceIn(0.20f, 0.50f), 0.22f)
-        DynamicBookCoverPalette(
-            background = bg,
-            surface = surface,
-            surfaceVariant = surfaceVar,
-            onBackground = hsvColor(hue, 0.08f, 0.97f),
-            onSurface = hsvColor(hue, 0.08f, 0.97f),
-            onSurfaceVariant = hsvColor(hue, 0.22f, 0.80f),
-            primary = primary,
-            onPrimary = hsvColor(hue, 0.75f, 0.12f),
-            primaryContainer = hsvColor(hue, (sat * 0.72f).coerceIn(0.35f, 0.75f), 0.30f),
-            onPrimaryContainer = hsvColor(hue, 0.18f, 0.98f),
-            secondary = secondary,
-            outline = hsvColor(hue, (sat * 0.45f).coerceIn(0.20f, 0.50f), 0.34f),
-            segmentHighlight = hsvColor(hue, (sat * 0.65f).coerceIn(0.28f, 0.66f), 0.25f),
-            wordHighlightBg = primary,
-            wordHighlightText = hsvColor(hue, 0.82f, 0.10f),
-            glowPrimary = primary,
-            glowSecondary = secondary
-        )
-    } else {
-        val bg = hsvColor(hue, (sat * 0.14f).coerceIn(0.04f, 0.13f), 0.98f)
-        val surface = hsvColor(hue, (sat * 0.18f).coerceIn(0.06f, 0.18f), 0.94f)
-        val surfaceVar = hsvColor(hue, (sat * 0.24f).coerceIn(0.09f, 0.24f), 0.89f)
-        DynamicBookCoverPalette(
-            background = bg,
-            surface = surface,
-            surfaceVariant = surfaceVar,
-            onBackground = hsvColor(hue, 0.42f, 0.14f),
-            onSurface = hsvColor(hue, 0.42f, 0.14f),
-            onSurfaceVariant = hsvColor(hue, 0.34f, 0.38f),
-            primary = primary,
-            onPrimary = Color.White,
-            primaryContainer = hsvColor(hue, (sat * 0.32f).coerceIn(0.16f, 0.34f), 0.94f),
-            onPrimaryContainer = hsvColor(hue, 0.78f, 0.24f),
-            secondary = secondary,
-            outline = hsvColor(hue, (sat * 0.26f).coerceIn(0.14f, 0.28f), 0.80f),
-            segmentHighlight = hsvColor(hue, (sat * 0.28f).coerceIn(0.14f, 0.28f), 0.92f),
-            wordHighlightBg = primary,
-            wordHighlightText = Color.White,
-            glowPrimary = primary,
-            glowSecondary = secondary
-        )
+    val (primary, secondary) = deriveBookCoverAccents(coverHex, themeMode.isDark)
+    return when (themeMode) {
+        ReaderThemeMode.BOOK_COVER_EDITORIAL_SLATE -> {
+            // Soft organic dark slate subtly washed with cover pigment, inspired by clean studio readers
+            val mutedSat = (sat * 0.28f).coerceIn(0.10f, 0.26f)
+            val crispPrimary = hsvColor(hue, (sat + 0.14f).coerceIn(0.58f, 0.88f), 0.86f)
+            val calmSecondary = hsvColor((hue + 34f) % 360f, 0.45f, 0.84f)
+            DynamicBookCoverPalette(
+                background = hsvColor(hue, mutedSat, 0.085f),
+                surface = hsvColor(hue, (mutedSat * 0.92f).coerceIn(0.09f, 0.24f), 0.145f),
+                surfaceVariant = hsvColor(hue, (mutedSat * 0.85f).coerceIn(0.08f, 0.22f), 0.205f),
+                onBackground = Color(0xFFF5F2EB),
+                onSurface = Color(0xFFF5F2EB),
+                onSurfaceVariant = hsvColor(hue, 0.12f, 0.76f),
+                primary = crispPrimary,
+                onPrimary = hsvColor(hue, 0.65f, 0.10f),
+                primaryContainer = hsvColor(hue, (mutedSat + 0.22f).coerceIn(0.28f, 0.48f), 0.26f),
+                onPrimaryContainer = Color(0xFFF4FAF8),
+                secondary = calmSecondary,
+                outline = hsvColor(hue, (mutedSat + 0.10f).coerceIn(0.14f, 0.30f), 0.30f),
+                segmentHighlight = hsvColor(hue, (mutedSat + 0.18f).coerceIn(0.22f, 0.40f), 0.22f),
+                wordHighlightBg = crispPrimary,
+                wordHighlightText = Color(0xFF071412),
+                glowPrimary = crispPrimary,
+                glowSecondary = calmSecondary
+            )
+        }
+        ReaderThemeMode.BOOK_COVER_AMOLED -> {
+            val luminousPrimary = hsvColor(hue, (sat + 0.20f).coerceIn(0.65f, 0.98f), 0.98f)
+            val luminousSecondary = hsvColor((hue + 48f) % 360f, (sat + 0.16f).coerceIn(0.58f, 0.94f), 0.94f)
+            DynamicBookCoverPalette(
+                background = Color(0xFF000000),
+                surface = hsvColor(hue, (sat * 0.34f).coerceIn(0.14f, 0.34f), 0.08f),
+                surfaceVariant = hsvColor(hue, (sat * 0.38f).coerceIn(0.16f, 0.38f), 0.135f),
+                onBackground = Color(0xFFF9FBFF),
+                onSurface = Color(0xFFF9FBFF),
+                onSurfaceVariant = hsvColor(hue, 0.18f, 0.78f),
+                primary = luminousPrimary,
+                onPrimary = Color(0xFF050A10),
+                primaryContainer = hsvColor(hue, (sat * 0.76f).coerceIn(0.38f, 0.76f), 0.24f),
+                onPrimaryContainer = Color(0xFFF2F8FF),
+                secondary = luminousSecondary,
+                outline = hsvColor(hue, (sat * 0.42f).coerceIn(0.18f, 0.46f), 0.28f),
+                segmentHighlight = hsvColor(hue, (sat * 0.62f).coerceIn(0.26f, 0.62f), 0.20f),
+                wordHighlightBg = luminousPrimary,
+                wordHighlightText = Color(0xFF04080E),
+                glowPrimary = luminousPrimary,
+                glowSecondary = luminousSecondary
+            )
+        }
+        ReaderThemeMode.BOOK_COVER_CHROMATIC_DUSK -> {
+            val compHue = (hue + 145f) % 360f
+            val vividPrimary = hsvColor(hue, (sat + 0.22f).coerceIn(0.68f, 0.98f), 0.97f)
+            val compSecondary = hsvColor(compHue, 0.78f, 0.93f)
+            DynamicBookCoverPalette(
+                background = hsvColor(hue, (sat * 0.64f).coerceIn(0.28f, 0.62f), 0.075f),
+                surface = hsvColor(hue, (sat * 0.56f).coerceIn(0.25f, 0.56f), 0.135f),
+                surfaceVariant = hsvColor(compHue, 0.26f, 0.20f),
+                onBackground = Color(0xFFF4F7FF),
+                onSurface = Color(0xFFF4F7FF),
+                onSurfaceVariant = hsvColor(hue, 0.24f, 0.82f),
+                primary = vividPrimary,
+                onPrimary = hsvColor(hue, 0.80f, 0.10f),
+                primaryContainer = hsvColor(hue, (sat * 0.74f).coerceIn(0.36f, 0.76f), 0.28f),
+                onPrimaryContainer = Color(0xFFF6FAFF),
+                secondary = compSecondary,
+                outline = hsvColor(hue, (sat * 0.48f).coerceIn(0.22f, 0.52f), 0.35f),
+                segmentHighlight = hsvColor(hue, (sat * 0.66f).coerceIn(0.30f, 0.68f), 0.24f),
+                wordHighlightBg = vividPrimary,
+                wordHighlightText = hsvColor(hue, 0.85f, 0.09f),
+                glowPrimary = vividPrimary,
+                glowSecondary = compSecondary
+            )
+        }
+        ReaderThemeMode.BOOK_COVER_LIGHT -> {
+            val bg = hsvColor(hue, (sat * 0.14f).coerceIn(0.04f, 0.13f), 0.98f)
+            val surface = hsvColor(hue, (sat * 0.18f).coerceIn(0.06f, 0.18f), 0.94f)
+            val surfaceVar = hsvColor(hue, (sat * 0.24f).coerceIn(0.09f, 0.24f), 0.89f)
+            DynamicBookCoverPalette(
+                background = bg,
+                surface = surface,
+                surfaceVariant = surfaceVar,
+                onBackground = hsvColor(hue, 0.42f, 0.14f),
+                onSurface = hsvColor(hue, 0.42f, 0.14f),
+                onSurfaceVariant = hsvColor(hue, 0.34f, 0.38f),
+                primary = primary,
+                onPrimary = Color.White,
+                primaryContainer = hsvColor(hue, (sat * 0.32f).coerceIn(0.16f, 0.34f), 0.94f),
+                onPrimaryContainer = hsvColor(hue, 0.78f, 0.24f),
+                secondary = secondary,
+                outline = hsvColor(hue, (sat * 0.26f).coerceIn(0.14f, 0.28f), 0.80f),
+                segmentHighlight = hsvColor(hue, (sat * 0.28f).coerceIn(0.14f, 0.28f), 0.92f),
+                wordHighlightBg = primary,
+                wordHighlightText = Color.White,
+                glowPrimary = primary,
+                glowSecondary = secondary
+            )
+        }
+        else -> {
+            val bg = hsvColor(hue, (sat * 0.56f).coerceIn(0.24f, 0.58f), 0.09f)
+            val surface = hsvColor(hue, (sat * 0.52f).coerceIn(0.22f, 0.54f), 0.15f)
+            val surfaceVar = hsvColor(hue, (sat * 0.48f).coerceIn(0.20f, 0.50f), 0.22f)
+            DynamicBookCoverPalette(
+                background = bg,
+                surface = surface,
+                surfaceVariant = surfaceVar,
+                onBackground = hsvColor(hue, 0.08f, 0.97f),
+                onSurface = hsvColor(hue, 0.08f, 0.97f),
+                onSurfaceVariant = hsvColor(hue, 0.22f, 0.80f),
+                primary = primary,
+                onPrimary = hsvColor(hue, 0.75f, 0.12f),
+                primaryContainer = hsvColor(hue, (sat * 0.72f).coerceIn(0.35f, 0.75f), 0.30f),
+                onPrimaryContainer = hsvColor(hue, 0.18f, 0.98f),
+                secondary = secondary,
+                outline = hsvColor(hue, (sat * 0.45f).coerceIn(0.20f, 0.50f), 0.34f),
+                segmentHighlight = hsvColor(hue, (sat * 0.65f).coerceIn(0.28f, 0.66f), 0.25f),
+                wordHighlightBg = primary,
+                wordHighlightText = hsvColor(hue, 0.82f, 0.10f),
+                glowPrimary = primary,
+                glowSecondary = secondary
+            )
+        }
     }
 }
 

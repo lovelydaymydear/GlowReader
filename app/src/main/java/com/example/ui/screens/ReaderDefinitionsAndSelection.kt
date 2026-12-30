@@ -19,11 +19,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -142,11 +145,13 @@ import com.example.ui.components.icon
 import com.example.ui.sheets.PronunciationRulesEditorDialog
 import com.example.ui.sheets.SleepTimerSheet
 import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.CustomHighlightColor
 import com.example.ui.theme.HighlightInkColor
 import com.example.ui.theme.HighlightMarkStyle
+import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.ReaderFontOption
 import com.example.ui.theme.ReaderThemeMode
@@ -749,6 +754,7 @@ fun ReaderDefinitionsTab(
     onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onAppBrandIconStyleChange: (AppBrandIconStyle) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onTapWordQuickMenuChange: (Boolean) -> Unit,
     onShowPageFrameChange: (Boolean) -> Unit,
@@ -796,10 +802,14 @@ fun ReaderDefinitionsTab(
         onTtsNotificationChange(granted)
     }
 
+    val navBottomPad = if (!LocalOuterChromeInsets.current.hasOuterBottomBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else 0.dp
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + navBottomPad),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 0. Modo de Leitura (Por Capítulo vs Vertical Contínuo) & Estilo de Layout do Leitor
@@ -854,9 +864,11 @@ fun ReaderDefinitionsTab(
                         selectedLayoutStyle = preferences.readerLayoutStyle,
                         selectedTabPosition = preferences.appTabPosition,
                         selectedIconPack = preferences.appIconPack,
+                        selectedBrandIconStyle = preferences.appBrandIconStyle,
                         onSelectLayoutStyle = onReaderLayoutStyleChange,
                         onSelectTabPosition = onAppTabPositionChange,
-                        onSelectIconPack = onAppIconPackChange
+                        onSelectIconPack = onAppIconPackChange,
+                        onSelectBrandIconStyle = onAppBrandIconStyleChange
                     )
 
                     HorizontalDivider(color = theme.outline.copy(alpha = 0.2f))
@@ -867,9 +879,9 @@ fun ReaderDefinitionsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Ocultar abas ao ler o livro", style = MaterialTheme.typography.labelLarge)
+                            Text("Modo imersivo ao ler o livro", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "Esconde abas e barras ao ler; toque no texto para mostrar",
+                                "Esconde cabeçalho e controles ao ler; toque no texto para mostrar",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = theme.onSurfaceVariant
                             )
@@ -1235,7 +1247,7 @@ fun ReaderDefinitionsTab(
                         ReaderThemeMode.entries.forEach { mode ->
                             val selected = preferences.themeMode == mode
                             val dyn = if (mode.isBookCoverDynamic) {
-                                deriveBookCoverPalette(activeBookCoverHex, mode.isDark)
+                                deriveBookCoverPalette(mode, activeBookCoverHex)
                             } else null
                             val cardBg = dyn?.background ?: mode.background
                             val cardGlow = dyn?.glowPrimary ?: mode.glowPrimary

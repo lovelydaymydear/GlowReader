@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.CustomHighlightColor
@@ -90,18 +91,18 @@ enum class ReaderReadingMode(val labelPt: String, val descriptionPt: String) {
 }
 
 enum class ReaderLayoutStyle(val labelPt: String, val descriptionPt: String) {
-    GLOW_GLASS("Glow Translúcido", "Cartões vítreos com barra inferior brilhante e aura neon"),
-    EDITORIAL("Editorial Clássico", "Página literária limpa com ícones finos de contorno"),
-    COMPACT_FOCUS("Foco Imersivo", "Superfícies enxutas, ícones compactos e espaço máximo"),
-    FLOATING_CAPSULE("Cápsula Flutuante", "Abas e player em ilhas suspensas arredondadas com glow"),
-    TOP_COMMAND("Abas no Topo", "Barra de navegação no topo, ícones sólidos e player cyber"),
-    SIDE_DOCK("Barra Lateral", "Abas verticais na esquerda liberando altura total da tela"),
-    ZEN_TOP_TABS("Zen Minimalista", "Abas leves no topo com pontos de brilho e traço leve"),
-    RETRO_BOOKSHOP("Livraria & Áudio", "Marcadores clássicos, ícones literários e player circular"),
-    BENTO_MODULAR("Bento Modular", "Grade geométrica nítida com pílula inferior e glow suave"),
-    MAGAZINE_FOLIO("Revista Editorial", "Cabeçalho de revista com abas superiores e cantos limpos"),
-    NEON_DECK("Deck Futurista", "Barra lateral tech com ícones geométricos e equalizer"),
-    STUDIO_MINIMAL("Estúdio Aéreo", "Visual limpo espaçado com cápsula minimalista e contornos")
+    GLOW_GLASS("Glow Translúcido", "Cartões vítreos com menu 3 traços elegante e aura neon"),
+    EDITORIAL("Editorial Clássico", "Página literária limpa com gaveta lateral e contorno fino"),
+    COMPACT_FOCUS("Foco Imersivo", "Superfícies enxutas, menu compacto e espaço máximo"),
+    FLOATING_CAPSULE("Cápsula Flutuante", "Painel inferior rápido e player em ilhas arredondadas"),
+    TOP_COMMAND("Comando Central", "Central em grade com blocos visuais e player cyber"),
+    SIDE_DOCK("Gaveta Lateral", "Menu lateral deslizante liberando altura total da tela"),
+    ZEN_TOP_TABS("Zen Minimalista", "Menu leve nos 3 traços com pontos de brilho e traço fino"),
+    RETRO_BOOKSHOP("Livraria & Áudio", "Marcadores clássicos, folha rápida e player circular"),
+    BENTO_MODULAR("Bento Modular", "Grade geométrica nítida com central modular e glow suave"),
+    MAGAZINE_FOLIO("Revista Editorial", "Cabeçalho editorial limpo com gaveta e cantos clássicos"),
+    NEON_DECK("Deck Futurista", "Central em grade tech com ícones geométricos e equalizer"),
+    STUDIO_MINIMAL("Estúdio Aéreo", "Visual limpo espaçado com folha inferior e contornos")
 }
 
 enum class LibraryLayoutMode(val labelPt: String, val descriptionPt: String = "") {
@@ -354,6 +355,7 @@ data class ReaderPreferences(
     val readerLayoutStyle: ReaderLayoutStyle = ReaderLayoutStyle.GLOW_GLASS,
     val appTabPosition: AppTabPosition = AppTabPosition.AUTO_BY_LAYOUT,
     val appIconPack: AppIconPack = AppIconPack.AUTO_BY_LAYOUT,
+    val appBrandIconStyle: AppBrandIconStyle = AppBrandIconStyle.AURA_DUO,
     val playerVisualStyle: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
     val libraryLayoutMode: LibraryLayoutMode = LibraryLayoutMode.GRID,
     val libraryGridColumns: Int = 0,
@@ -475,6 +477,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val READER_LAYOUT_STYLE = stringPreferencesKey("reader_layout_style")
         val APP_TAB_POSITION = stringPreferencesKey("app_tab_position")
         val APP_ICON_PACK = stringPreferencesKey("app_icon_pack")
+        val APP_BRAND_ICON_STYLE = stringPreferencesKey("app_brand_icon_style")
         val PLAYER_VISUAL_STYLE = stringPreferencesKey("player_visual_style")
         val LIBRARY_LAYOUT_MODE = stringPreferencesKey("library_layout_mode")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
@@ -593,12 +596,13 @@ class ReaderPreferencesStore(private val context: Context) {
         val layoutStyle = ReaderLayoutStyle.entries.firstOrNull {
             it.name == bootPrefs.getString(BOOT_LAYOUT_STYLE, null)
         } ?: ReaderLayoutStyle.GLOW_GLASS
-        val tabPos = AppTabPosition.entries.firstOrNull {
-            it.name == bootPrefs.getString(BOOT_TAB_POSITION, null)
-        } ?: AppTabPosition.AUTO_BY_LAYOUT
+        val tabPos = AppTabPosition.fromPersisted(bootPrefs.getString(BOOT_TAB_POSITION, null))
         val iconPack = AppIconPack.entries.firstOrNull {
             it.name == bootPrefs.getString(BOOT_ICON_PACK, null)
         } ?: AppIconPack.AUTO_BY_LAYOUT
+        val brandIconStyle = AppBrandIconStyle.entries.firstOrNull {
+            it.name == bootPrefs.getString(BOOT_BRAND_ICON_STYLE, null)
+        } ?: AppBrandIconStyle.AURA_DUO
         val playerStyle = PlayerVisualStyle.entries.firstOrNull {
             it.name == bootPrefs.getString(BOOT_PLAYER_STYLE, null)
         } ?: PlayerVisualStyle.AUTO_BY_LAYOUT
@@ -622,6 +626,7 @@ class ReaderPreferencesStore(private val context: Context) {
             readerLayoutStyle = layoutStyle,
             appTabPosition = tabPos,
             appIconPack = iconPack,
+            appBrandIconStyle = brandIconStyle,
             playerVisualStyle = playerStyle,
             libraryLayoutMode = libraryLayout,
             uiFontOption = uiFont,
@@ -663,6 +668,7 @@ class ReaderPreferencesStore(private val context: Context) {
             .putString(BOOT_LAYOUT_STYLE, prefs.readerLayoutStyle.name)
             .putString(BOOT_TAB_POSITION, prefs.appTabPosition.name)
             .putString(BOOT_ICON_PACK, prefs.appIconPack.name)
+            .putString(BOOT_BRAND_ICON_STYLE, prefs.appBrandIconStyle.name)
             .putString(BOOT_PLAYER_STYLE, prefs.playerVisualStyle.name)
             .putString(BOOT_LIBRARY_LAYOUT, prefs.libraryLayoutMode.name)
             .putString(BOOT_UI_FONT_OPTION, prefs.uiFontOption.name)
@@ -712,12 +718,13 @@ class ReaderPreferencesStore(private val context: Context) {
         val readerLayoutStyle = ReaderLayoutStyle.entries.firstOrNull {
             it.name == prefs[Keys.READER_LAYOUT_STYLE]
         } ?: ReaderLayoutStyle.GLOW_GLASS
-        val appTabPosition = AppTabPosition.entries.firstOrNull {
-            it.name == prefs[Keys.APP_TAB_POSITION]
-        } ?: AppTabPosition.AUTO_BY_LAYOUT
+        val appTabPosition = AppTabPosition.fromPersisted(prefs[Keys.APP_TAB_POSITION])
         val appIconPack = AppIconPack.entries.firstOrNull {
             it.name == prefs[Keys.APP_ICON_PACK]
         } ?: AppIconPack.AUTO_BY_LAYOUT
+        val appBrandIconStyle = AppBrandIconStyle.entries.firstOrNull {
+            it.name == prefs[Keys.APP_BRAND_ICON_STYLE]
+        } ?: AppBrandIconStyle.AURA_DUO
         val playerVisualStyle = PlayerVisualStyle.entries.firstOrNull {
             it.name == prefs[Keys.PLAYER_VISUAL_STYLE]
         } ?: PlayerVisualStyle.AUTO_BY_LAYOUT
@@ -800,6 +807,7 @@ class ReaderPreferencesStore(private val context: Context) {
             readerLayoutStyle = readerLayoutStyle,
             appTabPosition = appTabPosition,
             appIconPack = appIconPack,
+            appBrandIconStyle = appBrandIconStyle,
             playerVisualStyle = playerVisualStyle,
             libraryLayoutMode = libraryLayoutMode,
             libraryGridColumns = (prefs[Keys.LIBRARY_GRID_COLUMNS] ?: 0).coerceIn(0, 5),
@@ -1005,6 +1013,11 @@ class ReaderPreferencesStore(private val context: Context) {
     suspend fun setAppIconPack(pack: AppIconPack) {
         bootPrefs.edit().putString(BOOT_ICON_PACK, pack.name).apply()
         context.readerDataStore.edit { it[Keys.APP_ICON_PACK] = pack.name }
+    }
+
+    suspend fun setAppBrandIconStyle(style: AppBrandIconStyle) {
+        bootPrefs.edit().putString(BOOT_BRAND_ICON_STYLE, style.name).apply()
+        context.readerDataStore.edit { it[Keys.APP_BRAND_ICON_STYLE] = style.name }
     }
 
     suspend fun setPlayerVisualStyle(style: PlayerVisualStyle) {
@@ -1509,8 +1522,11 @@ class ReaderPreferencesStore(private val context: Context) {
             SettingsBackupCodec.safeEnumName(obj, "themeMode", SettingsBackupCodec.themeModeNames)?.let { p[Keys.THEME_MODE] = it }
             SettingsBackupCodec.safeEnumName(obj, "accentColor", SettingsBackupCodec.accentColorNames)?.let { p[Keys.ACCENT_COLOR] = it }
             SettingsBackupCodec.safeEnumName(obj, "readerLayoutStyle", SettingsBackupCodec.layoutStyleNames)?.let { p[Keys.READER_LAYOUT_STYLE] = it }
-            SettingsBackupCodec.safeEnumName(obj, "appTabPosition", SettingsBackupCodec.tabPositionNames)?.let { p[Keys.APP_TAB_POSITION] = it }
+            if (obj.has("appTabPosition")) {
+                p[Keys.APP_TAB_POSITION] = AppTabPosition.fromPersisted(obj.optString("appTabPosition")).name
+            }
             SettingsBackupCodec.safeEnumName(obj, "appIconPack", SettingsBackupCodec.iconPackNames)?.let { p[Keys.APP_ICON_PACK] = it }
+            SettingsBackupCodec.safeEnumName(obj, "appBrandIconStyle", SettingsBackupCodec.brandIconStyleNames)?.let { p[Keys.APP_BRAND_ICON_STYLE] = it }
             SettingsBackupCodec.safeEnumName(obj, "playerVisualStyle", SettingsBackupCodec.playerStyleNames)?.let { p[Keys.PLAYER_VISUAL_STYLE] = it }
             SettingsBackupCodec.safeEnumName(obj, "libraryLayoutMode", SettingsBackupCodec.libraryLayoutNames)?.let { p[Keys.LIBRARY_LAYOUT_MODE] = it }
             if (obj.has("libraryGridColumns")) p[Keys.LIBRARY_GRID_COLUMNS] = obj.optInt("libraryGridColumns", 0).coerceIn(0, 4)
@@ -1664,8 +1680,11 @@ class ReaderPreferencesStore(private val context: Context) {
             SettingsBackupCodec.safeEnumName(obj, "themeMode", SettingsBackupCodec.themeModeNames)?.let { putString(BOOT_THEME_MODE, it) }
             SettingsBackupCodec.safeEnumName(obj, "accentColor", SettingsBackupCodec.accentColorNames)?.let { putString(BOOT_ACCENT_COLOR, it) }
             SettingsBackupCodec.safeEnumName(obj, "readerLayoutStyle", SettingsBackupCodec.layoutStyleNames)?.let { putString(BOOT_LAYOUT_STYLE, it) }
-            SettingsBackupCodec.safeEnumName(obj, "appTabPosition", SettingsBackupCodec.tabPositionNames)?.let { putString(BOOT_TAB_POSITION, it) }
+            if (obj.has("appTabPosition")) {
+                putString(BOOT_TAB_POSITION, AppTabPosition.fromPersisted(obj.optString("appTabPosition")).name)
+            }
             SettingsBackupCodec.safeEnumName(obj, "appIconPack", SettingsBackupCodec.iconPackNames)?.let { putString(BOOT_ICON_PACK, it) }
+            SettingsBackupCodec.safeEnumName(obj, "appBrandIconStyle", SettingsBackupCodec.brandIconStyleNames)?.let { putString(BOOT_BRAND_ICON_STYLE, it) }
             SettingsBackupCodec.safeEnumName(obj, "playerVisualStyle", SettingsBackupCodec.playerStyleNames)?.let { putString(BOOT_PLAYER_STYLE, it) }
             SettingsBackupCodec.safeEnumName(obj, "libraryLayoutMode", SettingsBackupCodec.libraryLayoutNames)?.let { putString(BOOT_LIBRARY_LAYOUT, it) }
             SettingsBackupCodec.safeEnumName(obj, "uiFontOption", SettingsBackupCodec.uiFontNames)?.let { putString(BOOT_UI_FONT_OPTION, it) }
@@ -2145,6 +2164,7 @@ class ReaderPreferencesStore(private val context: Context) {
         private const val BOOT_LAYOUT_STYLE = "reader_layout_style"
         private const val BOOT_TAB_POSITION = "app_tab_position"
         private const val BOOT_ICON_PACK = "app_icon_pack"
+        private const val BOOT_BRAND_ICON_STYLE = "app_brand_icon_style"
         private const val BOOT_PLAYER_STYLE = "player_visual_style"
         private const val BOOT_LIBRARY_LAYOUT = "library_layout_mode"
         private const val BOOT_UI_FONT_OPTION = "ui_font_option"

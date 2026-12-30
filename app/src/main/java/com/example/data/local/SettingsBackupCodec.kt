@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import com.example.ui.theme.AccentColorOption
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.HighlightMarkStyle
@@ -29,6 +30,7 @@ object SettingsBackupCodec {
         obj.put("readerLayoutStyle", prefs.readerLayoutStyle.name)
         obj.put("appTabPosition", prefs.appTabPosition.name)
         obj.put("appIconPack", prefs.appIconPack.name)
+        obj.put("appBrandIconStyle", prefs.appBrandIconStyle.name)
         obj.put("playerVisualStyle", prefs.playerVisualStyle.name)
         obj.put("libraryLayoutMode", prefs.libraryLayoutMode.name)
         obj.put("libraryGridColumns", prefs.libraryGridColumns.coerceIn(0, 4))
@@ -293,7 +295,7 @@ object SettingsBackupCodec {
     }
 
     private fun friendlyCategoryForKey(key: String): String = when {
-        key.startsWith("theme") || key.startsWith("accent") || key.startsWith("appIcon") || key == "showPageFrame" -> "Tema"
+        key.startsWith("theme") || key.startsWith("accent") || key.startsWith("appIcon") || key.startsWith("appBrandIcon") || key == "showPageFrame" -> "Tema"
         key.startsWith("appTab") || key == "appNavBarCollapsed" || key == "autoHideTabsOnRead" || key.startsWith("library") || key.startsWith("home") || key.startsWith("showHome") || key == "showHeroOnHome" || key == "showProgressOnCovers" -> "Layout"
         key.startsWith("font") || key.startsWith("uiFont") || key.startsWith("uiIcon") || key in setOf("lineHeightMultiplier", "letterSpacingSp", "paragraphSpacingDp", "horizontalPaddingDp", "textAlign", "isBoldText", "hyphenationEnabled") -> "Fontes"
         key.startsWith("tts") || key.startsWith("ms") || key.startsWith("androidDialogue") || key.startsWith("audio") || key == "pronunciationRules" || key == "skippedTtsWords" || key == "offlineAudioRetentionDays" || key == "preferLiveVoiceOnMismatch" || key == "showMiniPlayerOutsideReader" -> "Voz e áudio"
@@ -331,6 +333,7 @@ object SettingsBackupCodec {
     val layoutStyleNames: Set<String> = ReaderLayoutStyle.entries.map { it.name }.toSet()
     val tabPositionNames: Set<String> = AppTabPosition.entries.map { it.name }.toSet()
     val iconPackNames: Set<String> = AppIconPack.entries.map { it.name }.toSet()
+    val brandIconStyleNames: Set<String> = AppBrandIconStyle.entries.map { it.name }.toSet()
     val playerStyleNames: Set<String> = PlayerVisualStyle.entries.map { it.name }.toSet()
     val libraryLayoutNames: Set<String> = LibraryLayoutMode.entries.map { it.name }.toSet()
     val uiFontNames: Set<String> = UiFontOption.entries.map { it.name }.toSet()

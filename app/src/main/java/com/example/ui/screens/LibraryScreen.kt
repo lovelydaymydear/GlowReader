@@ -25,11 +25,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -216,7 +217,8 @@ fun LibraryScreen(
     onDeleteBooksBatch: (Set<String>) -> Unit = {},
     onSetBooksProgressBatch: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onDeleteOfflineAudioBatch: (Set<String>) -> Unit = {},
-    onOpenExportSheet: (BookEntity) -> Unit
+    onOpenExportSheet: (BookEntity) -> Unit,
+    onOpenAppMenu: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val theme = LocalReaderTheme.current
@@ -287,6 +289,12 @@ fun LibraryScreen(
 
     val allVisibleSelected = filteredBooks.isNotEmpty() && filteredBooks.all { it.id in selectedBookIds }
 
+    val navBottomPad = if (!outerInsets.hasOuterBottomBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
+
     AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -297,7 +305,6 @@ fun LibraryScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
-                    .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
             ) {
                 val isWide = maxWidth >= 640.dp
                 val columns = preferences.libraryLayoutMode.gridColumnCount(
@@ -309,7 +316,7 @@ fun LibraryScreen(
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp + navBottomPad),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -343,6 +350,7 @@ fun LibraryScreen(
                                         isSelectionMode = true
                                     }
                                 },
+                                onOpenAppMenu = onOpenAppMenu,
                                 onImportClick = { showImportSheet = true },
                                 onCheckAllFicsUpdates = onCheckAllFicsUpdates,
                                 onRequestSignIn = onRequestSignIn,

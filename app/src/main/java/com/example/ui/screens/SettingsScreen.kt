@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
@@ -136,6 +139,7 @@ import com.example.ui.sheets.PronunciationRulesEditorDialog
 import com.example.ui.sheets.SleepTimerSheet
 import com.example.ui.theme.AccentColorOption
 import com.example.ui.theme.AmbientGlowBackdrop
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.HighlightMarkStyle
@@ -173,6 +177,7 @@ fun SettingsScreen(
     onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onAppBrandIconStyleChange: (AppBrandIconStyle) -> Unit = {},
     onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
     onAutoHideTabsOnReadChange: (Boolean) -> Unit,
     onRememberLastLocationChange: (Boolean) -> Unit = {},
@@ -274,7 +279,8 @@ fun SettingsScreen(
     onDeleteAccount: () -> Unit = {},
     onOpenWebDavSync: () -> Unit = {},
     onExportJsonBackup: () -> Unit = {},
-    onImportJsonBackup: () -> Unit = {}
+    onImportJsonBackup: () -> Unit = {},
+    onOpenAppMenu: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
@@ -333,30 +339,54 @@ fun SettingsScreen(
         }
     }
 
+    val navBottomPad = if (!outerInsets.hasOuterBottomBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
+
     AmbientGlowBackdrop(intensity = layoutProfile.glowIntensity) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
-                .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 28.dp),
+                .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 28.dp + navBottomPad),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Item 0: Header + Quick section jump chips
             item(key = "sec_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Definições",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = theme.onBackground
-                        )
-                        Text(
-                            text = "Central completa de edição de texto, leitura, temas glow, biblioteca, voz TTS e nuvem",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = theme.onSurfaceVariant
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Definições",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = theme.onBackground
+                            )
+                            Text(
+                                text = "Central completa de edição de texto, leitura, temas glow, biblioteca, voz TTS e nuvem",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenAppMenu,
+                            modifier = Modifier.testTag("open_app_menu_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = "Abrir menu de navegação",
+                                tint = theme.onSurface
+                            )
+                        }
                     }
 
                     Row(
@@ -444,10 +474,12 @@ fun SettingsScreen(
                             selectedLayoutStyle = preferences.readerLayoutStyle,
                             selectedTabPosition = preferences.appTabPosition,
                             selectedIconPack = preferences.appIconPack,
+                            selectedBrandIconStyle = preferences.appBrandIconStyle,
                             selectedPlayerStyle = preferences.playerVisualStyle,
                             onSelectLayoutStyle = onReaderLayoutStyleChange,
                             onSelectTabPosition = onAppTabPositionChange,
                             onSelectIconPack = onAppIconPackChange,
+                            onSelectBrandIconStyle = onAppBrandIconStyleChange,
                             onSelectPlayerStyle = onPlayerVisualStyleChange
                         )
 
@@ -462,8 +494,8 @@ fun SettingsScreen(
                         )
 
                         SettingsSwitchRow(
-                            title = "Ocultar abas ao ler o livro",
-                            subtitle = "Esconde as abas do app e do leitor durante a leitura; toque no texto para exibir",
+                            title = "Ocultar barra do leitor ao ler",
+                            subtitle = "Esconde os controles superiores durante a leitura; toque no texto para exibir",
                             checked = preferences.autoHideTabsOnRead,
                             onCheckedChange = onAutoHideTabsOnReadChange,
                             tag = "settings_switch_auto_hide_tabs"
@@ -744,7 +776,7 @@ fun SettingsScreen(
                             ReaderThemeMode.entries.forEach { mode ->
                                 val isSelected = preferences.themeMode == mode
                                 val dyn = if (mode.isBookCoverDynamic) {
-                                    deriveBookCoverPalette(activeBookCoverHex, mode.isDark)
+                                    deriveBookCoverPalette(mode, activeBookCoverHex)
                                 } else null
                                 val cardBg = dyn?.background ?: mode.background
                                 val cardGlow = dyn?.glowPrimary ?: mode.glowPrimary

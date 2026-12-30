@@ -11,32 +11,24 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,38 +40,38 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -88,18 +80,18 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,19 +100,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.minimumInteractiveComponentSize
-import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -151,6 +136,7 @@ import com.example.ui.AppSnackbarAction
 import com.example.ui.LuminaViewModel
 import com.example.ui.OptionalGoogleSignInSheet
 import com.example.ui.attemptAutoSignIn
+import com.example.ui.components.GlowReaderBrandIcon
 import com.example.ui.components.PersistentAudioMiniPlayer
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NotesAndBookmarksScreen
@@ -164,6 +150,7 @@ import com.example.ui.sheets.TranslationVoiceActions
 import com.example.ui.sheets.WebDavSyncDialog
 import com.example.ui.requestGoogleIdToken
 import com.example.ui.signOutUser
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppNavIconSet
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.LocalLayoutProfile
@@ -183,14 +170,15 @@ import kotlinx.coroutines.launch
 private enum class AppTab(
     val label: String,
     val testTag: String,
-    val shortLabel: String = label
+    val shortLabel: String = label,
+    val description: String = label
 ) {
-    LIBRARY("Livros", "tab_library", "Livros"),
-    READER("Leitor", "tab_reader", "Ler"),
-    LANGUAGES("Idiomas", "tab_languages", "Idiomas"),
-    NOTES("Notas", "tab_notes", "Notas"),
-    HISTORY("Agenda", "tab_history", "Agenda"),
-    SETTINGS("Ajustes", "tab_settings", "Ajustes");
+    LIBRARY("Livros", "tab_library", "Livros", "Sua estante e importações"),
+    READER("Leitor", "tab_reader", "Ler", "Leitura e audiobook"),
+    LANGUAGES("Idiomas", "tab_languages", "Idiomas", "Vocabulário e prática"),
+    NOTES("Notas", "tab_notes", "Notas", "Grifos e marcadores"),
+    HISTORY("Agenda", "tab_history", "Agenda", "Metas, histórico e plano"),
+    SETTINGS("Ajustes", "tab_settings", "Ajustes", "Temas, voz, nuvem e menu");
 
     fun icon(selected: Boolean, iconSet: AppNavIconSet): ImageVector {
         if (this == LANGUAGES) {
@@ -205,6 +193,36 @@ private enum class AppTab(
             SETTINGS -> iconSet.settings
         }
         return if (selected) pair.selected else pair.unselected
+    }
+}
+
+private fun ComponentActivity.applyEdgeToEdgeSystemBars(isDark: Boolean) {
+    val transparent = android.graphics.Color.TRANSPARENT
+    val statusBarStyle = if (isDark) {
+        SystemBarStyle.dark(transparent)
+    } else {
+        SystemBarStyle.light(transparent, transparent)
+    }
+    val navigationBarStyle = if (isDark) {
+        SystemBarStyle.dark(transparent)
+    } else {
+        SystemBarStyle.light(transparent, transparent)
+    }
+    enableEdgeToEdge(
+        statusBarStyle = statusBarStyle,
+        navigationBarStyle = navigationBarStyle
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+    }
+    runCatching {
+        WindowCompat.getInsetsController(window, window.decorView)?.apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
     }
 }
 
@@ -229,13 +247,9 @@ class MainActivity : ComponentActivity() {
         )
         runCatching {
             window.setBackgroundDrawable(ColorDrawable(initialResolvedTheme.background.toArgb()))
-            WindowCompat.getInsetsController(window, window.decorView)?.apply {
-                isAppearanceLightStatusBars = !initialResolvedTheme.isDark
-                isAppearanceLightNavigationBars = !initialResolvedTheme.isDark
-            }
         }
+        applyEdgeToEdgeSystemBars(initialResolvedTheme.isDark)
 
-        enableEdgeToEdge()
         runCatching { parseIncomingIntent(intent) }
 
         setContent {
@@ -257,11 +271,8 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(activeResolvedTheme.background, activeResolvedTheme.isDark) {
                 runCatching {
                     window.setBackgroundDrawable(ColorDrawable(activeResolvedTheme.background.toArgb()))
-                    WindowCompat.getInsetsController(window, window.decorView)?.apply {
-                        isAppearanceLightStatusBars = !activeResolvedTheme.isDark
-                        isAppearanceLightNavigationBars = !activeResolvedTheme.isDark
-                    }
                 }
+                applyEdgeToEdgeSystemBars(activeResolvedTheme.isDark)
             }
 
             LuminaLeitorTheme(
@@ -280,7 +291,6 @@ class MainActivity : ComponentActivity() {
                     AppContent(
                         prefsStore = prefsStore,
                         bootPrefs = bootPrefs,
-                        persistedNavBarCollapsed = loadedPrefs?.appNavBarCollapsed ?: bootPrefs.appNavBarCollapsed,
                         pendingExternalUri = pendingExternalUri,
                         pendingSharedUrl = pendingSharedUrl,
                         pendingReminderAction = pendingReminderAction,
@@ -373,7 +383,6 @@ private fun StartupErrorFallback(message: String) {
 private fun AppContent(
     prefsStore: ReaderPreferencesStore,
     bootPrefs: ReaderPreferences,
-    persistedNavBarCollapsed: Boolean?,
     pendingExternalUri: Uri?,
     pendingSharedUrl: String?,
     pendingReminderAction: Triple<String?, Boolean, Boolean>?,
@@ -474,7 +483,6 @@ private fun AppContent(
         userEmail = currentUser?.email,
         userPhotoUrl = currentUser?.photoUrl?.toString(),
         bootPrefs = bootPrefs,
-        persistedNavBarCollapsed = persistedNavBarCollapsed,
         onRequestSignIn = { showOptionalSignInSheet = true },
         viewModel = vm,
         pendingExternalUri = pendingExternalUri,
@@ -492,6 +500,7 @@ private fun AppContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LuminaMainShell(
     isSignedIn: Boolean,
@@ -499,7 +508,6 @@ private fun LuminaMainShell(
     userEmail: String?,
     userPhotoUrl: String?,
     bootPrefs: ReaderPreferences,
-    persistedNavBarCollapsed: Boolean?,
     onRequestSignIn: () -> Unit,
     viewModel: LuminaViewModel,
     pendingExternalUri: Uri?,
@@ -1080,25 +1088,6 @@ private fun LuminaMainShell(
             }
         }
     }
-    val areNavPrefsLoaded = persistedNavBarCollapsed != null
-    var pendingNavBarCollapsed by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(persistedNavBarCollapsed) {
-        if (pendingNavBarCollapsed != null && pendingNavBarCollapsed == persistedNavBarCollapsed) {
-            pendingNavBarCollapsed = null
-        }
-    }
-    val isAppNavBarCollapsed = pendingNavBarCollapsed ?: (persistedNavBarCollapsed ?: preferences.appNavBarCollapsed)
-    val setAppNavBarCollapsed: (Boolean) -> Unit = { collapsed ->
-        pendingNavBarCollapsed = collapsed
-        viewModel.setAppNavBarCollapsed(collapsed)
-    }
-    var allowNavEnterAnimation by remember { mutableStateOf(false) }
-    LaunchedEffect(areNavPrefsLoaded) {
-        if (areNavPrefsLoaded) {
-            allowNavEnterAnimation = true
-        }
-    }
-
     val hasActiveNotesMini = notesAudioState.isActive && !audioState.isPlaying
     val hasActiveBookMini = !hasActiveNotesMini && (
         audioState.isPlaying ||
@@ -1122,403 +1111,374 @@ private fun LuminaMainShell(
         }
     }
 
-    if (currentTab != AppTab.LIBRARY) {
+    val layoutProfile = LocalLayoutProfile.current
+    val effectiveMenuStyle = layoutProfile.effectiveTabPosition
+    var isAppMenuOpen by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    LaunchedEffect(effectiveMenuStyle) {
+        if (effectiveMenuStyle == AppTabPosition.SIDE_DRAWER && isAppMenuOpen) {
+            isAppMenuOpen = false
+        } else if (effectiveMenuStyle != AppTabPosition.SIDE_DRAWER && drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
+
+    val openAppMenu: () -> Unit = {
+        if (effectiveMenuStyle == AppTabPosition.SIDE_DRAWER) {
+            scope.launch { drawerState.open() }
+        } else {
+            isAppMenuOpen = true
+        }
+    }
+    val closeAppMenu: () -> Unit = {
+        isAppMenuOpen = false
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        }
+    }
+    val selectTabFromMenu: (AppTab) -> Unit = { tab ->
+        closeAppMenu()
+        currentTab = tab
+    }
+
+    if (drawerState.isOpen) {
+        BackHandler { scope.launch { drawerState.close() } }
+    } else if (isAppMenuOpen) {
+        BackHandler { isAppMenuOpen = false }
+    } else if (currentTab != AppTab.LIBRARY) {
         BackHandler {
             currentTab = AppTab.LIBRARY
         }
     }
 
-    val layoutProfile = LocalLayoutProfile.current
+    val isAudiobookFullActive = currentTab == AppTab.READER &&
+        preferences.audiobookPlayerMode &&
+        isAudiobookFullscreen
+    val showMiniPlayerOutsideReader = currentTab != AppTab.READER &&
+        preferences.showMiniPlayerOutsideReader &&
+        hasActiveMiniPlayer &&
+        !miniPlayerDismissed
+    val chromeInsetsState = remember(showMiniPlayerOutsideReader) {
+        OuterChromeInsetsState(
+            hasOuterTopBar = false,
+            hasOuterBottomBar = showMiniPlayerOutsideReader,
+            hasOuterSideRail = false
+        )
+    }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWideScreen = maxWidth >= 600.dp
-        val isAudiobookFullActive = currentTab == AppTab.READER &&
-            preferences.audiobookPlayerMode &&
-            isAudiobookFullscreen
-        val hideOuterNav = !areNavPrefsLoaded ||
-            isAppNavBarCollapsed ||
-            isAudiobookFullActive ||
-            (currentTab == AppTab.READER && preferences.autoHideTabsOnRead)
-        val effectivePos = layoutProfile.effectiveTabPosition
-        val isTopMode = effectivePos == AppTabPosition.TOP_BAR
-        val isSideMode = effectivePos == AppTabPosition.SIDE_RAIL ||
-            (isWideScreen && effectivePos != AppTabPosition.TOP_BAR && effectivePos != AppTabPosition.BOTTOM_FLOATING_PILL)
-        val canShowCollapsedHandle = areNavPrefsLoaded &&
-            isAppNavBarCollapsed &&
-            !isAudiobookFullActive &&
-            currentTab != AppTab.READER
-
-        val showOuterTopBar = !hideOuterNav && isTopMode
-        val showOuterSideRail = !hideOuterNav && !isTopMode && isSideMode
-        val showDockedSideRail = showOuterSideRail && isWideScreen
-        val showFloatingSideCapsule = showOuterSideRail && !isWideScreen
-        val showOuterBottomBar = !hideOuterNav && !showOuterTopBar && !showOuterSideRail
-        val useFloatingBottomPill = showOuterBottomBar && effectivePos == AppTabPosition.BOTTOM_FLOATING_PILL
-
-        val chromeInsetsState = remember(
-            showOuterTopBar,
-            showOuterBottomBar,
-            showDockedSideRail
-        ) {
-            OuterChromeInsetsState(
-                hasOuterTopBar = showOuterTopBar,
-                hasOuterBottomBar = showOuterBottomBar,
-                hasOuterSideRail = showDockedSideRail
-            )
-        }
-
-        val containerMaxWidth = maxWidth
-        val containerMaxHeight = maxHeight
-
+    val mainShellContent: @Composable () -> Unit = {
         CompositionLocalProvider(LocalOuterChromeInsets provides chromeInsetsState) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
-                    containerColor = theme.background,
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    topBar = {
-                        AnimatedVisibility(
-                            visible = showOuterTopBar,
-                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            TopAppTabNavigationBar(
-                                currentTab = currentTab,
-                                onSelectTab = { currentTab = it },
-                                onCollapseNav = { setAppNavBarCollapsed(true) }
-                            )
-                        }
+                    containerColor = Color.Transparent,
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.navigationBarsPadding()
+                        )
                     },
-                    bottomBar = {
-                        AnimatedVisibility(
-                            visible = showOuterBottomBar,
-                            enter = if (allowNavEnterAnimation) expandVertically() + fadeIn() else EnterTransition.None,
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            if (useFloatingBottomPill) {
-                                FloatingCapsuleAppBar(
-                                    currentTab = currentTab,
-                                    onSelectTab = { currentTab = it },
-                                    onCollapseNav = { setAppNavBarCollapsed(true) }
-                                )
-                            } else {
-                                BottomMainNavigationBar(
-                                    currentTab = currentTab,
-                                    onSelectTab = { currentTab = it },
-                                    onCollapseNav = { setAppNavBarCollapsed(true) }
-                                )
-                            }
-                        }
-                    }
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0)
                 ) { innerPadding ->
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        AnimatedVisibility(
-                            visible = showDockedSideRail,
-                            enter = if (allowNavEnterAnimation) expandHorizontally() + fadeIn() else EnterTransition.None,
-                            exit = shrinkHorizontally() + fadeOut()
-                        ) {
-                            WideSideNavigationRail(
-                                currentTab = currentTab,
-                                onSelectTab = { currentTab = it },
-                                onCollapseNav = { setAppNavBarCollapsed(true) }
-                            )
-                        }
-
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
+                                .fillMaxWidth()
+                        ) {
+                            when (currentTab) {
+                                AppTab.LIBRARY -> {
+                                    LibraryTabHost(
+                                        books = books,
+                                        isBooksLoaded = isBooksLoaded,
+                                        preferences = preferences,
+                                        isImporting = isImporting,
+                                        webImportProgress = webImportProgress,
+                                        webImportStageText = webImportStageText,
+                                        lastAddedBookEvent = lastAddedBookEvent,
+                                        isCheckingUpdates = isCheckingUpdates,
+                                        isSignedIn = isSignedIn,
+                                        cloudSyncError = cloudSyncError,
+                                        onRequestSignIn = onRequestSignIn,
+                                        onOpenAccountSheet = { showAccountSheet = true },
+                                        viewModel = viewModel,
+                                        onImportFileClick = {
+                                            openDocumentLauncher.launch(
+                                                arrayOf(
+                                                    "application/epub+zip",
+                                                    "application/pdf",
+                                                    "application/x-mobipocket-ebook",
+                                                    "application/x-fictionbook+xml",
+                                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                    "application/vnd.oasis.opendocument.text",
+                                                    "application/rtf",
+                                                    "text/rtf",
+                                                    "text/html",
+                                                    "application/xhtml+xml",
+                                                    "text/markdown",
+                                                    "application/vnd.comicbook+zip",
+                                                    "application/x-cbz",
+                                                    "application/zip",
+                                                    "text/plain",
+                                                    "application/octet-stream"
+                                                )
+                                            )
+                                        },
+                                        onOpenExportSheet = { book ->
+                                            viewModel.openBook(book.id)
+                                            exportSheetBook = book
+                                        },
+                                        onOpenAppMenu = openAppMenu
+                                    )
+                                }
+
+                                AppTab.READER -> {
+                                    ReaderTabHost(
+                                        book = activeBook,
+                                        chapters = activeChapters,
+                                        highlights = activeHighlights,
+                                        allBookHighlights = activeBookHighlights,
+                                        preferences = preferences,
+                                        audioState = audioState,
+                                        neuralVoiceActions = neuralActions,
+                                        translationVoiceActions = translationActions,
+                                        sleepTimerState = sleepTimerState,
+                                        notesAudioState = notesAudioState,
+                                        batchDownloadState = batchDownloadState,
+                                        smartInsightState = smartInsightState,
+                                        smartIndexState = smartIndexState,
+                                        translationState = translationState,
+                                        dictionaryState = dictionaryState,
+                                        showTranslatedChapter = showTranslatedChapter,
+                                        isImporting = isImporting,
+                                        isLoadingChapters = isLoadingChapters,
+                                        isCheckingUpdates = isCheckingUpdates,
+                                        isConvertingPdfToEpub = isConvertingPdfToEpub,
+                                        isRepairingReflow = isRepairingReflow,
+                                        describingMediaId = describingMediaId,
+                                        bookSearchQuery = bookSearchQuery,
+                                        bookSearchResults = bookSearchResults,
+                                        pendingScrollRatio = pendingScrollRatio,
+                                        pendingScrollTarget = pendingScrollTarget,
+                                        geminiChatMessages = geminiChatMessages,
+                                        isAudiobookFullscreen = isAudiobookFullscreen,
+                                        isTtsFocusLockActive = isTtsFocusLockActive,
+                                        hasOuterBottomBar = showMiniPlayerOutsideReader,
+                                        viewModel = viewModel,
+                                        onAudiobookFullscreenChange = { isAudiobookFullscreen = it },
+                                        onEnterTtsFocusLock = { isTtsFocusLockActive = true },
+                                        onExportChaptersAudio = { indices, format ->
+                                            triggerAudioExport(indices, format, activeBook?.title)
+                                        },
+                                        onExportChaptersAudioWithMode = { indices, format, mode ->
+                                            triggerAudioExportWithMode(indices, format, activeBook?.title, mode)
+                                        },
+                                        onExportChaptersAudioToFolder = { indices, format ->
+                                            triggerAudioExportToFolder(indices, format)
+                                        },
+                                        onExportChaptersAudioToFolderWithMode = { indices, format, mode ->
+                                            triggerAudioExportToFolderWithMode(indices, format, mode)
+                                        },
+                                        onOpenAiSettings = { currentTab = AppTab.SETTINGS },
+                                        onExportEpub = {
+                                            val title = (activeBook?.title ?: "livro").replace(" ", "_")
+                                            exportEpubLauncher.launch("$title.epub")
+                                        },
+                                        onExportPdf = {
+                                            val title = (activeBook?.title ?: "livro").replace(" ", "_")
+                                            exportPdfLauncher.launch("$title.pdf")
+                                        },
+                                        onExportMarkdown = {
+                                            val title = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(
+                                                activeBook?.title ?: "livro"
+                                            ).ifBlank { "livro" }
+                                            pendingTextExportBookId = activeBook?.id
+                                            exportBookMarkdownLauncher.launch("$title.md")
+                                        },
+                                        onExportTxt = {
+                                            val title = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(
+                                                activeBook?.title ?: "livro"
+                                            ).ifBlank { "livro" }
+                                            pendingTextExportBookId = activeBook?.id
+                                            exportBookTxtLauncher.launch("$title.txt")
+                                        },
+                                        onExportAllEpisodesToFolder = { format ->
+                                            pendingEpisodeFolderRequest = format to activeBook?.id
+                                            exportEpisodesTreeLauncher.launch(null)
+                                        },
+                                        onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
+                                        onGoToLibrary = { currentTab = AppTab.LIBRARY },
+                                        onOpenLanguagesTab = { currentTab = AppTab.LANGUAGES },
+                                        onOpenAppMenu = openAppMenu
+                                    )
+                                }
+
+                                AppTab.LANGUAGES -> {
+                                    val activeLangChapter = activeBook?.let { b ->
+                                        activeChapters.firstOrNull { it.chapterIndex == b.currentChapterIndex }
+                                            ?: activeChapters.firstOrNull()
+                                    }
+                                    com.example.ui.screens.LanguageStudioScreen(
+                                        vocabCards = allVocabCards,
+                                        preferences = preferences,
+                                        activeChapter = activeLangChapter,
+                                        grammarState = grammarExplanationState,
+                                        onReviewCard = { card, rating -> viewModel.reviewVocabCard(card, rating) },
+                                        onSaveCard = { term, trans, ctx, note ->
+                                            viewModel.saveVocabCard(
+                                                term = term,
+                                                translation = trans,
+                                                contextSentence = ctx,
+                                                grammarNote = note
+                                            )
+                                        },
+                                        onCycleCardStatus = { card -> viewModel.cycleVocabCardStatus(card) },
+                                        onDeleteCard = { id -> viewModel.deleteVocabCard(id) },
+                                        onSpeakText = { text -> viewModel.speakVocabText(text) },
+                                        onPlayReviewAudio = { cards -> viewModel.playVocabReviewAudio(cards) },
+                                        onExplainGrammar = { expr, ctx -> viewModel.explainGrammar(expr, ctx) },
+                                        onClearGrammar = { viewModel.clearGrammarExplanation() },
+                                        onExportAnki = { exportVocabAnkiLauncher.launch("glowreader_vocab_anki.tsv") },
+                                        onExportCsv = { exportVocabCsvLauncher.launch("glowreader_vocab.csv") },
+                                        onOpenCardSource = { card ->
+                                            viewModel.jumpToVocabSource(card) { currentTab = AppTab.READER }
+                                        },
+                                        onHideTranslationUntilTapChange = viewModel::setLanguageHideTranslationUntilTap,
+                                        onHighlightSavedWordsChange = viewModel::setLanguageHighlightSavedWords,
+                                        onShadowingPauseMsChange = viewModel::setLanguageShadowingPauseMs,
+                                        onOriginalRateMulChange = viewModel::setLanguageOriginalSpeechRateMul,
+                                        onTranslationRateMulChange = viewModel::setLanguageTranslationSpeechRateMul,
+                                        onCyclePatternChange = viewModel::setLanguageBilingualCyclePattern,
+                                        onSentenceRepeatCountChange = viewModel::setLanguageSentenceRepeatCount,
+                                        onOpenReader = { currentTab = AppTab.READER },
+                                        onOpenAppMenu = openAppMenu
+                                    )
+                                }
+
+                                AppTab.NOTES -> {
+                                    NotesAndBookmarksScreen(
+                                        books = books,
+                                        highlights = allHighlights,
+                                        bookmarks = allBookmarks,
+                                        preferences = preferences,
+                                        voiceSummaryLabel = appVoiceSignature.displayName,
+                                        onOpenVoiceSynthesis = { showNotesVoiceSynthesisSheet = true },
+                                        onJumpToBookChapter = { bookId, chIdx ->
+                                            viewModel.openBook(bookId, chIdx)
+                                        },
+                                        onListenNote = { title, text ->
+                                            viewModel.listenNoteText(title, text)
+                                        },
+                                        onUpdateHighlight = { id, note, color, markStyle ->
+                                            viewModel.updateHighlight(id, note, color, markStyle)
+                                        },
+                                        onDeleteHighlight = { id -> viewModel.deleteHighlight(id) },
+                                        onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
+                                        onExportNotes = triggerNotesExport,
+                                        onOpenAppMenu = openAppMenu
+                                    )
+                                }
+
+                                AppTab.HISTORY -> {
+                                    com.example.ui.screens.ReadingHistoryAndCalendarScreen(
+                                        books = books,
+                                        sessions = readingSessions,
+                                        bookMetaList = bookReadingMetaList,
+                                        reminders = readingReminders,
+                                        preferences = preferences,
+                                        onJumpToBookChapter = { bookId, chIdx ->
+                                            viewModel.openBook(bookId, chIdx)
+                                        },
+                                        onDeleteSession = { id -> viewModel.deleteReadingSession(id) },
+                                        onSaveReminder = { rem -> viewModel.upsertReadingReminder(rem) },
+                                        onToggleReminder = { id, enabled -> viewModel.toggleReadingReminder(id, enabled) },
+                                        onDeleteReminder = { id -> viewModel.deleteReadingReminder(id) },
+                                        onUpdateBookMeta = { bookId, status, targetDate ->
+                                            viewModel.updateBookReadingMeta(bookId, status, targetDate)
+                                        },
+                                        onUpdateGoalAndRest = { min, ch, unit, mask ->
+                                            viewModel.updateReadingGoalAndRest(min, ch, unit, mask)
+                                        },
+                                        onToggleRestDateKey = { key -> viewModel.toggleRestDateKey(key) },
+                                        onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
+                                        onAddManualSession = { session -> viewModel.addManualReadingSession(session) },
+                                        onUpdateAnnualGoalBooks = { target -> viewModel.updateAnnualReadingGoalBooks(target) },
+                                        onExportLocalBackup = {
+                                            val day = com.example.engine.ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
+                                            exportLocalBackupLauncher.launch("glowreader_backup_$day.json")
+                                        },
+                                        onImportLocalBackup = {
+                                            importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                        onOpenAppMenu = openAppMenu
+                                    )
+                                }
+
+                                AppTab.SETTINGS -> {
+                                    SettingsTabHost(
+                                        isSignedIn = isSignedIn,
+                                        userEmail = userEmail,
+                                        preferences = preferences,
+                                        audioState = audioState,
+                                        neuralVoiceActions = neuralActions,
+                                        translationVoiceActions = translationActions,
+                                        activeBookCoverHex = resolvedCoverHex,
+                                        sleepTimerState = sleepTimerState,
+                                        aiTestState = aiTestState,
+                                        viewModel = viewModel,
+                                        onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
+                                        onRequestSignIn = onRequestSignIn,
+                                        onSignOut = { signOutUser(credentialManager, scope) },
+                                        onDeleteAccount = {
+                                            viewModel.deleteGoogleAccount(
+                                                onRequiresReauth = {
+                                                    requestGoogleIdToken(
+                                                        context = context,
+                                                        credentialManager = credentialManager,
+                                                        scope = scope,
+                                                        onToken = { token ->
+                                                            viewModel.reauthenticateAndDeleteGoogleAccount(token) {
+                                                                signOutUser(credentialManager, scope)
+                                                            }
+                                                        },
+                                                        onError = { msg ->
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(msg)
+                                                            }
+                                                        }
+                                                    )
+                                                },
+                                                onDeleted = {
+                                                    signOutUser(credentialManager, scope)
+                                                }
+                                            )
+                                        },
+                                        onOpenWebDavSync = { showWebDavDialog = true },
+                                        onExportJsonBackup = {
+                                            exportLocalBackupLauncher.launch("glowreader-backup.json")
+                                        },
+                                        onImportJsonBackup = {
+                                            importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                        onOpenAppMenu = openAppMenu
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showMiniPlayerOutsideReader,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
                                     .fillMaxWidth()
-                            ) {
-                                when (currentTab) {
-                                    AppTab.LIBRARY -> {
-                                        LibraryTabHost(
-                                            books = books,
-                                            isBooksLoaded = isBooksLoaded,
-                                            preferences = preferences,
-                                            isImporting = isImporting,
-                                            webImportProgress = webImportProgress,
-                                            webImportStageText = webImportStageText,
-                                            lastAddedBookEvent = lastAddedBookEvent,
-                                            isCheckingUpdates = isCheckingUpdates,
-                                            isSignedIn = isSignedIn,
-                                            cloudSyncError = cloudSyncError,
-                                            onRequestSignIn = onRequestSignIn,
-                                            onOpenAccountSheet = { showAccountSheet = true },
-                                            viewModel = viewModel,
-                                            onImportFileClick = {
-                                                openDocumentLauncher.launch(
-                                                    arrayOf(
-                                                        "application/epub+zip",
-                                                        "application/pdf",
-                                                        "application/x-mobipocket-ebook",
-                                                        "application/x-fictionbook+xml",
-                                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                        "application/vnd.oasis.opendocument.text",
-                                                        "application/rtf",
-                                                        "text/rtf",
-                                                        "text/html",
-                                                        "application/xhtml+xml",
-                                                        "text/markdown",
-                                                        "application/vnd.comicbook+zip",
-                                                        "application/x-cbz",
-                                                        "application/zip",
-                                                        "text/plain",
-                                                        "application/octet-stream"
-                                                    )
-                                                )
-                                            },
-                                            onOpenExportSheet = { book ->
-                                                viewModel.openBook(book.id)
-                                                exportSheetBook = book
-                                            }
-                                        )
-                                    }
-
-                                    AppTab.READER -> {
-                                        ReaderTabHost(
-                                            book = activeBook,
-                                            chapters = activeChapters,
-                                            highlights = activeHighlights,
-                                            allBookHighlights = activeBookHighlights,
-                                            preferences = preferences,
-                                            audioState = audioState,
-                                            neuralVoiceActions = neuralActions,
-                                            translationVoiceActions = translationActions,
-                                            sleepTimerState = sleepTimerState,
-                                            notesAudioState = notesAudioState,
-                                            batchDownloadState = batchDownloadState,
-                                            smartInsightState = smartInsightState,
-                                            smartIndexState = smartIndexState,
-                                            translationState = translationState,
-                                            dictionaryState = dictionaryState,
-                                            showTranslatedChapter = showTranslatedChapter,
-                                            isImporting = isImporting,
-                                            isLoadingChapters = isLoadingChapters,
-                                            isCheckingUpdates = isCheckingUpdates,
-                                            isConvertingPdfToEpub = isConvertingPdfToEpub,
-                                            isRepairingReflow = isRepairingReflow,
-                                            describingMediaId = describingMediaId,
-                                            bookSearchQuery = bookSearchQuery,
-                                            bookSearchResults = bookSearchResults,
-                                            pendingScrollRatio = pendingScrollRatio,
-                                            pendingScrollTarget = pendingScrollTarget,
-                                            geminiChatMessages = geminiChatMessages,
-                                            isAudiobookFullscreen = isAudiobookFullscreen,
-                                            isTtsFocusLockActive = isTtsFocusLockActive,
-                                            hasOuterBottomBar = showOuterBottomBar,
-                                            viewModel = viewModel,
-                                            onAudiobookFullscreenChange = { isAudiobookFullscreen = it },
-                                            onEnterTtsFocusLock = { isTtsFocusLockActive = true },
-                                            onExportChaptersAudio = { indices, format ->
-                                                triggerAudioExport(indices, format, activeBook?.title)
-                                            },
-                                            onExportChaptersAudioWithMode = { indices, format, mode ->
-                                                triggerAudioExportWithMode(indices, format, activeBook?.title, mode)
-                                            },
-                                            onExportChaptersAudioToFolder = { indices, format ->
-                                                triggerAudioExportToFolder(indices, format)
-                                            },
-                                            onExportChaptersAudioToFolderWithMode = { indices, format, mode ->
-                                                triggerAudioExportToFolderWithMode(indices, format, mode)
-                                            },
-                                            onOpenAiSettings = { currentTab = AppTab.SETTINGS },
-                                            onExportEpub = {
-                                                val title = (activeBook?.title ?: "livro").replace(" ", "_")
-                                                exportEpubLauncher.launch("$title.epub")
-                                            },
-                                            onExportPdf = {
-                                                val title = (activeBook?.title ?: "livro").replace(" ", "_")
-                                                exportPdfLauncher.launch("$title.pdf")
-                                            },
-                                            onExportMarkdown = {
-                                                val title = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(
-                                                    activeBook?.title ?: "livro"
-                                                ).ifBlank { "livro" }
-                                                pendingTextExportBookId = activeBook?.id
-                                                exportBookMarkdownLauncher.launch("$title.md")
-                                            },
-                                            onExportTxt = {
-                                                val title = com.example.engine.BookExportEngine.sanitizeEpisodeFileName(
-                                                    activeBook?.title ?: "livro"
-                                                ).ifBlank { "livro" }
-                                                pendingTextExportBookId = activeBook?.id
-                                                exportBookTxtLauncher.launch("$title.txt")
-                                            },
-                                            onExportAllEpisodesToFolder = { format ->
-                                                pendingEpisodeFolderRequest = format to activeBook?.id
-                                                exportEpisodesTreeLauncher.launch(null)
-                                            },
-                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
-                                            onGoToLibrary = { currentTab = AppTab.LIBRARY },
-                                            onOpenLanguagesTab = { currentTab = AppTab.LANGUAGES }
-                                        )
-                                    }
-
-                                    AppTab.LANGUAGES -> {
-                                        val activeLangChapter = activeBook?.let { b ->
-                                            activeChapters.firstOrNull { it.chapterIndex == b.currentChapterIndex }
-                                                ?: activeChapters.firstOrNull()
-                                        }
-                                        com.example.ui.screens.LanguageStudioScreen(
-                                            vocabCards = allVocabCards,
-                                            preferences = preferences,
-                                            activeChapter = activeLangChapter,
-                                            grammarState = grammarExplanationState,
-                                            onReviewCard = { card, rating -> viewModel.reviewVocabCard(card, rating) },
-                                            onSaveCard = { term, trans, ctx, note ->
-                                                viewModel.saveVocabCard(
-                                                    term = term,
-                                                    translation = trans,
-                                                    contextSentence = ctx,
-                                                    grammarNote = note
-                                                )
-                                            },
-                                            onCycleCardStatus = { card -> viewModel.cycleVocabCardStatus(card) },
-                                            onDeleteCard = { id -> viewModel.deleteVocabCard(id) },
-                                            onSpeakText = { text -> viewModel.speakVocabText(text) },
-                                            onPlayReviewAudio = { cards -> viewModel.playVocabReviewAudio(cards) },
-                                            onExplainGrammar = { expr, ctx -> viewModel.explainGrammar(expr, ctx) },
-                                            onClearGrammar = { viewModel.clearGrammarExplanation() },
-                                            onExportAnki = { exportVocabAnkiLauncher.launch("glowreader_vocab_anki.tsv") },
-                                            onExportCsv = { exportVocabCsvLauncher.launch("glowreader_vocab.csv") },
-                                            onOpenCardSource = { card ->
-                                                viewModel.jumpToVocabSource(card) { currentTab = AppTab.READER }
-                                            },
-                                            onHideTranslationUntilTapChange = viewModel::setLanguageHideTranslationUntilTap,
-                                            onHighlightSavedWordsChange = viewModel::setLanguageHighlightSavedWords,
-                                            onShadowingPauseMsChange = viewModel::setLanguageShadowingPauseMs,
-                                            onOriginalRateMulChange = viewModel::setLanguageOriginalSpeechRateMul,
-                                            onTranslationRateMulChange = viewModel::setLanguageTranslationSpeechRateMul,
-                                            onCyclePatternChange = viewModel::setLanguageBilingualCyclePattern,
-                                            onSentenceRepeatCountChange = viewModel::setLanguageSentenceRepeatCount,
-                                            onOpenReader = { currentTab = AppTab.READER }
-                                        )
-                                    }
-
-                                    AppTab.NOTES -> {
-                                        NotesAndBookmarksScreen(
-                                            books = books,
-                                            highlights = allHighlights,
-                                            bookmarks = allBookmarks,
-                                            preferences = preferences,
-                                            voiceSummaryLabel = appVoiceSignature.displayName,
-                                            onOpenVoiceSynthesis = { showNotesVoiceSynthesisSheet = true },
-                                            onJumpToBookChapter = { bookId, chIdx ->
-                                                viewModel.openBook(bookId, chIdx)
-                                            },
-                                            onListenNote = { title, text ->
-                                                viewModel.listenNoteText(title, text)
-                                            },
-                                            onUpdateHighlight = { id, note, color, markStyle ->
-                                                viewModel.updateHighlight(id, note, color, markStyle)
-                                            },
-                                            onDeleteHighlight = { id -> viewModel.deleteHighlight(id) },
-                                            onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
-                                            onExportNotes = triggerNotesExport
-                                        )
-                                    }
-
-                                    AppTab.HISTORY -> {
-                                        com.example.ui.screens.ReadingHistoryAndCalendarScreen(
-                                            books = books,
-                                            sessions = readingSessions,
-                                            bookMetaList = bookReadingMetaList,
-                                            reminders = readingReminders,
-                                            preferences = preferences,
-                                            onJumpToBookChapter = { bookId, chIdx ->
-                                                viewModel.openBook(bookId, chIdx)
-                                            },
-                                            onDeleteSession = { id -> viewModel.deleteReadingSession(id) },
-                                            onSaveReminder = { rem -> viewModel.upsertReadingReminder(rem) },
-                                            onToggleReminder = { id, enabled -> viewModel.toggleReadingReminder(id, enabled) },
-                                            onDeleteReminder = { id -> viewModel.deleteReadingReminder(id) },
-                                            onUpdateBookMeta = { bookId, status, targetDate ->
-                                                viewModel.updateBookReadingMeta(bookId, status, targetDate)
-                                            },
-                                            onUpdateGoalAndRest = { min, ch, unit, mask ->
-                                                viewModel.updateReadingGoalAndRest(min, ch, unit, mask)
-                                            },
-                                            onToggleRestDateKey = { key -> viewModel.toggleRestDateKey(key) },
-                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
-                                            onAddManualSession = { session -> viewModel.addManualReadingSession(session) },
-                                            onUpdateAnnualGoalBooks = { target -> viewModel.updateAnnualReadingGoalBooks(target) },
-                                            onExportLocalBackup = {
-                                                val day = com.example.engine.ReadingHabitEngine.formatDayKey(System.currentTimeMillis())
-                                                exportLocalBackupLauncher.launch("glowreader_backup_$day.json")
-                                            },
-                                            onImportLocalBackup = {
-                                                importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                            }
-                                        )
-                                    }
-
-                                    AppTab.SETTINGS -> {
-                                        SettingsTabHost(
-                                            isSignedIn = isSignedIn,
-                                            userEmail = userEmail,
-                                            preferences = preferences,
-                                            audioState = audioState,
-                                            neuralVoiceActions = neuralActions,
-                                            translationVoiceActions = translationActions,
-                                            activeBookCoverHex = resolvedCoverHex,
-                                            sleepTimerState = sleepTimerState,
-                                            aiTestState = aiTestState,
-                                            viewModel = viewModel,
-                                            onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
-                                            onRequestSignIn = onRequestSignIn,
-                                            onSignOut = { signOutUser(credentialManager, scope) },
-                                            onDeleteAccount = {
-                                                viewModel.deleteGoogleAccount(
-                                                    onRequiresReauth = {
-                                                        requestGoogleIdToken(
-                                                            context = context,
-                                                            credentialManager = credentialManager,
-                                                            scope = scope,
-                                                            onToken = { token ->
-                                                                viewModel.reauthenticateAndDeleteGoogleAccount(token) {
-                                                                    signOutUser(credentialManager, scope)
-                                                                }
-                                                            },
-                                                            onError = { msg ->
-                                                                scope.launch {
-                                                                    snackbarHostState.showSnackbar(msg)
-                                                                }
-                                                            }
-                                                        )
-                                                    },
-                                                    onDeleted = {
-                                                        signOutUser(credentialManager, scope)
-                                                    }
-                                                )
-                                            },
-                                            onOpenWebDavSync = { showWebDavDialog = true },
-                                            onExportJsonBackup = {
-                                                exportLocalBackupLauncher.launch("glowreader-backup.json")
-                                            },
-                                            onImportJsonBackup = {
-                                                importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
-                            AnimatedVisibility(
-                                visible = currentTab != AppTab.READER &&
-                                    preferences.showMiniPlayerOutsideReader &&
-                                    hasActiveMiniPlayer &&
-                                    !miniPlayerDismissed,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
+                                    .navigationBarsPadding()
                             ) {
                                 PersistentAudioMiniPlayer(
                                     activeBook = activeBook,
@@ -1564,27 +1524,44 @@ private fun LuminaMainShell(
                     }
                 }
 
+                // Menu style 1: HEADER_DROPDOWN (top-right glassmorphic menu right beside/under + and ≡)
                 AnimatedVisibility(
-                    visible = showFloatingSideCapsule,
-                    enter = if (allowNavEnterAnimation) slideInHorizontally { -it } + fadeIn() else EnterTransition.None,
-                    exit = slideOutHorizontally { -it } + fadeOut(),
-                    modifier = Modifier.fillMaxSize()
+                    visible = isAppMenuOpen && effectiveMenuStyle == AppTabPosition.HEADER_DROPDOWN,
+                    enter = fadeIn(),
+                    exit = fadeOut()
                 ) {
-                    CompactSideAppRail(
+                    HeaderDropdownAppMenuOverlay(
                         currentTab = currentTab,
-                        containerHeight = containerMaxHeight,
-                        onSelectTab = { currentTab = it },
-                        onCollapseNav = { setAppNavBarCollapsed(true) }
+                        activeBook = activeBook,
+                        brandIconStyle = preferences.appBrandIconStyle,
+                        onSelectTab = selectTabFromMenu,
+                        onDismiss = { isAppMenuOpen = false }
                     )
                 }
 
-                if (canShowCollapsedHandle) {
-                    AppNavEdgeHandleOverlay(
+                // Menu style 3: COMMAND_HUB (centered floating Bento command grid)
+                AnimatedVisibility(
+                    visible = isAppMenuOpen && effectiveMenuStyle == AppTabPosition.COMMAND_HUB,
+                    enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.94f)
+                ) {
+                    CommandHubAppMenuOverlay(
                         currentTab = currentTab,
-                        containerWidth = containerMaxWidth,
-                        containerHeight = containerMaxHeight,
-                        onSelectTab = { currentTab = it },
-                        onRestoreNav = { setAppNavBarCollapsed(false) }
+                        activeBook = activeBook,
+                        brandIconStyle = preferences.appBrandIconStyle,
+                        onSelectTab = selectTabFromMenu,
+                        onDismiss = { isAppMenuOpen = false }
+                    )
+                }
+
+                // Menu style 4: BOTTOM_SHEET_MENU (rising modern sheet)
+                if (isAppMenuOpen && effectiveMenuStyle == AppTabPosition.BOTTOM_SHEET_MENU) {
+                    BottomSheetAppMenu(
+                        currentTab = currentTab,
+                        activeBook = activeBook,
+                        brandIconStyle = preferences.appBrandIconStyle,
+                        onSelectTab = selectTabFromMenu,
+                        onDismiss = { isAppMenuOpen = false }
                     )
                 }
 
@@ -1633,6 +1610,27 @@ private fun LuminaMainShell(
                 }
             }
         }
+    }
+
+    // Menu style 2: SIDE_DRAWER (ModalNavigationDrawer)
+    if (effectiveMenuStyle == AppTabPosition.SIDE_DRAWER) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = currentTab != AppTab.READER && !isTtsFocusLockActive && !isAudiobookFullActive,
+            drawerContent = {
+                SideDrawerAppMenuContent(
+                    currentTab = currentTab,
+                    activeBook = activeBook,
+                    brandIconStyle = preferences.appBrandIconStyle,
+                    onSelectTab = selectTabFromMenu,
+                    onClose = { scope.launch { drawerState.close() } }
+                )
+            }
+        ) {
+            mainShellContent()
+        }
+    } else {
+        mainShellContent()
     }
 
     exportSheetBook?.let { book ->
@@ -1916,96 +1914,191 @@ private fun LuminaMainShell(
 }
 
 @Composable
-private fun FloatingCapsuleAppBar(
+private fun ActiveBookMenuShortcutCard(
+    activeBook: BookEntity,
+    isOnReader: Boolean,
+    onOpenReader: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    Surface(
+        color = theme.primaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.32f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenReader)
+            .testTag("menu_resume_book_btn")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                contentDescription = null,
+                tint = theme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isOnReader) "Lendo agora" else "Continuar lendo",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = theme.primary
+                )
+                Text(
+                    text = activeBook.title,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = theme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = "Abrir no leitor",
+                tint = theme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeaderDropdownAppMenuOverlay(
     currentTab: AppTab,
+    activeBook: BookEntity?,
+    brandIconStyle: AppBrandIconStyle,
     onSelectTab: (AppTab) -> Unit,
-    onCollapseNav: () -> Unit
+    onDismiss: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
-    val isRetro = layoutProfile.style == ReaderLayoutStyle.RETRO_BOOKSHOP
-    val barShape = if (isRetro) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 18.dp)
-    } else {
-        RoundedCornerShape(26.dp)
-    }
-
     Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .pointerInput(Unit) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 14f) onCollapseNav()
-                }
-            },
-        contentAlignment = Alignment.Center
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.28f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
     ) {
-        Surface(
-            color = theme.glassSurfaceStrong,
-            shape = barShape,
-            border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.48f)),
-            shadowElevation = 10.dp,
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .shadow(10.dp, barShape, spotColor = theme.glowPrimary)
-                .testTag("floating_capsule_app_bar")
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 58.dp, end = 12.dp, start = 20.dp),
+            contentAlignment = Alignment.TopEnd
         ) {
-            Row(
+            Surface(
+                color = theme.glassSurfaceStrong,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.42f)),
+                shadowElevation = 16.dp,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .widthIn(min = 248.dp, max = 304.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .testTag("app_menu_header_dropdown")
             ) {
-                AppTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                    val itemShape = if (isRetro) RoundedCornerShape(12.dp) else CircleShape
-                    Box(
-                        contentAlignment = Alignment.Center,
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
                         modifier = Modifier
-                            .weight(if (selected) 1.85f else 1f)
-                            .fillMaxHeight()
-                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-                            .clip(itemShape)
-                            .background(if (selected) theme.primary.copy(alpha = 0.20f) else Color.Transparent)
-                            .then(
-                                if (selected) Modifier.border(
-                                    0.8.dp,
-                                    theme.primary.copy(alpha = 0.45f),
-                                    itemShape
-                                ) else Modifier
-                            )
-                            .clickable { onSelectTab(tab) }
-                            .testTag(tab.testTag)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                        GlowReaderBrandIcon(style = brandIconStyle, sizeDp = 30.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GlowReader",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = theme.onSurface
+                            )
+                            Text(
+                                text = "Navegação rápida",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("close_app_menu_btn")
                         ) {
                             Icon(
-                                imageVector = iconVec,
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(20.dp))
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Fechar menu",
+                                tint = theme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                            if (selected) {
-                                Text(
-                                    text = tab.shortLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.2).sp
-                                    ),
-                                    color = theme.primary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
+                        }
+                    }
+
+                    if (activeBook != null && currentTab != AppTab.READER) {
+                        ActiveBookMenuShortcutCard(
+                            activeBook = activeBook,
+                            isOnReader = false,
+                            onOpenReader = { onSelectTab(AppTab.READER) }
+                        )
+                    }
+
+                    HorizontalDivider(color = theme.glassBorder.copy(alpha = 0.6f))
+
+                    AppTab.entries.forEach { tab ->
+                        val selected = currentTab == tab
+                        val itemShape = RoundedCornerShape(14.dp)
+                        Surface(
+                            color = if (selected) theme.primary.copy(alpha = 0.16f) else Color.Transparent,
+                            shape = itemShape,
+                            border = if (selected) BorderStroke(1.dp, theme.primary.copy(alpha = 0.4f)) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(itemShape)
+                                .clickable { onSelectTab(tab) }
+                                .testTag(tab.testTag)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon(selected, layoutProfile.appIcons),
+                                    contentDescription = tab.label,
+                                    tint = if (selected) theme.primary else theme.onSurfaceVariant,
+                                    modifier = Modifier.size(scaledIconSize(20.dp))
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) theme.primary else theme.onSurface
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Aba ativa",
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -2016,92 +2109,256 @@ private fun FloatingCapsuleAppBar(
 }
 
 @Composable
-private fun TopAppTabNavigationBar(
+private fun SideDrawerAppMenuContent(
     currentTab: AppTab,
+    activeBook: BookEntity?,
+    brandIconStyle: AppBrandIconStyle,
     onSelectTab: (AppTab) -> Unit,
-    onCollapseNav: () -> Unit
+    onClose: () -> Unit
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
-    val isZen = layoutProfile.style == ReaderLayoutStyle.ZEN_TOP_TABS
-
-    Surface(
-        color = if (isZen) theme.background.copy(alpha = 0.94f) else theme.glassSurfaceStrong,
-        border = if (isZen) null else BorderStroke(0.6.dp, theme.glassBorder),
-        shape = RoundedCornerShape(0.dp),
+    ModalDrawerSheet(
+        drawerContainerColor = theme.glassSurfaceStrong,
+        drawerContentColor = theme.onSurface,
+        windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier
-            .fillMaxWidth()
-            .pointerInput(Unit) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount < -14f) onCollapseNav()
-                }
-            }
-            .testTag("top_app_tab_bar")
+            .widthIn(max = 310.dp)
+            .testTag("app_menu_side_drawer")
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                AppTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(if (selected) 1.85f else 1f)
-                            .fillMaxHeight()
-                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-                            .padding(vertical = 5.dp)
-                            .clip(if (isZen) RoundedCornerShape(10.dp) else CircleShape)
-                            .background(
-                                when {
-                                    isZen && selected -> theme.primary.copy(alpha = 0.14f)
-                                    !isZen && selected -> theme.primary
-                                    else -> Color.Transparent
-                                }
+                GlowReaderBrandIcon(style = brandIconStyle, sizeDp = 38.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "GlowReader",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = theme.onSurface
+                    )
+                    Text(
+                        text = "Menu Lateral (≡)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("close_app_menu_btn")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar gaveta")
+                }
+            }
+
+            if (activeBook != null && currentTab != AppTab.READER) {
+                ActiveBookMenuShortcutCard(
+                    activeBook = activeBook,
+                    isOnReader = false,
+                    onOpenReader = { onSelectTab(AppTab.READER) }
+                )
+            }
+
+            HorizontalDivider(color = theme.glassBorder)
+
+            AppTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                NavigationDrawerItem(
+                    label = {
+                        Column {
+                            Text(
+                                text = tab.label,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
-                            .clickable { onSelectTab(tab) }
-                            .testTag(tab.testTag)
+                            Text(
+                                text = tab.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    selected = selected,
+                    onClick = { onSelectTab(tab) },
+                    icon = {
+                        Icon(
+                            imageVector = tab.icon(selected, layoutProfile.appIcons),
+                            contentDescription = tab.label,
+                            modifier = Modifier.size(scaledIconSize(22.dp))
+                        )
+                    },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = theme.primaryContainer.copy(alpha = 0.72f),
+                        selectedIconColor = theme.primary,
+                        selectedTextColor = theme.primary,
+                        unselectedContainerColor = Color.Transparent,
+                        unselectedIconColor = theme.onSurfaceVariant,
+                        unselectedTextColor = theme.onSurface
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.testTag(tab.testTag)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandHubAppMenuOverlay(
+    currentTab: AppTab,
+    activeBook: BookEntity?,
+    brandIconStyle: AppBrandIconStyle,
+    onSelectTab: (AppTab) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalReaderTheme.current
+    val layoutProfile = LocalLayoutProfile.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.48f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = theme.glassSurfaceStrong,
+            shape = RoundedCornerShape(28.dp),
+            border = BorderStroke(1.2.dp, theme.glowPrimary.copy(alpha = 0.45f)),
+            shadowElevation = 20.dp,
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .testTag("app_menu_command_hub")
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    GlowReaderBrandIcon(style = brandIconStyle, sizeDp = 40.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hub de Navegação",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = theme.onSurface
+                        )
+                        Text(
+                            text = "Escolha onde ir • Estilo Bento",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("close_app_menu_btn")
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 6.dp)
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar hub")
+                    }
+                }
+
+                if (activeBook != null && currentTab != AppTab.READER) {
+                    ActiveBookMenuShortcutCard(
+                        activeBook = activeBook,
+                        isOnReader = false,
+                        onOpenReader = { onSelectTab(AppTab.READER) }
+                    )
+                }
+
+                AppTab.entries.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { tab ->
+                            val selected = currentTab == tab
+                            Surface(
+                                color = if (selected) theme.primaryContainer.copy(alpha = 0.78f) else theme.surface.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) theme.primary else theme.glassBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 76.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { onSelectTab(tab) }
+                                    .testTag(tab.testTag)
                             ) {
-                                Icon(
-                                    imageVector = iconVec,
-                                    contentDescription = tab.label,
-                                    tint = when {
-                                        isZen && selected -> theme.primary
-                                        !isZen && selected -> theme.onPrimary
-                                        else -> theme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(scaledIconSize(18.dp))
-                                )
-                                if (selected) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (selected) theme.primary else theme.primary.copy(alpha = 0.14f)
+                                                )
+                                        ) {
+                                            Icon(
+                                                imageVector = tab.icon(selected, layoutProfile.appIcons),
+                                                contentDescription = tab.label,
+                                                tint = if (selected) theme.onPrimary else theme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = theme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                     Text(
-                                        text = tab.shortLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = (-0.2).sp
-                                        ),
-                                        color = if (isZen) theme.primary else theme.onPrimary,
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) theme.primary else theme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = tab.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.onSurfaceVariant,
                                         maxLines = 1,
-                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -2110,471 +2367,123 @@ private fun TopAppTabNavigationBar(
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 28.dp, height = 2.5.dp)
-                        .clip(CircleShape)
-                        .background(theme.onSurfaceVariant.copy(alpha = 0.25f))
-                )
-            }
-            HorizontalDivider(color = theme.outline.copy(alpha = if (isZen) 0.22f else 0.16f))
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CompactSideAppRail(
+private fun BottomSheetAppMenu(
     currentTab: AppTab,
-    containerHeight: Dp,
+    activeBook: BookEntity?,
+    brandIconStyle: AppBrandIconStyle,
     onSelectTab: (AppTab) -> Unit,
-    onCollapseNav: () -> Unit
+    onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
-    val railPrefs = remember(context) {
-        context.applicationContext.getSharedPreferences("glowreader_nav_handle", Context.MODE_PRIVATE)
-    }
-    var railOffsetYFraction by remember {
-        mutableStateOf(railPrefs.getFloat("side_rail_y_frac", 0.48f).coerceIn(0.18f, 0.82f))
-    }
-
-    val capsuleWidth = 48.dp
-    val estimatedCapsuleHeight = 352.dp
-    val topSafeMargin = 88.dp
-    val bottomSafeMargin = 104.dp
-    val usableRangePx = with(density) {
-        (containerHeight - topSafeMargin - bottomSafeMargin - estimatedCapsuleHeight).coerceAtLeast(0.dp).toPx()
-    }
-    val offsetYPx = (usableRangePx * railOffsetYFraction).roundToInt()
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = theme.glassSurfaceStrong,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
-        Surface(
-            color = theme.glassSurfaceStrong.copy(alpha = 0.94f),
-            shape = RoundedCornerShape(24.dp),
-            shadowElevation = 10.dp,
-            border = BorderStroke(1.dp, theme.glassBorder.copy(alpha = 0.75f)),
+        Column(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset { IntOffset(x = with(density) { 6.dp.roundToPx() }, y = with(density) { topSafeMargin.roundToPx() } + offsetYPx) }
-                .width(capsuleWidth)
-                .pointerInput(usableRangePx) {
-                    detectHorizontalDragGestures { _, dragAmount ->
-                        if (dragAmount < -14f) onCollapseNav()
-                    }
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 18.dp)
+                .testTag("app_menu_bottom_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                GlowReaderBrandIcon(style = brandIconStyle, sizeDp = 36.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "GlowReader",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = theme.onSurface
+                    )
+                    Text(
+                        text = "Painel Inferior (≡)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.onSurfaceVariant
+                    )
                 }
-                .pointerInput(usableRangePx) {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            railPrefs.edit().putFloat("side_rail_y_frac", railOffsetYFraction).apply()
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            if (usableRangePx > 0f) {
-                                change.consume()
-                                railOffsetYFraction = (railOffsetYFraction + dragAmount / usableRangePx)
-                                    .coerceIn(0f, 1f)
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_app_menu_btn")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar painel")
+                }
+            }
+
+            if (activeBook != null && currentTab != AppTab.READER) {
+                ActiveBookMenuShortcutCard(
+                    activeBook = activeBook,
+                    isOnReader = false,
+                    onOpenReader = { onSelectTab(AppTab.READER) }
+                )
+            }
+
+            AppTab.entries.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEach { tab ->
+                        val selected = currentTab == tab
+                        Surface(
+                            color = if (selected) theme.primaryContainer.copy(alpha = 0.72f) else theme.surface.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) theme.primary else theme.glassBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 60.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onSelectTab(tab) }
+                                .testTag(tab.testTag)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon(selected, layoutProfile.appIcons),
+                                    contentDescription = tab.label,
+                                    tint = if (selected) theme.primary else theme.onSurfaceVariant,
+                                    modifier = Modifier.size(scaledIconSize(22.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) theme.primary else theme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = tab.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
-                    )
-                }
-                .testTag("compact_side_app_rail")
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 18.dp, height = 3.dp)
-                            .clip(CircleShape)
-                            .background(theme.onSurfaceVariant.copy(alpha = 0.42f))
-                    )
-                }
-
-                AppTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { onSelectTab(tab) }
-                            .testTag(tab.testTag)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selected) theme.primary
-                                    else Color.Transparent
-                                )
-                        ) {
-                            Icon(
-                                imageVector = iconVec,
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(19.dp))
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = onCollapseNav,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("collapse_app_nav_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Ocultar abas",
-                        tint = theme.onSurfaceVariant.copy(alpha = 0.8f),
-                        modifier = Modifier.size(scaledIconSize(18.dp))
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomMainNavigationBar(
-    currentTab: AppTab,
-    onSelectTab: (AppTab) -> Unit,
-    onCollapseNav: () -> Unit
-) {
-    val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    val isIconOnly = layoutProfile.style == ReaderLayoutStyle.COMPACT_FOCUS
-    val isEditorial = layoutProfile.style == ReaderLayoutStyle.EDITORIAL
-
-    Surface(
-        color = if (isEditorial) theme.surface else theme.glassSurfaceStrong,
-        modifier = Modifier
-            .fillMaxWidth()
-            .pointerInput(Unit) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 14f) onCollapseNav()
-                }
-            }
-    ) {
-        Column(modifier = Modifier.navigationBarsPadding()) {
-            HorizontalDivider(
-                color = if (isEditorial) {
-                    theme.outline.copy(alpha = 0.30f)
-                } else {
-                    theme.glassBorder
-                }
-            )
-            // Subtle drag/tap handle to hide tabs without wasting a horizontal slot.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp)
-                    .clickable(onClick = onCollapseNav)
-                    .testTag("collapse_app_nav_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 30.dp, height = 3.dp)
-                        .clip(CircleShape)
-                        .background(theme.onSurfaceVariant.copy(alpha = 0.28f))
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isIconOnly) 48.dp else 52.dp)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTab(tab) }
-                            .testTag(tab.testTag)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 26.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) theme.primary.copy(alpha = 0.18f)
-                                    else Color.Transparent
-                                )
-                        ) {
-                            Icon(
-                                imageVector = iconVec,
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(20.dp))
-                            )
-                        }
-                        if (!isIconOnly) {
-                            Spacer(modifier = Modifier.height(1.dp))
-                            Text(
-                                text = tab.shortLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    lineHeight = 11.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    letterSpacing = (-0.25).sp
-                                ),
-                                color = if (selected) theme.primary else theme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip
-                            )
-                        }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun WideSideNavigationRail(
-    currentTab: AppTab,
-    onSelectTab: (AppTab) -> Unit,
-    onCollapseNav: () -> Unit
-) {
-    val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    NavigationRail(
-        containerColor = theme.glassSurfaceStrong,
-        modifier = Modifier.pointerInput(Unit) {
-            detectHorizontalDragGestures { _, dragAmount ->
-                if (dragAmount < -16f) onCollapseNav()
-            }
-        }
-    ) {
-        AppTab.entries.forEach { tab ->
-            val selected = currentTab == tab
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onSelectTab(tab) },
-                icon = {
-                    Icon(
-                        imageVector = tab.icon(selected, layoutProfile.appIcons),
-                        contentDescription = tab.label,
-                        modifier = Modifier.size(scaledIconSize(24.dp))
-                    )
-                },
-                label = { Text(tab.label) },
-                modifier = Modifier.testTag(tab.testTag)
-            )
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        IconButton(
-            onClick = onCollapseNav,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("collapse_app_nav_btn")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                contentDescription = "Ocultar abas",
-                tint = theme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppNavEdgeHandleOverlay(
-    currentTab: AppTab,
-    containerWidth: Dp,
-    containerHeight: Dp,
-    onSelectTab: (AppTab) -> Unit,
-    onRestoreNav: () -> Unit
-) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val theme = LocalReaderTheme.current
-    val layoutProfile = LocalLayoutProfile.current
-    val handlePrefs = remember(context) {
-        context.applicationContext.getSharedPreferences("glowreader_nav_handle", Context.MODE_PRIVATE)
-    }
-
-    var isOnRightEdge by remember {
-        mutableStateOf(handlePrefs.getBoolean("on_right", true))
-    }
-    var yFraction by remember {
-        mutableFloatStateOf(handlePrefs.getFloat("y_fraction", 0.50f).coerceIn(0.18f, 0.82f))
-    }
-    var isDragging by remember { mutableStateOf(false) }
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var showMenu by remember { mutableStateOf(false) }
-
-    val widthPx = with(density) { containerWidth.toPx() }.coerceAtLeast(1f)
-    val heightPx = with(density) { containerHeight.toPx() }.coerceAtLeast(1f)
-    val touchWidthPx = with(density) { 48.dp.toPx() }
-    val touchHeightPx = with(density) { 64.dp.toPx() }
-
-    val baseX = if (isOnRightEdge) (widthPx - touchWidthPx).coerceAtLeast(0f) else 0f
-    val baseY = ((heightPx * yFraction) - (touchHeightPx / 2f))
-        .coerceIn(heightPx * 0.14f, (heightPx * 0.86f - touchHeightPx).coerceAtLeast(heightPx * 0.14f))
-
-    val currentX = (baseX + if (isDragging) dragOffsetX else 0f).coerceIn(0f, (widthPx - touchWidthPx).coerceAtLeast(0f))
-    val currentY = (baseY + if (isDragging) dragOffsetY else 0f).coerceIn(heightPx * 0.14f, (heightPx * 0.86f - touchHeightPx).coerceAtLeast(heightPx * 0.14f))
-
-    val handleShape = if (isOnRightEdge) {
-        RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
-    } else {
-        RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
-    }
-
-    Box(
-        modifier = Modifier
-            .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
-            .width(48.dp)
-            .height(64.dp)
-            .pointerInput(widthPx, heightPx, isOnRightEdge, yFraction) {
-                detectDragGestures(
-                    onDragStart = {
-                        isDragging = true
-                        dragOffsetX = 0f
-                        dragOffsetY = 0f
-                    },
-                    onDragCancel = {
-                        isDragging = false
-                        dragOffsetX = 0f
-                        dragOffsetY = 0f
-                    },
-                    onDragEnd = {
-                        val finalCenterX = (baseX + dragOffsetX) + (touchWidthPx / 2f)
-                        val finalCenterY = (baseY + dragOffsetY) + (touchHeightPx / 2f)
-                        val newOnRight = finalCenterX >= widthPx / 2f
-                        val newYFrac = (finalCenterY / heightPx).coerceIn(0.18f, 0.82f)
-                        isOnRightEdge = newOnRight
-                        yFraction = newYFrac
-                        handlePrefs.edit()
-                            .putBoolean("on_right", newOnRight)
-                            .putFloat("y_fraction", newYFrac)
-                            .apply()
-                        isDragging = false
-                        dragOffsetX = 0f
-                        dragOffsetY = 0f
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragOffsetX += dragAmount.x
-                        dragOffsetY += dragAmount.y
-                    }
-                )
-            }
-            .clickable { showMenu = true }
-            .testTag("restore_app_nav_pill"),
-        contentAlignment = if (isOnRightEdge) Alignment.CenterEnd else Alignment.CenterStart
-    ) {
-        Surface(
-            color = theme.glassSurfaceStrong.copy(alpha = if (isDragging || showMenu) 0.92f else 0.58f),
-            shape = handleShape,
-            border = BorderStroke(
-                width = if (isDragging || showMenu) 1.2.dp else 0.8.dp,
-                color = theme.primary.copy(alpha = if (isDragging || showMenu) 0.75f else 0.42f)
-            ),
-            shadowElevation = if (isDragging || showMenu) 8.dp else 2.dp,
-            modifier = Modifier
-                .width(18.dp)
-                .height(54.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (isOnRightEdge) {
-                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft
-                    } else {
-                        Icons.AutoMirrored.Rounded.KeyboardArrowRight
-                    },
-                    contentDescription = "Menu rápido de navegação",
-                    tint = theme.primary.copy(alpha = if (isDragging || showMenu) 1f else 0.85f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = { showMenu = false },
-            modifier = Modifier
-                .background(theme.glassSurfaceStrong)
-                .border(BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.35f)), RoundedCornerShape(14.dp))
-        ) {
-            AppTab.entries.forEach { tab ->
-                val isSelected = currentTab == tab
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = tab.label,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) theme.primary else theme.onSurface
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = tab.icon(isSelected, layoutProfile.appIcons),
-                            contentDescription = null,
-                            tint = if (isSelected) theme.primary else theme.onSurfaceVariant,
-                            modifier = Modifier.size(scaledIconSize(20.dp))
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onSelectTab(tab)
-                    }
-                )
-            }
-            HorizontalDivider(color = theme.glassBorder)
-            DropdownMenuItem(
-                text = { Text("Fixar Barra de Abas", color = theme.primary) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.ViewAgenda,
-                        contentDescription = null,
-                        tint = theme.primary,
-                        modifier = Modifier.size(scaledIconSize(20.dp))
-                    )
-                },
-                onClick = {
-                    showMenu = false
-                    onRestoreNav()
-                }
-            )
         }
     }
 }
@@ -2595,7 +2504,8 @@ private fun LibraryTabHost(
     onOpenAccountSheet: () -> Unit = onRequestSignIn,
     viewModel: LuminaViewModel,
     onImportFileClick: () -> Unit,
-    onOpenExportSheet: (BookEntity) -> Unit
+    onOpenExportSheet: (BookEntity) -> Unit,
+    onOpenAppMenu: () -> Unit = {}
 ) {
     LibraryScreen(
         books = books,
@@ -2640,7 +2550,8 @@ private fun LibraryTabHost(
         onDeleteBooksBatch = { ids -> viewModel.deleteBooks(ids) },
         onSetBooksProgressBatch = { ids, markRead -> viewModel.setBooksProgressBatch(ids, markRead) },
         onDeleteOfflineAudioBatch = { ids -> viewModel.deleteOfflineAudioForBooks(ids) },
-        onOpenExportSheet = onOpenExportSheet
+        onOpenExportSheet = onOpenExportSheet,
+        onOpenAppMenu = onOpenAppMenu
     )
 }
 
@@ -2691,7 +2602,8 @@ private fun ReaderTabHost(
     onExportAllEpisodesToFolder: (com.example.engine.EpisodeExportFormat) -> Unit,
     onRequestNotifPermission: () -> Unit,
     onGoToLibrary: () -> Unit,
-    onOpenLanguagesTab: () -> Unit = {}
+    onOpenLanguagesTab: () -> Unit = {},
+    onOpenAppMenu: () -> Unit = {}
 ) {
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
@@ -2806,6 +2718,7 @@ private fun ReaderTabHost(
         onReaderLayoutStyleChange = bindings.readerLayoutStyleChange,
         onAppTabPositionChange = bindings.appTabPositionChange,
         onAppIconPackChange = bindings.appIconPackChange,
+        onAppBrandIconStyleChange = bindings.appBrandIconStyleChange,
         onPlayerVisualStyleChange = bindings.playerVisualStyleChange,
         onAudiobookPlayerModeChange = bindings.audiobookPlayerModeChange,
         onAudiobookPlayerShowTextChange = bindings.audiobookPlayerShowTextChange,
@@ -2902,7 +2815,8 @@ private fun ReaderTabHost(
         onExportTxt = onExportTxt,
         onExportAllEpisodesToFolder = onExportAllEpisodesToFolder,
         onOpenExternalReader = bindings.openExternalReader,
-        onGoToLibrary = onGoToLibrary
+        onGoToLibrary = onGoToLibrary,
+        onOpenAppMenu = onOpenAppMenu
     )
 }
 
@@ -2996,6 +2910,7 @@ private class ReaderHostBindings(
     val readerLayoutStyleChange: (com.example.data.local.ReaderLayoutStyle) -> Unit = viewModel::setReaderLayoutStyle
     val appTabPositionChange: (com.example.ui.theme.AppTabPosition) -> Unit = viewModel::setAppTabPosition
     val appIconPackChange: (com.example.ui.theme.AppIconPack) -> Unit = viewModel::setAppIconPack
+    val appBrandIconStyleChange: (AppBrandIconStyle) -> Unit = viewModel::setAppBrandIconStyle
     val playerVisualStyleChange: (com.example.ui.theme.PlayerVisualStyle) -> Unit = viewModel::setPlayerVisualStyle
     val audiobookPlayerModeChange: (Boolean) -> Unit = viewModel::setAudiobookPlayerMode
     val audiobookPlayerShowTextChange: (Boolean) -> Unit = viewModel::setAudiobookPlayerShowText
@@ -3155,7 +3070,8 @@ private fun SettingsTabHost(
     onDeleteAccount: () -> Unit,
     onOpenWebDavSync: () -> Unit = {},
     onExportJsonBackup: () -> Unit = {},
-    onImportJsonBackup: () -> Unit = {}
+    onImportJsonBackup: () -> Unit = {},
+    onOpenAppMenu: () -> Unit = {}
 ) {
     val totalOfflineAudioBytes by viewModel.totalOfflineAudioBytes.collectAsStateWithLifecycle()
     val lastBackupInfo by viewModel.lastBackupInfo.collectAsStateWithLifecycle()
@@ -3178,6 +3094,7 @@ private fun SettingsTabHost(
         onReaderLayoutStyleChange = { style -> viewModel.setReaderLayoutStyle(style) },
         onAppTabPositionChange = { pos -> viewModel.setAppTabPosition(pos) },
         onAppIconPackChange = { pack -> viewModel.setAppIconPack(pack) },
+        onAppBrandIconStyleChange = { style -> viewModel.setAppBrandIconStyle(style) },
         onPlayerVisualStyleChange = { style -> viewModel.setPlayerVisualStyle(style) },
         onAutoHideTabsOnReadChange = { hide -> viewModel.setAutoHideTabsOnRead(hide) },
         onRememberLastLocationChange = { enabled -> viewModel.setRememberLastLocation(enabled) },
@@ -3284,6 +3201,7 @@ private fun SettingsTabHost(
         onDeleteAccount = onDeleteAccount,
         onOpenWebDavSync = onOpenWebDavSync,
         onExportJsonBackup = onExportJsonBackup,
-        onImportJsonBackup = onImportJsonBackup
+        onImportJsonBackup = onImportJsonBackup,
+        onOpenAppMenu = onOpenAppMenu
     )
 }

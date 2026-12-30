@@ -1,8 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,11 +22,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudDone
@@ -32,7 +38,9 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -67,17 +75,237 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
 import com.example.data.local.BookEntity
 import com.example.data.local.HomeSectionType
 import com.example.data.local.LibraryLayoutMode
 import com.example.data.local.ReaderPreferences
 import com.example.ui.screens.BookCoverArt
 import com.example.ui.screens.SleekBookProgressBar
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.LocalReaderTheme
 import com.example.ui.theme.safeProgressFraction
 import com.example.ui.theme.safeProgressPercent
 import com.example.ui.theme.scaledIconSize
 import kotlin.math.roundToInt
+
+@Composable
+fun GlowReaderBrandIcon(
+    style: AppBrandIconStyle,
+    sizeDp: Dp = 38.dp,
+    glowEnabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalReaderTheme.current
+    val corner = (sizeDp * 0.34f).coerceAtLeast(8.dp)
+    val shadowElev = if (glowEnabled) 9.dp else 2.dp
+
+    when (style) {
+        AppBrandIconStyle.AURA_DUO -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, RoundedCornerShape(corner), spotColor = theme.glowPrimary)
+                    .clip(RoundedCornerShape(corner))
+                    .background(Brush.linearGradient(listOf(theme.glowPrimary, theme.glowSecondary))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoStories,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(sizeDp * 0.50f)
+                        .offset(y = sizeDp * 0.08f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Headphones,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(sizeDp * 0.39f)
+                        .offset(y = (-sizeDp * 0.13f))
+                )
+            }
+        }
+
+        AppBrandIconStyle.ORBIT_HALO -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, CircleShape, spotColor = theme.glowPrimary)
+                    .clip(CircleShape)
+                    .background(Brush.radialGradient(listOf(theme.primaryContainer, theme.surfaceVariant)))
+                    .border(1.5.dp, Brush.linearGradient(listOf(theme.glowPrimary, theme.glowSecondary)), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(sizeDp * 0.14f)) {
+                    drawArc(
+                        brush = Brush.sweepGradient(listOf(theme.glowPrimary, theme.glowSecondary, theme.glowPrimary)),
+                        startAngle = -35f,
+                        sweepAngle = 250f,
+                        useCenter = false,
+                        style = Stroke(width = size.minDimension * 0.09f, cap = StrokeCap.Round)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.AutoStories,
+                    contentDescription = null,
+                    tint = theme.onPrimaryContainer,
+                    modifier = Modifier.size(sizeDp * 0.46f)
+                )
+            }
+        }
+
+        AppBrandIconStyle.EDITORIAL_MONOGRAM -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, RoundedCornerShape(corner * 0.72f), spotColor = theme.glowPrimary)
+                    .clip(RoundedCornerShape(corner * 0.72f))
+                    .background(theme.surfaceVariant)
+                    .border(1.4.dp, theme.primary.copy(alpha = 0.75f), RoundedCornerShape(corner * 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "GR",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Black
+                    ),
+                    color = theme.primary,
+                    maxLines = 1
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = sizeDp * 0.16f)
+                        .width((sizeDp * 0.16f).coerceAtLeast(5.dp))
+                        .height((sizeDp * 0.28f).coerceAtLeast(9.dp))
+                        .clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+                        .background(theme.secondary)
+                )
+            }
+        }
+
+        AppBrandIconStyle.NEON_PRISM -> {
+            val shape = CutCornerShape(corner * 0.75f)
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, shape, spotColor = theme.glowPrimary)
+                    .clip(shape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF0A1020), theme.surfaceVariant)))
+                    .border(1.5.dp, Brush.linearGradient(listOf(theme.glowPrimary, theme.glowSecondary)), shape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = theme.glowPrimary,
+                    modifier = Modifier.size(sizeDp * 0.56f)
+                )
+            }
+        }
+
+        AppBrandIconStyle.GLASS_FROST -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, RoundedCornerShape(corner), spotColor = theme.glowSecondary)
+                    .clip(RoundedCornerShape(corner))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(theme.primary.copy(alpha = 0.34f), theme.secondary.copy(alpha = 0.24f))
+                        )
+                    )
+                    .border(1.2.dp, Color.White.copy(alpha = 0.42f), RoundedCornerShape(corner)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = null,
+                    tint = theme.onSurface,
+                    modifier = Modifier.size(sizeDp * 0.52f)
+                )
+            }
+        }
+
+        AppBrandIconStyle.MINIMAL_INK -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .clip(RoundedCornerShape(corner))
+                    .background(theme.onBackground)
+                    .border(1.dp, theme.outline.copy(alpha = 0.45f), RoundedCornerShape(corner)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoStories,
+                    contentDescription = null,
+                    tint = theme.background,
+                    modifier = Modifier.size(sizeDp * 0.52f)
+                )
+            }
+        }
+
+        AppBrandIconStyle.VINYL_STAGE -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, CircleShape, spotColor = theme.glowPrimary)
+                    .clip(CircleShape)
+                    .background(Brush.sweepGradient(listOf(theme.primary, theme.secondary, theme.primaryContainer, theme.primary))),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(sizeDp * 0.68f)
+                        .clip(CircleShape)
+                        .background(theme.background),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Album,
+                        contentDescription = null,
+                        tint = theme.primary,
+                        modifier = Modifier.size(sizeDp * 0.54f)
+                    )
+                }
+            }
+        }
+
+        AppBrandIconStyle.AURORA_CREST -> {
+            Box(
+                modifier = modifier
+                    .size(sizeDp)
+                    .shadow(shadowElev, RoundedCornerShape(corner), spotColor = theme.glowSecondary)
+                    .clip(RoundedCornerShape(corner))
+                    .background(theme.surface)
+                    .border(1.2.dp, theme.primary.copy(alpha = 0.65f), RoundedCornerShape(corner)),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawLine(
+                        brush = Brush.linearGradient(listOf(theme.glowPrimary, theme.glowSecondary)),
+                        start = Offset(0f, size.height),
+                        end = Offset(size.width, 0f),
+                        strokeWidth = size.minDimension * 0.16f
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = theme.onSurface,
+                    modifier = Modifier.size(sizeDp * 0.50f)
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun LibraryHomeHeaderBar(
@@ -93,6 +321,7 @@ fun LibraryHomeHeaderBar(
     onOpenLayoutPicker: () -> Unit,
     onToggleEditMode: () -> Unit,
     onToggleSelectionMode: () -> Unit = {},
+    onOpenAppMenu: () -> Unit = {},
     onImportClick: () -> Unit = {},
     onCheckAllFicsUpdates: () -> Unit,
     onRequestSignIn: () -> Unit,
@@ -111,39 +340,11 @@ fun LibraryHomeHeaderBar(
             val useSingleRowHeader = maxWidth >= 560.dp
 
             val brandIcon: @Composable () -> Unit = {
-                Box(
-                    modifier = Modifier
-                        .size(scaledIconSize(38.dp).coerceIn(34.dp, 50.dp))
-                        .shadow(
-                            elevation = if (isCyber) 14.dp else 8.dp,
-                            shape = RoundedCornerShape(if (isCyber) 12.dp else 13.dp),
-                            spotColor = theme.glowPrimary
-                        )
-                        .clip(RoundedCornerShape(if (isCyber) 12.dp else 13.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(theme.glowPrimary, theme.glowSecondary)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoStories,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(scaledIconSize(19.dp))
-                            .offset(y = 3.dp)
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Headphones,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(scaledIconSize(15.dp))
-                            .offset(y = (-5).dp)
-                    )
-                }
+                GlowReaderBrandIcon(
+                    style = preferences.appBrandIconStyle,
+                    sizeDp = scaledIconSize(38.dp).coerceIn(34.dp, 50.dp),
+                    glowEnabled = isCyber || preferences.readerLayoutStyle != com.example.data.local.ReaderLayoutStyle.STUDIO_MINIMAL
+                )
             }
 
             val titleEyebrowAndText: @Composable () -> Unit = {
@@ -171,6 +372,27 @@ fun LibraryHomeHeaderBar(
                 "${mode.labelPt}$colsSuffix"
             } else {
                 "$booksCount ${if (booksCount == 1) "título" else "títulos"} • ${mode.labelPt}$colsSuffix"
+            }
+
+            val appMenuButton: @Composable () -> Unit = {
+                Surface(
+                    onClick = onOpenAppMenu,
+                    color = theme.glassSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, theme.glassBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_app_menu_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Abrir menu de navegação",
+                        tint = theme.onSurface,
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .size(scaledIconSize(20.dp))
+                    )
+                }
             }
 
             val importButton: @Composable () -> Unit = {
@@ -340,6 +562,7 @@ fun LibraryHomeHeaderBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        appMenuButton()
                         importButton()
                         utilityButtons()
                     }
@@ -366,7 +589,13 @@ fun LibraryHomeHeaderBar(
                                 titleEyebrowAndText()
                             }
                         }
-                        importButton()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            appMenuButton()
+                            importButton()
+                        }
                     }
 
                     Row(

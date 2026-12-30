@@ -13,14 +13,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -100,6 +103,8 @@ import com.example.engine.BookReadingStatus
 import com.example.engine.CalendarDayCell
 import com.example.engine.ReadingGoalUnit
 import com.example.engine.ReadingHabitEngine
+import com.example.ui.theme.AmbientGlowBackdrop
+import com.example.ui.theme.LocalLayoutProfile
 import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import java.util.Calendar
@@ -131,10 +136,17 @@ fun ReadingHistoryAndCalendarScreen(
     onAddManualSession: (ReadingSessionEntity) -> Unit = {},
     onUpdateAnnualGoalBooks: (Int) -> Unit = {},
     onExportLocalBackup: () -> Unit = {},
-    onImportLocalBackup: () -> Unit = {}
+    onImportLocalBackup: () -> Unit = {},
+    onOpenAppMenu: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
+    val layoutProfile = LocalLayoutProfile.current
     val outerChrome = LocalOuterChromeInsets.current
+    val navBottomPad = if (!outerChrome.hasOuterBottomBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
     val todayKey = remember { ReadingHabitEngine.formatDayKey(System.currentTimeMillis()) }
     val todayCal = remember { Calendar.getInstance() }
 
@@ -260,12 +272,14 @@ fun ReadingHistoryAndCalendarScreen(
         }
     }
 
+    AmbientGlowBackdrop(
+        modifier = Modifier.fillMaxSize(),
+        intensity = layoutProfile.glowIntensity
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(theme.background)
             .then(if (!outerChrome.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
-            .then(if (!outerChrome.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
     ) {
         Column(
             modifier = Modifier
@@ -291,6 +305,16 @@ fun ReadingHistoryAndCalendarScreen(
                         text = "Acompanhe ritmo, calendário, metas e lembretes",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onOpenAppMenu,
+                    modifier = Modifier.testTag("open_app_menu_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Abrir menu de navegação",
+                        tint = theme.onSurface
                     )
                 }
                 IconButton(
@@ -470,6 +494,7 @@ fun ReadingHistoryAndCalendarScreen(
                     reminders = reminders,
                     restDaysMask = preferences.readingRestDaysMask,
                     restDateKeys = preferences.readingRestDateKeys,
+                    bottomInsetPad = navBottomPad,
                     onPrevMonth = {
                         if (displayedMonth == 1) {
                             displayedMonth = 12
@@ -514,6 +539,7 @@ fun ReadingHistoryAndCalendarScreen(
                     bookFilterOptions = historyBookOptions,
                     onBookFilterChange = { historyBookIdFilter = it },
                     sessions = filteredHistory,
+                    bottomInsetPad = navBottomPad,
                     onOpenManualSession = { showManualSessionDialog = true },
                     onJumpToBookChapter = onJumpToBookChapter,
                     onDeleteSession = onDeleteSession
@@ -524,6 +550,7 @@ fun ReadingHistoryAndCalendarScreen(
                     metaByBookId = metaByBookId,
                     reminders = reminders,
                     todayKey = todayKey,
+                    bottomInsetPad = navBottomPad,
                     onAddReminder = {
                         onRequestNotifPermission()
                         editingReminder = null
@@ -556,6 +583,7 @@ fun ReadingHistoryAndCalendarScreen(
                     books = books,
                     metaByBookId = metaByBookId,
                     activePeriodFilter = activePeriodFilter,
+                    bottomInsetPad = navBottomPad,
                     onOpenBookPlan = { planningBook = it },
                     onExportLocalBackup = onExportLocalBackup,
                     onImportLocalBackup = onImportLocalBackup
@@ -575,12 +603,13 @@ fun ReadingHistoryAndCalendarScreen(
                 contentColor = theme.onPrimary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp)
+                    .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + navBottomPad)
                     .testTag("agenda_add_reminder_fab")
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Novo lembrete de leitura")
             }
         }
+    }
     }
 
     if (showGoalDialog) {
@@ -675,6 +704,7 @@ private fun CalendarSubTabContent(
     reminders: List<ReadingReminderEntity>,
     restDaysMask: Int,
     restDateKeys: Set<String>,
+    bottomInsetPad: androidx.compose.ui.unit.Dp = 0.dp,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSelectDay: (String) -> Unit,
@@ -700,7 +730,7 @@ private fun CalendarSubTabContent(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp, top = 4.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp + bottomInsetPad, top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -1024,6 +1054,7 @@ private fun HistorySubTabContent(
     bookFilterOptions: List<Pair<String, String>>,
     onBookFilterChange: (String?) -> Unit,
     sessions: List<ReadingSessionEntity>,
+    bottomInsetPad: androidx.compose.ui.unit.Dp = 0.dp,
     onOpenManualSession: () -> Unit,
     onJumpToBookChapter: (String, Int) -> Unit,
     onDeleteSession: (String) -> Unit
@@ -1164,7 +1195,7 @@ private fun HistorySubTabContent(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp, top = 4.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp + bottomInsetPad, top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(sessions, key = { it.id }) { s ->
@@ -1245,6 +1276,7 @@ private fun ScheduleSubTabContent(
     metaByBookId: Map<String, BookReadingMetaEntity>,
     reminders: List<ReadingReminderEntity>,
     todayKey: String,
+    bottomInsetPad: androidx.compose.ui.unit.Dp = 0.dp,
     onAddReminder: () -> Unit,
     onEditReminder: (ReadingReminderEntity) -> Unit,
     onToggleReminder: (String, Boolean) -> Unit,
@@ -1257,7 +1289,7 @@ private fun ScheduleSubTabContent(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp, top = 4.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp + bottomInsetPad, top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -1488,6 +1520,7 @@ private fun StatsSubTabContent(
     books: List<BookEntity>,
     metaByBookId: Map<String, BookReadingMetaEntity>,
     activePeriodFilter: String?,
+    bottomInsetPad: androidx.compose.ui.unit.Dp = 0.dp,
     onOpenBookPlan: (BookEntity) -> Unit,
     onExportLocalBackup: () -> Unit,
     onImportLocalBackup: () -> Unit
@@ -1516,7 +1549,7 @@ private fun StatsSubTabContent(
     val annualFraction = (annualCompletedCount.toFloat() / annualGoalBooks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp, top = 4.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp + bottomInsetPad, top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {

@@ -11,12 +11,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
@@ -78,6 +83,9 @@ import com.example.engine.LanguageLearningEngine
 import com.example.engine.SrsRating
 import com.example.engine.VocabStatus
 import com.example.ui.AiTaskState
+import com.example.ui.theme.AmbientGlowBackdrop
+import com.example.ui.theme.LocalLayoutProfile
+import com.example.ui.theme.LocalOuterChromeInsets
 import com.example.ui.theme.LocalReaderTheme
 import kotlin.math.roundToInt
 
@@ -113,9 +121,17 @@ fun LanguageStudioScreen(
     onTranslationRateMulChange: (Float) -> Unit,
     onCyclePatternChange: (String) -> Unit,
     onSentenceRepeatCountChange: (Int) -> Unit,
-    onOpenReader: () -> Unit
+    onOpenReader: () -> Unit,
+    onOpenAppMenu: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
+    val layoutProfile = LocalLayoutProfile.current
+    val outerInsets = LocalOuterChromeInsets.current
+    val navBottomPad = if (!outerInsets.hasOuterBottomBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
     var activeSection by remember { mutableStateOf(LanguageStudioSection.REVIEW) }
     var showAddDialog by remember { mutableStateOf(false) }
 
@@ -130,45 +146,73 @@ fun LanguageStudioScreen(
         vocabCards.count { VocabStatus.fromId(it.status) == VocabStatus.MASTERED }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        theme.background,
-                        theme.primaryContainer.copy(alpha = 0.22f),
-                        theme.background
-                    )
-                )
-            ),
-        contentAlignment = Alignment.TopCenter
+    AmbientGlowBackdrop(
+        modifier = Modifier.fillMaxSize(),
+        intensity = layoutProfile.glowIntensity
     ) {
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp)
-                .testTag("language_studio_screen"),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 16.dp,
-                bottom = bottomPadding.calculateBottomPadding() + 96.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier),
+            contentAlignment = Alignment.TopCenter
         ) {
-            item {
-                LanguageStudioHeroCard(
-                    dueCount = dueCards.size,
-                    learningCount = learningCount,
-                    masteredCount = masteredCount,
-                    totalCount = vocabCards.size,
-                    onAddClick = { showAddDialog = true },
-                    onPlayReview = { onPlayReviewAudio(dueCards.ifEmpty { vocabCards.take(15) }) },
-                    onExportAnki = onExportAnki,
-                    onExportCsv = onExportCsv
-                )
-            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 680.dp)
+                    .testTag("language_studio_screen"),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = bottomPadding.calculateBottomPadding() + navBottomPad + 48.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Estúdio de Idiomas",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.onBackground
+                            )
+                            Text(
+                                text = "Flashcards, vocabulário, escuta ativa e gramática",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenAppMenu,
+                            modifier = Modifier.testTag("open_app_menu_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = "Abrir menu de navegação",
+                                tint = theme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    LanguageStudioHeroCard(
+                        dueCount = dueCards.size,
+                        learningCount = learningCount,
+                        masteredCount = masteredCount,
+                        totalCount = vocabCards.size,
+                        onAddClick = { showAddDialog = true },
+                        onPlayReview = { onPlayReviewAudio(dueCards.ifEmpty { vocabCards.take(15) }) },
+                        onExportAnki = onExportAnki,
+                        onExportCsv = onExportCsv
+                    )
+                }
 
             item {
                 Row(
@@ -268,6 +312,7 @@ fun LanguageStudioScreen(
                 }
             }
         }
+    }
     }
 
     if (showAddDialog) {

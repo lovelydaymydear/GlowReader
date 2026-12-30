@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
@@ -234,6 +235,7 @@ import com.example.ui.sheets.SmartChaptersSheet
 import com.example.ui.sheets.SmartIndexAndChaptersSheet
 import com.example.ui.theme.AccentColorOption
 import com.example.ui.theme.AmbientGlowBackdrop
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.CustomHighlightColor
@@ -588,6 +590,7 @@ fun ReaderScreen(
     onReaderLayoutStyleChange: (ReaderLayoutStyle) -> Unit,
     onAppTabPositionChange: (AppTabPosition) -> Unit = {},
     onAppIconPackChange: (AppIconPack) -> Unit = {},
+    onAppBrandIconStyleChange: (AppBrandIconStyle) -> Unit = {},
     onPlayerVisualStyleChange: (PlayerVisualStyle) -> Unit = {},
     onAudiobookPlayerModeChange: (Boolean) -> Unit = {},
     onAudiobookPlayerShowTextChange: (Boolean) -> Unit = {},
@@ -674,16 +677,32 @@ fun ReaderScreen(
     onExportTxt: () -> Unit = {},
     onExportAllEpisodesToFolder: (EpisodeExportFormat) -> Unit = {},
     onOpenExternalReader: (Boolean) -> Unit,
-    onGoToLibrary: () -> Unit
+    onGoToLibrary: () -> Unit,
+    onOpenAppMenu: () -> Unit = {}
 ) {
     if (book == null || chapters.isEmpty()) {
         AmbientGlowBackdrop {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
+                IconButton(
+                    onClick = onOpenAppMenu,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .testTag("open_app_menu_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Abrir menu de navegação",
+                        tint = LocalReaderTheme.current.onSurface,
+                        modifier = Modifier.size(scaledIconSize(24.dp))
+                    )
+                }
                 if (book != null && (isLoadingChapters || (isImporting && !book.sourceUrl.isNullOrBlank() && chapters.isEmpty()))) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1820,6 +1839,17 @@ fun ReaderScreen(
                                             )
                                         }
                                     }
+                                    IconButton(
+                                        onClick = onOpenAppMenu,
+                                        modifier = Modifier.testTag("open_app_menu_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Menu,
+                                            contentDescription = "Abrir menu de navegação",
+                                            tint = theme.onSurface,
+                                            modifier = Modifier.size(scaledIconSize(21.dp))
+                                        )
+                                    }
                                     Box {
                                         IconButton(
                                             onClick = { showTopOverflowMenu = true },
@@ -2069,6 +2099,17 @@ fun ReaderScreen(
                                                     onGoToLibrary()
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Menu principal (≡)") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.Menu, contentDescription = null, tint = theme.primary)
+                                                },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    onOpenAppMenu()
+                                                },
+                                                modifier = Modifier.testTag("reader_overflow_open_app_menu_btn")
+                                            )
                                         }
                                     }
                                 }
@@ -2181,7 +2222,9 @@ fun ReaderScreen(
                                         repeatState = chapterRepeatActions.state,
                                         paragraphRepeatState = paragraphRepeatActions.state,
                                         onOpenRepeatSheet = { showChapterRepeatSheet = true },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(if (!isTopChromeHidden && !hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
                                     )
                                 } else if (book.format == "PDF" && !book.pdfReflowEnabled && !book.localFilePath.isNullOrBlank()) {
                                     PdfNormalViewer(
@@ -3220,6 +3263,7 @@ fun ReaderScreen(
                                 onReaderLayoutStyleChange = onReaderLayoutStyleChange,
                                 onAppTabPositionChange = onAppTabPositionChange,
                                 onAppIconPackChange = onAppIconPackChange,
+                                onAppBrandIconStyleChange = onAppBrandIconStyleChange,
                                 onAutoHideTabsOnReadChange = onAutoHideTabsOnReadChange,
                                 onTapWordQuickMenuChange = onTapWordQuickMenuChange,
                                 onShowPageFrameChange = onShowPageFrameChange,
@@ -3780,6 +3824,14 @@ fun ReaderScreen(
                                 onGoToLibrary()
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Menu principal (≡)") },
+                            leadingIcon = { Icon(Icons.Rounded.Menu, contentDescription = null, tint = theme.primary) },
+                            onClick = {
+                                showFloatingReaderMenu = false
+                                onOpenAppMenu()
+                            }
+                        )
                     }
                 }
             }
@@ -3942,6 +3994,7 @@ fun ReaderScreen(
             onReaderLayoutStyleChange = onReaderLayoutStyleChange,
             onAppTabPositionChange = onAppTabPositionChange,
             onAppIconPackChange = onAppIconPackChange,
+            onAppBrandIconStyleChange = onAppBrandIconStyleChange,
             onPlayerVisualStyleChange = onPlayerVisualStyleChange,
             onAutoHideTabsOnReadChange = onAutoHideTabsOnReadChange,
             onTapWordQuickMenuChange = onTapWordQuickMenuChange,

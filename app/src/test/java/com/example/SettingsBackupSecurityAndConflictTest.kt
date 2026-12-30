@@ -8,6 +8,8 @@ import com.example.data.local.SettingsBackupCodec
 import com.example.data.local.UserAiSettings
 import com.example.engine.LocalBackupEngine
 import com.example.engine.LocalBackupPayload
+import com.example.ui.theme.AppBrandIconStyle
+import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.ReaderThemeMode
 import org.json.JSONObject
@@ -26,7 +28,8 @@ class SettingsBackupSecurityAndConflictTest {
 
     private fun preferencesWithSecrets(): ReaderPreferences = ReaderPreferences(
         themeMode = ReaderThemeMode.NIGHT,
-        appTabPosition = AppTabPosition.BOTTOM_FLOATING_PILL,
+        appTabPosition = AppTabPosition.BOTTOM_SHEET_MENU,
+        appBrandIconStyle = AppBrandIconStyle.VINYL_STAGE,
         fontSizeSp = 21f,
         translationTargetLang = "English",
         cloudSyncBooksEnabled = false,
@@ -84,7 +87,8 @@ class SettingsBackupSecurityAndConflictTest {
 
         // Non-sensitive user preferences must still be preserved
         assertEquals(ReaderThemeMode.NIGHT.name, obj.getString("themeMode"))
-        assertEquals(AppTabPosition.BOTTOM_FLOATING_PILL.name, obj.getString("appTabPosition"))
+        assertEquals(AppTabPosition.BOTTOM_SHEET_MENU.name, obj.getString("appTabPosition"))
+        assertEquals(AppBrandIconStyle.VINYL_STAGE.name, obj.getString("appBrandIconStyle"))
         assertEquals(21.0, obj.getDouble("fontSizeSp"), 0.01)
         assertEquals("English", obj.getString("translationTargetLang"))
     }
@@ -209,5 +213,29 @@ class SettingsBackupSecurityAndConflictTest {
         assertEquals("820 B", SettingsBackupCodec.formatByteSize(820L))
         assertTrue(SettingsBackupCodec.formatByteSize(2048L).endsWith("KB"))
         assertTrue(SettingsBackupCodec.formatByteSize(2L * 1024L * 1024L).endsWith("MB"))
+    }
+
+    @Test
+    fun menuStyleLegacyMapping_andNewCoverThemesAndIconsRoundTripSafely() {
+        assertEquals(AppTabPosition.HEADER_DROPDOWN, AppTabPosition.fromPersisted("TOP_BAR"))
+        assertEquals(AppTabPosition.SIDE_DRAWER, AppTabPosition.fromPersisted("SIDE_RAIL"))
+        assertEquals(AppTabPosition.BOTTOM_SHEET_MENU, AppTabPosition.fromPersisted("BOTTOM_FLOATING_PILL"))
+        assertEquals(AppTabPosition.AUTO_BY_LAYOUT, AppTabPosition.fromPersisted("BOTTOM_BAR"))
+
+        val customPrefs = ReaderPreferences(
+            themeMode = ReaderThemeMode.BOOK_COVER_EDITORIAL_SLATE,
+            appTabPosition = AppTabPosition.COMMAND_HUB,
+            appIconPack = AppIconPack.AUDIOBOOK_STUDIO,
+            appBrandIconStyle = AppBrandIconStyle.AURORA_CREST
+        )
+        val encoded = SettingsBackupCodec.encode(customPrefs)
+        val obj = JSONObject(encoded)
+        assertEquals(ReaderThemeMode.BOOK_COVER_EDITORIAL_SLATE.name, obj.getString("themeMode"))
+        assertEquals(AppTabPosition.COMMAND_HUB.name, obj.getString("appTabPosition"))
+        assertEquals(AppIconPack.AUDIOBOOK_STUDIO.name, obj.getString("appIconPack"))
+        assertEquals(AppBrandIconStyle.AURORA_CREST.name, obj.getString("appBrandIconStyle"))
+        SettingsBackupCodec.FORBIDDEN_SECRET_KEYS.forEach { forbidden ->
+            assertFalse("Forbidden key '$forbidden' must not appear", obj.has(forbidden))
+        }
     }
 }

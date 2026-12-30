@@ -80,15 +80,61 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ReaderLayoutStyle
 
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.outlined.Diamond
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.rounded.Hexagon
+import androidx.compose.material.icons.outlined.Hexagon
+import androidx.compose.material.icons.rounded.ImportContacts
+import androidx.compose.material.icons.outlined.ImportContacts
+import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.rounded.SpatialAudioOff
+
 enum class AppTabPosition(
     val labelPt: String,
     val descriptionPt: String
 ) {
-    AUTO_BY_LAYOUT("Do Tema", "Segue a posição padrão do layout escolhido"),
-    BOTTOM_BAR("Embaixo", "Barra clássica fixa na parte inferior"),
-    BOTTOM_FLOATING_PILL("Cápsula", "Ilha flutuante arredondada com brilho"),
-    TOP_BAR("No Topo", "Abas posicionadas no topo da tela"),
-    SIDE_RAIL("Lateral", "Cápsula flutuante compacta e arrastável na esquerda")
+    AUTO_BY_LAYOUT("Do Tema", "Escolhe automaticamente o estilo de menu do layout"),
+    HEADER_DROPDOWN("Menu 3 Traços", "Lista compacta elegante que abre pelo ícone ≡ ao lado do importar"),
+    SIDE_DRAWER("Gaveta Lateral", "Menu amplo deslizante com atalho para o livro atual"),
+    COMMAND_HUB("Central em Grade", "Painel central em blocos visuais com foco imediato"),
+    BOTTOM_SHEET_MENU("Painel Inferior", "Folha rápida que sobe da base ao tocar nos 3 traços");
+
+    companion object {
+        fun fromPersisted(raw: String?): AppTabPosition {
+            val clean = raw?.trim().orEmpty()
+            entries.firstOrNull { it.name == clean }?.let { return it }
+            return when (clean) {
+                "TOP_BAR" -> HEADER_DROPDOWN
+                "SIDE_RAIL" -> SIDE_DRAWER
+                "BOTTOM_FLOATING_PILL" -> BOTTOM_SHEET_MENU
+                "BOTTOM_BAR" -> AUTO_BY_LAYOUT
+                else -> AUTO_BY_LAYOUT
+            }
+        }
+    }
+}
+
+enum class AppBrandIconStyle(
+    val labelPt: String,
+    val descriptionPt: String
+) {
+    AURA_DUO("Aura Clássica", "Livro e fones sobre degradê brilhante"),
+    ORBIT_HALO("Órbita Glow", "Círculo luminoso com anel orbital"),
+    EDITORIAL_MONOGRAM("Monograma GR", "Selo literário clássico com iniciais e fita"),
+    NEON_PRISM("Prisma Cyber", "Contorno chanfrado com ondas neon"),
+    GLASS_FROST("Cristal Vítreo", "Cartão translúcido com brilho interno"),
+    MINIMAL_INK("Tinta Minimal", "Emblema monocromático limpo de alto contraste"),
+    VINYL_STAGE("Estúdio Vinil", "Disco sonoro integrado ao livro aberto"),
+    AURORA_CREST("Brasão Aurora", "Corte diagonal bipartido com estrela glow")
 }
 
 enum class AppIconPack(
@@ -102,7 +148,11 @@ enum class AppIconPack(
     CLASSIC_AUDIO("Literário", "Ícones clássicos de estante, pena e toca-discos"),
     MATERIAL_EXPRESSIVE("Expressivo M3", "Formas vivas expressivas de nova geração"),
     MINIMAL_LINE("Traço Minimal", "Linhas super limpas e geométricas sem excessos"),
-    TECH_CYBER("Tech Futurista", "Grade modular, equalizador e saltos rápidos")
+    TECH_CYBER("Tech Futurista", "Grade modular, equalizador e saltos rápidos"),
+    EDITORIAL_SERIF("Editorial Sério", "Ícones clássicos de livro aberto, índice e marcador"),
+    DUOTONE_LUXE("Duo Luxo", "Diamante, estante e controle de estúdio refinado"),
+    MONO_GEOMETRIC("Geométrico Mono", "Grade nítida e controles geométricos limpos"),
+    AUDIOBOOK_STUDIO("Estúdio Sonoro", "Foco total em áudio, podcasts e ondas sonoras")
 }
 
 enum class ReaderInnerTabVisualStyle {
@@ -208,32 +258,32 @@ val LocalOuterChromeInsets = staticCompositionLocalOf {
 }
 
 fun defaultTabPositionFor(style: ReaderLayoutStyle): AppTabPosition = when (style) {
-    ReaderLayoutStyle.GLOW_GLASS -> AppTabPosition.BOTTOM_BAR
-    ReaderLayoutStyle.EDITORIAL -> AppTabPosition.BOTTOM_BAR
-    ReaderLayoutStyle.COMPACT_FOCUS -> AppTabPosition.BOTTOM_BAR
-    ReaderLayoutStyle.FLOATING_CAPSULE -> AppTabPosition.BOTTOM_FLOATING_PILL
-    ReaderLayoutStyle.TOP_COMMAND -> AppTabPosition.TOP_BAR
-    ReaderLayoutStyle.SIDE_DOCK -> AppTabPosition.SIDE_RAIL
-    ReaderLayoutStyle.ZEN_TOP_TABS -> AppTabPosition.TOP_BAR
-    ReaderLayoutStyle.RETRO_BOOKSHOP -> AppTabPosition.BOTTOM_FLOATING_PILL
-    ReaderLayoutStyle.BENTO_MODULAR -> AppTabPosition.BOTTOM_FLOATING_PILL
-    ReaderLayoutStyle.MAGAZINE_FOLIO -> AppTabPosition.TOP_BAR
-    ReaderLayoutStyle.NEON_DECK -> AppTabPosition.SIDE_RAIL
-    ReaderLayoutStyle.STUDIO_MINIMAL -> AppTabPosition.BOTTOM_FLOATING_PILL
+    ReaderLayoutStyle.GLOW_GLASS -> AppTabPosition.HEADER_DROPDOWN
+    ReaderLayoutStyle.EDITORIAL -> AppTabPosition.SIDE_DRAWER
+    ReaderLayoutStyle.COMPACT_FOCUS -> AppTabPosition.HEADER_DROPDOWN
+    ReaderLayoutStyle.FLOATING_CAPSULE -> AppTabPosition.BOTTOM_SHEET_MENU
+    ReaderLayoutStyle.TOP_COMMAND -> AppTabPosition.COMMAND_HUB
+    ReaderLayoutStyle.SIDE_DOCK -> AppTabPosition.SIDE_DRAWER
+    ReaderLayoutStyle.ZEN_TOP_TABS -> AppTabPosition.HEADER_DROPDOWN
+    ReaderLayoutStyle.RETRO_BOOKSHOP -> AppTabPosition.BOTTOM_SHEET_MENU
+    ReaderLayoutStyle.BENTO_MODULAR -> AppTabPosition.COMMAND_HUB
+    ReaderLayoutStyle.MAGAZINE_FOLIO -> AppTabPosition.SIDE_DRAWER
+    ReaderLayoutStyle.NEON_DECK -> AppTabPosition.COMMAND_HUB
+    ReaderLayoutStyle.STUDIO_MINIMAL -> AppTabPosition.BOTTOM_SHEET_MENU
 }
 
 fun defaultIconPackFor(style: ReaderLayoutStyle): AppIconPack = when (style) {
     ReaderLayoutStyle.GLOW_GLASS -> AppIconPack.ROUNDED_GLOW
-    ReaderLayoutStyle.EDITORIAL -> AppIconPack.OUTLINED_CLEAN
+    ReaderLayoutStyle.EDITORIAL -> AppIconPack.EDITORIAL_SERIF
     ReaderLayoutStyle.COMPACT_FOCUS -> AppIconPack.BOLD_FILLED
     ReaderLayoutStyle.FLOATING_CAPSULE -> AppIconPack.MATERIAL_EXPRESSIVE
     ReaderLayoutStyle.TOP_COMMAND -> AppIconPack.TECH_CYBER
-    ReaderLayoutStyle.SIDE_DOCK -> AppIconPack.ROUNDED_GLOW
+    ReaderLayoutStyle.SIDE_DOCK -> AppIconPack.DUOTONE_LUXE
     ReaderLayoutStyle.ZEN_TOP_TABS -> AppIconPack.MINIMAL_LINE
     ReaderLayoutStyle.RETRO_BOOKSHOP -> AppIconPack.CLASSIC_AUDIO
-    ReaderLayoutStyle.BENTO_MODULAR -> AppIconPack.MATERIAL_EXPRESSIVE
+    ReaderLayoutStyle.BENTO_MODULAR -> AppIconPack.MONO_GEOMETRIC
     ReaderLayoutStyle.MAGAZINE_FOLIO -> AppIconPack.OUTLINED_CLEAN
-    ReaderLayoutStyle.NEON_DECK -> AppIconPack.TECH_CYBER
+    ReaderLayoutStyle.NEON_DECK -> AppIconPack.AUDIOBOOK_STUDIO
     ReaderLayoutStyle.STUDIO_MINIMAL -> AppIconPack.MINIMAL_LINE
 }
 
@@ -402,6 +452,106 @@ private fun iconsForPack(pack: AppIconPack): Triple<AppNavIconSet, ReaderInnerIc
                 downloadIdle = Icons.Rounded.Download,
                 downloadReady = Icons.Rounded.CheckCircle,
                 audioBadge = Icons.Rounded.GraphicEq
+            )
+        )
+        AppIconPack.EDITORIAL_SERIF -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.ImportContacts, Icons.Outlined.ImportContacts),
+                reader = TabIconPair(Icons.AutoMirrored.Rounded.MenuBook, Icons.Outlined.MenuBook),
+                notes = TabIconPair(Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
+                history = TabIconPair(Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
+                settings = TabIconPair(Icons.Rounded.Tune, Icons.Outlined.Tune)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Rounded.ImportContacts,
+                search = Icons.Outlined.Search,
+                gemini = Icons.Rounded.AutoAwesome,
+                definitions = Icons.Outlined.Tune
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Rounded.PlayCircle,
+                pause = Icons.Rounded.PauseCircle,
+                prev = Icons.Rounded.SkipPrevious,
+                next = Icons.Rounded.SkipNext,
+                autoScroll = Icons.Rounded.KeyboardArrowDown,
+                downloadIdle = Icons.Outlined.CloudDownload,
+                downloadReady = Icons.Outlined.OfflinePin,
+                audioBadge = Icons.Outlined.Headphones
+            )
+        )
+        AppIconPack.DUOTONE_LUXE -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.Diamond, Icons.Outlined.Diamond),
+                reader = TabIconPair(Icons.Rounded.AutoStories, Icons.Outlined.AutoStories),
+                notes = TabIconPair(Icons.Rounded.Bookmarks, Icons.Outlined.Bookmarks),
+                history = TabIconPair(Icons.Rounded.EventNote, Icons.Outlined.DateRange),
+                settings = TabIconPair(Icons.Rounded.SettingsSuggest, Icons.Outlined.SettingsSuggest)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Rounded.AutoStories,
+                search = Icons.Rounded.ManageSearch,
+                gemini = Icons.Rounded.AutoFixHigh,
+                definitions = Icons.Rounded.SettingsSuggest
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Rounded.PlayCircle,
+                pause = Icons.Rounded.PauseCircle,
+                prev = Icons.Rounded.Replay10,
+                next = Icons.Rounded.Forward10,
+                autoScroll = Icons.Rounded.KeyboardDoubleArrowDown,
+                downloadIdle = Icons.Rounded.CloudDownload,
+                downloadReady = Icons.Rounded.CheckCircle,
+                audioBadge = Icons.Rounded.SpatialAudioOff
+            )
+        )
+        AppIconPack.MONO_GEOMETRIC -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.GridView, Icons.Outlined.GridView),
+                reader = TabIconPair(Icons.Rounded.Hexagon, Icons.Outlined.Hexagon),
+                notes = TabIconPair(Icons.Rounded.StickyNote2, Icons.Outlined.EditNote),
+                history = TabIconPair(Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
+                settings = TabIconPair(Icons.Rounded.DisplaySettings, Icons.Outlined.Settings)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Rounded.Hexagon,
+                search = Icons.Rounded.FindInPage,
+                gemini = Icons.Rounded.BlurOn,
+                definitions = Icons.Rounded.DisplaySettings
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Rounded.PlayArrow,
+                pause = Icons.Rounded.Pause,
+                prev = Icons.Rounded.FastRewind,
+                next = Icons.Rounded.FastForward,
+                autoScroll = Icons.Rounded.ArrowDownward,
+                downloadIdle = Icons.Rounded.Download,
+                downloadReady = Icons.Rounded.OfflinePin,
+                audioBadge = Icons.Rounded.Equalizer
+            )
+        )
+        AppIconPack.AUDIOBOOK_STUDIO -> Triple(
+            AppNavIconSet(
+                library = TabIconPair(Icons.Rounded.Album, Icons.Outlined.Album),
+                reader = TabIconPair(Icons.Rounded.RecordVoiceOver, Icons.Outlined.RecordVoiceOver),
+                notes = TabIconPair(Icons.Rounded.AutoGraph, Icons.Outlined.Bookmarks),
+                history = TabIconPair(Icons.Rounded.EventNote, Icons.Outlined.DateRange),
+                settings = TabIconPair(Icons.Rounded.Tune, Icons.Outlined.Tune)
+            ),
+            ReaderInnerIconSet(
+                read = Icons.Rounded.Podcasts,
+                search = Icons.Rounded.Search,
+                gemini = Icons.Rounded.AutoAwesome,
+                definitions = Icons.Rounded.Tune
+            ),
+            AudioPlayerIconSet(
+                play = Icons.Rounded.PlayCircle,
+                pause = Icons.Rounded.PauseCircle,
+                prev = Icons.Rounded.Replay10,
+                next = Icons.Rounded.Forward10,
+                autoScroll = Icons.Rounded.KeyboardDoubleArrowDown,
+                downloadIdle = Icons.Rounded.CloudDownload,
+                downloadReady = Icons.Rounded.CheckCircle,
+                audioBadge = Icons.Rounded.Podcasts
             )
         )
         AppIconPack.ROUNDED_GLOW, AppIconPack.AUTO_BY_LAYOUT -> Triple(

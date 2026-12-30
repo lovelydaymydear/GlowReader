@@ -5549,6 +5549,10 @@ class LuminaViewModel(
         viewModelScope.launch { prefsStore.setAppIconPack(pack) }
     }
 
+    fun setAppBrandIconStyle(style: com.example.ui.theme.AppBrandIconStyle) {
+        viewModelScope.launch { prefsStore.setAppBrandIconStyle(style) }
+    }
+
     fun setPlayerVisualStyle(style: PlayerVisualStyle) {
         viewModelScope.launch { prefsStore.setPlayerVisualStyle(style) }
     }

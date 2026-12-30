@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -111,7 +114,8 @@ fun NotesAndBookmarksScreen(
     onUpdateHighlight: (id: String, noteText: String, colorKey: String, markStyle: HighlightMarkStyle) -> Unit,
     onDeleteHighlight: (id: String) -> Unit,
     onDeleteBookmark: (id: String) -> Unit,
-    onExportNotes: (List<HighlightEntity>, List<BookmarkEntity>, NotesExportFormat) -> Unit = { _, _, _ -> }
+    onExportNotes: (List<HighlightEntity>, List<BookmarkEntity>, NotesExportFormat) -> Unit = { _, _, _ -> },
+    onOpenAppMenu: () -> Unit = {}
 ) {
     var selectedSegment by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -148,6 +152,12 @@ fun NotesAndBookmarksScreen(
 
     val totalSelectedCount = selectedHighlightIds.size + selectedBookmarkIds.size
 
+    val navBottomPad = if (!outerInsets.hasOuterBottomBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
+
     AmbientGlowBackdrop(
         modifier = Modifier.fillMaxSize(),
         intensity = layoutProfile.glowIntensity
@@ -156,8 +166,7 @@ fun NotesAndBookmarksScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (!outerInsets.hasOuterTopBar) Modifier.statusBarsPadding() else Modifier)
-                .then(if (!outerInsets.hasOuterBottomBar) Modifier.navigationBarsPadding() else Modifier)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
         Row(
@@ -184,6 +193,17 @@ fun NotesAndBookmarksScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                IconButton(
+                    onClick = onOpenAppMenu,
+                    modifier = Modifier.testTag("open_app_menu_btn")
+                ) {
+                    Icon(
+                        Icons.Rounded.Menu,
+                        contentDescription = "Abrir menu de navegação",
+                        tint = theme.onSurface,
+                        modifier = Modifier.size(scaledIconSize(22.dp))
+                    )
+                }
                 IconButton(
                     onClick = onOpenVoiceSynthesis,
                     modifier = Modifier.testTag("notes_voice_synthesis_btn")
@@ -410,7 +430,7 @@ fun NotesAndBookmarksScreen(
                 )
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp + navBottomPad),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(filteredHighlights, key = { it.id }) { hl ->
@@ -596,7 +616,7 @@ fun NotesAndBookmarksScreen(
                 )
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp + navBottomPad),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredBookmarks, key = { it.id }) { bm ->

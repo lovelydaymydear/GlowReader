@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ReaderLayoutStyle
+import com.example.ui.theme.AppBrandIconStyle
 import com.example.ui.theme.AppIconPack
 import com.example.ui.theme.AppTabPosition
 import com.example.ui.theme.LocalReaderTheme
@@ -48,10 +50,12 @@ fun LayoutThemePickerSection(
     selectedLayoutStyle: ReaderLayoutStyle,
     selectedTabPosition: AppTabPosition,
     selectedIconPack: AppIconPack,
+    selectedBrandIconStyle: AppBrandIconStyle = AppBrandIconStyle.AURA_DUO,
     selectedPlayerStyle: PlayerVisualStyle = PlayerVisualStyle.AUTO_BY_LAYOUT,
     onSelectLayoutStyle: (ReaderLayoutStyle) -> Unit,
     onSelectTabPosition: (AppTabPosition) -> Unit,
     onSelectIconPack: (AppIconPack) -> Unit,
+    onSelectBrandIconStyle: (AppBrandIconStyle) -> Unit = {},
     onSelectPlayerStyle: (PlayerVisualStyle) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -150,9 +154,9 @@ fun LayoutThemePickerSection(
             }
         }
 
-        // Optional independent overrides: Tab Position & Icon/Player Pack
+        // Menu style triggered by the 3-dash ≡ button next to Import
         Text(
-            text = "Posição das Abas do App",
+            text = "Estilo do Menu (3 Traços ≡)",
             style = MaterialTheme.typography.labelLarge
         )
         Row(
@@ -170,9 +174,23 @@ fun LayoutThemePickerSection(
                 )
             }
         }
+        val activeMenuPos = if (selectedTabPosition == AppTabPosition.AUTO_BY_LAYOUT) {
+            resolveLayoutProfile(selectedLayoutStyle).effectiveTabPosition
+        } else {
+            selectedTabPosition
+        }
+        Text(
+            text = if (selectedTabPosition == AppTabPosition.AUTO_BY_LAYOUT) {
+                "Do tema (${activeMenuPos.labelPt}): ${activeMenuPos.descriptionPt}"
+            } else {
+                selectedTabPosition.descriptionPt
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = theme.onSurfaceVariant
+        )
 
         Text(
-            text = "Ícones do App & Player de Áudio",
+            text = "Ícones do App & Player de Áudio (${AppIconPack.entries.size - 1} pacotes)",
             style = MaterialTheme.typography.labelLarge
         )
         Row(
@@ -188,6 +206,71 @@ fun LayoutThemePickerSection(
                     label = { Text(pack.labelPt, maxLines = 1) },
                     modifier = Modifier.testTag("icon_pack_chip_${pack.name}")
                 )
+            }
+        }
+
+        Text(
+            text = "Ícone & Marca do App (${AppBrandIconStyle.entries.size} designs)",
+            style = MaterialTheme.typography.labelLarge
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AppBrandIconStyle.entries.forEach { style ->
+                val isSelected = selectedBrandIconStyle == style
+                Surface(
+                    onClick = { onSelectBrandIconStyle(style) },
+                    color = if (isSelected) theme.primaryContainer.copy(alpha = 0.86f) else theme.surfaceVariant.copy(alpha = 0.56f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) theme.primary else theme.glassBorder
+                    ),
+                    modifier = Modifier
+                        .width(126.dp)
+                        .testTag("brand_icon_card_${style.name}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            GlowReaderBrandIcon(
+                                style = style,
+                                sizeDp = 42.dp,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selecionado",
+                                    tint = theme.primary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .align(Alignment.TopEnd)
+                                )
+                            }
+                        }
+                        Text(
+                            text = style.labelPt,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (isSelected) theme.onPrimaryContainer else theme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = style.descriptionPt,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) theme.onPrimaryContainer.copy(alpha = 0.82f) else theme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -499,121 +582,187 @@ private fun LayoutMiniSchematic(
             .padding(5.dp)
     ) {
         when (tabPosition) {
-            AppTabPosition.TOP_BAR -> {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(navColor.copy(alpha = 0.28f))
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(10.dp))
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 16.dp, height = 4.dp)
-                                    .clip(CircleShape)
-                                    .background(navColor.copy(alpha = 0.5f))
-                            )
-                        }
-                    }
-                    MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
-                }
-            }
-
-            AppTabPosition.SIDE_RAIL -> {
+            AppTabPosition.HEADER_DROPDOWN, AppTabPosition.AUTO_BY_LAYOUT -> {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Bottom
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Menu, contentDescription = null, tint = navColor, modifier = Modifier.size(10.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(navColor.copy(alpha = 0.65f))
+                                )
+                            }
+                        }
+                        MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
+                    }
+                    // Tiny floating dropdown preview top-right
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 11.dp)
+                            .width(42.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(navColor.copy(alpha = 0.28f))
+                            .border(0.7.dp, navColor.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                            .padding(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(navColor.copy(alpha = 0.72f))
+                            )
+                        }
+                    }
+                }
+            }
+
+            AppTabPosition.SIDE_DRAWER -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Icon(Icons.Rounded.Menu, contentDescription = null, tint = navColor, modifier = Modifier.size(10.dp))
+                        }
                         MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
                     }
                     Column(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .width(14.dp)
+                            .width(34.dp)
+                            .fillMaxHeight()
                             .clip(RoundedCornerShape(7.dp))
-                            .background(navColor.copy(alpha = 0.34f))
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .background(navColor.copy(alpha = 0.30f))
+                            .border(0.8.dp, navColor.copy(alpha = 0.65f), RoundedCornerShape(7.dp))
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(8.dp))
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(navColor.copy(alpha = 0.7f))
+                            )
+                        }
+                    }
+                }
+            }
+
+            AppTabPosition.COMMAND_HUB -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(9.dp))
+                            Icon(Icons.Rounded.Menu, contentDescription = null, tint = navColor, modifier = Modifier.size(9.dp))
+                        }
+                        MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(0.74f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(theme.background.copy(alpha = 0.92f))
+                            .border(0.9.dp, navColor.copy(alpha = 0.75f), RoundedCornerShape(7.dp))
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         repeat(2) {
-                            Box(
-                                modifier = Modifier
-                                    .size(4.dp)
-                                    .clip(CircleShape)
-                                    .background(navColor.copy(alpha = 0.6f))
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                repeat(2) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(10.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(navColor.copy(alpha = 0.34f))
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            AppTabPosition.BOTTOM_FLOATING_PILL -> {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .fillMaxWidth(0.84f)
-                            .height(14.dp)
-                            .clip(CircleShape)
-                            .background(navColor.copy(alpha = 0.30f))
-                            .border(0.8.dp, navColor.copy(alpha = 0.7f), CircleShape)
-                            .padding(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            AppTabPosition.BOTTOM_SHEET_MENU -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(9.dp))
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(navColor.copy(alpha = 0.65f))
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Icon(Icons.Rounded.Menu, contentDescription = null, tint = navColor, modifier = Modifier.size(10.dp))
                         }
+                        MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
                     }
-                }
-            }
-
-            AppTabPosition.BOTTOM_BAR, AppTabPosition.AUTO_BY_LAYOUT -> {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    MiniContentAndPlayer(contentLineColor, navColor, playerStyle, playIcon)
-                    Row(
+                    Column(
                         modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(navColor.copy(alpha = 0.24f))
-                            .padding(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp))
+                            .background(theme.background.copy(alpha = 0.92f))
+                            .border(0.8.dp, navColor.copy(alpha = 0.7f), RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp))
+                            .padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Icon(tabIcon, contentDescription = null, tint = navColor, modifier = Modifier.size(9.dp))
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 14.dp, height = 4.dp)
-                                    .clip(CircleShape)
-                                    .background(navColor.copy(alpha = 0.55f))
-                            )
+                        Box(
+                            modifier = Modifier
+                                .width(16.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(navColor.copy(alpha = 0.65f))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(navColor.copy(alpha = 0.32f))
+                                )
+                            }
                         }
                     }
                 }
