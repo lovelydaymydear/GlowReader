@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -184,6 +187,10 @@ internal fun BilingualTranslatedBlockCard(
     val theme = LocalReaderTheme.current
     val scaledSize = (preferences.fontSizeSp * 0.92f).coerceAtLeast(12f)
     val lineHeightSp = scaledSize * preferences.lineHeightMultiplier.coerceIn(1.25f, 1.9f)
+    var revealedByTap by remember(translatedText, preferences.languageHideTranslationUntilTap) {
+        mutableStateOf(false)
+    }
+    val isHidden = preferences.languageHideTranslationUntilTap && !revealedByTap && !isSpeakingTranslation
 
     Surface(
         color = theme.primaryContainer.copy(alpha = if (isSpeakingTranslation) 0.42f else 0.18f),
@@ -198,6 +205,13 @@ internal fun BilingualTranslatedBlockCard(
         ),
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (preferences.languageHideTranslationUntilTap) {
+                    Modifier.clickable { revealedByTap = !revealedByTap }
+                } else {
+                    Modifier
+                }
+            )
             .testTag("bilingual_translated_block")
     ) {
         Row(
@@ -219,20 +233,43 @@ internal fun BilingualTranslatedBlockCard(
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (isSpeakingTranslation || showLanguageLabel) {
-                    Text(
-                        text = if (isSpeakingTranslation) {
-                            "Ouvindo tradução • $targetLang"
-                        } else {
-                            targetLang
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = theme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (isSpeakingTranslation || showLanguageLabel || preferences.languageHideTranslationUntilTap) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isSpeakingTranslation) {
+                                "Ouvindo tradução • $targetLang"
+                            } else {
+                                targetLang
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = theme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (preferences.languageHideTranslationUntilTap) {
+                            Icon(
+                                imageVector = if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                contentDescription = if (isHidden) "Mostrar tradução" else "Ocultar tradução",
+                                tint = theme.primary.copy(alpha = 0.8f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
                 }
-                SelectionContainer {
+                if (isHidden) {
+                    Text(
+                        text = "Toque para revelar a tradução",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = theme.primary.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .padding(vertical = 4.dp)
+                            .testTag("bilingual_hidden_translation_hint")
+                    )
+                } else SelectionContainer {
                     val resolvedRange = remember(
                         isSpeakingTranslation,
                         translatedText,

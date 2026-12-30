@@ -427,6 +427,13 @@ data class ReaderPreferences(
     val translatedMsDialogueVoiceShortName: String = "",
     val translatedAndroidDialogueVoiceName: String = "",
     val translatedNeuralDialogueVoiceId: String = "",
+    val languageHideTranslationUntilTap: Boolean = false,
+    val languageShadowingPauseMs: Int = 0,
+    val languageOriginalSpeechRateMul: Float = 1.0f,
+    val languageTranslationSpeechRateMul: Float = 1.0f,
+    val languageBilingualCyclePattern: String = "ORIG_TRANS",
+    val languageSentenceRepeatCount: Int = 1,
+    val languageHighlightSavedWords: Boolean = true,
     val skippedTtsWords: List<String> = emptyList(),
     val cloudSyncBooksEnabled: Boolean = true,
     val cloudSyncProgressEnabled: Boolean = true,
@@ -540,6 +547,13 @@ class ReaderPreferencesStore(private val context: Context) {
         val TRANSLATED_MS_DIALOGUE_VOICE = stringPreferencesKey("translated_ms_dialogue_voice_short_name")
         val TRANSLATED_ANDROID_DIALOGUE_VOICE = stringPreferencesKey("translated_android_dialogue_voice_name")
         val TRANSLATED_NEURAL_DIALOGUE_VOICE = stringPreferencesKey("translated_neural_dialogue_voice_id")
+        val LANGUAGE_HIDE_TRANSLATION_UNTIL_TAP = booleanPreferencesKey("language_hide_translation_until_tap")
+        val LANGUAGE_SHADOWING_PAUSE_MS = intPreferencesKey("language_shadowing_pause_ms")
+        val LANGUAGE_ORIGINAL_RATE_MUL = floatPreferencesKey("language_original_rate_mul")
+        val LANGUAGE_TRANSLATION_RATE_MUL = floatPreferencesKey("language_translation_rate_mul")
+        val LANGUAGE_BILINGUAL_CYCLE_PATTERN = stringPreferencesKey("language_bilingual_cycle_pattern")
+        val LANGUAGE_SENTENCE_REPEAT_COUNT = intPreferencesKey("language_sentence_repeat_count")
+        val LANGUAGE_HIGHLIGHT_SAVED_WORDS = booleanPreferencesKey("language_highlight_saved_words")
         val SKIPPED_TTS_WORDS_JSON = stringPreferencesKey("skipped_tts_words_json")
         val CLOUD_SYNC_BOOKS_ENABLED = booleanPreferencesKey("cloud_sync_books_enabled")
         val CLOUD_SYNC_PROGRESS_ENABLED = booleanPreferencesKey("cloud_sync_progress_enabled")
@@ -867,6 +881,13 @@ class ReaderPreferencesStore(private val context: Context) {
             translatedMsDialogueVoiceShortName = prefs[Keys.TRANSLATED_MS_DIALOGUE_VOICE].orEmpty(),
             translatedAndroidDialogueVoiceName = prefs[Keys.TRANSLATED_ANDROID_DIALOGUE_VOICE].orEmpty(),
             translatedNeuralDialogueVoiceId = prefs[Keys.TRANSLATED_NEURAL_DIALOGUE_VOICE].orEmpty(),
+            languageHideTranslationUntilTap = prefs[Keys.LANGUAGE_HIDE_TRANSLATION_UNTIL_TAP] ?: false,
+            languageShadowingPauseMs = (prefs[Keys.LANGUAGE_SHADOWING_PAUSE_MS] ?: 0).coerceIn(0, 8000),
+            languageOriginalSpeechRateMul = (prefs[Keys.LANGUAGE_ORIGINAL_RATE_MUL] ?: 1.0f).safeFiniteCoerced(1.0f, 0.6f, 1.4f),
+            languageTranslationSpeechRateMul = (prefs[Keys.LANGUAGE_TRANSLATION_RATE_MUL] ?: 1.0f).safeFiniteCoerced(1.0f, 0.7f, 1.6f),
+            languageBilingualCyclePattern = prefs[Keys.LANGUAGE_BILINGUAL_CYCLE_PATTERN]?.takeIf { it.isNotBlank() } ?: "ORIG_TRANS",
+            languageSentenceRepeatCount = (prefs[Keys.LANGUAGE_SENTENCE_REPEAT_COUNT] ?: 1).coerceIn(1, 5),
+            languageHighlightSavedWords = prefs[Keys.LANGUAGE_HIGHLIGHT_SAVED_WORDS] ?: true,
             skippedTtsWords = parseStringListJson(prefs[Keys.SKIPPED_TTS_WORDS_JSON]),
             cloudSyncBooksEnabled = prefs[Keys.CLOUD_SYNC_BOOKS_ENABLED] ?: true,
             cloudSyncProgressEnabled = prefs[Keys.CLOUD_SYNC_PROGRESS_ENABLED] ?: true,
@@ -1379,6 +1400,40 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setTranslatedNeuralVoice(voiceId: String) {
         context.readerDataStore.edit { it[Keys.TRANSLATED_NEURAL_VOICE] = voiceId.trim() }
+    }
+
+    suspend fun setLanguageHideTranslationUntilTap(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.LANGUAGE_HIDE_TRANSLATION_UNTIL_TAP] = enabled }
+    }
+
+    suspend fun setLanguageShadowingPauseMs(pauseMs: Int) {
+        context.readerDataStore.edit { it[Keys.LANGUAGE_SHADOWING_PAUSE_MS] = pauseMs.coerceIn(0, 8000) }
+    }
+
+    suspend fun setLanguageOriginalSpeechRateMul(multiplier: Float) {
+        context.readerDataStore.edit {
+            it[Keys.LANGUAGE_ORIGINAL_RATE_MUL] = multiplier.safeFiniteCoerced(1.0f, 0.6f, 1.4f)
+        }
+    }
+
+    suspend fun setLanguageTranslationSpeechRateMul(multiplier: Float) {
+        context.readerDataStore.edit {
+            it[Keys.LANGUAGE_TRANSLATION_RATE_MUL] = multiplier.safeFiniteCoerced(1.0f, 0.7f, 1.6f)
+        }
+    }
+
+    suspend fun setLanguageBilingualCyclePattern(patternId: String) {
+        context.readerDataStore.edit {
+            it[Keys.LANGUAGE_BILINGUAL_CYCLE_PATTERN] = patternId.trim().ifBlank { "ORIG_TRANS" }
+        }
+    }
+
+    suspend fun setLanguageSentenceRepeatCount(count: Int) {
+        context.readerDataStore.edit { it[Keys.LANGUAGE_SENTENCE_REPEAT_COUNT] = count.coerceIn(1, 5) }
+    }
+
+    suspend fun setLanguageHighlightSavedWords(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.LANGUAGE_HIGHLIGHT_SAVED_WORDS] = enabled }
     }
 
     suspend fun setTranslatedDialogueVoiceEnabled(enabled: Boolean) {

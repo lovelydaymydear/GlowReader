@@ -33,6 +33,7 @@ import com.example.data.local.TranslationDisplayMode
 import com.example.data.local.TtsExpressiveness
 import com.example.data.local.TtsVoiceQuality
 import com.example.data.local.UserAiSettings
+import com.example.data.local.VocabCardEntity
 import com.example.data.local.encodeChapterMediaBlocksJson
 import com.example.data.local.encodePdfWordBoxesJson
 import com.example.data.local.parseChapterMediaBlocksJson
@@ -65,10 +66,13 @@ import com.example.engine.ChapterRepeatEngine
 import com.example.engine.ChapterRepeatScope
 import com.example.engine.ChapterRepeatState
 import com.example.engine.ChapterRepeatTransition
+import com.example.engine.LanguageLearningEngine
 import com.example.engine.OfflineAudioMeta
 import com.example.engine.OfflineAudioMetadataStore
 import com.example.engine.ParagraphRepeatEngine
 import com.example.engine.ParagraphRepeatState
+import com.example.engine.SrsRating
+import com.example.engine.VocabStatus
 import com.example.engine.ParagraphRepeatTransition
 import com.example.engine.ReadingGoalUnit
 import com.example.engine.ReadingHabitEngine
@@ -363,6 +367,17 @@ class LuminaViewModel(
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val allVocabCards: StateFlow<List<VocabCardEntity>> = dao.observeAllVocabCards()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            Log.e(TAG, "Vocab cards flow error", err)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _grammarExplanationState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
+    val grammarExplanationState: StateFlow<AiTaskState<String>> = _grammarExplanationState.asStateFlow()
 
     val readingSessions: StateFlow<List<ReadingSessionEntity>> = dao.observeAllReadingSessions()
         .catch { err ->
@@ -839,6 +854,21 @@ class LuminaViewModel(
         }
         if (previous == null || previous.skippedTtsWords != prefs.skippedTtsWords) {
             ttsManager.updateSkippedTtsWords(prefs.skippedTtsWords)
+        }
+        if (previous == null ||
+            previous.languageShadowingPauseMs != prefs.languageShadowingPauseMs ||
+            previous.languageOriginalSpeechRateMul != prefs.languageOriginalSpeechRateMul ||
+            previous.languageTranslationSpeechRateMul != prefs.languageTranslationSpeechRateMul ||
+            previous.languageBilingualCyclePattern != prefs.languageBilingualCyclePattern ||
+            previous.languageSentenceRepeatCount != prefs.languageSentenceRepeatCount
+        ) {
+            ttsManager.updateLanguageLearningAudioConfig(
+                shadowingPauseMs = prefs.languageShadowingPauseMs,
+                originalRateMul = prefs.languageOriginalSpeechRateMul,
+                translationRateMul = prefs.languageTranslationSpeechRateMul,
+                cyclePatternId = prefs.languageBilingualCyclePattern,
+                sentenceRepeatCount = prefs.languageSentenceRepeatCount
+            )
         }
         if (previous == null ||
             previous.bilingualAutoVoice != prefs.bilingualAutoVoice ||
@@ -7335,6 +7365,190 @@ class LuminaViewModel(
             _cloudSyncError.value = "Sincronização ($actionName): ${friendlyFirestoreSyncMessage(e)}"
             false
         }
+    }
+
+    // --- Language Learning Studio ---
+
+    fun setLanguageHideTranslationUntilTap(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setLanguageHideTranslationUntilTap(enabled) }
+    }
+
+    fun setLanguageShadowingPauseMs(pauseMs: Int) {
+        viewModelScope.launch { prefsStore.setLanguageShadowingPauseMs(pauseMs) }
+    }
+
+    fun setLanguageOriginalSpeechRateMul(multiplier: Float) {
+        viewModelScope.launch { prefsStore.setLanguageOriginalSpeechRateMul(multiplier) }
+    }
+
+    fun setLanguageTranslationSpeechRateMul(multiplier: Float) {
+        viewModelScope.launch { prefsStore.setLanguageTranslationSpeechRateMul(multiplier) }
+    }
+
+    fun setLanguageBilingualCyclePattern(patternId: String) {
+        viewModelScope.launch { prefsStore.setLanguageBilingualCyclePattern(patternId) }
+    }
+
+    fun setLanguageSentenceRepeatCount(count: Int) {
+        viewModelScope.launch { prefsStore.setLanguageSentenceRepeatCount(count) }
+    }
+
+    fun setLanguageHighlightSavedWords(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setLanguageHighlightSavedWords(enabled) }
+    }
+
+    fun saveVocabCard(
+        term: String,
+        translation: String = "",
+        contextSentence: String = "",
+        translatedContext: String = "",
+        grammarNote: String = "",
+        language: String? = null,
+        sourceBookId: String? = activeBook.value?.id,
+        sourceBookTitle: String? = activeBook.value?.title,
+        sourceChapterIndex: Int = activeBook.value?.currentChapterIndex ?: 0
+    ) {
+        val cleanTerm = term.trim()
+        if (cleanTerm.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = dao.findVocabCardByTerm(cleanTerm)
+            val now = System.currentTimeMillis()
+            val card = if (existing != null) {
+                existing.copy(
+                    translation = translation.trim().ifBlank { existing.translation },
+                    contextSentence = contextSentence.trim().ifBlank { existing.contextSentence },
+                    translatedContext = translatedContext.trim().ifBlank { existing.translatedContext },
+                    grammarNote = grammarNote.trim().ifBlank { existing.grammarNote },
+                    sourceBookId = sourceBookId ?: existing.sourceBookId,
+                    sourceBookTitle = sourceBookTitle ?: existing.sourceBookTitle,
+                    sourceChapterIndex = if (sourceBookId != null) sourceChapterIndex else existing.sourceChapterIndex
+                )
+            } else {
+                VocabCardEntity(
+                    id = "vocab_${UUID.randomUUID()}",
+                    term = cleanTerm,
+                    translation = translation.trim(),
+                    contextSentence = contextSentence.trim(),
+                    translatedContext = translatedContext.trim(),
+                    grammarNote = grammarNote.trim(),
+                    language = language?.takeIf { it.isNotBlank() } ?: preferences.value.translationTargetLang,
+                    sourceBookId = sourceBookId,
+                    sourceBookTitle = sourceBookTitle,
+                    sourceChapterIndex = sourceChapterIndex,
+                    status = VocabStatus.LEARNING.id,
+                    dueAtMillis = now,
+                    createdAtMillis = now
+                )
+            }
+            dao.upsertVocabCard(card)
+            _events.emit(
+                AppEvent.ShowMessage(
+                    if (existing != null) "Cartão \"$cleanTerm\" atualizado em Idiomas."
+                    else "\"$cleanTerm\" salvo no seu Vocabulário."
+                )
+            )
+        }
+    }
+
+    fun reviewVocabCard(card: VocabCardEntity, rating: SrsRating) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = LanguageLearningEngine.applyReview(card, rating)
+            dao.upsertVocabCard(updated)
+        }
+    }
+
+    fun cycleVocabCardStatus(card: VocabCardEntity) {
+        val next = when (VocabStatus.fromId(card.status)) {
+            VocabStatus.LEARNING -> VocabStatus.REVIEWING
+            VocabStatus.REVIEWING -> VocabStatus.MASTERED
+            VocabStatus.MASTERED -> VocabStatus.LEARNING
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.upsertVocabCard(card.copy(status = next.id))
+        }
+    }
+
+    fun deleteVocabCard(cardId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteVocabCardById(cardId)
+            _events.emit(AppEvent.ShowMessage("Palavra removida do vocabulário."))
+        }
+    }
+
+    fun speakVocabText(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        ttsManager.speakPreviewText(clean)
+    }
+
+    fun playVocabReviewAudio(cards: List<VocabCardEntity>) {
+        val script = LanguageLearningEngine.buildReviewAudioScript(cards)
+        if (script.isBlank()) {
+            viewModelScope.launch { _events.emit(AppEvent.ShowMessage("Não há cartões para ouvir agora.")) }
+            return
+        }
+        ttsManager.speakPreviewText(script)
+    }
+
+    fun explainGrammar(expression: String, contextSentence: String = "") {
+        val clean = expression.trim()
+        if (clean.isBlank()) return
+        _grammarExplanationState.value = AiTaskState.Loading
+        viewModelScope.launch {
+            geminiService.userAiSettings = preferences.value.aiSettings
+            val res = geminiService.explainGrammarOrExpression(
+                expression = clean,
+                contextSentence = contextSentence.trim(),
+                targetLanguage = preferences.value.translationTargetLang
+            )
+            res.onSuccess { text ->
+                _grammarExplanationState.value = AiTaskState.Success(text)
+            }.onFailure { err ->
+                _grammarExplanationState.value = AiTaskState.Error(
+                    err.message ?: "Não foi possível explicar esta expressão agora."
+                )
+            }
+        }
+    }
+
+    fun clearGrammarExplanation() {
+        _grammarExplanationState.value = AiTaskState.Idle
+    }
+
+    fun exportVocabToUri(uri: Uri, asAnkiTsv: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cards = allVocabCards.value
+            if (cards.isEmpty()) {
+                _events.emit(AppEvent.ShowMessage("Salve ao menos uma palavra antes de exportar."))
+                return@launch
+            }
+            val payload = if (asAnkiTsv) {
+                LanguageLearningEngine.exportCardsToAnkiTsv(cards)
+            } else {
+                LanguageLearningEngine.exportCardsToCsv(cards)
+            }
+            runCatching {
+                ttsManager.appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(payload.toByteArray(Charsets.UTF_8))
+                } ?: error("Não foi possível abrir o arquivo de destino.")
+            }.onSuccess {
+                _events.emit(
+                    AppEvent.ShowMessage(
+                        if (asAnkiTsv) "Vocabulário exportado para Anki (.tsv)."
+                        else "Vocabulário exportado em CSV."
+                    )
+                )
+            }.onFailure { err ->
+                _events.emit(AppEvent.ShowMessage("Erro ao exportar: ${err.message}"))
+            }
+        }
+    }
+
+    fun jumpToVocabSource(card: VocabCardEntity, onOpenReader: () -> Unit) {
+        val bookId = card.sourceBookId ?: return
+        openBook(bookId)
+        jumpToLocation(card.sourceChapterIndex, 0)
+        onOpenReader()
     }
 
     override fun onCleared() {

@@ -364,3 +364,30 @@ fun ReadingReminderEntity.toHabitSpec(): com.example.engine.HabitReminderSpec =
         enabled = enabled
     )
 
+@Entity(
+    tableName = "vocab_cards",
+    indices = [
+        androidx.room.Index(value = ["status"]),
+        androidx.room.Index(value = ["dueAtMillis"]),
+        androidx.room.Index(value = ["sourceBookId"])
+    ]
+)
+data class VocabCardEntity(
+    @PrimaryKey val id: String,
+    val term: String,
+    val translation: String = "",
+    val contextSentence: String = "",
+    val translatedContext: String = "",
+    val grammarNote: String = "",
+    val language: String = "Inglês",
+    val sourceBookId: String? = null,
+    val sourceBookTitle: String? = null,
+    val sourceChapterIndex: Int = 0,
+    val status: String = "LEARNING", // LEARNING, REVIEWING, MASTERED
+    val easeFactor: Float = 2.5f,
+    val intervalDays: Int = 0,
+    val repetitions: Int = 0,
+    val dueAtMillis: Long = System.currentTimeMillis(),
+    val lastReviewedAtMillis: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)

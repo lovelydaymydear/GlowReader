@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -185,6 +186,8 @@ fun InReaderSelectionPanel(
     onGoogleSearch: () -> Unit = {},
     onListenFromHere: () -> Unit,
     onRepeatParagraphHere: () -> Unit = {},
+    onSaveToVocab: (() -> Unit)? = null,
+    onExplainGrammar: (() -> Unit)? = null,
     onEditPronunciation: () -> Unit = {},
     onEditSelectedText: () -> Unit = {},
     onSkipWordForTts: () -> Unit = {},
@@ -507,6 +510,28 @@ fun InReaderSelectionPanel(
                     label = { Text("Repetir §") },
                     modifier = Modifier.testTag("inline_repeat_paragraph_button")
                 )
+                if (onSaveToVocab != null) {
+                    AssistChip(
+                        onClick = {
+                            onSaveToVocab()
+                            onDismiss()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.School, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Vocabulário") },
+                        modifier = Modifier.testTag("inline_save_vocab_button")
+                    )
+                }
+                if (onExplainGrammar != null) {
+                    AssistChip(
+                        onClick = {
+                            onExplainGrammar()
+                            onDismiss()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Explicar") },
+                        modifier = Modifier.testTag("inline_explain_grammar_button")
+                    )
+                }
                 AssistChip(
                     onClick = onSearchInBook,
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },

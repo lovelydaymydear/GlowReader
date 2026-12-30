@@ -249,6 +249,23 @@ interface ReaderDao {
 
     @Query("DELETE FROM reading_reminders WHERE id = :reminderId")
     suspend fun deleteReadingReminderById(reminderId: String)
+
+    // --- Language Learning Vocabulary & SRS Flashcards ---
+
+    @Query("SELECT * FROM vocab_cards ORDER BY dueAtMillis ASC, createdAtMillis DESC")
+    fun observeAllVocabCards(): Flow<List<VocabCardEntity>>
+
+    @Query("SELECT * FROM vocab_cards WHERE dueAtMillis <= :nowMillis ORDER BY dueAtMillis ASC")
+    suspend fun getDueVocabCards(nowMillis: Long): List<VocabCardEntity>
+
+    @Query("SELECT * FROM vocab_cards WHERE LOWER(term) = LOWER(:term) LIMIT 1")
+    suspend fun findVocabCardByTerm(term: String): VocabCardEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVocabCard(card: VocabCardEntity)
+
+    @Query("DELETE FROM vocab_cards WHERE id = :cardId")
+    suspend fun deleteVocabCardById(cardId: String)
 }
 
 @Database(
@@ -259,9 +276,10 @@ interface ReaderDao {
         BookmarkEntity::class,
         ReadingSessionEntity::class,
         BookReadingMetaEntity::class,
-        ReadingReminderEntity::class
+        ReadingReminderEntity::class,
+        VocabCardEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class LuminaDatabase : RoomDatabase() {
@@ -343,6 +361,37 @@ abstract class LuminaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS vocab_cards (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        term TEXT NOT NULL,
+                        translation TEXT NOT NULL DEFAULT '',
+                        contextSentence TEXT NOT NULL DEFAULT '',
+                        translatedContext TEXT NOT NULL DEFAULT '',
+                        grammarNote TEXT NOT NULL DEFAULT '',
+                        language TEXT NOT NULL DEFAULT 'Inglês',
+                        sourceBookId TEXT,
+                        sourceBookTitle TEXT,
+                        sourceChapterIndex INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'LEARNING',
+                        easeFactor REAL NOT NULL DEFAULT 2.5,
+                        intervalDays INTEGER NOT NULL DEFAULT 0,
+                        repetitions INTEGER NOT NULL DEFAULT 0,
+                        dueAtMillis INTEGER NOT NULL DEFAULT 0,
+                        lastReviewedAtMillis INTEGER,
+                        createdAtMillis INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_vocab_cards_status ON vocab_cards(status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_vocab_cards_dueAtMillis ON vocab_cards(dueAtMillis)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_vocab_cards_sourceBookId ON vocab_cards(sourceBookId)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: LuminaDatabase? = null
 
@@ -353,7 +402,7 @@ abstract class LuminaDatabase : RoomDatabase() {
                     LuminaDatabase::class.java,
                     "lumina_leitor_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()

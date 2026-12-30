@@ -58,7 +58,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -176,14 +178,19 @@ private enum class AppTab(
 ) {
     LIBRARY("Livros", "tab_library"),
     READER("Leitor", "tab_reader"),
+    LANGUAGES("Idiomas", "tab_languages"),
     NOTES("Notas", "tab_notes"),
     HISTORY("Agenda", "tab_history"),
     SETTINGS("Ajustes", "tab_settings");
 
     fun icon(selected: Boolean, iconSet: AppNavIconSet): ImageVector {
+        if (this == LANGUAGES) {
+            return if (selected) Icons.Rounded.Translate else Icons.Outlined.Translate
+        }
         val pair = when (this) {
             LIBRARY -> iconSet.library
             READER -> iconSet.reader
+            LANGUAGES -> iconSet.notes
             NOTES -> iconSet.notes
             HISTORY -> iconSet.history
             SETTINGS -> iconSet.settings
@@ -531,6 +538,8 @@ private fun LuminaMainShell(
     val activeBookHighlights by viewModel.activeBookHighlights.collectAsStateWithLifecycle()
     val allHighlights by viewModel.allHighlights.collectAsStateWithLifecycle()
     val allBookmarks by viewModel.allBookmarks.collectAsStateWithLifecycle()
+    val allVocabCards by viewModel.allVocabCards.collectAsStateWithLifecycle()
+    val grammarExplanationState by viewModel.grammarExplanationState.collectAsStateWithLifecycle()
     val readingSessions by viewModel.readingSessions.collectAsStateWithLifecycle()
     val bookReadingMetaList by viewModel.bookReadingMetaList.collectAsStateWithLifecycle()
     val readingReminders by viewModel.readingReminders.collectAsStateWithLifecycle()
@@ -829,6 +838,17 @@ private fun LuminaMainShell(
 
     var pendingNotesExport by remember {
         mutableStateOf<Triple<List<HighlightEntity>, List<BookmarkEntity>, NotesExportFormat>?>(null)
+    }
+
+    val exportVocabAnkiLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/tab-separated-values")
+    ) { uri ->
+        if (uri != null) viewModel.exportVocabToUri(uri, asAnkiTsv = true)
+    }
+    val exportVocabCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) viewModel.exportVocabToUri(uri, asAnkiTsv = false)
     }
 
     val handleNotesExportUri: (Uri?) -> Unit = { uri ->
@@ -1333,7 +1353,49 @@ private fun LuminaMainShell(
                                                 exportEpisodesTreeLauncher.launch(null)
                                             },
                                             onRequestNotifPermission = { requestNotifPermissionIfNeeded(true) },
-                                            onGoToLibrary = { currentTab = AppTab.LIBRARY }
+                                            onGoToLibrary = { currentTab = AppTab.LIBRARY },
+                                            onOpenLanguagesTab = { currentTab = AppTab.LANGUAGES }
+                                        )
+                                    }
+
+                                    AppTab.LANGUAGES -> {
+                                        val activeLangChapter = activeBook?.let { b ->
+                                            activeChapters.firstOrNull { it.chapterIndex == b.currentChapterIndex }
+                                                ?: activeChapters.firstOrNull()
+                                        }
+                                        com.example.ui.screens.LanguageStudioScreen(
+                                            vocabCards = allVocabCards,
+                                            preferences = preferences,
+                                            activeChapter = activeLangChapter,
+                                            grammarState = grammarExplanationState,
+                                            onReviewCard = { card, rating -> viewModel.reviewVocabCard(card, rating) },
+                                            onSaveCard = { term, trans, ctx, note ->
+                                                viewModel.saveVocabCard(
+                                                    term = term,
+                                                    translation = trans,
+                                                    contextSentence = ctx,
+                                                    grammarNote = note
+                                                )
+                                            },
+                                            onCycleCardStatus = { card -> viewModel.cycleVocabCardStatus(card) },
+                                            onDeleteCard = { id -> viewModel.deleteVocabCard(id) },
+                                            onSpeakText = { text -> viewModel.speakVocabText(text) },
+                                            onPlayReviewAudio = { cards -> viewModel.playVocabReviewAudio(cards) },
+                                            onExplainGrammar = { expr, ctx -> viewModel.explainGrammar(expr, ctx) },
+                                            onClearGrammar = { viewModel.clearGrammarExplanation() },
+                                            onExportAnki = { exportVocabAnkiLauncher.launch("glowreader_vocab_anki.tsv") },
+                                            onExportCsv = { exportVocabCsvLauncher.launch("glowreader_vocab.csv") },
+                                            onOpenCardSource = { card ->
+                                                viewModel.jumpToVocabSource(card) { currentTab = AppTab.READER }
+                                            },
+                                            onHideTranslationUntilTapChange = viewModel::setLanguageHideTranslationUntilTap,
+                                            onHighlightSavedWordsChange = viewModel::setLanguageHighlightSavedWords,
+                                            onShadowingPauseMsChange = viewModel::setLanguageShadowingPauseMs,
+                                            onOriginalRateMulChange = viewModel::setLanguageOriginalSpeechRateMul,
+                                            onTranslationRateMulChange = viewModel::setLanguageTranslationSpeechRateMul,
+                                            onCyclePatternChange = viewModel::setLanguageBilingualCyclePattern,
+                                            onSentenceRepeatCountChange = viewModel::setLanguageSentenceRepeatCount,
+                                            onOpenReader = { currentTab = AppTab.READER }
                                         )
                                     }
 
@@ -2487,7 +2549,8 @@ private fun ReaderTabHost(
     onExportTxt: () -> Unit,
     onExportAllEpisodesToFolder: (com.example.engine.EpisodeExportFormat) -> Unit,
     onRequestNotifPermission: () -> Unit,
-    onGoToLibrary: () -> Unit
+    onGoToLibrary: () -> Unit,
+    onOpenLanguagesTab: () -> Unit = {}
 ) {
     val offlineAudioMetaByChapterId by viewModel.offlineAudioMetaByChapterId.collectAsStateWithLifecycle()
     val bookTranslationProgress by viewModel.bookTranslationProgress.collectAsStateWithLifecycle()
@@ -2641,6 +2704,20 @@ private fun ReaderTabHost(
         onToggleTranslatedView = bindings.toggleTranslatedView,
         onTranslationDisplayModeChange = bindings.translationDisplayModeChange,
         onLookupDictionary = bindings.lookupDictionary,
+        onSaveToVocab = { term, translation, contextSentence, chIdx ->
+            viewModel.saveVocabCard(
+                term = term,
+                translation = translation,
+                contextSentence = contextSentence,
+                sourceBookId = book?.id,
+                sourceBookTitle = book?.title,
+                sourceChapterIndex = chIdx
+            )
+        },
+        onExplainGrammarInStudio = { expr, ctx ->
+            viewModel.explainGrammar(expr, ctx)
+            onOpenLanguagesTab()
+        },
         onBookSearchQueryChange = bindings.bookSearchQueryChange,
         onSelectSearchMatch = bindings.selectSearchMatch,
         onConsumePendingScrollRatio = bindings.consumePendingScrollRatio,

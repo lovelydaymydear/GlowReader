@@ -627,6 +627,8 @@ fun ReaderScreen(
         onToggleTranslatedView(mode == TranslationDisplayMode.TRANSLATED)
     },
     onLookupDictionary: (String, String) -> Unit,
+    onSaveToVocab: (term: String, translation: String, contextSentence: String, chapterIndex: Int) -> Unit = { _, _, _, _ -> },
+    onExplainGrammarInStudio: (expression: String, contextSentence: String) -> Unit = { _, _ -> },
     onBookSearchQueryChange: (String) -> Unit,
     onSelectSearchMatch: (ChapterSearchMatch) -> Unit,
     onConsumePendingScrollRatio: () -> Unit,
@@ -3437,6 +3439,20 @@ fun ReaderScreen(
                                         sel.endOffset,
                                         isTrans
                                     )
+                                },
+                                onSaveToVocab = {
+                                    val maybeTranslation = (dictionaryState as? AiTaskState.Success)
+                                        ?.data?.takeIf { it.term.equals(sel.selectedText, ignoreCase = true) }
+                                        ?.translation.orEmpty()
+                                    onSaveToVocab(
+                                        sel.selectedText,
+                                        maybeTranslation,
+                                        sel.contextSentence,
+                                        sel.chapterIndex
+                                    )
+                                },
+                                onExplainGrammar = {
+                                    onExplainGrammarInStudio(sel.selectedText, sel.contextSentence)
                                 },
                                 onEditPronunciation = {
                                     pronunciationTargetWord = sel.selectedText

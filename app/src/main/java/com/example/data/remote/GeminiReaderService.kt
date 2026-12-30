@@ -570,6 +570,47 @@ class GeminiReaderService {
         }
     }
 
+    suspend fun explainGrammarOrExpression(
+        expression: String,
+        contextSentence: String,
+        targetLanguage: String = "Português"
+    ): Result<String> {
+        return try {
+            val prompt = """
+                Atue como professor prático de idiomas. Explique de forma curta, clara e direta (em $targetLanguage) a expressão ou frase abaixo:
+                Expressão/frase: "$expression"
+                Contexto no livro: "${contextSentence.ifBlank { expression }}"
+
+                Inclua apenas o que for útil:
+                1. Tradução natural em contexto.
+                2. Estrutura gramatical, tempos verbais ou partículas importantes.
+                3. Expressões idiomáticas, phrasal verbs, gírias ou falsos cognatos (se houver).
+                4. Um exemplo extra curto com tradução.
+                Seja conciso (máximo 140 palavras).
+            """.trimIndent()
+
+            val settings = userAiSettings
+            ensureProviderSelected(settings)
+            val text = if (shouldUseFirebaseDefault(settings)) {
+                val response = runFirebaseWithFailover(perAttemptTimeoutMs = 25_000L) { model ->
+                    model.generateContent(prompt)
+                }
+                response.text?.trim().orEmpty()
+            } else {
+                requestCustomProviderText(settings, prompt, expectJson = false).trim()
+            }
+            if (text.isBlank()) error("A IA retornou uma explicação vazia.")
+            Result.success(text)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("Explicação expirou. Tente novamente.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Grammar explanation failed", e)
+            Result.failure(e)
+        }
+    }
+
     fun askChapterQuestionStream(
         bookTitle: String,
         chapterTitle: String,

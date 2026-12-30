@@ -605,6 +605,12 @@ class TtsAudiobookManager(context: Context) {
     @Volatile private var voiceQuality: TtsVoiceQuality = TtsVoiceQuality.BALANCED
     @Volatile private var expressiveness: TtsExpressiveness = TtsExpressiveness.DEFAULT
     @Volatile private var sentencePauseMs: Int = 160
+    @Volatile private var languageShadowingPauseMs: Int = 0
+    @Volatile private var languageOriginalSpeechRateMul: Float = 1.0f
+    @Volatile private var languageTranslationSpeechRateMul: Float = 1.0f
+    @Volatile private var languageBilingualCyclePattern: BilingualCyclePattern = BilingualCyclePattern.ORIG_TRANS
+    @Volatile private var languageSentenceRepeatCount: Int = 1
+    @Volatile private var bilingualCycleStepIndex: Int = 0
     @Volatile private var preloadChaptersEnabled: Boolean = true
     @Volatile private var prefetchThreadsOverride: Int = 0
 
@@ -2037,6 +2043,79 @@ class TtsAudiobookManager(context: Context) {
         if (sentencePauseMs != clamped) {
             sentencePauseMs = clamped
             clearNativePrefetchCache()
+        }
+    }
+
+    fun updateLanguageLearningAudioConfig(
+        shadowingPauseMs: Int,
+        originalRateMul: Float,
+        translationRateMul: Float,
+        cyclePatternId: String,
+        sentenceRepeatCount: Int
+    ) {
+        languageShadowingPauseMs = shadowingPauseMs.coerceIn(0, 8000)
+        languageOriginalSpeechRateMul = originalRateMul.coerceIn(0.6f, 1.4f)
+        languageTranslationSpeechRateMul = translationRateMul.coerceIn(0.7f, 1.6f)
+        languageBilingualCyclePattern = BilingualCyclePattern.fromId(cyclePatternId)
+        languageSentenceRepeatCount = sentenceRepeatCount.coerceIn(1, 5)
+    }
+
+    private fun resolveBilingualSteps(hasTranslation: Boolean): List<BilingualCycleStep> =
+        LanguageLearningEngine.expandBilingualCycleSteps(
+            pattern = languageBilingualCyclePattern,
+            sentenceRepeatCount = languageSentenceRepeatCount,
+            hasTranslation = hasTranslation
+        )
+
+    private fun resolveEffectiveBilingualSpeechRate(step: BilingualCycleStep): Float {
+        val langMul = if (step.phase == BilingualPhaseKind.TRANSLATION) {
+            languageTranslationSpeechRateMul
+        } else {
+            languageOriginalSpeechRateMul
+        }
+        return (_state.value.speechRate * langMul * step.speedFactor).coerceIn(0.5f, 2.5f)
+    }
+
+    private suspend fun advanceBilingualCycle(
+        chapterId: String,
+        segmentIndex: Int,
+        gen: Long,
+        completedStep: BilingualCycleStep,
+        hasTranslation: Boolean
+    ) {
+        if (gen != playbackGeneration || !_state.value.isPlaying) return
+        val pauseMs = if (completedStep.phase == BilingualPhaseKind.ORIGINAL) {
+            languageShadowingPauseMs.toLong()
+        } else {
+            0L
+        }
+        if (pauseMs > 0L) {
+            delay(pauseMs)
+            if (gen != playbackGeneration || !_state.value.isPlaying) return
+        }
+        val steps = resolveBilingualSteps(hasTranslation)
+        val nextStepIdx = bilingualCycleStepIndex + 1
+        if (nextStepIdx < steps.size) {
+            val nextStep = steps[nextStepIdx]
+            val nextPhase = if (nextStep.phase == BilingualPhaseKind.TRANSLATION) "TRANSLATION" else "ORIGINAL"
+            playBilingualSegment(
+                chapterId = chapterId,
+                segmentIndex = segmentIndex,
+                phase = nextPhase,
+                cycleStepIndex = nextStepIdx
+            )
+        } else {
+            val nextIdx = segmentIndex + 1
+            if (nextIdx < currentSegments.size) {
+                playBilingualSegment(
+                    chapterId = chapterId,
+                    segmentIndex = nextIdx,
+                    phase = "ORIGINAL",
+                    cycleStepIndex = 0
+                )
+            } else {
+                finishBilingualPlayback()
+            }
         }
     }
 
@@ -7865,10 +7944,16 @@ class TtsAudiobookManager(context: Context) {
         chapterId: String,
         segmentIndex: Int,
         phase: String,
-        bypassPcmEngines: Boolean = false
+        bypassPcmEngines: Boolean = false,
+        cycleStepIndex: Int = if (phase == "TRANSLATION") 1 else 0
     ) {
         val origSeg = currentSegments.getOrNull(segmentIndex) ?: return
         val transSeg = currentTranslatedSegments.getOrNull(segmentIndex)
+        val hasTranslation = transSeg != null
+        val cycleSteps = resolveBilingualSteps(hasTranslation)
+        val safeStepIndex = cycleStepIndex.coerceIn(0, cycleSteps.lastIndex)
+        bilingualCycleStepIndex = safeStepIndex
+        val activeStep = cycleSteps[safeStepIndex]
 
         requestAudioFocus()
         mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
@@ -7880,7 +7965,12 @@ class TtsAudiobookManager(context: Context) {
         cancelRangeSyncJobs()
         runCatching { tts?.stop() }
 
-        val effectivePhase = if (phase == "TRANSLATION" && transSeg != null) "TRANSLATION" else "ORIGINAL"
+        val effectivePhase = if (activeStep.phase == BilingualPhaseKind.TRANSLATION && transSeg != null) {
+            "TRANSLATION"
+        } else {
+            "ORIGINAL"
+        }
+        val effectiveSpeechRate = resolveEffectiveBilingualSpeechRate(activeStep)
         val progress = if (currentSegments.size <= 1) 0f
         else segmentIndex.toFloat() / currentSegments.size.coerceAtLeast(1)
         val (elSec, totSec, calcRemSec) = computePlaybackClockSec(
@@ -7949,7 +8039,7 @@ class TtsAudiobookManager(context: Context) {
         if (canUseNeuralPcm || canUseOnlinePcm) {
             playbackGeneration++
             val gen = playbackGeneration
-            val speechRate = _state.value.speechRate
+            val speechRate = effectiveSpeechRate
             val pitch = _state.value.pitch
             val spokenText = if (canUseOnlinePcm) {
                 sanitizeOnlineTextWithMapping(spokenMapping).spokenText
@@ -7957,15 +8047,8 @@ class TtsAudiobookManager(context: Context) {
                 spokenMapping.spokenText
             }
             if (!hasSpeakableContent(spokenText)) {
-                if (effectivePhase == "ORIGINAL" && transSeg != null) {
-                    playBilingualSegment(chapterId, segmentIndex, phase = "TRANSLATION")
-                } else {
-                    val nextIdx = segmentIndex + 1
-                    if (nextIdx < currentSegments.size) {
-                        playBilingualSegment(chapterId, nextIdx, phase = "ORIGINAL")
-                    } else {
-                        finishBilingualPlayback()
-                    }
+                scope.launch {
+                    advanceBilingualCycle(chapterId, segmentIndex, gen, activeStep, hasTranslation)
                 }
                 return
             }
@@ -8038,7 +8121,7 @@ class TtsAudiobookManager(context: Context) {
                 if (!isActive || gen != playbackGeneration || !_state.value.isPlaying) return@launch
                 if (pcmBytes == null || pcmBytes.size < 64) {
                     if (tts != null) {
-                        playBilingualSegment(chapterId, segmentIndex, effectivePhase, bypassPcmEngines = true)
+                        playBilingualSegment(chapterId, segmentIndex, effectivePhase, bypassPcmEngines = true, cycleStepIndex = safeStepIndex)
                     } else {
                         _state.update {
                             it.copy(
@@ -8093,7 +8176,7 @@ class TtsAudiobookManager(context: Context) {
                 if (track == null || !isActive || gen != playbackGeneration || !_state.value.isPlaying) {
                     runCatching { track?.release() }
                     if (tts != null && isActive && gen == playbackGeneration && _state.value.isPlaying) {
-                        playBilingualSegment(chapterId, segmentIndex, effectivePhase, bypassPcmEngines = true)
+                        playBilingualSegment(chapterId, segmentIndex, effectivePhase, bypassPcmEngines = true, cycleStepIndex = safeStepIndex)
                     }
                     return@launch
                 }
@@ -8170,16 +8253,7 @@ class TtsAudiobookManager(context: Context) {
                     wordSyncJob.cancel()
                 }
                 if (!isActive || gen != playbackGeneration || !_state.value.isPlaying) return@launch
-                if (effectivePhase == "ORIGINAL" && transSeg != null) {
-                    playBilingualSegment(chapterId, segmentIndex, phase = "TRANSLATION")
-                } else {
-                    val nextIdx = segmentIndex + 1
-                    if (nextIdx < currentSegments.size) {
-                        playBilingualSegment(chapterId, nextIdx, phase = "ORIGINAL")
-                    } else {
-                        finishBilingualPlayback()
-                    }
-                }
+                advanceBilingualCycle(chapterId, segmentIndex, gen, activeStep, hasTranslation)
             }
             return
         }
@@ -8220,6 +8294,7 @@ class TtsAudiobookManager(context: Context) {
             applyAndroidVoiceForRole(engine, isDialogue = origSeg.isDialogue)
         }
 
+        runCatching { engine.setSpeechRate(effectiveSpeechRate) }
         if (effectivePhase == "ORIGINAL") {
             val utteranceId = "bil_orig_${playbackGeneration}_${chapterId}_$segmentIndex"
             utteranceSegments[utteranceId] = origSeg
@@ -8868,16 +8943,12 @@ class TtsAudiobookManager(context: Context) {
                                 } else {
                                     consecutiveSilentLiveCompletions = 0
                                 }
-                                if (currentTranslatedSegments.getOrNull(segIdx) != null) {
-                                    playBilingualSegment(chapterId, segIdx, phase = "TRANSLATION")
-                                } else {
-                                    val nextIdx = segIdx + 1
-                                    if (nextIdx < currentSegments.size) {
-                                        playBilingualSegment(chapterId, nextIdx, phase = "ORIGINAL")
-                                    } else {
-                                        finishBilingualPlayback()
-                                    }
+                                val hasTrans = currentTranslatedSegments.getOrNull(segIdx) != null
+                                val steps = resolveBilingualSteps(hasTrans)
+                                val completedStep = steps.getOrElse(bilingualCycleStepIndex) {
+                                    BilingualCycleStep(BilingualPhaseKind.ORIGINAL, 1.0f, "Original")
                                 }
+                                advanceBilingualCycle(chapterId, segIdx, uttGen, completedStep, hasTrans)
                             }
                         }
                         utteranceId.startsWith("bil_trans_") -> {
@@ -8885,12 +8956,12 @@ class TtsAudiobookManager(context: Context) {
                                 if (uttGen != playbackGeneration || !_state.value.isPlaying) return@launch
                                 cancelLiveStallWatchdog()
                                 fallbackWordJob?.cancel()
-                                val nextIdx = segIdx + 1
-                                if (nextIdx < currentSegments.size) {
-                                    playBilingualSegment(chapterId, nextIdx, phase = "ORIGINAL")
-                                } else {
-                                    finishBilingualPlayback()
+                                val hasTrans = currentTranslatedSegments.getOrNull(segIdx) != null
+                                val steps = resolveBilingualSteps(hasTrans)
+                                val completedStep = steps.getOrElse(bilingualCycleStepIndex) {
+                                    BilingualCycleStep(BilingualPhaseKind.TRANSLATION, 1.0f, "Tradução")
                                 }
+                                advanceBilingualCycle(chapterId, segIdx, uttGen, completedStep, hasTrans)
                             }
                         }
                     }
