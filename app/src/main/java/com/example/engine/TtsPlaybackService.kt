@@ -8,6 +8,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -35,6 +43,10 @@ object TtsNotificationBridge {
     @Volatile var elapsedMs: Long = 0L
     @Volatile var totalMs: Long = 0L
     @Volatile var playbackSpeed: Float = 1.0f
+    @Volatile var coverImagePath: String? = null
+    @Volatile var coverColorHex: String? = null
+    @Volatile var coverSignature: String = ""
+    @Volatile var coverBitmap: Bitmap? = null
     @Volatile var isServiceRunning: Boolean = false
 
     @Volatile var onPlayPause: (() -> Unit)? = null
@@ -57,6 +69,7 @@ object TtsNotificationBridge {
     private var lastSyncExtra: String? = null
     private var lastSyncTotalMs: Long = -1L
     private var lastSyncSpeed: Float = -1f
+    private var lastSyncCoverSignature: String? = null
 
     internal fun shouldDispatchSync(
         playing: Boolean,
@@ -67,7 +80,8 @@ object TtsNotificationBridge {
         chapter: String,
         extra: String,
         totalMs: Long,
-        speed: Float
+        speed: Float,
+        coverSignature: String = this.coverSignature
     ): Boolean =
         lastSyncPlaying != playing ||
             lastSyncBuffering != buffering ||
@@ -77,7 +91,8 @@ object TtsNotificationBridge {
             (chapter.isNotBlank() && lastSyncChapter != chapter) ||
             lastSyncExtra != extra ||
             kotlin.math.abs(lastSyncTotalMs - totalMs) >= 1000L ||
-            kotlin.math.abs(lastSyncSpeed - speed) >= 0.01f
+            kotlin.math.abs(lastSyncSpeed - speed) >= 0.01f ||
+            lastSyncCoverSignature != coverSignature
 
     internal fun computeMediaPlaybackState(
         isPlaying: Boolean,
@@ -138,7 +153,8 @@ object TtsNotificationBridge {
                 chapter = chapter,
                 extra = extra,
                 totalMs = clampedTotal,
-                speed = clampedSpeed
+                speed = clampedSpeed,
+                coverSignature = coverSignature
             )
             val now = SystemClock.elapsedRealtime()
 
@@ -158,6 +174,7 @@ object TtsNotificationBridge {
             lastSyncExtra = extra
             lastSyncTotalMs = clampedTotal
             lastSyncSpeed = clampedSpeed
+            lastSyncCoverSignature = coverSignature
 
             isNotificationEnabled = enabled
             isPlaying = playing
@@ -227,6 +244,7 @@ object TtsNotificationBridge {
             lastSyncPlaying = false
             lastSyncBuffering = false
             lastSyncKeepForeground = false
+            lastSyncCoverSignature = null
             runningService = activeServiceRef?.get()
         }
         if (runningService != null) {
@@ -251,7 +269,10 @@ object TtsNotificationBridge {
 class TtsPlaybackService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var mediaSession: MediaSession? = null
+    @Volatile internal var mediaSession: MediaSession? = null
+        private set
+    @Volatile internal var lastPublishedMediaMetadata: MediaMetadata? = null
+        private set
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastWakeLockAcquireMs: Long = 0L
     @Volatile internal var isInForeground: Boolean = false
@@ -430,6 +451,7 @@ class TtsPlaybackService : Service() {
         val isActiveSession = isPlaying || isBuffering || keepForeground
         syncWakeLock(isActiveSession)
 
+        val artBitmap = resolveNotificationCoverBitmap()
         runCatching {
             mediaSession?.let { session ->
                 val metaBuilder = MediaMetadata.Builder()
@@ -439,7 +461,15 @@ class TtsPlaybackService : Service() {
                 if (TtsNotificationBridge.totalMs > 0L) {
                     metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, TtsNotificationBridge.totalMs)
                 }
-                session.setMetadata(metaBuilder.build())
+                if (artBitmap != null && !artBitmap.isRecycled) {
+                    metaBuilder
+                        .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artBitmap)
+                        .putBitmap(MediaMetadata.METADATA_KEY_ART, artBitmap)
+                        .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, artBitmap)
+                }
+                val builtMetadata = metaBuilder.build()
+                session.setMetadata(builtMetadata)
+                lastPublishedMediaMetadata = builtMetadata
 
                 val actions = PlaybackState.ACTION_PLAY_PAUSE or
                     PlaybackState.ACTION_PLAY or
@@ -695,8 +725,17 @@ class TtsPlaybackService : Service() {
             mediaStyle.setMediaSession(token)
         }
 
+        val largeCover = resolveNotificationCoverBitmap()
+        val accentTint = NotificationArtworkRenderer.parseCoverColor(TtsNotificationBridge.coverColorHex)
+
         return builder
             .setSmallIcon(R.drawable.ic_notification_audio)
+            .apply {
+                if (largeCover != null && !largeCover.isRecycled) {
+                    setLargeIcon(largeCover)
+                }
+            }
+            .setColor(accentTint)
             .setContentTitle(TtsNotificationBridge.bookTitle.ifBlank { "GlowReader" })
             .setContentText(sub)
             .setSubText("GlowReader Áudio")
@@ -712,6 +751,17 @@ class TtsPlaybackService : Service() {
             .setDeleteIntent(stopPending)
             .setStyle(mediaStyle)
             .build()
+    }
+
+    private fun resolveNotificationCoverBitmap(): Bitmap? {
+        val current = TtsNotificationBridge.coverBitmap
+        if (current != null && !current.isRecycled) return current
+        val fallback = NotificationArtworkRenderer.renderMonogramCover(
+            bookTitle = TtsNotificationBridge.bookTitle,
+            coverColorHex = TtsNotificationBridge.coverColorHex
+        )
+        TtsNotificationBridge.coverBitmap = fallback
+        return fallback
     }
 
     private fun actionPendingIntent(action: String, requestCode: Int, foreground: Boolean): PendingIntent {
@@ -741,5 +791,130 @@ class TtsPlaybackService : Service() {
         const val ACTION_NEXT = "com.example.tts.ACTION_NEXT"
         const val ACTION_STOP = "com.example.tts.ACTION_STOP"
         const val ACTION_STOP_SERVICE = "com.example.tts.ACTION_STOP_SERVICE"
+    }
+}
+
+internal object NotificationArtworkRenderer {
+    private const val MAX_ARTWORK_EDGE_PX = 360
+    private const val FALLBACK_ARTWORK_SIZE_PX = 320
+
+    fun parseCoverColor(coverColorHex: String?): Int {
+        val clean = coverColorHex?.trim().orEmpty()
+        if (clean.isBlank()) return Color.rgb(27, 34, 56)
+        return runCatching { Color.parseColor(clean) }.getOrDefault(Color.rgb(27, 34, 56))
+    }
+
+    fun loadCoverArtworkForNotification(
+        bookTitle: String,
+        coverImagePath: String?,
+        coverColorHex: String?
+    ): Bitmap {
+        val decoded = if (!coverImagePath.isNullOrBlank()) {
+            SafeBitmapDecoder.decodeSampledBitmapFromFile(
+                path = coverImagePath,
+                maxWidth = MAX_ARTWORK_EDGE_PX,
+                maxHeight = MAX_ARTWORK_EDGE_PX
+            )?.let { constrainBitmapEdge(it, MAX_ARTWORK_EDGE_PX) }
+        } else {
+            null
+        }
+        return decoded ?: renderMonogramCover(bookTitle = bookTitle, coverColorHex = coverColorHex)
+    }
+
+    fun constrainBitmapEdge(bitmap: Bitmap, maxEdgePx: Int = MAX_ARTWORK_EDGE_PX): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= maxEdgePx && h <= maxEdgePx) return bitmap
+        val scale = minOf(maxEdgePx.toFloat() / w.coerceAtLeast(1), maxEdgePx.toFloat() / h.coerceAtLeast(1))
+        val targetW = (w * scale).toInt().coerceIn(1, maxEdgePx)
+        val targetH = (h * scale).toInt().coerceIn(1, maxEdgePx)
+        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    }
+
+    fun renderMonogramCover(
+        bookTitle: String,
+        coverColorHex: String?,
+        sizePx: Int = FALLBACK_ARTWORK_SIZE_PX
+    ): Bitmap {
+        val safeSize = sizePx.coerceIn(128, MAX_ARTWORK_EDGE_PX)
+        val bmp = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val baseColor = parseCoverColor(coverColorHex)
+        bmp.eraseColor(baseColor)
+        val deepColor = Color.rgb(11, 15, 26)
+        val midColor = Color.argb(
+            235,
+            (Color.red(baseColor) * 0.78f).toInt(),
+            (Color.green(baseColor) * 0.78f).toInt(),
+            (Color.blue(baseColor) * 0.85f).toInt()
+        )
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                safeSize.toFloat(),
+                safeSize.toFloat(),
+                intArrayOf(baseColor, midColor, deepColor),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, safeSize.toFloat(), safeSize.toFloat(), bgPaint)
+
+        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                safeSize * 0.78f,
+                safeSize * 0.2f,
+                safeSize * 0.7f,
+                Color.argb(56, 255, 255, 255),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, safeSize.toFloat(), safeSize.toFloat(), sheenPaint)
+
+        val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(40, 255, 255, 255)
+            strokeWidth = safeSize * 0.012f
+        }
+        val spineX = safeSize * 0.09f
+        canvas.drawLine(spineX, 0f, spineX, safeSize.toFloat(), spinePaint)
+
+        val cx = safeSize * 0.52f
+        val cy = safeSize * 0.5f
+        val emblemRadius = safeSize * 0.25f
+
+        val fillCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(26, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(cx, cy, emblemRadius, fillCirclePaint)
+
+        val strokeCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(84, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = safeSize * 0.01f
+        }
+        canvas.drawCircle(cx, cy, emblemRadius, strokeCirclePaint)
+
+        val initials = bookTitle.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .joinToString("")
+            .ifBlank { "GL" }
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 248, 250, 252)
+            textAlign = Paint.Align.CENTER
+            textSize = safeSize * 0.21f
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        }
+        val baselineY = cy - ((textPaint.descent() + textPaint.ascent()) / 2f)
+        canvas.drawText(initials, cx, baselineY, textPaint)
+
+        return bmp
     }
 }

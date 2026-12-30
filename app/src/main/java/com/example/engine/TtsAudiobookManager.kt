@@ -723,6 +723,10 @@ class TtsAudiobookManager(context: Context) {
     private var notificationEnabled: Boolean = true
     private var currentBookTitle: String = "GlowReader"
     private var currentChapterTitle: String = ""
+    private var currentCoverImagePath: String? = null
+    private var currentCoverColorHex: String? = null
+    private var currentCoverSignature: String = ""
+    private var coverArtLoadJob: Job? = null
 
     @Volatile private var hasRequestedEngineInit: Boolean = false
 
@@ -2754,10 +2758,53 @@ class TtsAudiobookManager(context: Context) {
         DownloadNotificationBridge.refreshPreloadNotificationIfActive(context)
     }
 
-    fun updateNotificationMetadata(bookTitle: String, chapterTitle: String) {
+    fun updateNotificationMetadata(
+        bookTitle: String,
+        chapterTitle: String,
+        coverImagePath: String? = null,
+        coverColorHex: String? = null,
+        preserveCoverIfUnspecified: Boolean = false
+    ) {
         if (bookTitle.isNotBlank()) currentBookTitle = bookTitle
         if (chapterTitle.isNotBlank()) currentChapterTitle = chapterTitle
-        if (_state.value.isPlaying || isExternalPlaybackPending) {
+        if (!preserveCoverIfUnspecified) {
+            currentCoverImagePath = coverImagePath?.takeIf { it.isNotBlank() }
+            currentCoverColorHex = coverColorHex?.takeIf { it.isNotBlank() }
+        }
+        val sig = "${currentCoverImagePath.orEmpty()}|${currentCoverColorHex.orEmpty()}|$currentBookTitle"
+        if (sig != currentCoverSignature) {
+            currentCoverSignature = sig
+            TtsNotificationBridge.coverImagePath = currentCoverImagePath
+            TtsNotificationBridge.coverColorHex = currentCoverColorHex
+            TtsNotificationBridge.coverSignature = sig
+            // Immediately replace stale cover artwork with quick monogram fallback for the new book,
+            // then asynchronously swap in the decoded file cover if one exists.
+            TtsNotificationBridge.coverBitmap = NotificationArtworkRenderer.renderMonogramCover(
+                bookTitle = currentBookTitle,
+                coverColorHex = currentCoverColorHex
+            )
+            coverArtLoadJob?.cancel()
+            val targetPath = currentCoverImagePath
+            val targetHex = currentCoverColorHex
+            val targetTitle = currentBookTitle
+            if (!targetPath.isNullOrBlank()) {
+                coverArtLoadJob = scope.launch(Dispatchers.IO) {
+                    val bmp = NotificationArtworkRenderer.loadCoverArtworkForNotification(
+                        bookTitle = targetTitle,
+                        coverImagePath = targetPath,
+                        coverColorHex = targetHex
+                    )
+                    if (isActive && currentCoverSignature == sig) {
+                        TtsNotificationBridge.coverBitmap = bmp
+                        TtsNotificationBridge.coverSignature = "$sig|decoded"
+                        if (_state.value.isPlaying || _state.value.isBuffering || isExternalPlaybackPending || TtsNotificationBridge.hasShownSessionNotification) {
+                            syncNotificationState(forceNotify = true)
+                        }
+                    }
+                }
+            }
+        }
+        if (_state.value.isPlaying || _state.value.isBuffering || isExternalPlaybackPending || TtsNotificationBridge.hasShownSessionNotification) {
             syncNotificationState()
         }
     }

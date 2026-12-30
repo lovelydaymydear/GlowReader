@@ -1057,7 +1057,12 @@ class LuminaViewModel(
                     } else {
                         null
                     } ?: chapters.firstOrNull { it.chapterIndex == book?.currentChapterIndex }
-                    ttsManager.updateNotificationMetadata(book?.title ?: "GlowReader", targetChapter?.title.orEmpty())
+                    ttsManager.updateNotificationMetadata(
+                        bookTitle = book?.title ?: "GlowReader",
+                        chapterTitle = targetChapter?.title.orEmpty(),
+                        coverImagePath = book?.coverImagePath,
+                        coverColorHex = book?.coverColorHex
+                    )
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
                     Log.w(TAG, "Failed to update TTS notification metadata", err)
@@ -3444,7 +3449,12 @@ class LuminaViewModel(
             }
         }.trim()
 
-        ttsManager.updateNotificationMetadata(book.title, "${chapter.title} • Figura")
+        ttsManager.updateNotificationMetadata(
+            bookTitle = book.title,
+            chapterTitle = "${chapter.title} • Figura",
+            coverImagePath = book.coverImagePath,
+            coverColorHex = book.coverColorHex
+        )
         ttsManager.speakMediaBlockDescription(
             chapterId = chapter.id,
             descriptionText = spokenText.ifBlank { "Figura do capítulo" },
@@ -4636,7 +4646,12 @@ class LuminaViewModel(
             ?: return
         val mode = preferences.value.audioNarrationMode
         val targetLang = preferences.value.translationTargetLang
-        ttsManager.updateNotificationMetadata(book.title, chapter.title)
+        ttsManager.updateNotificationMetadata(
+            bookTitle = book.title,
+            chapterTitle = chapter.title,
+            coverImagePath = book.coverImagePath,
+            coverColorHex = book.coverColorHex
+        )
 
         val onChapterDone: () -> Unit = {
             val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
