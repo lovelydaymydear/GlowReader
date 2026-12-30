@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
@@ -48,7 +49,6 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -137,7 +137,7 @@ fun ReadingHistoryAndCalendarScreen(
     onUpdateAnnualGoalBooks: (Int) -> Unit = {},
     onExportLocalBackup: () -> Unit = {},
     onImportLocalBackup: () -> Unit = {},
-    onOpenAppMenu: () -> Unit = {}
+    onBack: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
@@ -291,9 +291,20 @@ fun ReadingHistoryAndCalendarScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("agenda_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Voltar à Biblioteca",
+                        tint = theme.onSurface
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Agenda e Histórico",
@@ -305,16 +316,6 @@ fun ReadingHistoryAndCalendarScreen(
                         text = "Acompanhe ritmo, calendário, metas e lembretes",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = onOpenAppMenu,
-                    modifier = Modifier.testTag("open_app_menu_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Abrir menu de navegação",
-                        tint = theme.onSurface
                     )
                 }
                 IconButton(

@@ -1355,7 +1355,7 @@ private fun LuminaMainShell(
                                         onCyclePatternChange = viewModel::setLanguageBilingualCyclePattern,
                                         onSentenceRepeatCountChange = viewModel::setLanguageSentenceRepeatCount,
                                         onOpenReader = { currentTab = AppTab.READER },
-                                        onOpenAppMenu = openAppMenu
+                                        onBack = { currentTab = AppTab.LIBRARY }
                                     )
                                 }
 
@@ -1379,7 +1379,7 @@ private fun LuminaMainShell(
                                         onDeleteHighlight = { id -> viewModel.deleteHighlight(id) },
                                         onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
                                         onExportNotes = triggerNotesExport,
-                                        onOpenAppMenu = openAppMenu
+                                        onBack = { currentTab = AppTab.LIBRARY }
                                     )
                                 }
 
@@ -1414,7 +1414,7 @@ private fun LuminaMainShell(
                                         onImportLocalBackup = {
                                             importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                         },
-                                        onOpenAppMenu = openAppMenu
+                                        onBack = { currentTab = AppTab.LIBRARY }
                                     )
                                 }
 
@@ -1464,7 +1464,7 @@ private fun LuminaMainShell(
                                         onImportJsonBackup = {
                                             importLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                         },
-                                        onOpenAppMenu = openAppMenu
+                                        onBack = { currentTab = AppTab.LIBRARY }
                                     )
                                 }
                             }
@@ -1616,7 +1616,7 @@ private fun LuminaMainShell(
     if (effectiveMenuStyle == AppTabPosition.SIDE_DRAWER) {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = currentTab != AppTab.READER && !isTtsFocusLockActive && !isAudiobookFullActive,
+            gesturesEnabled = currentTab == AppTab.LIBRARY && !isTtsFocusLockActive && !isAudiobookFullActive,
             drawerContent = {
                 SideDrawerAppMenuContent(
                     currentTab = currentTab,
@@ -3069,7 +3069,7 @@ private fun SettingsTabHost(
     onOpenWebDavSync: () -> Unit = {},
     onExportJsonBackup: () -> Unit = {},
     onImportJsonBackup: () -> Unit = {},
-    onOpenAppMenu: () -> Unit = {}
+    onBack: () -> Unit = {}
 ) {
     val totalOfflineAudioBytes by viewModel.totalOfflineAudioBytes.collectAsStateWithLifecycle()
     val lastBackupInfo by viewModel.lastBackupInfo.collectAsStateWithLifecycle()
@@ -3200,6 +3200,6 @@ private fun SettingsTabHost(
         onOpenWebDavSync = onOpenWebDavSync,
         onExportJsonBackup = onExportJsonBackup,
         onImportJsonBackup = onImportJsonBackup,
-        onOpenAppMenu = onOpenAppMenu
+        onBack = onBack
     )
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.IosShare
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -115,7 +115,7 @@ fun NotesAndBookmarksScreen(
     onDeleteHighlight: (id: String) -> Unit,
     onDeleteBookmark: (id: String) -> Unit,
     onExportNotes: (List<HighlightEntity>, List<BookmarkEntity>, NotesExportFormat) -> Unit = { _, _, _ -> },
-    onOpenAppMenu: () -> Unit = {}
+    onBack: () -> Unit = {}
 ) {
     var selectedSegment by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -171,9 +171,20 @@ fun NotesAndBookmarksScreen(
         ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("notes_back_btn")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Voltar à Biblioteca",
+                    tint = theme.onSurface,
+                    modifier = Modifier.size(scaledIconSize(22.dp))
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -193,17 +204,6 @@ fun NotesAndBookmarksScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                IconButton(
-                    onClick = onOpenAppMenu,
-                    modifier = Modifier.testTag("open_app_menu_btn")
-                ) {
-                    Icon(
-                        Icons.Rounded.Menu,
-                        contentDescription = "Abrir menu de navegação",
-                        tint = theme.onSurface,
-                        modifier = Modifier.size(scaledIconSize(22.dp))
-                    )
-                }
                 IconButton(
                     onClick = onOpenVoiceSynthesis,
                     modifier = Modifier.testTag("notes_voice_synthesis_btn")

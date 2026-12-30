@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
@@ -122,7 +122,7 @@ fun LanguageStudioScreen(
     onCyclePatternChange: (String) -> Unit,
     onSentenceRepeatCountChange: (Int) -> Unit,
     onOpenReader: () -> Unit,
-    onOpenAppMenu: () -> Unit = {}
+    onBack: () -> Unit = {}
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
@@ -172,9 +172,19 @@ fun LanguageStudioScreen(
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("languages_back_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Voltar à Biblioteca",
+                                tint = theme.onSurface
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Estúdio de Idiomas",
@@ -186,16 +196,6 @@ fun LanguageStudioScreen(
                                 text = "Flashcards, vocabulário, escuta ativa e gramática",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = theme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenAppMenu,
-                            modifier = Modifier.testTag("open_app_menu_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Menu,
-                                contentDescription = "Abrir menu de navegação",
-                                tint = theme.onSurface
                             )
                         }
                     }
