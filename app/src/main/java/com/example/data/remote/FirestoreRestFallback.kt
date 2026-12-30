@@ -600,5 +600,15 @@ internal class FirestoreRestFallback(
             createdAt = fields.optFirestoreTimestamp("createdAt"),
             updatedAt = fields.optFirestoreTimestamp("updatedAt")
         )
+
+        internal fun RestFirestoreDoc.toCloudAppSettings(): CloudAppSettings = CloudAppSettings(
+            id = id,
+            userId = fields.optFirestoreString("userId").orEmpty(),
+            payloadJson = fields.optFirestoreString("payloadJson").orEmpty(),
+            schemaVersion = fields.optFirestoreLong("schemaVersion", 1L),
+            clientUpdatedAtMillis = fields.optFirestoreLong("clientUpdatedAtMillis", 0L),
+            createdAt = fields.optFirestoreTimestamp("createdAt"),
+            updatedAt = fields.optFirestoreTimestamp("updatedAt")
+        )
     }
 }

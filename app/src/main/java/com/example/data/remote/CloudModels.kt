@@ -112,3 +112,14 @@ data class CloudReadingReminder(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class CloudAppSettings(
+    @DocumentId val id: String = "default",
+    val userId: String = "",
+    val payloadJson: String = "",
+    val schemaVersion: Long = 1L,
+    val clientUpdatedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

@@ -18,6 +18,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -52,6 +55,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -111,6 +115,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.minimumInteractiveComponentSize
 import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
@@ -174,14 +180,15 @@ import kotlinx.coroutines.launch
 
 private enum class AppTab(
     val label: String,
-    val testTag: String
+    val testTag: String,
+    val shortLabel: String = label
 ) {
-    LIBRARY("Livros", "tab_library"),
-    READER("Leitor", "tab_reader"),
-    LANGUAGES("Idiomas", "tab_languages"),
-    NOTES("Notas", "tab_notes"),
-    HISTORY("Agenda", "tab_history"),
-    SETTINGS("Ajustes", "tab_settings");
+    LIBRARY("Livros", "tab_library", "Livros"),
+    READER("Leitor", "tab_reader", "Ler"),
+    LANGUAGES("Idiomas", "tab_languages", "Idiomas"),
+    NOTES("Notas", "tab_notes", "Notas"),
+    HISTORY("Agenda", "tab_history", "Agenda"),
+    SETTINGS("Ajustes", "tab_settings", "Ajustes");
 
     fun icon(selected: Boolean, iconSet: AppNavIconSet): ImageVector {
         if (this == LANGUAGES) {
@@ -1855,16 +1862,16 @@ private fun FloatingCapsuleAppBar(
     val layoutProfile = LocalLayoutProfile.current
     val isRetro = layoutProfile.style == ReaderLayoutStyle.RETRO_BOOKSHOP
     val barShape = if (isRetro) {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 20.dp)
+        RoundedCornerShape(topStart = 18.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 18.dp)
     } else {
-        RoundedCornerShape(30.dp)
+        RoundedCornerShape(26.dp)
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .pointerInput(Unit) {
                 detectVerticalDragGestures { _, dragAmount ->
                     if (dragAmount > 14f) onCollapseNav()
@@ -1875,67 +1882,70 @@ private fun FloatingCapsuleAppBar(
         Surface(
             color = theme.glassSurfaceStrong,
             shape = barShape,
-            border = BorderStroke(1.2.dp, theme.glowPrimary.copy(alpha = 0.55f)),
-            shadowElevation = 14.dp,
+            border = BorderStroke(1.dp, theme.glowPrimary.copy(alpha = 0.48f)),
+            shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(14.dp, barShape, spotColor = theme.glowPrimary)
+                .height(52.dp)
+                .shadow(10.dp, barShape, spotColor = theme.glowPrimary)
                 .testTag("floating_capsule_app_bar")
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .fillMaxSize()
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AppTab.entries.forEach { tab ->
                     val selected = currentTab == tab
                     val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                    Surface(
-                        onClick = { onSelectTab(tab) },
-                        color = if (selected) theme.primary.copy(alpha = 0.22f) else Color.Transparent,
-                        shape = if (isRetro) RoundedCornerShape(12.dp) else CircleShape,
-                        border = if (selected) BorderStroke(1.dp, theme.primary.copy(alpha = 0.5f)) else null,
+                    val itemShape = if (isRetro) RoundedCornerShape(12.dp) else CircleShape
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(if (selected) 1.85f else 1f)
+                            .fillMaxHeight()
+                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                            .clip(itemShape)
+                            .background(if (selected) theme.primary.copy(alpha = 0.20f) else Color.Transparent)
+                            .then(
+                                if (selected) Modifier.border(
+                                    0.8.dp,
+                                    theme.primary.copy(alpha = 0.45f),
+                                    itemShape
+                                ) else Modifier
+                            )
+                            .clickable { onSelectTab(tab) }
                             .testTag(tab.testTag)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp)
                         ) {
                             Icon(
                                 imageVector = iconVec,
                                 contentDescription = tab.label,
                                 tint = if (selected) theme.primary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(21.dp))
+                                modifier = Modifier.size(scaledIconSize(20.dp))
                             )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (selected) theme.primary else theme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (selected) {
+                                Text(
+                                    text = tab.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.2).sp
+                                    ),
+                                    color = theme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-                }
-                IconButton(
-                    onClick = onCollapseNav,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("collapse_app_nav_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Ocultar abas",
-                        tint = theme.onSurfaceVariant,
-                        modifier = Modifier.size(scaledIconSize(20.dp))
-                    )
                 }
             }
         }
@@ -1953,9 +1963,9 @@ private fun TopAppTabNavigationBar(
     val isZen = layoutProfile.style == ReaderLayoutStyle.ZEN_TOP_TABS
 
     Surface(
-        color = if (isZen) theme.background.copy(alpha = 0.92f) else theme.glassSurfaceStrong,
-        border = if (isZen) null else BorderStroke(0.8.dp, theme.glassBorder),
-        shape = if (isZen) RoundedCornerShape(0.dp) else RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+        color = if (isZen) theme.background.copy(alpha = 0.94f) else theme.glassSurfaceStrong,
+        border = if (isZen) null else BorderStroke(0.6.dp, theme.glassBorder),
+        shape = RoundedCornerShape(0.dp),
         modifier = Modifier
             .fillMaxWidth()
             .pointerInput(Unit) {
@@ -1969,41 +1979,44 @@ private fun TopAppTabNavigationBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                        Surface(
-                            onClick = { onSelectTab(tab) },
-                            color = when {
-                                isZen -> Color.Transparent
-                                selected -> theme.primary
-                                else -> theme.surfaceVariant.copy(alpha = 0.55f)
-                            },
-                            shape = if (isZen) CircleShape else RoundedCornerShape(14.dp),
-                            border = when {
-                                isZen && selected -> BorderStroke(1.dp, theme.primary.copy(alpha = 0.55f))
-                                !isZen && !selected -> BorderStroke(0.8.dp, theme.glassBorder)
-                                else -> null
-                            },
-                            modifier = Modifier.testTag(tab.testTag)
+                AppTab.entries.forEach { tab ->
+                    val selected = currentTab == tab
+                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(if (selected) 1.85f else 1f)
+                            .fillMaxHeight()
+                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                            .padding(vertical = 5.dp)
+                            .clip(if (isZen) RoundedCornerShape(10.dp) else CircleShape)
+                            .background(
+                                when {
+                                    isZen && selected -> theme.primary.copy(alpha = 0.14f)
+                                    !isZen && selected -> theme.primary
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .clickable { onSelectTab(tab) }
+                            .testTag(tab.testTag)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             ) {
                                 Icon(
                                     imageVector = iconVec,
@@ -2015,48 +2028,39 @@ private fun TopAppTabNavigationBar(
                                     },
                                     modifier = Modifier.size(scaledIconSize(18.dp))
                                 )
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = when {
-                                        isZen && selected -> theme.primary
-                                        !isZen && selected -> theme.onPrimary
-                                        else -> theme.onSurfaceVariant
-                                    },
-                                    maxLines = 1
-                                )
-                                if (isZen && selected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(theme.primary)
+                                if (selected) {
+                                    Text(
+                                        text = tab.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.2).sp
+                                        ),
+                                        color = if (isZen) theme.primary else theme.onPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
                     }
                 }
-                IconButton(
-                    onClick = onCollapseNav,
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("collapse_app_nav_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "Ocultar abas",
-                        tint = theme.onSurfaceVariant,
-                        modifier = Modifier.size(scaledIconSize(20.dp))
-                    )
-                }
+                        .size(width = 28.dp, height = 2.5.dp)
+                        .clip(CircleShape)
+                        .background(theme.onSurfaceVariant.copy(alpha = 0.25f))
+                )
             }
-            if (isZen) {
-                Spacer(modifier = Modifier.height(6.dp))
-                HorizontalDivider(color = theme.outline.copy(alpha = 0.22f))
-            }
+            HorizontalDivider(color = theme.outline.copy(alpha = if (isZen) 0.22f else 0.16f))
         }
     }
 }
@@ -2073,7 +2077,7 @@ private fun CompactSideAppRail(
     Surface(
         color = theme.glassSurfaceStrong,
         modifier = Modifier
-            .width(68.dp)
+            .width(56.dp)
             .fillMaxHeight()
             .pointerInput(Unit) {
                 detectHorizontalDragGestures { _, dragAmount ->
@@ -2089,60 +2093,56 @@ private fun CompactSideAppRail(
                     .fillMaxHeight()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(vertical = 12.dp, horizontal = 5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AppTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (selected) theme.primary.copy(alpha = 0.20f) else Color.Transparent)
-                            .clickable { onSelectTab(tab) }
-                            .padding(vertical = 10.dp, horizontal = 2.dp)
-                            .testTag(tab.testTag),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = currentTab == tab
+                        val iconVec = tab.icon(selected, layoutProfile.appIcons)
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(scaledIconSize(34.dp))
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) theme.primary else theme.surfaceVariant.copy(alpha = 0.55f)),
-                            contentAlignment = Alignment.Center
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectTab(tab) }
+                                .testTag(tab.testTag)
                         ) {
-                            Icon(
-                                imageVector = iconVec,
-                                contentDescription = tab.label,
-                                tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
-                                modifier = Modifier.size(scaledIconSize(19.dp))
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(width = 38.dp, height = 32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (selected) theme.primary
+                                        else Color.Transparent
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = iconVec,
+                                    contentDescription = tab.label,
+                                    tint = if (selected) theme.onPrimary else theme.onSurfaceVariant,
+                                    modifier = Modifier.size(scaledIconSize(20.dp))
+                                )
+                            }
                         }
-                        Text(
-                            text = if (tab == AppTab.SETTINGS) "Config." else tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            ),
-                            color = if (selected) theme.primary else theme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = onCollapseNav,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("collapse_app_nav_btn")
+                    modifier = Modifier.testTag("collapse_app_nav_btn")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Ocultar abas",
-                        tint = theme.onSurfaceVariant
+                        tint = theme.onSurfaceVariant,
+                        modifier = Modifier.size(scaledIconSize(20.dp))
                     )
                 }
             }
@@ -2159,67 +2159,99 @@ private fun BottomMainNavigationBar(
 ) {
     val theme = LocalReaderTheme.current
     val layoutProfile = LocalLayoutProfile.current
-    Column(
-        modifier = Modifier.pointerInput(Unit) {
-            detectVerticalDragGestures { _, dragAmount ->
-                if (dragAmount > 16f) onCollapseNav()
+    val isIconOnly = layoutProfile.style == ReaderLayoutStyle.COMPACT_FOCUS
+    val isEditorial = layoutProfile.style == ReaderLayoutStyle.EDITORIAL
+
+    Surface(
+        color = if (isEditorial) theme.surface else theme.glassSurfaceStrong,
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { _, dragAmount ->
+                    if (dragAmount > 14f) onCollapseNav()
+                }
             }
-        }
     ) {
-        HorizontalDivider(
-            color = if (layoutProfile.style == ReaderLayoutStyle.EDITORIAL) {
-                theme.outline.copy(alpha = 0.35f)
-            } else {
-                theme.glassBorder
-            }
-        )
-        NavigationBar(
-            containerColor = if (layoutProfile.style == ReaderLayoutStyle.EDITORIAL) {
-                theme.surface
-            } else {
-                theme.glassSurfaceStrong
-            },
-            tonalElevation = 0.dp
-        ) {
-            AppTab.entries.forEach { tab ->
-                val selected = currentTab == tab
-                val iconVec = tab.icon(selected, layoutProfile.appIcons)
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { onSelectTab(tab) },
-                    icon = {
-                        Icon(
-                            imageVector = iconVec,
-                            contentDescription = tab.label,
-                            modifier = Modifier.size(scaledIconSize(24.dp))
-                        )
-                    },
-                    label = if (layoutProfile.style == ReaderLayoutStyle.COMPACT_FOCUS) null else ({
-                        Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }),
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = theme.primary,
-                        selectedTextColor = theme.primary,
-                        indicatorColor = theme.primary.copy(alpha = 0.16f),
-                        unselectedIconColor = theme.onSurfaceVariant,
-                        unselectedTextColor = theme.onSurfaceVariant
-                    ),
-                    modifier = Modifier.testTag(tab.testTag)
-                )
-            }
-            IconButton(
-                onClick = onCollapseNav,
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(
+                color = if (isEditorial) {
+                    theme.outline.copy(alpha = 0.30f)
+                } else {
+                    theme.glassBorder
+                }
+            )
+            // Subtle drag/tap handle to hide tabs without wasting a horizontal slot.
+            Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .align(Alignment.CenterVertically)
-                    .testTag("collapse_app_nav_btn")
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clickable(onClick = onCollapseNav)
+                    .testTag("collapse_app_nav_btn"),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Ocultar abas",
-                    tint = theme.onSurfaceVariant,
-                    modifier = Modifier.size(scaledIconSize(20.dp))
+                Box(
+                    modifier = Modifier
+                        .size(width = 30.dp, height = 3.dp)
+                        .clip(CircleShape)
+                        .background(theme.onSurfaceVariant.copy(alpha = 0.28f))
                 )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isIconOnly) 48.dp else 52.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppTab.entries.forEach { tab ->
+                    val selected = currentTab == tab
+                    val iconVec = tab.icon(selected, layoutProfile.appIcons)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectTab(tab) }
+                            .testTag(tab.testTag)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(width = 38.dp, height = 26.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) theme.primary.copy(alpha = 0.18f)
+                                    else Color.Transparent
+                                )
+                        ) {
+                            Icon(
+                                imageVector = iconVec,
+                                contentDescription = tab.label,
+                                tint = if (selected) theme.primary else theme.onSurfaceVariant,
+                                modifier = Modifier.size(scaledIconSize(20.dp))
+                            )
+                        }
+                        if (!isIconOnly) {
+                            Spacer(modifier = Modifier.height(1.dp))
+                            Text(
+                                text = tab.shortLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    letterSpacing = (-0.25).sp
+                                ),
+                                color = if (selected) theme.primary else theme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -3131,6 +3163,7 @@ private fun SettingsTabHost(
         onCloudSyncProgressChange = { enabled -> viewModel.setCloudSyncProgressEnabled(enabled) },
         onCloudSyncHighlightsChange = { enabled -> viewModel.setCloudSyncHighlightsEnabled(enabled) },
         onCloudSyncHistoryChange = { enabled -> viewModel.setCloudSyncHistoryEnabled(enabled) },
+        onCloudSyncSettingsChange = { enabled -> viewModel.setCloudSyncSettingsEnabled(enabled) },
         onSignInClick = onRequestSignIn,
         onSignOut = onSignOut,
         onDeleteAccount = onDeleteAccount,

@@ -41,10 +41,11 @@ data class LocalBackupPayload(
     val reminders: List<ReadingReminderEntity> = emptyList(),
     val highlights: List<HighlightEntity> = emptyList(),
     val bookmarks: List<BookmarkEntity> = emptyList(),
-    val goalSettings: LocalBackupGoalSettings? = null
+    val goalSettings: LocalBackupGoalSettings? = null,
+    val appSettingsJson: String? = null
 ) {
     companion object {
-        const val CURRENT_VERSION = 2
+        const val CURRENT_VERSION = 3
     }
 }
 
@@ -118,6 +119,12 @@ object LocalBackupEngine {
             local.goalSettings ?: remote.goalSettings
         }
 
+        val mergedAppSettings = if (remote.exportedAtMillis >= local.exportedAtMillis) {
+            remote.appSettingsJson?.takeIf { it.isNotBlank() } ?: local.appSettingsJson?.takeIf { it.isNotBlank() }
+        } else {
+            local.appSettingsJson?.takeIf { it.isNotBlank() } ?: remote.appSettingsJson?.takeIf { it.isNotBlank() }
+        }
+
         return LocalBackupPayload(
             version = LocalBackupPayload.CURRENT_VERSION,
             exportedAtMillis = maxOf(System.currentTimeMillis(), local.exportedAtMillis, remote.exportedAtMillis),
@@ -127,7 +134,8 @@ object LocalBackupEngine {
             reminders = remindersById.values.toList(),
             highlights = highlightsById.values.toList(),
             bookmarks = bookmarksById.values.toList(),
-            goalSettings = mergedGoals
+            goalSettings = mergedGoals,
+            appSettingsJson = mergedAppSettings
         )
     }
 
@@ -149,6 +157,12 @@ object LocalBackupEngine {
                     put("annualGoalBooks", g.annualGoalBooks.coerceIn(1, 365))
                 }
             )
+        }
+
+        payload.appSettingsJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { JSONObject(raw) }.getOrNull()?.let { obj ->
+                root.put("appSettings", obj)
+            }
         }
 
         val booksArr = JSONArray()
@@ -447,6 +461,8 @@ object LocalBackupEngine {
             }
         }
 
+        val appSettingsJson = root.optJSONObject("appSettings")?.toString()?.takeIf { it.length in 2..65536 }
+
         LocalBackupPayload(
             version = version,
             exportedAtMillis = root.optLong("exportedAtMillis", System.currentTimeMillis()),
@@ -456,7 +472,8 @@ object LocalBackupEngine {
             reminders = reminders,
             highlights = highlights,
             bookmarks = bookmarks,
-            goalSettings = goalSettings
+            goalSettings = goalSettings,
+            appSettingsJson = appSettingsJson
         )
     }
 }

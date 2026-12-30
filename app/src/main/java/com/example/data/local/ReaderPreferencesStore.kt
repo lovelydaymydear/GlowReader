@@ -439,6 +439,7 @@ data class ReaderPreferences(
     val cloudSyncProgressEnabled: Boolean = true,
     val cloudSyncHighlightsEnabled: Boolean = true,
     val cloudSyncHistoryEnabled: Boolean = true,
+    val cloudSyncSettingsEnabled: Boolean = true,
     val readingDailyGoalMinutes: Int = 20,
     val readingDailyGoalChapters: Int = 1,
     val readingGoalUnit: String = "MINUTES",
@@ -559,6 +560,7 @@ class ReaderPreferencesStore(private val context: Context) {
         val CLOUD_SYNC_PROGRESS_ENABLED = booleanPreferencesKey("cloud_sync_progress_enabled")
         val CLOUD_SYNC_HIGHLIGHTS_ENABLED = booleanPreferencesKey("cloud_sync_highlights_enabled")
         val CLOUD_SYNC_HISTORY_ENABLED = booleanPreferencesKey("cloud_sync_history_enabled")
+        val CLOUD_SYNC_SETTINGS_ENABLED = booleanPreferencesKey("cloud_sync_settings_enabled")
         val READING_DAILY_GOAL_MINUTES = intPreferencesKey("reading_daily_goal_minutes")
         val READING_DAILY_GOAL_CHAPTERS = intPreferencesKey("reading_daily_goal_chapters")
         val READING_GOAL_UNIT = stringPreferencesKey("reading_goal_unit")
@@ -893,6 +895,7 @@ class ReaderPreferencesStore(private val context: Context) {
             cloudSyncProgressEnabled = prefs[Keys.CLOUD_SYNC_PROGRESS_ENABLED] ?: true,
             cloudSyncHighlightsEnabled = prefs[Keys.CLOUD_SYNC_HIGHLIGHTS_ENABLED] ?: true,
             cloudSyncHistoryEnabled = prefs[Keys.CLOUD_SYNC_HISTORY_ENABLED] ?: true,
+            cloudSyncSettingsEnabled = prefs[Keys.CLOUD_SYNC_SETTINGS_ENABLED] ?: true,
             readingDailyGoalMinutes = (prefs[Keys.READING_DAILY_GOAL_MINUTES] ?: 20).coerceIn(5, 360),
             readingDailyGoalChapters = (prefs[Keys.READING_DAILY_GOAL_CHAPTERS] ?: 1).coerceIn(1, 30),
             readingGoalUnit = prefs[Keys.READING_GOAL_UNIT]?.takeIf { it == "CHAPTERS" } ?: "MINUTES",
@@ -1492,6 +1495,186 @@ class ReaderPreferencesStore(private val context: Context) {
 
     suspend fun setCloudSyncHistoryEnabled(enabled: Boolean) {
         context.readerDataStore.edit { it[Keys.CLOUD_SYNC_HISTORY_ENABLED] = enabled }
+    }
+
+    suspend fun setCloudSyncSettingsEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { it[Keys.CLOUD_SYNC_SETTINGS_ENABLED] = enabled }
+    }
+
+    fun exportSettingsJson(prefs: ReaderPreferences): String = SettingsBackupCodec.encode(prefs)
+
+    suspend fun importSettingsJson(rawJson: String): Boolean {
+        val obj = SettingsBackupCodec.parse(rawJson) ?: return false
+        context.readerDataStore.edit { p ->
+            SettingsBackupCodec.safeEnumName(obj, "themeMode", SettingsBackupCodec.themeModeNames)?.let { p[Keys.THEME_MODE] = it }
+            SettingsBackupCodec.safeEnumName(obj, "accentColor", SettingsBackupCodec.accentColorNames)?.let { p[Keys.ACCENT_COLOR] = it }
+            SettingsBackupCodec.safeEnumName(obj, "readerLayoutStyle", SettingsBackupCodec.layoutStyleNames)?.let { p[Keys.READER_LAYOUT_STYLE] = it }
+            SettingsBackupCodec.safeEnumName(obj, "appTabPosition", SettingsBackupCodec.tabPositionNames)?.let { p[Keys.APP_TAB_POSITION] = it }
+            SettingsBackupCodec.safeEnumName(obj, "appIconPack", SettingsBackupCodec.iconPackNames)?.let { p[Keys.APP_ICON_PACK] = it }
+            SettingsBackupCodec.safeEnumName(obj, "playerVisualStyle", SettingsBackupCodec.playerStyleNames)?.let { p[Keys.PLAYER_VISUAL_STYLE] = it }
+            SettingsBackupCodec.safeEnumName(obj, "libraryLayoutMode", SettingsBackupCodec.libraryLayoutNames)?.let { p[Keys.LIBRARY_LAYOUT_MODE] = it }
+            if (obj.has("libraryGridColumns")) p[Keys.LIBRARY_GRID_COLUMNS] = obj.optInt("libraryGridColumns", 0).coerceIn(0, 4)
+            if (obj.has("homeTitle")) p[Keys.HOME_TITLE] = obj.optString("homeTitle").trim().ifBlank { "GlowReader" }.take(60)
+            if (obj.has("showHeroOnHome")) p[Keys.SHOW_HERO_ON_HOME] = obj.optBoolean("showHeroOnHome", true)
+            if (obj.has("showHomeStatsBar")) p[Keys.SHOW_HOME_STATS_BAR] = obj.optBoolean("showHomeStatsBar", true)
+            if (obj.has("showHomeSearchBar")) p[Keys.SHOW_HOME_SEARCH_BAR] = obj.optBoolean("showHomeSearchBar", true)
+            if (obj.has("showHomeFilterChips")) p[Keys.SHOW_HOME_FILTER_CHIPS] = obj.optBoolean("showHomeFilterChips", true)
+            SettingsBackupCodec.safeStringList(obj, "homeSectionOrder", 20)?.let { list ->
+                val valid = list.filter { it in SettingsBackupCodec.homeSectionNames }.distinct()
+                if (valid.isNotEmpty()) p[Keys.HOME_SECTION_ORDER] = valid.joinToString(",")
+            }
+            SettingsBackupCodec.safeStringList(obj, "customFolders", 60)?.let { list ->
+                p[Keys.CUSTOM_FOLDERS_JSON] = JSONArray(list).toString()
+            }
+            if (obj.has("showProgressOnCovers")) p[Keys.SHOW_PROGRESS_ON_COVERS] = obj.optBoolean("showProgressOnCovers", true)
+            SettingsBackupCodec.safeEnumName(obj, "uiFontOption", SettingsBackupCodec.uiFontNames)?.let { p[Keys.UI_FONT_OPTION] = it }
+            SettingsBackupCodec.safeFloat(obj, "uiFontScale", 0.75f, 1.45f)?.let { p[Keys.UI_FONT_SCALE] = it }
+            SettingsBackupCodec.safeFloat(obj, "uiIconScale", 0.75f, 1.45f)?.let { p[Keys.UI_ICON_SCALE] = it }
+
+            SettingsBackupCodec.safeEnumName(obj, "fontOption", SettingsBackupCodec.readerFontNames)?.let { p[Keys.FONT_OPTION] = it }
+            SettingsBackupCodec.safeFloat(obj, "fontSizeSp", 11f, 36f)?.let { p[Keys.FONT_SIZE] = it }
+            SettingsBackupCodec.safeFloat(obj, "lineHeightMultiplier", 1.1f, 2.4f)?.let { p[Keys.LINE_HEIGHT] = it }
+            SettingsBackupCodec.safeFloat(obj, "letterSpacingSp", -0.5f, 3.0f)?.let { p[Keys.LETTER_SPACING] = it }
+            SettingsBackupCodec.safeFloat(obj, "paragraphSpacingDp", 0f, 36f)?.let { p[Keys.PARAGRAPH_SPACING] = it }
+            SettingsBackupCodec.safeFloat(obj, "horizontalPaddingDp", 4f, 48f)?.let { p[Keys.HORIZONTAL_PADDING] = it }
+            SettingsBackupCodec.safeEnumName(obj, "textAlign", SettingsBackupCodec.textAlignNames)?.let { p[Keys.TEXT_ALIGN] = it }
+            if (obj.has("isBoldText")) p[Keys.BOLD_TEXT] = obj.optBoolean("isBoldText", false)
+            if (obj.has("hyphenationEnabled")) p[Keys.HYPHENATION_ENABLED] = obj.optBoolean("hyphenationEnabled", false)
+            SettingsBackupCodec.safeFloat(obj, "autoScrollSpeed", 0.25f, 4.0f)?.let { p[Keys.AUTOSCROLL_SPEED] = it }
+            SettingsBackupCodec.safeEnumName(obj, "readingMode", SettingsBackupCodec.readingModeNames)?.let { p[Keys.READING_MODE] = it }
+            if (obj.has("tapWordQuickMenuEnabled")) p[Keys.TAP_WORD_QUICK_MENU] = obj.optBoolean("tapWordQuickMenuEnabled", false)
+            if (obj.has("autoHideTabsOnRead")) p[Keys.AUTO_HIDE_TABS_ON_READ] = obj.optBoolean("autoHideTabsOnRead", false)
+            if (obj.has("appNavBarCollapsed")) p[Keys.APP_NAV_BAR_COLLAPSED] = obj.optBoolean("appNavBarCollapsed", false)
+            if (obj.has("rememberLastLocation")) p[Keys.REMEMBER_LAST_LOCATION] = obj.optBoolean("rememberLastLocation", false)
+            if (obj.has("keepScreenOnWhileReading")) p[Keys.KEEP_SCREEN_ON_WHILE_READING] = obj.optBoolean("keepScreenOnWhileReading", false)
+            if (obj.has("showPageFrame")) p[Keys.SHOW_PAGE_FRAME] = obj.optBoolean("showPageFrame", false)
+            if (obj.has("autoCheckFicsOnStartup")) p[Keys.AUTO_CHECK_FICS_ON_STARTUP] = obj.optBoolean("autoCheckFicsOnStartup", true)
+            if (obj.has("autoOrganizeOnImport")) p[Keys.AUTO_ORGANIZE_ON_IMPORT] = obj.optBoolean("autoOrganizeOnImport", false)
+            if (obj.has("pdfNaturalScrollVertical")) p[Keys.PDF_NATURAL_SCROLL_VERTICAL] = obj.optBoolean("pdfNaturalScrollVertical", true)
+            if (obj.has("ocrLanguage")) p[Keys.OCR_LANGUAGE] = obj.optString("ocrLanguage").trim().ifBlank { "Português" }.take(40)
+
+            SettingsBackupCodec.safeEnumName(obj, "defaultHighlightStyle", SettingsBackupCodec.highlightStyleNames)?.let { p[Keys.DEFAULT_HIGHLIGHT_STYLE] = it }
+            SettingsBackupCodec.safeFloat(obj, "highlightOpacity", 0.2f, 1.0f)?.let { p[Keys.HIGHLIGHT_OPACITY] = it }
+            obj.optJSONArray("customHighlightColors")?.let { arr ->
+                val valid = buildList {
+                    for (i in 0 until minOf(arr.length(), 40)) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        val id = c.optString("id").trim()
+                        val hex = c.optString("hex").trim()
+                        if (id.isNotEmpty() && hex.isNotEmpty()) {
+                            add(CustomHighlightColor(id = id, name = c.optString("name").ifBlank { "Cor Mista" }, hex = hex))
+                        }
+                    }
+                }
+                p[Keys.CUSTOM_HIGHLIGHT_COLORS] = encodeCustomColorsJson(valid)
+            }
+
+            SettingsBackupCodec.safeEnumName(obj, "audioNarrationMode", SettingsBackupCodec.narrationModeNames)?.let { p[Keys.NARRATION_MODE] = it }
+            if (obj.has("audiobookPlayerMode")) p[Keys.AUDIOBOOK_PLAYER_MODE] = obj.optBoolean("audiobookPlayerMode", false)
+            if (obj.has("audiobookPlayerShowText")) p[Keys.AUDIOBOOK_PLAYER_SHOW_TEXT] = obj.optBoolean("audiobookPlayerShowText", true)
+            SettingsBackupCodec.safeEnumName(obj, "audiobookPlayerLayout", SettingsBackupCodec.audiobookLayoutNames)?.let { p[Keys.AUDIOBOOK_PLAYER_LAYOUT] = it }
+            if (obj.has("showMiniPlayerOutsideReader")) p[Keys.SHOW_MINI_PLAYER_OUTSIDE_READER] = obj.optBoolean("showMiniPlayerOutsideReader", true)
+            if (obj.has("ttsEnginePackage")) {
+                val v = obj.optString("ttsEnginePackage").trim()
+                if (v.isBlank()) p.remove(Keys.TTS_ENGINE) else p[Keys.TTS_ENGINE] = v
+            }
+            if (obj.has("ttsVoiceName")) {
+                val v = obj.optString("ttsVoiceName").trim()
+                if (v.isBlank()) p.remove(Keys.TTS_VOICE) else p[Keys.TTS_VOICE] = v
+            }
+            if (obj.has("ttsUseMicrosoftOnline")) p[Keys.TTS_USE_MICROSOFT_ONLINE] = obj.optBoolean("ttsUseMicrosoftOnline", false)
+            if (obj.has("ttsOnlineBackend")) p[Keys.TTS_ONLINE_BACKEND] = if (obj.optString("ttsOnlineBackend").equals("MICROSOFT", true)) "MICROSOFT" else "RUST"
+            if (obj.has("msNarrationVoiceShortName")) p[Keys.MS_NARRATION_VOICE] = obj.optString("msNarrationVoiceShortName").trim().ifBlank { "pt-BR-FranciscaNeural" }
+            if (obj.has("msDialogueVoiceShortName")) p[Keys.MS_DIALOGUE_VOICE] = obj.optString("msDialogueVoiceShortName").trim().ifBlank { "pt-BR-AntonioNeural" }
+            if (obj.has("ttsDialogueVoiceEnabled")) p[Keys.TTS_DIALOGUE_VOICE_ENABLED] = obj.optBoolean("ttsDialogueVoiceEnabled", false)
+            if (obj.has("androidDialogueVoiceName")) {
+                val v = obj.optString("androidDialogueVoiceName").trim()
+                if (v.isBlank()) p.remove(Keys.ANDROID_DIALOGUE_VOICE) else p[Keys.ANDROID_DIALOGUE_VOICE] = v
+            }
+            if (obj.has("ttsNeuralOfflineEnabled")) p[Keys.TTS_NEURAL_OFFLINE_ENABLED] = obj.optBoolean("ttsNeuralOfflineEnabled", false)
+            if (obj.has("ttsNeuralVoiceId")) p[Keys.TTS_NEURAL_VOICE_ID] = obj.optString("ttsNeuralVoiceId").trim().ifBlank { "paradee:pf_dora" }
+            if (obj.has("ttsNeuralDialogueVoiceId")) {
+                val v = obj.optString("ttsNeuralDialogueVoiceId").trim()
+                if (v.isBlank()) p.remove(Keys.TTS_NEURAL_DIALOGUE_VOICE_ID) else p[Keys.TTS_NEURAL_DIALOGUE_VOICE_ID] = v
+            }
+            SettingsBackupCodec.safeFloat(obj, "ttsSpeechRate", 0.5f, 3.0f)?.let { p[Keys.TTS_RATE] = it }
+            SettingsBackupCodec.safeFloat(obj, "ttsPitch", 0.5f, 2.0f)?.let { p[Keys.TTS_PITCH] = it }
+            SettingsBackupCodec.safeEnumName(obj, "ttsVoiceQuality", SettingsBackupCodec.voiceQualityNames)?.let { p[Keys.TTS_VOICE_QUALITY] = it }
+            SettingsBackupCodec.safeEnumName(obj, "ttsExpressiveness", SettingsBackupCodec.expressivenessNames)?.let { p[Keys.TTS_EXPRESSIVENESS] = it }
+            if (obj.has("ttsSentencePauseMs")) p[Keys.TTS_SENTENCE_PAUSE_MS] = obj.optInt("ttsSentencePauseMs", 160).coerceIn(0, 1200)
+            if (obj.has("ttsPreloadChapters")) p[Keys.TTS_PRELOAD_CHAPTERS] = obj.optBoolean("ttsPreloadChapters", true)
+            if (obj.has("ttsPrefetchThreads")) p[Keys.TTS_PREFETCH_THREADS] = obj.optInt("ttsPrefetchThreads", 0).coerceIn(0, 8)
+            if (obj.has("ttsReadFiguresAndTables")) p[Keys.TTS_READ_FIGURES_TABLES] = obj.optBoolean("ttsReadFiguresAndTables", true)
+            if (obj.has("ttsFocusLockAutoEnabled")) p[Keys.TTS_FOCUS_LOCK_AUTO_ENABLED] = obj.optBoolean("ttsFocusLockAutoEnabled", false)
+            if (obj.has("ttsFocusLockTimeoutSec")) p[Keys.TTS_FOCUS_LOCK_TIMEOUT_SEC] = obj.optInt("ttsFocusLockTimeoutSec", 15).coerceIn(5, 120)
+            if (obj.has("ttsFocusLockDimScreen")) p[Keys.TTS_FOCUS_LOCK_DIM_SCREEN] = obj.optBoolean("ttsFocusLockDimScreen", true)
+            if (obj.has("offlineAudioRetentionDays")) p[Keys.OFFLINE_AUDIO_RETENTION_DAYS] = obj.optInt("offlineAudioRetentionDays", 0).coerceIn(0, 365)
+            if (obj.has("preferLiveVoiceOnMismatch")) p[Keys.PREFER_LIVE_VOICE_ON_MISMATCH] = obj.optBoolean("preferLiveVoiceOnMismatch", true)
+            if (obj.has("ttsNotificationEnabled")) p[Keys.TTS_NOTIFICATION_ENABLED] = obj.optBoolean("ttsNotificationEnabled", true)
+            obj.optJSONArray("pronunciationRules")?.let { arr ->
+                val valid = buildList {
+                    for (i in 0 until minOf(arr.length(), 200)) {
+                        val r = arr.optJSONObject(i) ?: continue
+                        val id = r.optString("id").trim()
+                        val orig = r.optString("original").trim()
+                        val repl = r.optString("replacement").trim()
+                        if (id.isNotEmpty() && orig.isNotEmpty() && repl.isNotEmpty()) {
+                            add(PronunciationRule(id = id, original = orig, replacement = repl, matchCase = r.optBoolean("matchCase", false)))
+                        }
+                    }
+                }
+                p[Keys.PRONUNCIATION_RULES] = encodePronunciationRulesJson(valid)
+            }
+            SettingsBackupCodec.safeStringList(obj, "skippedTtsWords", 200)?.let { list ->
+                p[Keys.SKIPPED_TTS_WORDS_JSON] = JSONArray(list).toString()
+            }
+
+            if (obj.has("translationTargetLang")) p[Keys.TRANSLATION_LANG] = obj.optString("translationTargetLang").trim().ifBlank { "Português" }.take(40)
+            SettingsBackupCodec.safeEnumName(obj, "translationDisplayMode", SettingsBackupCodec.displayModeNames)?.let { p[Keys.TRANSLATION_DISPLAY_MODE] = it }
+            if (obj.has("preferredTranslatorEngine")) p[Keys.PREFERRED_TRANSLATOR_ENGINE] = obj.optString("preferredTranslatorEngine").trim().ifBlank { "AUTO" }.take(32)
+            if (obj.has("preferredWordTranslatorEngine")) p[Keys.PREFERRED_WORD_TRANSLATOR_ENGINE] = obj.optString("preferredWordTranslatorEngine").trim().ifBlank { "AUTO" }.take(32)
+            if (obj.has("preferredDictionarySource")) p[Keys.PREFERRED_DICTIONARY_SOURCE] = obj.optString("preferredDictionarySource").trim().ifBlank { "AUTO" }.take(32)
+            if (obj.has("bilingualAutoVoice")) p[Keys.BILINGUAL_AUTO_VOICE] = obj.optBoolean("bilingualAutoVoice", true)
+            if (obj.has("translatedMsVoiceShortName")) p[Keys.TRANSLATED_MS_VOICE] = obj.optString("translatedMsVoiceShortName").trim()
+            if (obj.has("translatedAndroidVoiceName")) p[Keys.TRANSLATED_ANDROID_VOICE] = obj.optString("translatedAndroidVoiceName").trim()
+            if (obj.has("translatedNeuralVoiceId")) p[Keys.TRANSLATED_NEURAL_VOICE] = obj.optString("translatedNeuralVoiceId").trim()
+            if (obj.has("translatedDialogueVoiceEnabled")) p[Keys.TRANSLATED_DIALOGUE_VOICE_ENABLED] = obj.optBoolean("translatedDialogueVoiceEnabled", false)
+            if (obj.has("translatedMsDialogueVoiceShortName")) p[Keys.TRANSLATED_MS_DIALOGUE_VOICE] = obj.optString("translatedMsDialogueVoiceShortName").trim()
+            if (obj.has("translatedAndroidDialogueVoiceName")) p[Keys.TRANSLATED_ANDROID_DIALOGUE_VOICE] = obj.optString("translatedAndroidDialogueVoiceName").trim()
+            if (obj.has("translatedNeuralDialogueVoiceId")) p[Keys.TRANSLATED_NEURAL_DIALOGUE_VOICE] = obj.optString("translatedNeuralDialogueVoiceId").trim()
+            if (obj.has("languageHideTranslationUntilTap")) p[Keys.LANGUAGE_HIDE_TRANSLATION_UNTIL_TAP] = obj.optBoolean("languageHideTranslationUntilTap", false)
+            if (obj.has("languageShadowingPauseMs")) p[Keys.LANGUAGE_SHADOWING_PAUSE_MS] = obj.optInt("languageShadowingPauseMs", 0).coerceIn(0, 8000)
+            SettingsBackupCodec.safeFloat(obj, "languageOriginalSpeechRateMul", 0.6f, 1.4f)?.let { p[Keys.LANGUAGE_ORIGINAL_RATE_MUL] = it }
+            SettingsBackupCodec.safeFloat(obj, "languageTranslationSpeechRateMul", 0.6f, 1.4f)?.let { p[Keys.LANGUAGE_TRANSLATION_RATE_MUL] = it }
+            if (obj.has("languageBilingualCyclePattern")) p[Keys.LANGUAGE_BILINGUAL_CYCLE_PATTERN] = obj.optString("languageBilingualCyclePattern").trim().ifBlank { "ORIG_TRANS" }
+            if (obj.has("languageSentenceRepeatCount")) p[Keys.LANGUAGE_SENTENCE_REPEAT_COUNT] = obj.optInt("languageSentenceRepeatCount", 1).coerceIn(1, 5)
+            if (obj.has("languageHighlightSavedWords")) p[Keys.LANGUAGE_HIGHLIGHT_SAVED_WORDS] = obj.optBoolean("languageHighlightSavedWords", true)
+
+            if (obj.has("readingDailyGoalMinutes")) p[Keys.READING_DAILY_GOAL_MINUTES] = obj.optInt("readingDailyGoalMinutes", 20).coerceIn(5, 360)
+            if (obj.has("readingDailyGoalChapters")) p[Keys.READING_DAILY_GOAL_CHAPTERS] = obj.optInt("readingDailyGoalChapters", 1).coerceIn(1, 30)
+            if (obj.has("readingGoalUnit")) p[Keys.READING_GOAL_UNIT] = if (obj.optString("readingGoalUnit").equals("CHAPTERS", true)) "CHAPTERS" else "MINUTES"
+            if (obj.has("readingRestDaysMask")) p[Keys.READING_REST_DAYS_MASK] = obj.optInt("readingRestDaysMask", 0) and 0b1111111
+            SettingsBackupCodec.safeStringList(obj, "readingRestDateKeys", 366)?.let { list ->
+                p[Keys.READING_REST_DATE_KEYS_JSON] = JSONArray(list).toString()
+            }
+            if (obj.has("annualReadingGoalBooks")) p[Keys.ANNUAL_READING_GOAL_BOOKS] = obj.optInt("annualReadingGoalBooks", 12).coerceIn(1, 365)
+        }
+        // Keep boot prefs aligned right away for cold-start theme/layout/tabs.
+        bootPrefs.edit().apply {
+            SettingsBackupCodec.safeEnumName(obj, "themeMode", SettingsBackupCodec.themeModeNames)?.let { putString(BOOT_THEME_MODE, it) }
+            SettingsBackupCodec.safeEnumName(obj, "accentColor", SettingsBackupCodec.accentColorNames)?.let { putString(BOOT_ACCENT_COLOR, it) }
+            SettingsBackupCodec.safeEnumName(obj, "readerLayoutStyle", SettingsBackupCodec.layoutStyleNames)?.let { putString(BOOT_LAYOUT_STYLE, it) }
+            SettingsBackupCodec.safeEnumName(obj, "appTabPosition", SettingsBackupCodec.tabPositionNames)?.let { putString(BOOT_TAB_POSITION, it) }
+            SettingsBackupCodec.safeEnumName(obj, "appIconPack", SettingsBackupCodec.iconPackNames)?.let { putString(BOOT_ICON_PACK, it) }
+            SettingsBackupCodec.safeEnumName(obj, "playerVisualStyle", SettingsBackupCodec.playerStyleNames)?.let { putString(BOOT_PLAYER_STYLE, it) }
+            SettingsBackupCodec.safeEnumName(obj, "libraryLayoutMode", SettingsBackupCodec.libraryLayoutNames)?.let { putString(BOOT_LIBRARY_LAYOUT, it) }
+            SettingsBackupCodec.safeEnumName(obj, "uiFontOption", SettingsBackupCodec.uiFontNames)?.let { putString(BOOT_UI_FONT_OPTION, it) }
+            SettingsBackupCodec.safeFloat(obj, "uiFontScale", 0.75f, 1.45f)?.let { putFloat(BOOT_UI_FONT_SCALE, it) }
+            SettingsBackupCodec.safeFloat(obj, "uiIconScale", 0.75f, 1.45f)?.let { putFloat(BOOT_UI_ICON_SCALE, it) }
+            if (obj.has("appNavBarCollapsed")) putBoolean(BOOT_NAV_COLLAPSED, obj.optBoolean("appNavBarCollapsed", false))
+            if (obj.has("rememberLastLocation")) putBoolean(BOOT_REMEMBER_LAST_LOC, obj.optBoolean("rememberLastLocation", false))
+        }.apply()
+        return true
     }
 
     suspend fun setReadingGoal(goalMinutes: Int, goalChapters: Int, goalUnit: String) {

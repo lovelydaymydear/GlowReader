@@ -264,6 +264,7 @@ fun SettingsScreen(
     onCloudSyncProgressChange: (Boolean) -> Unit = {},
     onCloudSyncHighlightsChange: (Boolean) -> Unit = {},
     onCloudSyncHistoryChange: (Boolean) -> Unit = {},
+    onCloudSyncSettingsChange: (Boolean) -> Unit = {},
     onSignInClick: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit = {},
@@ -2761,6 +2762,13 @@ fun SettingsScreen(
                                 onCheckedChange = onCloudSyncHistoryChange,
                                 tag = "settings_switch_sync_history"
                             )
+                            SettingsSwitchRow(
+                                title = "Definições e aparência",
+                                subtitle = "Sincroniza tema, fontes, layout, vozes, tradução e hábitos em qualquer telemóvel (sem chaves de API)",
+                                checked = preferences.cloudSyncSettingsEnabled,
+                                onCheckedChange = onCloudSyncSettingsChange,
+                                tag = "settings_switch_sync_settings"
+                            )
                             HorizontalDivider(color = theme.outline.copy(alpha = 0.25f))
                             OutlinedButton(
                                 onClick = onSignOut,
@@ -2814,7 +2822,7 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelLarge
                         )
                         Text(
-                            text = "Use WebDAV (Koofr, Nextcloud, pCloud, InfiniCLOUD ou servidor próprio) ou exporte/importe um ficheiro JSON.",
+                            text = "O backup automático do Android está ativo para restaurar as definições ao reinstalar com a mesma conta Google do telemóvel. WebDAV e exportação/importação JSON também incluem todas as definições (sem chaves de API ou palavras-passe).",
                             style = MaterialTheme.typography.bodySmall,
                             color = theme.onSurfaceVariant
                         )

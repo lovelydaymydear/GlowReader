@@ -264,12 +264,19 @@ class LuminaViewModel(
     private val canSyncHistory: Boolean
         get() = isCloudSyncEnabled && preferences.value.cloudSyncHistoryEnabled
 
+    private val canSyncSettings: Boolean
+        get() = isCloudSyncEnabled && preferences.value.cloudSyncSettingsEnabled
+
     private var booksSyncJob: Job? = null
     private var highlightsSyncJob: Job? = null
     private var bookmarksSyncJob: Job? = null
     private var readingSessionsSyncJob: Job? = null
     private var readingMetaSyncJob: Job? = null
     private var readingRemindersSyncJob: Job? = null
+    private var appSettingsSyncJob: Job? = null
+    private var appSettingsPushJob: Job? = null
+    @Volatile private var lastSyncedSettingsJson: String? = null
+    @Volatile private var initialRemoteSettingsChecked: Boolean = false
     private val _readerForegroundActive = MutableStateFlow(false)
     private var habitTrackerJob: Job? = null
     private var habitCloudPushCounter: Int = 0
@@ -953,9 +960,16 @@ class LuminaViewModel(
                     if (prev == null ||
                         prev.cloudSyncBooksEnabled != prefs.cloudSyncBooksEnabled ||
                         prev.cloudSyncProgressEnabled != prefs.cloudSyncProgressEnabled ||
-                        prev.cloudSyncHighlightsEnabled != prefs.cloudSyncHighlightsEnabled
+                        prev.cloudSyncHighlightsEnabled != prefs.cloudSyncHighlightsEnabled ||
+                        prev.cloudSyncHistoryEnabled != prefs.cloudSyncHistoryEnabled ||
+                        prev.cloudSyncSettingsEnabled != prefs.cloudSyncSettingsEnabled
                     ) {
                         applyCloudSyncListenerStates(prefs, prev)
+                    } else if (isCloudSyncEnabled && prefs.cloudSyncSettingsEnabled && initialRemoteSettingsChecked) {
+                        val currentJson = prefsStore.exportSettingsJson(prefs)
+                        if (currentJson != lastSyncedSettingsJson) {
+                            scheduleCloudSettingsPush(currentJson)
+                        }
                     }
                     applyPrefsToTtsManager(
                         prefs = prefs,
@@ -1195,6 +1209,9 @@ class LuminaViewModel(
             readingSessionsSyncJob?.cancel()
             readingMetaSyncJob?.cancel()
             readingRemindersSyncJob?.cancel()
+            appSettingsSyncJob?.cancel()
+            appSettingsPushJob?.cancel()
+            initialRemoteSettingsChecked = false
             return
         }
 
@@ -1468,6 +1485,62 @@ class LuminaViewModel(
             readingMetaSyncJob = null
             readingRemindersSyncJob?.cancel()
             readingRemindersSyncJob = null
+        }
+
+        if (prefs.cloudSyncSettingsEnabled) {
+            if (appSettingsSyncJob?.isActive != true) {
+                appSettingsSyncJob = viewModelScope.launch {
+                    cloudSync.observeCloudAppSettings(uid)
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            Log.w(TAG, "Cloud app settings sync warning", firestoreError ?: error)
+                        }
+                        .collect { remote ->
+                            initialRemoteSettingsChecked = true
+                            val remoteJson = remote?.payloadJson?.trim().orEmpty()
+                            if (remoteJson.length >= 2) {
+                                if (remoteJson != lastSyncedSettingsJson) {
+                                    lastSyncedSettingsJson = remoteJson
+                                    runCatching { prefsStore.importSettingsJson(remoteJson) }
+                                }
+                            } else {
+                                // First sign-in with no remote settings yet: push local settings.
+                                val localJson = prefsStore.exportSettingsJson(preferences.value)
+                                scheduleCloudSettingsPush(localJson)
+                            }
+                        }
+                }
+            } else if (previous == null || !previous.cloudSyncSettingsEnabled) {
+                val localJson = prefsStore.exportSettingsJson(prefs)
+                if (localJson != lastSyncedSettingsJson) {
+                    scheduleCloudSettingsPush(localJson)
+                }
+            }
+        } else {
+            appSettingsSyncJob?.cancel()
+            appSettingsSyncJob = null
+            appSettingsPushJob?.cancel()
+            appSettingsPushJob = null
+        }
+    }
+
+    private fun scheduleCloudSettingsPush(payloadJson: String) {
+        if (!canSyncSettings) return
+        appSettingsPushJob?.cancel()
+        appSettingsPushJob = viewModelScope.launch {
+            delay(1_500L)
+            if (!canSyncSettings) return@launch
+            val res = cloudSync.saveAppSettings(
+                payloadJson = payloadJson,
+                schemaVersion = com.example.data.local.SettingsBackupCodec.SCHEMA_VERSION,
+                clientUpdatedAtMillis = System.currentTimeMillis()
+            )
+            if (res.isSuccess) {
+                lastSyncedSettingsJson = payloadJson
+            }
         }
     }
 
@@ -6188,6 +6261,12 @@ class LuminaViewModel(
         }
     }
 
+    fun setCloudSyncSettingsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setCloudSyncSettingsEnabled(enabled)
+        }
+    }
+
     // --- Reading History, Calendar, Goals, Rest Days & Reminders ---
 
     fun setReaderForegroundActive(active: Boolean) {
@@ -6362,7 +6441,7 @@ class LuminaViewModel(
             return
         }
         if (_isCloudSyncing.value) return
-        if (!canSyncBooks && !canSyncProgress && !canSyncHighlights && !canSyncHistory) {
+        if (!canSyncBooks && !canSyncProgress && !canSyncHighlights && !canSyncHistory && !canSyncSettings) {
             viewModelScope.launch {
                 _events.emit(AppEvent.ShowMessage("Ative pelo menos um item de sincronização nas Definições."))
             }
@@ -6422,6 +6501,22 @@ class LuminaViewModel(
                     for (r in rems) {
                         if (!canSyncHistory) break
                         if (syncCloudAction("lembrete") { cloudSync.saveReadingReminder(r) }) syncedCount++ else hadFailure = true
+                    }
+                }
+                if (canSyncSettings) {
+                    val localJson = prefsStore.exportSettingsJson(preferences.value)
+                    if (syncCloudAction("definições") {
+                            cloudSync.saveAppSettings(
+                                payloadJson = localJson,
+                                schemaVersion = com.example.data.local.SettingsBackupCodec.SCHEMA_VERSION,
+                                clientUpdatedAtMillis = System.currentTimeMillis()
+                            )
+                        }
+                    ) {
+                        lastSyncedSettingsJson = localJson
+                        syncedCount++
+                    } else {
+                        hadFailure = true
                     }
                 }
 
@@ -6557,6 +6652,15 @@ class LuminaViewModel(
                     }
                     mapped.forEach { dao.upsertReadingReminder(it) }
                     ReadingReminderScheduler.rescheduleAll(ttsManager.appContext, mapped)
+                }
+            }
+        }
+        if (canSyncSettings) {
+            cloudSync.fetchCloudAppSettingsRest(uid).getOrNull()?.let { remote ->
+                val remoteJson = remote.payloadJson.trim()
+                if (remoteJson.length >= 2 && remoteJson != lastSyncedSettingsJson) {
+                    lastSyncedSettingsJson = remoteJson
+                    runCatching { prefsStore.importSettingsJson(remoteJson) }
                 }
             }
         }
@@ -6760,7 +6864,8 @@ class LuminaViewModel(
                 restDaysMask = prefs.readingRestDaysMask,
                 restDateKeys = prefs.readingRestDateKeys,
                 annualGoalBooks = prefs.annualReadingGoalBooks
-            )
+            ),
+            appSettingsJson = prefsStore.exportSettingsJson(prefs)
         )
     }
 
@@ -6797,6 +6902,10 @@ class LuminaViewModel(
                 annualGoalBooks = g.annualGoalBooks
             )
         }
+        payload.appSettingsJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            lastSyncedSettingsJson = raw
+            prefsStore.importSettingsJson(raw)
+        }
         ReadingReminderScheduler.rescheduleAll(
             ttsManager.appContext,
             dao.getAllEnabledReadingReminders()
@@ -6817,9 +6926,10 @@ class LuminaViewModel(
                 }
             }
             result.onSuccess { p ->
+                val settingsSuffix = if (!p.appSettingsJson.isNullOrBlank()) " e definições" else ""
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Backup exportado: ${p.books.size} livros, ${p.highlights.size} destaques e ${p.sessions.size} sessões."
+                        "Backup exportado: ${p.books.size} livros, ${p.highlights.size} destaques, ${p.sessions.size} sessões$settingsSuffix."
                     )
                 )
             }.onFailure { err ->
@@ -6842,9 +6952,10 @@ class LuminaViewModel(
                 }
             }
             result.onSuccess { (p, updatedBooks) ->
+                val settingsSuffix = if (!p.appSettingsJson.isNullOrBlank()) " e definições" else ""
                 _events.emit(
                     AppEvent.ShowMessage(
-                        "Backup restaurado: $updatedBooks livros atualizados, ${p.highlights.size} destaques e ${p.sessions.size} sessões."
+                        "Backup restaurado: $updatedBooks livros atualizados, ${p.highlights.size} destaques, ${p.sessions.size} sessões$settingsSuffix."
                     )
                 )
             }.onFailure { err ->

@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.local.BookEntity
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.HighlightEntity
+import com.example.data.remote.FirestoreRestFallback.Companion.toCloudAppSettings
 import com.example.data.remote.FirestoreRestFallback.Companion.toCloudBook
 import com.example.data.remote.FirestoreRestFallback.Companion.toCloudBookReadingMeta
 import com.example.data.remote.FirestoreRestFallback.Companion.toCloudBookmark
@@ -537,6 +538,16 @@ class CloudSyncRepository internal constructor(
         if (userId.isBlank()) return Result.success(emptyList())
         return withRestAuth(userId) { rest, token ->
             rest.listDocuments(userId, "reading_reminders", token).map { docs -> docs.map { it.toCloudReadingReminder() } }
+        }
+    }
+
+    suspend fun fetchCloudAppSettingsRest(userId: String): Result<CloudAppSettings?> {
+        if (userId.isBlank()) return Result.success(null)
+        return withRestAuth(userId) { rest, token ->
+            rest.listDocuments(userId, "app_settings", token).map { docs ->
+                docs.firstOrNull { it.id == "default" }?.toCloudAppSettings()
+                    ?: docs.firstOrNull()?.toCloudAppSettings()
+            }
         }
     }
 
@@ -1520,6 +1531,106 @@ class CloudSyncRepository internal constructor(
         )
     }
 
+    // --- App Settings Sync (excludes API keys & device-local credentials) ---
+
+    fun observeCloudAppSettings(userId: String): Flow<CloudAppSettings?> = flow {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
+            emit(null)
+            return@flow
+        }
+        val path = "users/$userId/app_settings/default"
+        emitAll(
+            firestore.collection("users").document(userId).collection("app_settings").document("default")
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(
+                        CloudAppSettings::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveAppSettings(
+        payloadJson: String,
+        schemaVersion: Int = 1,
+        clientUpdatedAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Usuário precisa estar conectado com o Google para sincronizar."))
+        val safeJson = payloadJson.trim()
+        if (safeJson.length !in 2..65536) {
+            return Result.failure(IllegalArgumentException("Tamanho de definições inválido para sincronização."))
+        }
+        val safeSchema = schemaVersion.coerceIn(1, 10)
+        val safeTs = clientUpdatedAtMillis.coerceAtLeast(0L)
+        val docPath = "users/$uid/app_settings/default"
+        return executeSdkOrRest(
+            operationType = OperationType.WRITE,
+            docPath = docPath,
+            userId = uid,
+            sdkBlock = {
+                val docRef = requireDb().collection("users").document(uid).collection("app_settings").document("default")
+                val payload = mapOf(
+                    "userId" to uid,
+                    "payloadJson" to safeJson,
+                    "schemaVersion" to safeSchema,
+                    "clientUpdatedAtMillis" to safeTs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val updatePayload = mapOf<String, Any>(
+                    "payloadJson" to safeJson,
+                    "schemaVersion" to safeSchema,
+                    "clientUpdatedAtMillis" to safeTs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                upsertWithoutOfflineGet(docRef, payload, updatePayload)
+            },
+            restBlock = { rest, token ->
+                val createFields = linkedMapOf<String, Any?>(
+                    "userId" to uid,
+                    "payloadJson" to safeJson,
+                    "schemaVersion" to safeSchema,
+                    "clientUpdatedAtMillis" to safeTs
+                )
+                val updateFields = linkedMapOf<String, Any?>(
+                    "payloadJson" to safeJson,
+                    "schemaVersion" to safeSchema,
+                    "clientUpdatedAtMillis" to safeTs
+                )
+                rest.upsertDocument(
+                    userId = uid,
+                    collection = "app_settings",
+                    docId = "default",
+                    createFields = createFields,
+                    updateFields = updateFields,
+                    updateMaskPaths = listOf(
+                        "payloadJson",
+                        "schemaVersion",
+                        "clientUpdatedAtMillis"
+                    ),
+                    createServerTimestamps = listOf("createdAt", "updatedAt"),
+                    updateServerTimestamps = listOf("updatedAt"),
+                    idToken = token
+                )
+            }
+        )
+    }
+
     suspend fun reauthenticateWithGoogle(idToken: String): Result<Unit> {
         val user = auth?.currentUser
             ?: return Result.failure(IllegalStateException("Nenhuma conta Google conectada no momento."))
@@ -1546,7 +1657,8 @@ class CloudSyncRepository internal constructor(
             "bookmarks",
             "reading_sessions",
             "reading_meta",
-            "reading_reminders"
+            "reading_reminders",
+            "app_settings"
         )
         var cloudReachable = false
         val firestore = db
