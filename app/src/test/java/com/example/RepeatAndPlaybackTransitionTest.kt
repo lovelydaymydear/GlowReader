@@ -222,4 +222,140 @@ class RepeatAndPlaybackTransitionTest {
         assertTrue(alignedFewer.last().text.contains("Three."))
         assertEquals((0..4).toList(), alignedFewer.map { it.index })
     }
+
+    @Test
+    fun switchParagraphRepeat_fromFirstToSecondParagraph_replacesRangeImmediately() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manager = TtsAudiobookManager.getInstance(ctx)
+        manager.stopPlaybackAndClearTrack()
+
+        val chapterText = "Primeiro paragrafo.\n\n" +
+            "Segundo paragrafo diferente.\n\n" +
+            "Terceiro paragrafo final."
+        val spans = ParagraphRepeatEngine.splitChapterParagraphSpans(chapterText)
+        assertEquals(3, spans.size)
+        val rangeA = listOf(spans[0].startChar until spans[0].endChar)
+        val rangeB = listOf(spans[2].startChar until spans[2].endChar)
+
+        manager.togglePlayPause(
+            chapterId = "ch_sw_1",
+            chapterText = chapterText,
+            offlineAudioPath = null,
+            wordTimingsJson = null,
+            startCharOffset = spans[0].startChar,
+            restrictedCharRanges = rangeA,
+            forceStart = true
+        )
+        assertTrue(manager.hasRestrictedCharRanges())
+        assertEquals(1, manager.state.value.totalSegments)
+        assertEquals(spans[0].startChar, manager.state.value.activeSegmentRange?.first)
+
+        // Switch active repeat to paragraph C (index 2)
+        manager.togglePlayPause(
+            chapterId = "ch_sw_1",
+            chapterText = chapterText,
+            offlineAudioPath = null,
+            wordTimingsJson = null,
+            startCharOffset = spans[2].startChar,
+            restrictedCharRanges = rangeB,
+            forceStart = true
+        )
+        assertTrue(manager.hasRestrictedCharRanges())
+        assertEquals(1, manager.state.value.totalSegments)
+        assertEquals(0, manager.state.value.currentSegmentIndex)
+        assertEquals(spans[2].startChar, manager.state.value.activeSegmentRange?.first)
+
+        // Clearing repeat unlocks full chapter and allows skipSegment to advance normally
+        val expanded = manager.expandRestrictedRangesToFullChapter(expectedChapterId = "ch_sw_1")
+        assertTrue(expanded)
+        assertFalse(manager.hasRestrictedCharRanges())
+        assertEquals(3, manager.state.value.totalSegments)
+        assertEquals(2, manager.state.value.currentSegmentIndex)
+        manager.skipSegment(-1)
+        assertEquals(1, manager.state.value.currentSegmentIndex)
+        assertEquals(spans[1].startChar, manager.state.value.activeSegmentRange?.first)
+    }
+
+    @Test
+    fun applyRestrictedRangesWhilePaused_replacesFirstParagraphWithNewRule_andExpandAllowsSkipForward() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manager = TtsAudiobookManager.getInstance(ctx)
+        manager.stopPlaybackAndClearTrack()
+
+        val chapterText = "Um.\n\nDois.\n\nTres.\n\nQuatro."
+        val spans = ParagraphRepeatEngine.splitChapterParagraphSpans(chapterText)
+        assertEquals(4, spans.size)
+        val rangeA = listOf(spans[0].startChar until spans[0].endChar)
+        val rangeB = listOf(spans[1].startChar until spans[1].endChar)
+
+        manager.togglePlayPause(
+            chapterId = "ch_pause_sw",
+            chapterText = chapterText,
+            offlineAudioPath = null,
+            wordTimingsJson = null,
+            startCharOffset = spans[0].startChar,
+            restrictedCharRanges = rangeA,
+            forceStart = true
+        )
+        manager.pausePlayback()
+        assertFalse(manager.state.value.isPlaying)
+        assertEquals(spans[0].startChar, manager.state.value.activeSegmentRange?.first)
+
+        val updated = manager.applyRestrictedRangesWhilePaused(
+            chapterId = "ch_pause_sw",
+            chapterText = chapterText,
+            restrictedCharRanges = rangeB
+        )
+        assertTrue(updated)
+        assertTrue(manager.hasRestrictedCharRanges())
+        assertEquals(1, manager.state.value.totalSegments)
+        assertEquals(spans[1].startChar, manager.state.value.activeSegmentRange?.first)
+
+        val expanded = manager.expandRestrictedRangesToFullChapter(expectedChapterId = "ch_pause_sw")
+        assertTrue(expanded)
+        assertFalse(manager.hasRestrictedCharRanges())
+        assertEquals(4, manager.state.value.totalSegments)
+        assertEquals(1, manager.state.value.currentSegmentIndex)
+
+        manager.skipSegment(1)
+        assertEquals(2, manager.state.value.currentSegmentIndex)
+        assertEquals(spans[2].startChar, manager.state.value.activeSegmentRange?.first)
+    }
+
+    @Test
+    fun togglePlayPause_withChangedRestrictedRangeAndZeroOffset_replacesPreviousSlice() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manager = TtsAudiobookManager.getInstance(ctx)
+        manager.stopPlaybackAndClearTrack()
+
+        val chapterText = "Primeiro.\n\nSegundo.\n\nTerceiro."
+        val spans = ParagraphRepeatEngine.splitChapterParagraphSpans(chapterText)
+        assertEquals(3, spans.size)
+        val rangeA = listOf(spans[0].startChar until spans[0].endChar)
+        val rangeB = listOf(spans[1].startChar until spans[1].endChar)
+
+        manager.togglePlayPause(
+            chapterId = "ch_zero_sw",
+            chapterText = chapterText,
+            offlineAudioPath = null,
+            wordTimingsJson = null,
+            startCharOffset = spans[0].startChar,
+            restrictedCharRanges = rangeA,
+            forceStart = true
+        )
+        assertEquals(spans[0].startChar, manager.state.value.activeSegmentRange?.first)
+
+        manager.togglePlayPause(
+            chapterId = "ch_zero_sw",
+            chapterText = chapterText,
+            offlineAudioPath = null,
+            wordTimingsJson = null,
+            startCharOffset = 0,
+            restrictedCharRanges = rangeB,
+            forceStart = false
+        )
+        assertEquals(1, manager.state.value.totalSegments)
+        assertEquals(spans[1].startChar, manager.state.value.activeSegmentRange?.first)
+    }
 }
+

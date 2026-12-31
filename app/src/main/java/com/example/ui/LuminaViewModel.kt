@@ -4396,9 +4396,21 @@ class LuminaViewModel(
     }
 
     fun clearChapterRepeat() {
+        val hadChapterRepeat = _chapterRepeatState.value.isActive
+        val prevPara = _paragraphRepeatState.value
+        val hadParagraphRepeat = prevPara.hasValidSelection
         _chapterRepeatState.value = ChapterRepeatState()
+        _paragraphRepeatState.value = ParagraphRepeatState()
+        expandTtsManagerAfterParagraphRepeatCleared(
+            chapterId = ttsManager.state.value.activeChapterId ?: prevPara.chapterId
+        )
+        val msg = when {
+            hadChapterRepeat && hadParagraphRepeat -> "Repetição de capítulos e parágrafos desativada."
+            hadParagraphRepeat -> "Repetição de parágrafos desativada."
+            else -> "Repetição de capítulos desativada."
+        }
         viewModelScope.launch {
-            _events.emit(AppEvent.ShowMessage("Repetição de capítulos desativada."))
+            _events.emit(AppEvent.ShowMessage(msg))
         }
     }
 
@@ -4413,10 +4425,7 @@ class LuminaViewModel(
         val chapters = activeChapters.value
         val validIndices = chapters.map { it.chapterIndex }
         if (scope == ChapterRepeatScope.OFF || chapters.isEmpty()) {
-            _chapterRepeatState.value = ChapterRepeatState()
-            viewModelScope.launch {
-                _events.emit(AppEvent.ShowMessage("Repetição de capítulos desativada."))
-            }
+            clearChapterRepeat()
             return
         }
 
@@ -4569,7 +4578,11 @@ class LuminaViewModel(
             isTranslatedText = useTranslated
         )
         if (built == null) {
+            val prev = _paragraphRepeatState.value
             _paragraphRepeatState.value = ParagraphRepeatState()
+            expandTtsManagerAfterParagraphRepeatCleared(
+                chapterId = ttsManager.state.value.activeChapterId ?: prev.chapterId
+            )
             viewModelScope.launch {
                 _events.emit(AppEvent.ShowMessage("Selecione pelo menos 1 parágrafo para repetir."))
             }
@@ -4587,6 +4600,33 @@ class LuminaViewModel(
                 forceStart = true
             )
         } else {
+            val audioSt = ttsManager.state.value
+            if (audioSt.activeChapterId == chapter.id) {
+                if (audioSt.isPlaying) {
+                    togglePlayCurrentChapter(
+                        startCharOffset = built.firstStartOffset(),
+                        chapterIndexOverride = chapter.chapterIndex,
+                        forceStart = true
+                    )
+                } else {
+                    val mediaRanges = if (useTranslated) {
+                        emptyList()
+                    } else {
+                        parseChapterMediaBlocksJson(chapter.mediaBlocksJson)
+                            .map { it.anchorCharStart..it.anchorCharEnd }
+                    }
+                    val resolvedTransLang = chapter.translatedLanguage?.takeIf { it.isNotBlank() }
+                        ?: preferences.value.translationTargetLang
+                    ttsManager.applyRestrictedRangesWhilePaused(
+                        chapterId = chapter.id,
+                        chapterText = sourceText,
+                        mediaRanges = mediaRanges,
+                        restrictedCharRanges = built.charRanges,
+                        isTranslation = useTranslated,
+                        translationTargetLang = resolvedTransLang
+                    )
+                }
+            }
             viewModelScope.launch {
                 _events.emit(AppEvent.ShowMessage("Repetição configurada: ${built.readableSummary()}"))
             }

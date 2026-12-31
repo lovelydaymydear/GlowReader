@@ -327,7 +327,7 @@ fun ChapterRepeatSheet(
                 }
             }
 
-            if (targetMode == RepeatTargetMode.PARAGRAPHS && paragraphRepeatState.hasValidSelection) {
+            if (paragraphRepeatState.hasValidSelection) {
                 Surface(
                     color = theme.primaryContainer,
                     shape = RoundedCornerShape(16.dp),

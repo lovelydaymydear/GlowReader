@@ -4136,18 +4136,17 @@ class TtsAudiobookManager(context: Context) {
         isTranslationTrackActive = isTranslation
         currentTranslationTargetLang = translationTargetLang
         currentTranslatedSegments = emptyList()
-        val isJumpInSameChapter = (startCharOffset > 0 || forceStart) && current.activeChapterId == chapterId
-        if (isJumpInSameChapter && baseSegments.isNotEmpty()) {
+        val restrictedChangedInSameChapter = current.activeChapterId == chapterId &&
+            normalizedRestricted != currentRestrictedCharRanges
+        val isJumpInSameChapter = (startCharOffset > 0 || forceStart || restrictedChangedInSameChapter) &&
+            current.activeChapterId == chapterId
+        if (isJumpInSameChapter) {
             // Always restore clean unsliced segments before jumping so earlier offsets remain reachable.
-            currentSegments = baseSegments
-            playbackGeneration++
-            msPlaybackJob?.cancel()
-            tickerJob?.cancel()
-            fallbackWordJob?.cancel()
-            cancelRangeSyncJobs()
-            stopNativeAudioTrackAndSession()
+            if (baseSegments.isNotEmpty() && !restrictedChangedInSameChapter) {
+                currentSegments = baseSegments
+            }
+            resetInFlightPlaybackForTransition(stopTts = true, clearPrefetchMemory = restrictedChangedInSameChapter)
             mediaPlayer?.let { runCatching { if (it.isPlaying) it.pause() } }
-            runCatching { tts?.stop() }
         }
         prepareChapter(chapterId, chapterText, mediaRanges, normalizedRestricted)
 
@@ -4247,6 +4246,11 @@ class TtsAudiobookManager(context: Context) {
             return
         }
 
+        val restrictedChangedInSameChapter = current.activeChapterId == chapterId &&
+            normalizedRestricted != currentRestrictedCharRanges
+        if (current.activeChapterId == chapterId && (startCharOffset > 0 || forceStart || restrictedChangedInSameChapter)) {
+            resetInFlightPlaybackForTransition(stopTts = true, clearPrefetchMemory = restrictedChangedInSameChapter)
+        }
         releaseOfflineMediaPlayerIfActive()
         isBilingualActive = true
         isTranslationTrackActive = false
@@ -4486,6 +4490,88 @@ class TtsAudiobookManager(context: Context) {
                 initialWordOverride = initWord
             )
         }
+        return true
+    }
+
+    fun hasRestrictedCharRanges(): Boolean = currentRestrictedCharRanges.isNotEmpty()
+
+    private fun resetInFlightPlaybackForTransition(
+        stopTts: Boolean,
+        clearPrefetchMemory: Boolean = false
+    ) {
+        playbackGeneration++
+        cancelLiveStallWatchdog()
+        activeLiveUtteranceId = null
+        lastLiveRangeAtMs = 0L
+        msPlaybackJob?.cancel()
+        stopPreviewAudio()
+        cancelRangeSyncJobs()
+        fallbackWordJob?.cancel()
+        tickerJob?.cancel()
+        stopNativeAudioTrackAndSession()
+        queuedLiveUtterances.clear()
+        utteranceStartTimes.clear()
+        utteranceSegments.clear()
+        utteranceMappings.clear()
+        utteranceSpeakLeadShifts.clear()
+        utteranceErrorRetries.clear()
+        if (clearPrefetchMemory) {
+            prefetchedMsSegments.clear()
+        }
+        if (stopTts) {
+            runCatching { tts?.stop() }
+        }
+    }
+
+    /**
+     * Updates restricted character ranges for the currently active chapter while playback is paused,
+     * so saving a new paragraph repeat rule immediately replaces any previous slice.
+     */
+    fun applyRestrictedRangesWhilePaused(
+        chapterId: String,
+        chapterText: String,
+        mediaRanges: List<IntRange> = emptyList(),
+        restrictedCharRanges: List<IntRange>,
+        isTranslation: Boolean = false,
+        translationTargetLang: String = currentTranslationTargetLang
+    ): Boolean {
+        val st = _state.value
+        if (st.isPlaying || st.activeChapterId != chapterId) return false
+        val normalized = normalizeRestrictedCharRanges(restrictedCharRanges, chapterText.length)
+        if (normalized == currentRestrictedCharRanges &&
+            currentText == chapterText &&
+            isTranslationTrackActive == isTranslation &&
+            currentTranslationTargetLang == translationTargetLang
+        ) {
+            return false
+        }
+        resetInFlightPlaybackForTransition(stopTts = false, clearPrefetchMemory = true)
+        isTranslationTrackActive = isTranslation
+        currentTranslationTargetLang = translationTargetLang
+        prepareChapter(chapterId, chapterText, mediaRanges, normalized)
+        val firstSeg = currentSegments.firstOrNull()
+        val initWord = firstSeg?.let { findFirstWordInSegment(it) }
+        val (elSec, totSec, remSec) = computePlaybackClockSec(
+            segmentIndex = 0,
+            segPlayedMs = 0L,
+            segTotalMs = 0L,
+            rate = st.speechRate,
+            multiplier = if (isBilingualActive) 2 else 1
+        )
+        _state.update {
+            it.copy(
+                currentSegmentIndex = 0,
+                totalSegments = currentSegments.size,
+                currentProgressFraction = 0f,
+                elapsedDurationSec = elSec,
+                totalDurationSec = totSec,
+                remainingDurationSec = remSec,
+                activeSegmentRange = firstSeg?.let { s -> s.startChar until s.endChar },
+                activeWordRange = initWord,
+                activeSegmentIsDialogue = firstSeg?.isDialogue ?: false
+            )
+        }
+        syncNotificationState()
         return true
     }
 
