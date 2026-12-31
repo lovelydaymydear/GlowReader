@@ -4537,6 +4537,7 @@ class TtsAudiobookManager(context: Context) {
     ): Boolean {
         val st = _state.value
         if (st.isPlaying || st.activeChapterId != chapterId) return false
+        if (isBilingualActive && isTranslation) return false
         val normalized = normalizeRestrictedCharRanges(restrictedCharRanges, chapterText.length)
         if (normalized == currentRestrictedCharRanges &&
             currentText == chapterText &&

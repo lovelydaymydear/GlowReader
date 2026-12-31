@@ -3083,8 +3083,17 @@ class LuminaViewModel(
             _showTranslatedChapter.value = (preferences.value.translationDisplayMode == TranslationDisplayMode.TRANSLATED)
             _smartInsightState.value = AiTaskState.Idle
             _translationState.value = chapterTranslationStatesById[targetCh.id] ?: AiTaskState.Idle
-            if (_paragraphRepeatState.value.hasValidSelection && _paragraphRepeatState.value.chapterId != targetCh.id) {
+            if (_paragraphRepeatState.value.hasValidSelection &&
+                _paragraphRepeatState.value.chapterId != targetCh.id &&
+                (!ttsState.isPlaying || stopPlayback)
+            ) {
+                val prevParaChapterId = _paragraphRepeatState.value.chapterId
                 _paragraphRepeatState.value = ParagraphRepeatState()
+                if (!stopPlayback) {
+                    expandTtsManagerAfterParagraphRepeatCleared(
+                        chapterId = ttsState.activeChapterId ?: prevParaChapterId
+                    )
+                }
             }
         }
         _pendingScrollRatio.value = scrollRatio
@@ -4694,39 +4703,39 @@ class LuminaViewModel(
         )
 
         val onChapterDone: () -> Unit = {
-            val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
-            if (!stopForTimer) {
-                when (
-                    val paraTransition = ParagraphRepeatEngine.resolveNextOnPassCompleted(
-                        state = _paragraphRepeatState.value,
-                        finishedChapterId = chapter.id
+            when (
+                val paraTransition = ParagraphRepeatEngine.resolveNextOnPassCompleted(
+                    state = _paragraphRepeatState.value,
+                    finishedChapterId = chapter.id
+                )
+            ) {
+                is ParagraphRepeatTransition.ReplayParagraphs -> {
+                    _paragraphRepeatState.value = paraTransition.updatedState
+                    togglePlayCurrentChapter(
+                        startCharOffset = paraTransition.updatedState.firstStartOffset(),
+                        chapterIndexOverride = chapter.chapterIndex,
+                        forceStart = true
                     )
-                ) {
-                    is ParagraphRepeatTransition.ReplayParagraphs -> {
-                        _paragraphRepeatState.value = paraTransition.updatedState
-                        togglePlayCurrentChapter(
-                            startCharOffset = paraTransition.updatedState.firstStartOffset(),
-                            chapterIndexOverride = chapter.chapterIndex,
-                            forceStart = true
-                        )
-                    }
-                    is ParagraphRepeatTransition.CompletedAllPasses -> {
-                        val finishedEndOffset = _paragraphRepeatState.value.charRanges
-                            .maxOfOrNull { it.last + 1 }
-                        _paragraphRepeatState.value = paraTransition.updatedState
-                        expandTtsManagerAfterParagraphRepeatCleared(
-                            chapterId = chapter.id,
-                            completedEndOffset = finishedEndOffset
-                        )
-                        viewModelScope.launch {
-                            _events.emit(
-                                AppEvent.ShowMessage(
-                                    "Repetição de parágrafos concluída (${paraTransition.completedPasses}x)!"
-                                )
+                }
+                is ParagraphRepeatTransition.CompletedAllPasses -> {
+                    val finishedEndOffset = _paragraphRepeatState.value.charRanges
+                        .maxOfOrNull { it.last + 1 }
+                    _paragraphRepeatState.value = paraTransition.updatedState
+                    expandTtsManagerAfterParagraphRepeatCleared(
+                        chapterId = chapter.id,
+                        completedEndOffset = finishedEndOffset
+                    )
+                    viewModelScope.launch {
+                        _events.emit(
+                            AppEvent.ShowMessage(
+                                "Repetição de parágrafos concluída (${paraTransition.completedPasses}x)!"
                             )
-                        }
+                        )
                     }
-                    ParagraphRepeatTransition.FallThroughDefault -> {
+                }
+                ParagraphRepeatTransition.FallThroughDefault -> {
+                    val stopForTimer = ttsManager.notifyChapterCompletedForSleepTimer()
+                    if (!stopForTimer) {
                         val allIndices = activeChapters.value.map { it.chapterIndex }
                         when (
                             val transition = ChapterRepeatEngine.resolveNextOnChapterCompleted(
