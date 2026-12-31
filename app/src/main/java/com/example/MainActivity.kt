@@ -135,7 +135,6 @@ import com.example.ui.AppEvent
 import com.example.ui.AppSnackbarAction
 import com.example.ui.LuminaViewModel
 import com.example.ui.OptionalGoogleSignInSheet
-import com.example.ui.attemptAutoSignIn
 import com.example.ui.components.GlowReaderBrandIcon
 import com.example.ui.components.PersistentAudioMiniPlayer
 import com.example.ui.screens.LibraryScreen
@@ -390,10 +389,6 @@ private fun AppContent(
     onConsumeIncoming: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) {
-        runCatching { CredentialManager.create(context) }.getOrNull()
-    }
     val firebaseAuth = remember(context) {
         runCatching {
             val appCtx = context.applicationContext
@@ -414,22 +409,6 @@ private fun AppContent(
         }
         runCatching { auth.addAuthStateListener(listener) }
         onDispose { runCatching { auth.removeAuthStateListener(listener) } }
-    }
-
-    LaunchedEffect(firebaseAuth, credentialManager) {
-        if (LuminaApplication.isSafeStartupMode) return@LaunchedEffect
-        val cm = credentialManager ?: return@LaunchedEffect
-        if (firebaseAuth != null) {
-            runCatching {
-                attemptAutoSignIn(
-                    context = context,
-                    credentialManager = cm,
-                    onAuthSuccess = { currentUser = runCatching { firebaseAuth.currentUser }.getOrNull() },
-                    onUnauthenticated = {},
-                    scope = scope
-                )
-            }
-        }
     }
 
     val vmKey = currentUser?.uid ?: "guest"
